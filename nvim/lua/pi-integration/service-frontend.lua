@@ -1585,7 +1585,7 @@ ctx.ui.take_control = function()
 	local captured = stamp()
 	local controller = current_controller()
 	if controller then
-		vim.ui.select({ "Take over", "Cancel" }, { prompt = "Take control from " .. controller.label .. "? Accepted work continues." }, function(choice)
+		vim.ui.select({ "Take over", "Cancel" }, { prompt = "Take control from " .. controller.label .. "?" }, function(choice)
 			if choice == "Take over" then acquire_control(true, captured) end
 		end)
 	else acquire_control(false, captured) end
