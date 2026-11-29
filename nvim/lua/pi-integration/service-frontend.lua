@@ -1011,7 +1011,8 @@ local function disconnected(reason, details, intentional)
 	ctx.ui.reopen = nil
 	if waiting_start then waiting_start.entry.status = "Waiting for connection" end
 	kill_pending = nil
-	reset_refresh(true)
+	-- Keep the rendered transcript; reattaching resumes from it instead of redrawing everything.
+	reset_refresh(true, true)
 	close_approval()
 	render()
 	if reconnect_enabled and M.config.role == "conversation" then
@@ -1040,6 +1041,11 @@ attach = function(id, initial)
 	reset_refresh(false, true)
 	if not load_metrics then load_metrics = { started = vim.uv.hrtime() / 1e6 } end
 	local gen, selected = generation, selection
+	-- Reattaching to the snapshot still on screen fetches only what changed, not the full history.
+	local base = not initial and snapshot and snapshot.sessionId == id and snapshot.conversation
+		and hello and vim.tbl_contains(hello.capabilities, "snapshot.resume") and snapshot or nil
+	local known = base and snapshots.query(base, hello).known
+	if not known then base = nil end
 	session_status, session_error, state.control_loss_reason = "attaching", nil, nil
 	render(true)
 	local function attached(ok, value)
@@ -1053,8 +1059,10 @@ attach = function(id, initial)
 		end
 		session_status, session_error = nil, nil
 		close_approval()
-		reset_refresh()
-		session_id, attachment, grant, snapshot, authority = id, value.attachmentId, nil, nil, nil
+		-- The server answers a known snapshot with changed sections only, relative to base.
+		local resumed = base ~= nil and value.snapshot.conversation == nil
+		reset_refresh(false, resumed)
+		session_id, attachment, grant, snapshot, authority = id, value.attachmentId, nil, resumed and base or nil, nil
 		local explicit = ctx.ui.reopen ~= nil
 		ctx.ui.reopen = nil
 		auto_control_selection = stamp()
@@ -1098,7 +1106,7 @@ attach = function(id, initial)
 		for _ = 1, 4 do lookup_next() end
 	end
 	if initial then attached(true, initial)
-	else request("attach", { sessionId = id, label = "neovim@" .. vim.fn.hostname() }, attached) end
+	else request("attach", { sessionId = id, label = "neovim@" .. vim.fn.hostname(), known = known }, attached) end
 end
 local function host_operation(operation, payload)
 	if not hello or not job then notify("Connect to the service first; no host request was sent."); return end

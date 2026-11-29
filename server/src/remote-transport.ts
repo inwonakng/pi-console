@@ -31,8 +31,10 @@ export function listenerAddresses(port: number): { bind: string; port: number; u
 /** Trusted-network entrypoint. Local administration remains on private IPC. */
 export class RemoteListener {
   private readonly server: Server;
+  // Transcripts compress about 5x; slow remote links otherwise queue renewals and pings behind bulk history.
+  // Compression applies only when the client offers it, and messages under 1 KiB stay uncompressed.
   private readonly websocket = new WebSocketServer({ noServer: true, maxPayload: MAX_REQUEST,
-    perMessageDeflate: false, allowSynchronousEvents: false, clientTracking: true });
+    perMessageDeflate: true, allowSynchronousEvents: false, clientTracking: true });
   private readonly peers = new Map<Duplex, { detach: (error?: Error) => void; diagnostics: ConnectionDiagnostics }>();
   private readonly sockets = new Map<Duplex, ConnectionDiagnostics>();
   private readonly timer: NodeJS.Timeout;

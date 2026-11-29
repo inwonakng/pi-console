@@ -1,4 +1,4 @@
-import type { OwnedSessionSnapshot, OwnedSessionUpdate } from "./host-owner.js";
+import type { OwnedSessionPatch, OwnedSessionSnapshot, OwnedSessionUpdate } from "./host-owner.js";
 
 /** Owner-internal pull stream. The owner decides whether a detached view
  * leaves accepted work running or releases an unused provisional worker. */
@@ -11,7 +11,7 @@ export class SessionSubscription {
   /** Independent of next()/socket writes, so a dropped backpressured view can be evicted. */
   readonly closed = new Promise<Error>((resolve) => { this.resolveClosed = resolve; });
 
-  constructor(readonly attachmentId: string, readonly snapshot: OwnedSessionSnapshot, private readonly detached: () => void,
+  constructor(readonly attachmentId: string, readonly snapshot: OwnedSessionSnapshot | OwnedSessionPatch, private readonly detached: () => void,
     private readonly filter: (update: OwnedSessionUpdate) => OwnedSessionUpdate = (update) => update) {}
 
   next(): Promise<OwnedSessionUpdate> {

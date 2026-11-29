@@ -772,12 +772,12 @@ export class OwnedSession {
   /** Capture and registration run in one synchronous turn with event reduction.
    * No cursor replay: effects before this watermark are deliberately absent.
    */
-  subscribe(label = "Interface"): SessionSubscription {
+  subscribe(label = "Interface", known?: SnapshotCursor): SessionSubscription {
     if (this.discarding) throw new CommandError("session_unavailable", "Unused window is closing");
     if (this.viewers.size >= 32) throw new Error("Session viewer limit exceeded");
     if (typeof label !== "string" || !label.trim() || Buffer.byteLength(label) > 256) throw new CommandError("invalid_command", "Invalid attachment label");
     const id = randomUUID();
-    const subscription = new SessionSubscription(id, this.snapshot(), () => {
+    const subscription = new SessionSubscription(id, this.snapshotSince(known), () => {
       this.viewers.delete(subscription);
       this.control.detach(id);
       this.discardIfUnused();

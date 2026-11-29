@@ -59,7 +59,7 @@ export class LocalClient {
     url.protocol = "ws:"; url.pathname = "/v1/stream";
     signal?.throwIfAborted();
     const ws = new WebSocket(url, {
-      followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: false, maxPayload: MAX_RESPONSE,
+      followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: true, maxPayload: MAX_RESPONSE,
       allowSynchronousEvents: false });
     ws.on("error", () => undefined);
     const abort = () => ws.terminate();

@@ -357,13 +357,15 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (!identifier(p.serviceEpoch) || !identifier(p.commandId)) throw new CommandError("invalid_command", "Invalid command lookup");
             result = owner.hostStatus(p.serviceEpoch, p.commandId); break;
           case "attach": {
-            exact(p, ["sessionId", "label"]);
+            exact(p, ["sessionId", "label", "known"]);
             if (!identifier(p.sessionId) || typeof p.label !== "string") throw new CommandError("invalid_command", "Invalid attachment");
+            // A reattaching frontend names the snapshot it still holds and receives only changed sections.
+            const known = snapshotCursor(p.known);
             const target = owner.lookup(p.sessionId);
             if (!target) throw new CommandError("session_unavailable", "Session is not live; reconnect to restore a suspended session, or explicitly reopen it");
             detach();
             session = target;
-            const view = target.subscribe(p.label);
+            const view = target.subscribe(p.label, known);
             subscription = view;
             void view.closed.then((reason) => { if (subscription === view) disconnect(reason, "subscription_closed"); });
             await send({ type: "response", id: record.id, success: true,
