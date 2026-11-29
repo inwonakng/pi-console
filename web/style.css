@@ -23,6 +23,7 @@
   --status-working: #8caaee;
   --status-waiting: #e5c890;
   --status-compacting: #ca9ee6;
+  --status-busy: #81c8be;
   --status-done: #a6d189;
   --status-error: #e78284;
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
@@ -131,6 +132,7 @@ label { font-size: 12px; color: var(--muted); }
 .status[data-state="Working"], .status[data-state="Retrying"], .status[data-state="Starting"] { color: var(--status-working); }
 .status[data-state="Waiting"] { color: var(--status-waiting); }
 .status[data-state="Compacting"] { color: var(--status-compacting); }
+.status[data-state="Busy"] { color: var(--status-busy); }
 .status[data-state="Error"] { color: var(--status-error); }
 .conversation, .chat-screen, .options-screen { height: 100%; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .chat-screen, .options-screen { flex: 1; }

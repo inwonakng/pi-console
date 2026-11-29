@@ -381,8 +381,10 @@ function sessionStatus(host, row, activity = row.live) {
   if (!row.live) return "Stopped";
   return activity?.status || "Unknown";
 }
-function setStatus(node, status) {
-  node.textContent = status === "Done" ? "✓ Done" : status;
+// Busy carries the server's short operation label, such as "deleting branch".
+function setStatus(node, status, activity) {
+  node.textContent = status === "Done" ? "✓ Done"
+    : status === "Busy" && activity?.busyLabel ? `Busy · ${activity.busyLabel}` : status;
   node.dataset.state = status;
 }
 
@@ -682,7 +684,7 @@ function renderOverview() {
     const heading = text("div", "", "row-heading");
     const state = sessionStatus(host, row);
     const status = text("span", "", "status");
-    setStatus(status, state);
+    setStatus(status, state, row.live);
     heading.append(text("span", sessionName(row), "row-title"), status);
     link.append(heading, text("span", `${host.alias} / ${row.live?.project || row.cwd}`, "row-directory"));
     const group = text("div", "", "session-entry");
@@ -1335,7 +1337,7 @@ function createConversation(host, row) {
       // Read a coalesced owner snapshot instead of duplicating its conversation reducer.
       // Live frontend effects are deliberately not executed by this first draft.
       if (controlsChanged || update.command) {
-        setStatus($("session-status"), displayStatus());
+        setStatus($("session-status"), displayStatus(), owner || row.live);
         renderControls();
       }
       scheduleRefresh();
@@ -1557,7 +1559,7 @@ function createConversation(host, row) {
     renderTranscript();
     scheduleViewedResponse();
     const state = displayStatus();
-    setStatus($("session-status"), state);
+    setStatus($("session-status"), state, owner || row.live);
     renderQueue();
     renderControls();
   }
@@ -2336,7 +2338,7 @@ function createConversation(host, row) {
         // Keep established attachments subscribed for a targeted closeFrontend update.
       }
       if (snapshot) renderSession();
-      else { setStatus($("session-status"), displayStatus()); renderControls(); }
+      else { setStatus($("session-status"), displayStatus(), owner || row.live); renderControls(); }
     },
     setScreen(visible, options) {
       const chat = $("chat-screen"), settings = $("options-screen");
