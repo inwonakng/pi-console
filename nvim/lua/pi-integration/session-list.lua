@@ -21,7 +21,7 @@ function M.same(left, right)
 end
 
 local summary_order = { "Working", "Waiting", "Idle", "Done", "Loading", "Compacting", "Stopping", "Error", "Stopped", "Unknown", "Unstarted" }
-local summary_status = { Retrying = "Working", Starting = "Loading", Unresponsive = "Unknown", Disconnected = "Unknown" }
+local summary_status = { Retrying = "Working", Busy = "Working", Starting = "Loading", Unresponsive = "Unknown", Disconnected = "Unknown" }
 
 function M.group_summary(node)
 	local counts, parts = {}, {}

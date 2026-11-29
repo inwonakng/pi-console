@@ -10,6 +10,7 @@ local header = { buf = "header_buf", win = "header_win", name = "pi://header", s
 local service_bars = { header, footer }
 
 local icons = require("pi-integration.status-icons")
+local local_activity = require("pi-integration.local-activity")
 local activity_spinner_frames = icons.working_frames
 
 local function non_null(value)
@@ -229,6 +230,16 @@ local function activity_spinner_frame(state)
 	return activity_spinner_frames[((tick - 1) % #activity_spinner_frames) + 1]
 end
 
+-- Spinner label from the same status as the tmux icon: server activity, then local activity.
+local function spinner_label(state)
+	local status = state.session_activity
+	if status == "Compacting" then return "compacting" end
+	if status == "Retrying" then return "retry" end
+	if status == "Working" or state.is_streaming then return "work" end
+	if status == "Busy" then return state.busy_label or "working" end
+	return local_activity.current()
+end
+
 local function activity_statusline_label(state)
 	local queued, next_pending, sending = 0, nil, state.submission_sending
 	for _, pending in ipairs(state.pending_user_messages or {}) do
@@ -243,25 +254,13 @@ local function activity_statusline_label(state)
 	if request and not request.navigation and (not request.expires or request.expires > vim.uv.now()) then
 		return " waiting·" .. request.label .. suffix
 	end
-	local history_activity = state.history_operation and state.history_operation.reverting and "reverting files"
-		or state.tree_loading or state.history_operation and state.history_operation.label
 	if state.history_send then suffix = suffix .. " · message queued" end
-	if not history_activity and not state.is_loading and not state.is_agent_running and not state.is_streaming
-		and not state.is_retrying then
+	local label = spinner_label(state)
+	if not label then
 		if next_pending and (next_pending.edit_buf or next_pending.id == state.queue_edit_item) then
 			return " waiting·editing queued message" .. suffix
 		end
 		return (sending and " sending" or "") .. suffix
-	end
-	local label
-	if history_activity then
-		label = history_activity
-	elseif state.is_loading then
-		label = state.loading_stage or "loading"
-	elseif state.is_retrying then
-		label = "retry"
-	else
-		label = state.activity_label or "work"
 	end
 	return " " .. activity_spinner_frame(state) .. " " .. label .. suffix
 end
@@ -754,8 +753,7 @@ function M.setup(ctx)
 			if not timer then return end
 			local state = ctx.state
 			if state.frontend_visible == false then return end
-			if not state.tree_loading and not state.history_operation and not state.is_loading and not state.is_agent_running and not state.is_streaming
-				and not state.is_retrying and not state.side_activity_label then return end
+			if not spinner_label(state) and not state.side_activity_label then return end
 			if not buffer.window_matches(state.status_win, state.status_buf) then return end
 			state.activity_spinner_tick = math.floor(vim.uv.hrtime() / (interval_ms * 1000000)) % #activity_spinner_frames + 1
 			-- Animate only the native footer row, without rebuilding bars or history.

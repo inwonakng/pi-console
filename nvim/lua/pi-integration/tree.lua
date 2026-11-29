@@ -1,3 +1,4 @@
+local local_activity = require("pi-integration.local-activity")
 local floats = require("pi-integration.floats")
 local help = require("pi-integration.help")
 local list_cursor = require("pi-integration.list-cursor")
@@ -13,7 +14,7 @@ local workspace_highlight_count = 14
 
 local function update_activity(ctx)
 	local state = ctx.state
-	state.tree_loading = state.tree_work and "building history" or state.tree_reading and "loading history" or nil
+	local_activity.set("history-tree", state.tree_work and "building history" or state.tree_reading and "loading history" or nil)
 	if ctx.ui.status_changed then ctx.ui.status_changed() end
 end
 

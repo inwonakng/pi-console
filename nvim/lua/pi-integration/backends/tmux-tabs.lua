@@ -139,7 +139,7 @@ function M.refresh(window, run, attempt)
 				local overview = json.decode_object(overview_value)
 				if overview and overview.version == 1 and overview.overview_busy == true and type(overview.pid) == "number"
 					and overview.pid > 0 and overview.pid == math.floor(overview.pid) and vim.uv.kill(overview.pid, 0) then
-					table.insert(entries, { pane = pane, status = "Working", overview = true })
+					table.insert(entries, { pane = pane, status = "Loading", overview = true })
 				end
 			end
 		end

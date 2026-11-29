@@ -86,6 +86,7 @@ local function publish_attachment(heartbeat_only)
 	elseif snapshot then
 		status = snapshot.phase == "stopped" and "Stopped" or snapshot.status
 	end
+	status = require("pi-integration.local-activity").display_status(status)
 	if status == "Stopped" then name, slug = "Stopped session", "Stopped session" end
 	tmux.publish({ version = 1, frontend_attachment = true, host_id = identity, session_id = session_id,
 		pid = vim.uv.os_getpid(), server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
@@ -457,11 +458,8 @@ local function command(operation, payload, callback, captured, terminal, submiss
 	if operation ~= "control.acquire" and operation ~= "control.takeover" then envelope.controlToken = grant and grant.token end
 	unresolved[envelope.id] = envelope -- Diagnostic identity only, never replayed.
 	record_command({ id = envelope.id, status = "sending" }, envelope)
-	local history_labels = { ["history.navigate"] = "switching branch", ["history.delete"] = "deleting branch", ["history.prune"] = "pruning history", ["history.clone"] = "cloning history", ["session.handoff"] = "writing handoff" }
-	if history_labels[operation] then
-		state.history_operation = { id = envelope.id, label = history_labels[operation] }
-		statusline.update(ctx)
-	end
+	-- Local record for mutation gating and held sends; the server reports Busy.
+	if operation:match("^history%.") or operation == "session.handoff" then state.history_operation = { id = envelope.id } end
 	if terminal then outcomes[envelope.id] = { callback = terminal, captured = captured or stamp(), lifecycle = operation == "session.kill", transition = operation == "history.navigate", history_refresh = operation == "history.delete" or operation == "history.prune" } end
 	if feedback_ui.tracks(operation) then
 		local entry = submission and submission.entry
@@ -717,7 +715,9 @@ local function update_status_state()
 	state.is_agent_running = state.session_activity == "Working" or state.session_activity == "Compacting"
 	state.is_streaming = attachment ~= nil and pi_state.isStreaming == true
 	state.is_retrying = state.session_activity == "Retrying"
-	state.activity_label = state.session_activity == "Compacting" and "compacting" or "work"
+	state.busy_label = state.session_activity == "Busy"
+		and (statuses["pi-history-revert"] == "pending" and "reverting files" or owner.busyLabel or "working") or nil
+	require("pi-integration.local-activity").set("session-load", state.is_loading and state.loading_stage or nil)
 	local side_raw = statuses["pi-side"]
 	if side_raw ~= side_actions.status_raw then
 		side_actions.status_raw, side_actions.status = side_raw, status_data("pi-side")
@@ -3002,6 +3002,17 @@ function M.setup(config)
 		and not M.config.service_remote:find("[%c]")), "Remote endpoint must be an HTTP origin without user info, path, query or fragment")
 	assert(vim.tbl_contains({ "conversation", "overview", "sidebar" }, M.config.role), "Invalid frontend role")
 	ctx.config, tree_ctx.config = M.config, M.config
+	-- Local activity changes the shared status; redraw the footer and republish the icon.
+	local scheduled = false
+	require("pi-integration.local-activity").on_change(function()
+		if scheduled or M.config.role ~= "conversation" then return end
+		scheduled = true
+		vim.schedule(function()
+			scheduled = false
+			publish_attachment()
+			statusline.update(ctx)
+		end)
+	end)
 end
 local function follow_resumed_selection()
 	if not session_id or pending_host or not frontend_focused or session_status == "checking" or session_status == "attaching" then return end

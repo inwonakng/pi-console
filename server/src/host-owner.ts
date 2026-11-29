@@ -48,7 +48,9 @@ type RenameFlight = {
   message: string; dispatched: boolean; requestId?: string; result?: RenameResult;
 };
 type SessionActivity = {
-  status: "Starting" | "Stopping" | "Stopped" | "Error" | "Waiting" | "Compacting" | "Retrying" | "Working" | "Done" | "Idle";
+  status: "Starting" | "Stopping" | "Stopped" | "Error" | "Waiting" | "Compacting" | "Retrying" | "Working" | "Busy" | "Done" | "Idle";
+  /** Short label of the session operation that makes the session Busy. */
+  busyLabel?: string;
   completionSeq: number;
   runningCommands: number;
   unresolvedCommands: number;
@@ -1017,7 +1019,7 @@ export class OwnedSession {
         else if (this.bundled) this.bundledInterrupt = bundled;
         else this.bundled = bundled;
       }
-      this.publish({ command: receipt });
+      this.publish({ command: receipt, ...(this.bundled === bundled && busyOperation(bundled) ? { owner: this.ownerState() } : {}) });
       // Control effects are ordered before the next admission. A lost takeover
       // acknowledgment can never cause a duplicate to steal control again.
       if (command.operation.startsWith("control.")) {
@@ -1097,7 +1099,7 @@ export class OwnedSession {
         });
       } catch (error) { if (!(error instanceof CommandError)) this.commandFailure(error); throw error; }
       if (bundled) this.bundled = bundled;
-      this.publish({ command: receipt });
+      this.publish({ command: receipt, ...(busyOperation(bundled) ? { owner: this.ownerState() } : {}) });
       if (command.operation === "session.kill") {
         this.lifecyclePending = true;
         this.lifecycle = this.executeLifecycle(command, receipt, closeAttachment).catch((error: unknown) => this.commandFailure(error));
@@ -1571,15 +1573,19 @@ export class OwnedSession {
       if (outcome.status === "uncertain") this.commandFailure(new Error(outcome.error!.message));
       const completion = this.admission.then(async () => {
         await this.catalog.updateCommand(outcome, outcome.status === "completed" ? detached : undefined);
+        const busy = this.bundled === flight && busyOperation(flight);
         if (this.bundled === flight) this.bundled = undefined;
         if (this.bundledInterrupt === flight) this.bundledInterrupt = undefined;
         this.bashFlights.delete(flight.invocationId);
-        this.publish({ command: outcome });
+        this.publish({ command: outcome, ...(busy ? { owner: this.ownerState() } : {}) });
       });
       this.admission = completion.then(() => undefined, () => undefined);
       await completion;
     } finally {
-      if (this.bundled === flight) this.bundled = undefined;
+      if (this.bundled === flight) {
+        this.bundled = undefined;
+        if (busyOperation(flight)) this.publish({ owner: this.ownerState() });
+      }
       if (this.bundledInterrupt === flight) this.bundledInterrupt = undefined;
       this.bashFlights.delete(flight.invocationId);
       this.scheduleQueue();
@@ -1765,6 +1771,7 @@ export class OwnedSession {
   }
 
   private activity(pending = (this.worker?.pendingInteractionCount ?? 0) > 0): SessionActivity {
+    const busyLabel = this.bundled && BUSY_LABELS[this.bundled.operation];
     const status = this.done ? "Stopped"
       : this.error || this.phase === "failed" ? "Error"
       : this.phase === "stopping" ? "Stopping"
@@ -1773,6 +1780,7 @@ export class OwnedSession {
       : this.conversation.compacting ? "Compacting"
       : this.conversation.retrying ? "Retrying"
       : this.queueRunPending || this.conversation.continuationPending || !this.conversation.executionSettled ? "Working"
+      : busyLabel ? "Busy"
       : this.conversation.turnOutcome === "error" ? "Error"
       : this.conversation.turnOutcome === "completed" && this.conversation.completedTurns > this.viewedCompletionSeq ? "Done" : "Idle";
     const subagentRuns: SessionActivity["subagentRuns"] = [];
@@ -1821,7 +1829,7 @@ export class OwnedSession {
         if (Number.isSafeInteger(counts.unresolved) && Number(counts.unresolved) >= 0) unresolvedCommands = Number(counts.unresolved);
       }
     } catch { /* Status is never log content or execution authority. */ }
-    return { status, runningCommands, unresolvedCommands, completionSeq: this.conversation.completedTurns, turnOutcome: this.conversation.turnOutcome, subagentRuns };
+    return { status, ...(status === "Busy" && busyLabel ? { busyLabel } : {}), runningCommands, unresolvedCommands, completionSeq: this.conversation.completedTurns, turnOutcome: this.conversation.turnOutcome, subagentRuns };
   }
 
   private ownerState(): OwnedSessionState {
@@ -2904,6 +2912,18 @@ export class OwnedSession {
 
 function modeOperation(operation: string): boolean {
   return operation === "access.set" || operation === "access.cycle" || operation === "integration.set" || operation === "integration.cycle";
+}
+
+// Session operations that report Busy while in flight, with their footer label.
+const BUSY_LABELS: Partial<Record<string, string>> = {
+  "history.navigate": "switching branch", "history.delete": "deleting branch", "history.prune": "pruning history",
+  "history.clone": "cloning history", "history.fork": "forking history", "session.handoff": "writing handoff",
+  "workspace.enter": "entering workspace", "workspace.integrate": "integrating workspace", "workspace.revert": "reverting workspace",
+  "workspace.undo": "undoing integration", "workspace.discard": "discarding workspace",
+};
+
+function busyOperation(flight: { operation: string } | undefined): boolean {
+  return !!flight && BUSY_LABELS[flight.operation] !== undefined;
 }
 
 function contextOperation(operation: string): boolean {

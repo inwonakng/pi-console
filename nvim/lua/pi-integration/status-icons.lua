@@ -12,10 +12,12 @@ local colors = {
 	muted = "#737994",
 	red = "#e78284",
 	apricot = "#FFAB5C",
+	teal = "#81c8be",
 }
 local styles = {
 	Done = { icon = "✓", color = colors.green, bold = true },
 	Working = { frames = M.working_frames, color = colors.blue },
+	Busy = { frames = M.working_frames, color = colors.teal },
 	Waiting = { icon = "", color = colors.yellow },
 	Compacting = { icon = "", color = colors.mauve },
 	Loading = { frames = loading_frames, color = colors.blue },
@@ -32,7 +34,7 @@ styles.Unresponsive = styles.Unknown
 styles.Disconnected = styles.Unknown
 
 function M.get(status)
-	local style = styles[status] or styles.Error
+	local style = styles[status] or styles.Unknown
 	if style.frames then
 		-- Use subsecond monotonic time so the sidebar and tmux publisher can
 		-- advance frames at the shared refresh interval without another timer.
@@ -47,12 +49,12 @@ local function tab_icon(icon)
 end
 
 function M.tab_name(status, stable)
-	local style = styles[status] or styles.Error
+	local style = styles[status] or styles.Unknown
 	return tab_icon(stable and style.frames and style.frames[1] or M.get(status).icon)
 end
 
 function M.tmux_animation(status)
-	local style = styles[status] or styles.Error
+	local style = styles[status] or styles.Unknown
 	if not style.frames then return nil end
 	local frames = vim.tbl_map(tab_icon, style.frames)
 	return "#{A/" .. (M.animation_interval_ms / 100) .. ":" .. table.concat(frames, ",") .. "}"

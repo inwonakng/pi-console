@@ -9,19 +9,11 @@ local labels = {
 	["host.status"] = "checking status", ["session.manage"] = "updating session", ["session.manage.status"] = "checking status",
 	["service.restart"] = "restarting server", ["service.restart.status"] = "checking restart",
 }
-local active, last_token = {}, 0
--- Label of the oldest request still in flight, or nil when idle.
-function M.activity()
-	local oldest
-	for token in pairs(active) do
-		if not oldest or token < oldest then oldest = token end
-	end
-	return oldest and active[oldest]
-end
+local local_activity = require("pi-integration.local-activity")
 function M.open(target, event)
 	local connection = { pending = {}, sequence = 0, active = {} }
 	local function release_all()
-		for token in pairs(connection.active) do active[token] = nil end
+		for finish in pairs(connection.active) do finish() end
 		connection.active = {}
 	end
 	local args = { "node", vim.fs.joinpath(vim.g.pi_console_root, "server/dist/bridge.js"), "--channel", vim.env.PI_CONSOLE_CHANNEL or "stable" }
@@ -50,14 +42,13 @@ function M.open(target, event)
 		if connection.closed then if callback then callback(false, { message = "Disconnected" }) end; return end
 		connection.sequence = connection.sequence + 1
 		local id = "discovery-" .. connection.sequence
-		local token
+		local finish
 		if not quiet and not background[method] then
-			last_token = last_token + 1
-			token = last_token
-			active[token], connection.active[token] = labels[method] or "working", true
+			finish = local_activity.begin(labels[method] or "working")
+			connection.active[finish] = true
 		end
 		local function done(...)
-			if token then active[token], connection.active[token], token = nil, nil, nil end
+			if finish then finish(); connection.active[finish], finish = nil, nil end
 			if callback then callback(...) end
 		end
 		connection.pending[id] = function(ok, result)

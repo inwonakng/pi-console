@@ -43,7 +43,6 @@ function M.new()
 		pending_ui_requests = {},
 		active_ui_request_id = nil,
 		pending_retry_error = nil,
-		activity_label = nil,
 		activity_tool_call_id = nil,
 		activity_spinner_tick = 1,
 		activity_timer = nil,
