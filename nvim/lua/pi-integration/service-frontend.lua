@@ -1475,8 +1475,10 @@ function M.select_owner(target, id, resume, cwd)
 		state.pending_transcript_scroll = nil
 		-- The old selection's input must remain recoverable after new autosaves.
 		recovery_id = nil
+		-- An unused window allocation is abandoned on detach; the server discards it.
+		local abandoned = pending_host and pending_host.operation == "host.create" and pending_host.payload.provisional
 		owner_states[owner_key()] = { unresolved = unresolved, feedback = feedback,
-			pending_host = pending_host, pending_host_select = false }
+			pending_host = not abandoned and pending_host or nil, pending_host_select = false }
 		if host_changed or not job then M.detach() else detach_selection() end
 		M.config.service_root, M.config.service_remote = target.service_root, target.service_remote
 		M.config.expected_host = target.expected_host
@@ -2170,15 +2172,23 @@ function M.assign_group()
 end
 function M.change_cwd(path)
 	if not hello or not job then notify("Connect to a host before choosing its directory."); return end
-	local captured, epoch = stamp(), hello.serviceEpoch
+	-- No conversation to leave: nothing submitted, and the session (if any) is an
+	-- unused window, possibly still allocating or attaching.
+	local function unused_frontend()
+		if ctx.ui.window_submission or starting then return false end
+		if pending_host then return pending_host.operation == "host.create" and pending_host.payload.provisional == true end
+		return not session_id or ctx.ui.window_id ~= nil
+	end
+	local captured, epoch, host = stamp(), hello.serviceEpoch, M.config.expected_host
+	-- Loading a new frontend changes its selection; that must not cancel the choice.
 	local function selection_current()
-		return hello and hello.serviceEpoch == epoch and same_selection(captured)
+		return hello and hello.serviceEpoch == epoch and M.config.expected_host == host
+			and (unused_frontend() or same_selection(captured))
 	end
 	local function switch(cwd)
 		if not selection_current() then return end
 		local function open() M.select_owner(M.config, nil, false, cwd) end
-		-- Unused, eagerly allocated windows do not have a conversation to leave.
-		if not session_id or ctx.ui.window_id and not ctx.ui.window_submission then open(); return end
+		if unused_frontend() then open(); return end
 		local choices = { "Detach and switch", "Open in a new tab", "Cancel" }
 		if can_kill_session() then table.insert(choices, 1, "Stop and switch") end
 		vim.ui.select(choices, { prompt = "Change directory: " .. (state.session_cwd or new_session_cwd() or "Unknown") .. " -> " .. cwd }, function(choice)
