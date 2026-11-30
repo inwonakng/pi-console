@@ -1,3 +1,5 @@
+local preview_text = require("pi-integration.preview-text")
+
 local fzf_opts = {
 	default = {
 		["--no-scrollbar"] = true,
@@ -64,106 +66,6 @@ local function select_prompt(prompt)
 	return select_label(prompt) .. " > "
 end
 
-local function preview_rows(text, width)
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].bufhidden = "wipe"
-	vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n", { plain = true }))
-	local win = vim.api.nvim_open_win(buf, false, {
-		relative = "editor",
-		row = 0,
-		col = 0,
-		width = width,
-		height = 1,
-		style = "minimal",
-		hide = true,
-		noautocmd = true,
-	})
-	vim.wo[win].wrap = true
-	vim.wo[win].linebreak = true
-	vim.wo[win].breakindent = true
-	local rows = vim.api.nvim_win_text_height(win, { start_row = 0, end_row = -1 }).all
-	vim.api.nvim_win_close(win, true)
-	return rows
-end
-
-local preview_ns = vim.api.nvim_create_namespace("PiSelectPreview")
-vim.api.nvim_set_hl(0, "PiSelectTitle", { bold = true, default = true })
-
-local function highlight_approval_preview(buf, header, padding, filetype)
-	for i, field in ipairs(header) do
-		local row = padding + i - 1
-		local key, value = field[1] .. ":", field[2]
-		vim.api.nvim_buf_set_extmark(buf, preview_ns, row, 0, {
-			end_col = #key,
-			hl_group = "PiApprovalKey",
-		})
-		vim.api.nvim_buf_set_extmark(buf, preview_ns, row, #key + 1, {
-			end_col = #key + 1 + #value,
-			hl_group = "PiApprovalValue",
-		})
-	end
-	-- Keep the buffer plain text so fzf-lua/FileType cannot highlight the header
-	-- as shell/JSON/diff. Include the normal Vim syntax only in the body region.
-	vim.api.nvim_buf_call(buf, function()
-		vim.cmd("syntax clear")
-		vim.b[buf].current_syntax = nil
-		if
-			type(filetype) == "string"
-			and filetype ~= "text"
-			and filetype:match("^[%w_]+$")
-			and #vim.fn.globpath(vim.o.runtimepath, "syntax/" .. filetype .. ".vim", false, true) > 0
-		then
-			vim.cmd("syntax include @PiApprovalBody syntax/" .. filetype .. ".vim")
-			local start = padding + #header + 2
-			vim.cmd(
-				"syntax region PiApprovalBody start=/\\%" .. start .. "l/ end=/\\%$/ contains=@PiApprovalBody keepend"
-			)
-			vim.cmd("syntax sync fromstart")
-		end
-		vim.b[buf].current_syntax = "pi_approval"
-	end)
-end
-
-local function set_preview_text(buf, text, padding, header, filetype, title, highlight)
-	local lines = {}
-	for _ = 1, padding do
-		lines[#lines + 1] = ""
-	end
-	vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
-	vim.bo[buf].modifiable = true
-	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-	vim.bo[buf].modifiable = false
-	vim.api.nvim_buf_clear_namespace(buf, preview_ns, 0, -1)
-	local title_lines = title and vim.split(title, "\n", { plain = true }) or {}
-	if header then
-		highlight_approval_preview(buf, header, padding + (title and #title_lines + 1 or 0), filetype)
-	end
-	for i, line in ipairs(title_lines) do
-		vim.api.nvim_buf_set_extmark(buf, preview_ns, padding + i - 1, 0, {
-			end_col = #line,
-			hl_group = "PiSelectTitle",
-		})
-	end
-	if highlight then
-		highlight(buf)
-	end
-end
-
-local function text_preview_item(text, filetype, padding, header, title, highlight)
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].swapfile = false
-	vim.bo[buf].filetype = header and "text" or filetype or "text"
-	set_preview_text(buf, text, padding, header, filetype, title, highlight)
-
-	return {
-		buf = buf,
-		-- Anchor at the padded first row so fzf-lua does not scroll padding away.
-		pos = { 1, 1 },
-	}
-end
-
 local function prompt_needs_preview(prompt)
 	if type(prompt) ~= "string" or prompt == "" then
 		return false
@@ -193,7 +95,7 @@ local function add_prompt_preview(select_opts)
 		end
 		prefix = prefix .. (prefix ~= "" and "\n\n" or "") .. table.concat(lines, "\n")
 	end
-	local preview, preview_padding, preview_text
+	local preview, preview_padding, previous_text
 	select_opts.pi_preview_text = function(item)
 		local text = type(source) == "function" and source(item) or source
 		return prefix .. (prefix ~= "" and text ~= "" and "\n\n" or "") .. text
@@ -205,14 +107,18 @@ local function add_prompt_preview(select_opts)
 		if not select_opts.pi_input_win and win and win:validate_preview() then
 			local height = vim.api.nvim_win_get_height(win.preview_winid)
 			local width = vim.api.nvim_win_get_width(win.preview_winid)
-			padding = math.max(0, math.floor((height - preview_rows(text, width)) / 2))
+			padding = math.max(0, math.floor((height - preview_text.rows(text, width)) / 2))
 		end
 		if not preview or not vim.api.nvim_buf_is_valid(preview.buf) then
-			preview = text_preview_item(text, select_opts.preview_filetype, padding, header, title, select_opts.preview_highlight)
-		elseif padding ~= preview_padding or text ~= preview_text then
-			set_preview_text(preview.buf, text, padding, header, select_opts.preview_filetype, title, select_opts.preview_highlight)
+			preview = {
+				buf = preview_text.create_buffer(text, select_opts.preview_filetype, padding, header, title, select_opts.preview_highlight),
+				-- Anchor at the padded first row so fzf-lua does not scroll padding away.
+				pos = { 1, 1 },
+			}
+		elseif padding ~= preview_padding or text ~= previous_text then
+			preview_text.set_text(preview.buf, text, padding, header, select_opts.preview_filetype, title, select_opts.preview_highlight)
 		end
-		preview_padding, preview_text = padding, text
+		preview_padding, previous_text = padding, text
 		return preview
 	end
 	return true
@@ -268,7 +174,7 @@ local function size_select_picker(select_opts, items, winopts, fit_pane)
 		local preview_rows_needed = 0
 		if select_opts.pi_preview_text then
 			for _, item in ipairs(items) do
-				preview_rows_needed = math.max(preview_rows_needed, preview_rows(select_opts.pi_preview_text(item), width))
+				preview_rows_needed = math.max(preview_rows_needed, preview_text.rows(select_opts.pi_preview_text(item), width))
 			end
 		end
 		-- One extra row for the divider between the preview and the choices.

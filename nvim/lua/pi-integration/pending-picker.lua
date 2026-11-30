@@ -6,11 +6,11 @@ local active
 local input_sequence = 0
 
 function M.owns_buffer(buf)
-	return active ~= nil and (active.buf == buf or active.input_buf == buf)
+	return active ~= nil and buf ~= nil and (active.buf == buf or active.input_buf == buf or active.question_buf == buf)
 end
 
 function M.owns_window(win)
-	return active ~= nil and active.win ~= nil and active.win == win
+	return active ~= nil and win ~= nil and (active.win == win or active.question_win == win)
 end
 
 function M.focus(ctx)
@@ -32,6 +32,36 @@ local function stacked_with_transcript(win, transcript)
 		and vim.api.nvim_win_get_width(win) == vim.api.nvim_win_get_width(transcript)
 end
 
+local function question_transcript(picker)
+	local transcript = picker.ctx.state.transcript_win
+	if picker.restore_height and stacked_with_transcript(picker.win, transcript)
+		and vim.api.nvim_win_call(picker.win, function() return vim.fn.win_getid(vim.fn.winnr("k")) end) == transcript then
+		return transcript
+	end
+end
+
+local function resize_question_pane(picker, transcript, height)
+	local delta = height - vim.api.nvim_win_get_height(picker.win)
+	if delta == 0 then return end
+	-- Move just the transcript/input boundary, leaving the footer and other splits alone.
+	vim.api.nvim_win_call(transcript, function() vim.fn.win_move_statusline(transcript, -delta) end)
+end
+
+local function with_question_split(picker, fn)
+	local direction, splitbelow = vim.o.eadirection, vim.o.splitbelow
+	local answer = vim.api.nvim_win_is_valid(picker.win) and vim.wo[picker.win]
+	local fixed = answer and answer.winfixheight
+	-- Keep equalalways from redistributing heights, and give the question's rows
+	-- back to the answer below it rather than to the window above it.
+	vim.o.eadirection, vim.o.splitbelow = "hor", false
+	if answer then answer.winfixheight = false end
+	local ok, result = pcall(fn)
+	if answer and vim.api.nvim_win_is_valid(picker.win) then answer.winfixheight = fixed end
+	vim.o.eadirection, vim.o.splitbelow = direction, splitbelow
+	if not ok then error(result, 0) end
+	return result
+end
+
 local function restore_input(picker)
 	if picker.restored then return end
 	picker.restored = true
@@ -44,7 +74,10 @@ local function restore_input(picker)
 		picker.side.resize_input(nil)
 	else
 		local transcript = picker.ctx.state.transcript_win
-		if picker.restore_height and stacked_with_transcript(picker.win, transcript) then
+		if picker.input then
+			local above = question_transcript(picker)
+			if above then resize_question_pane(picker, above, picker.height) end
+		elseif picker.restore_height and stacked_with_transcript(picker.win, transcript) then
 			local available = vim.api.nvim_win_get_height(picker.win) + vim.api.nvim_win_get_height(transcript)
 			vim.api.nvim_win_set_height(picker.win, math.min(picker.height, math.max(1, available - vim.o.winminheight)))
 		end
@@ -62,6 +95,12 @@ local function close(picker)
 			win:set_autoclose(false)
 			win:close()
 		end
+	end
+	if picker.question_win and vim.api.nvim_win_is_valid(picker.question_win) then
+		with_question_split(picker, function() vim.api.nvim_win_close(picker.question_win, true) end)
+	end
+	if picker.question_buf and vim.api.nvim_buf_is_valid(picker.question_buf) then
+		vim.api.nvim_buf_delete(picker.question_buf, { force = true })
 	end
 	if not picker.float then restore_input(picker) end
 	if picker.input and picker.buf and vim.api.nvim_buf_is_valid(picker.buf) then
@@ -198,6 +237,58 @@ function M.float_select(ctx, id, items, opts, on_choice)
 	refresh(picker)
 end
 
+local function on_quit(buf, callback)
+	vim.api.nvim_create_autocmd("CmdlineLeave", { buffer = buf, callback = function()
+		if vim.v.event.abort or vim.fn.getcmdtype() ~= ":" then return end
+		local cmd = vim.trim(vim.fn.getcmdline())
+		if cmd ~= "q" and cmd ~= "q!" and cmd ~= "quit" and cmd ~= "quit!" then return end
+		vim.cmd("let v:event.abort = v:true")
+		vim.schedule(callback)
+	end })
+end
+
+local function open_question(picker, title)
+	local preview = require("pi-integration.preview-text")
+	local rows = math.min(10, preview.rows(title, vim.api.nvim_win_get_width(picker.win)))
+	local answer_min = math.max(1, vim.o.winminheight) + 1 -- Include the answer winbar.
+	local wanted = rows + 1 + math.max(4, answer_min) -- The question statusline is the divider.
+	local available = vim.api.nvim_win_get_height(picker.win)
+	local transcript = picker.side and picker.side.transcript_window() or question_transcript(picker)
+	if transcript then
+		local total = available + vim.api.nvim_win_get_height(transcript)
+		local height = math.min(math.floor(total * 0.5), wanted)
+		if height > available then
+			if picker.side then picker.side.resize_input(height)
+			else resize_question_pane(picker, transcript, height) end
+			available = vim.api.nvim_win_get_height(picker.win)
+		end
+	end
+	local height = math.min(rows, available - 1 - answer_min)
+	if height < math.max(1, vim.o.winminheight) then return end
+
+	picker.question_buf = preview.create_buffer(title, nil, 0, nil, title)
+	picker.question_win = with_question_split(picker, function()
+		return vim.api.nvim_open_win(picker.question_buf, false, {
+			split = "above", win = picker.win, height = height, style = "minimal",
+		})
+	end)
+	local opts = vim.wo[picker.question_win]
+	opts.winfixheight = true
+	opts.wrap, opts.linebreak, opts.breakindent, opts.smoothscroll = true, true, true, true
+	opts.number, opts.relativenumber, opts.signcolumn = false, false, "no"
+	opts.foldenable, opts.foldcolumn = false, "0"
+	opts.winbar, opts.statuscolumn = "", ""
+	opts.winhl = "Normal:PiInlinePickerPreview,NormalNC:PiInlinePickerPreview,EndOfBuffer:PiInlinePickerPreview"
+	opts.fillchars = "stl:─,stlnc:─,eob: "
+	opts.statusline = "%#PiPaneBorder#%="
+	local function focus_answer()
+		if active == picker then M.focus(picker.ctx) end
+	end
+	vim.keymap.set("n", "q", focus_answer, { buffer = picker.question_buf, desc = "Focus Pi answer" })
+	-- Like q, :q in the preview returns to the answer without cancelling it.
+	on_quit(picker.question_buf, focus_answer)
+end
+
 function M.input(ctx, event, on_input)
 	if not M.can_open(event.id) then on_input(nil); return end
 	local picker = open_pane(ctx, event.id, on_input)
@@ -208,22 +299,16 @@ function M.input(ctx, event, on_input)
 		vim.api.nvim_buf_set_lines(picker.buf, 0, -1, false, vim.split(event.prefill or "", "\n", { plain = true }))
 		vim.bo[picker.buf].modified = false
 		vim.api.nvim_win_set_buf(picker.win, picker.buf)
-		local title = event.title or "Pi input"
-		if event.placeholder and event.placeholder ~= "" then title = title .. " | " .. event.placeholder end
-		vim.wo[picker.win].winbar = " " .. title:gsub("[\r\n%%]+", " ") .. " (Ctrl+Enter: submit; :q: cancel)"
+		local placeholder = (event.placeholder or ""):gsub("[\r\n]+", " "):gsub("%%", "%%%%")
+		vim.wo[picker.win].winbar = " " .. (placeholder ~= "" and placeholder .. " · " or "") .. "Ctrl+Enter submit · :q cancel"
+		if type(event.title) == "string" and event.title ~= "" then open_question(picker, event.title) end
 		vim.keymap.set({ "n", "i" }, "<C-CR>", function()
 			local text = table.concat(vim.api.nvim_buf_get_lines(picker.buf, 0, -1, false), "\n")
 			vim.cmd("stopinsert")
 			finish(picker, text, true)
 		end, { buffer = picker.buf, desc = "Submit Pi answer" })
-		vim.api.nvim_create_autocmd("CmdlineLeave", { buffer = picker.buf, callback = function()
-			if vim.v.event.abort or vim.fn.getcmdtype() ~= ":" then return end
-			local cmd = vim.trim(vim.fn.getcmdline())
-			if cmd ~= "q" and cmd ~= "q!" and cmd ~= "quit" and cmd ~= "quit!" then return end
-			-- Keep the split and restore its input buffer instead of quitting it.
-			vim.cmd("let v:event.abort = v:true")
-			vim.schedule(function() finish(picker, nil, true, true) end)
-		end })
+		-- Keep the split and restore its input buffer instead of quitting it.
+		on_quit(picker.buf, function() finish(picker, nil, true, true) end)
 		vim.api.nvim_create_autocmd({ "BufHidden", "BufWipeout" }, { buffer = picker.buf, once = true,
 			callback = function() vim.schedule(function() finish(picker, nil, true, true) end) end })
 		vim.cmd("startinsert")
