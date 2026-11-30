@@ -636,7 +636,7 @@ local function action_hint(ctx)
 	if not ctx.state.tree_writable then
 		return hint_line({ { "r", "Refresh (read-only)" }, { "/", "Search" }, { "<leader>?", "Help" }, { "q", "Close" } })
 	end
-	return hint_line({ { "Enter", "Jump" }, { "c", "Clone" }, { "d", "Delete" }, { "/", "Search" }, { "<leader>?", "Help" }, { "q", "Close" } })
+	return hint_line({ { "Enter", "Jump" }, { "f", "Fork" }, { "c", "Clone" }, { "d", "Delete" }, { "/", "Search" }, { "<leader>?", "Help" }, { "q", "Close" } })
 end
 
 local function update_action_hint(ctx)
@@ -861,7 +861,18 @@ local function jump_to_node(ctx, summarize)
 	local captured = ctx.state.tree_context
 	if not ctx.tree.can_mutate(captured) then return end
 	close_tree_window(ctx)
-	ctx.tree.jump(node.target_id, summarize, captured)
+	ctx.tree.jump(node.target_id, summarize, captured, node.kind == "user")
+end
+
+local function fork_node(ctx)
+	local node = current_node(ctx)
+	if not node or node.kind ~= "user" then
+		ctx.ui.notify("Select a user turn to fork.", vim.log.levels.WARN); return
+	end
+	local captured = ctx.state.tree_context
+	if not ctx.tree.can_mutate(captured, "fork") then return end
+	close_tree_window(ctx)
+	ctx.tree.fork(node.target_id, captured)
 end
 
 local function clone_node(ctx)
@@ -984,8 +995,9 @@ local function show_tree(ctx, position, reuse)
 			name = "pi://tree-help", title = "History keys", parent = state.tree_win,
 			lines = {
 				"# Conversation history", "",
-				"- `Enter` jump to the selected turn (preserves history).",
+				"- `Enter` jump to the selected turn (preserves history). Jumping to a user turn replaces the input text.",
 				"- `S` jump with a branch summary.",
+				"- `f` fork before the selected user turn and prefill the new window's input with that turn.",
 				"- `c` clone through the selected turn into a new window.",
 				"- Connected viewers can browse; mutations require current control and an idle session. Refresh after taking control.",
 				"- History is fetched from the session host; disconnecting closes this view. Offline browsing is unavailable.",
@@ -1014,6 +1026,9 @@ local function show_tree(ctx, position, reuse)
 	vim.keymap.set("n", "c", function()
 		clone_node(ctx)
 	end, { buffer = state.tree_buf, desc = "Clone through turn in a new window" })
+	vim.keymap.set("n", "f", function()
+		fork_node(ctx)
+	end, { buffer = state.tree_buf, desc = "Fork before user turn in a new window" })
 	vim.keymap.set("n", "/", function()
 		search_turns(ctx)
 	end, { buffer = state.tree_buf, desc = "Search full turn text" })

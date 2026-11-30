@@ -251,10 +251,14 @@ local function launch_window(shell_command, cwd, entry, callback)
 	end)
 end
 
-function M.launch_service(launcher, target, session_id, cwd, resume, group_id)
+function M.launch_service(launcher, target, session_id, cwd, resume, group_id, options)
 	if not M.available() then return nil, "Opening a conversation window requires tmux" end
 	local args = { "bash", launcher }
-	if not session_id and group_id and group_id ~= "" then
+	if options and options.initial_draft_file then
+		-- Also clean up if the launcher exits before Neovim consumes the file.
+		args = { "env", "PI_CONSOLE_INITIAL_DRAFT_FILE=" .. options.initial_draft_file,
+			"bash", "-c", [[trap 'rm -f -- "$PI_CONSOLE_INITIAL_DRAFT_FILE"' EXIT; bash "$@"]], "bash", launcher }
+	elseif not session_id and group_id and group_id ~= "" then
 		args = { "env", "PI_CONSOLE_INITIAL_GROUP=" .. group_id, "bash", launcher }
 	end
 	if session_id then vim.list_extend(args, { resume == "reopen" and "--reopen" or resume and "--resume" or "--attach", session_id })
@@ -269,14 +273,20 @@ function M.launch_service(launcher, target, session_id, cwd, resume, group_id)
 	local shell_command = table.concat(vim.tbl_map(vim.fn.shellescape, args), " ")
 	-- Keep repeated selections from racing the asynchronous pane reservation.
 	local key = session_id and json.encode({ target.service_remote or "", target.service_root or "", session_id })
-	if key and pending_launches[key] then return true end
+	if key and pending_launches[key] then
+		if options and options.initial_draft_file then return nil, "A window is already opening for this conversation" end
+		return true
+	end
 	if key then pending_launches[key] = true end
 	-- This is a local frontend window; an owner's cwd is never a local tmux path.
 	launch_window(shell_command, vim.fn.getcwd(), { frontend_attachment = true,
 		host_id = target.expected_host, session_id = session_id, title = "Conversation",
 		initial_group = not session_id and group_id or nil }, function(opened, err)
 		if key then pending_launches[key] = nil end
-		if not opened then require("pi-integration.logs").notify(err, vim.log.levels.ERROR) end
+		if not opened then
+			if options and options.on_error then options.on_error(err)
+			else require("pi-integration.logs").notify(err, vim.log.levels.ERROR) end
+		end
 	end)
 	-- Success means launch accepted; asynchronous failures are reported above.
 	return true

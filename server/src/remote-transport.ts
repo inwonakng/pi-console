@@ -55,6 +55,7 @@ export class RemoteListener {
         ["/client.js", "client.js", "text/javascript; charset=utf-8"],
         ["/diagnostics.js", "diagnostics.js", "text/javascript; charset=utf-8"],
         ["/snapshot.js", "snapshot.js", "text/javascript; charset=utf-8"],
+        ["/history-tree.js", "history-tree.js", "text/javascript; charset=utf-8"],
         ["/markdown.js", "markdown.js", "text/javascript; charset=utf-8"],
         ["/vendor/marked.js", "vendor/marked.js", "text/javascript; charset=utf-8"],
         ["/style.css", "style.css", "text/css; charset=utf-8"],

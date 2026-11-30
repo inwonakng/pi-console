@@ -1075,6 +1075,18 @@ attach = function(id, initial)
 		local resumed = base ~= nil and value.snapshot.conversation == nil
 		reset_refresh(false, resumed)
 		session_id, attachment, grant, snapshot, authority = id, value.attachmentId, nil, resumed and base or nil, nil
+		local initial_draft = state.initial_draft
+		if initial_draft then
+			state.initial_draft = nil
+			local buf = state.input_buf
+			if id == initial_draft.session_id and buf == initial_draft.buf and valid(buf)
+				and vim.api.nvim_buf_get_changedtick(buf) == initial_draft.tick and text(buf) == "" then
+				local read, lines = pcall(vim.fn.readfile, initial_draft.path, "b")
+				if read then layout.set_buffer_lines(ctx, buf, lines, true)
+				else notify("Could not load the fork's input draft.", vim.log.levels.WARN) end
+			end
+			vim.uv.fs_unlink(initial_draft.path)
+		end
 		local explicit = ctx.ui.reopen ~= nil
 		ctx.ui.reopen = nil
 		auto_control_selection = stamp()
@@ -2835,23 +2847,40 @@ tree_ctx.tree = {
 		if not control_current() then notify("Viewer: use :PiControl first.", vim.log.levels.WARN); return false end
 		if not tree_ctx.tree.cache_current(captured) or not current(captured) then notify("History context changed; refresh the tree before changing history.", vim.log.levels.WARN); return false end
 		if not require("pi-integration.utils.guard").if_history_change_allowed(tree_ctx, "changing history") then return false end
-		if action == "clone" and not require("pi-integration.backends.tmux").available() then
-			notify("Opening a clone in a new window requires tmux.", vim.log.levels.WARN); return false
+		if (action == "clone" or action == "fork") and not require("pi-integration.backends.tmux").available() then
+			notify("Opening a " .. action .. " in a new window requires tmux.", vim.log.levels.WARN); return false
 		end
 		return true
 	end,
-	jump = function(id, summarize, captured)
-		local input_buf = state.input_buf
-		local input_tick = valid(input_buf) and vim.api.nvim_buf_get_changedtick(input_buf)
+	jump = function(id, summarize, captured, user_turn)
 		history_command("history.navigate", { entryId = id, summarize = summarize }, captured, function(result)
-			if result.editorText == nil then return end
-			-- Navigation may finish after the user has started drafting another message.
-			if input_buf == state.input_buf and valid(input_buf)
-				and vim.api.nvim_buf_get_changedtick(input_buf) == input_tick then
-				layout.set_buffer_lines(ctx, input_buf, vim.split(result.editorText, "\n", { plain = true }), true)
-			else
-				draft_buffer(scratch_name("history-editor-draft"), result.editorText)
+			if not user_turn or result.editorText == nil then return end
+			layout.ensure_input_buffer(ctx)
+			layout.set_buffer_lines(ctx, state.input_buf, vim.split(result.editorText, "\n", { plain = true }), true)
+		end)
+	end,
+	fork = function(id, captured)
+		history_command("history.fork", { entryId = id }, captured, function(result)
+			if not result.sessionId then return end
+			local path
+			local function failed(err)
+				if path then vim.uv.fs_unlink(path) end
+				notify((err or "Could not open fork") .. "\nFork saved; select it in :PiSessions.", vim.log.levels.ERROR)
 			end
+			if result.editorText ~= nil then
+				-- mkstemp creates the file with mode 0600.
+				local fd, created = vim.uv.fs_mkstemp(vim.fs.joinpath(vim.uv.os_tmpdir(), "pi-console-draft.XXXXXX"))
+				if not fd then failed(created); return end
+				path = created
+				local written, err = vim.uv.fs_write(fd, result.editorText, 0)
+				local closed, close_err = vim.uv.fs_close(fd)
+				if written ~= #result.editorText or not closed then
+					failed(err or close_err or "Could not write the fork's input draft."); return
+				end
+			end
+			local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config,
+				result.sessionId, nil, true, nil, { initial_draft_file = path, on_error = failed })
+			if not opened then failed(err) end
 		end)
 	end,
 	clone = function(id, captured)
@@ -3084,7 +3113,8 @@ local function follow_resumed_selection()
 end
 function M.open(restore)
 	state.initial_group = vim.env.PI_CONSOLE_INITIAL_GROUP
-	vim.env.PI_CONSOLE_INITIAL_GROUP = nil
+	local initial_draft_file = vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE
+	vim.env.PI_CONSOLE_INITIAL_GROUP, vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
 	if M.config.role ~= "conversation" then
@@ -3175,6 +3205,9 @@ function M.open(restore)
 	layout.open(ctx)
 	if restore then
 		layout.set_buffer_lines(ctx, state.input_buf, restore.input_lines or { "" }, true)
+	elseif initial_draft_file and session_id then
+		state.initial_draft = { path = initial_draft_file, session_id = session_id, buf = state.input_buf,
+			tick = vim.api.nvim_buf_get_changedtick(state.input_buf) }
 	end
 	for name, fn in pairs({ PiControl = M.take_control, PiPending = M.show_pending_request, PiQueue = M.pick_queue, PiJobs = M.pick_jobs,
 		PiOffers = M.show_offers, PiDrafts = M.show_drafts, PiDetach = M.detach, PiReconnect = M.reconnect,

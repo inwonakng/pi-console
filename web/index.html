@@ -36,6 +36,7 @@
         <header class="screen-header">
           <button data-id="back" type="button" aria-label="Back to overview">Back</button>
           <div class="session-heading"><h2 data-id="session-title"></h2><span data-id="session-status" class="status" role="status"></span></div>
+          <button data-id="history" type="button">History</button>
           <button data-id="options" type="button">Options</button>
         </header>
         <div class="transcript-area">
@@ -85,6 +86,48 @@
             <p data-id="diagnostics-status" role="status"></p>
           </section>
           <p data-id="command-status" class="command-status" role="status"></p>
+        </div>
+      </section>
+      <section data-id="history-screen" class="history-screen" aria-label="Conversation history" tabindex="-1" hidden>
+        <header class="screen-header">
+          <button data-id="history-back" type="button" aria-label="Back to conversation">Back</button>
+          <h2>Conversation history</h2>
+          <button data-id="history-refresh" type="button">Refresh</button>
+        </header>
+        <div class="history-content">
+          <div class="history-controls">
+            <div class="actions" role="group" aria-label="History scope">
+              <button data-id="history-full" type="button" aria-pressed="true">Full tree</button>
+              <button data-id="history-branch" type="button" aria-pressed="false">Current branch</button>
+            </div>
+            <label>Show<select data-id="history-filter"><option value="default">Default</option><option value="user-only">User only</option><option value="all">All</option></select></label>
+            <label>Search turns<input data-id="history-query" type="search" placeholder="User or assistant text" autocomplete="off"></label>
+            <div class="history-match-nav actions">
+              <span data-id="history-match-count" class="muted" role="status"></span>
+              <button data-id="history-previous" type="button" disabled>Previous</button>
+              <button data-id="history-next" type="button" disabled>Next</button>
+            </div>
+          </div>
+          <p data-id="history-status" class="muted" role="status"></p>
+          <div class="history-panes">
+            <div data-id="history-list" class="history-list" role="group" aria-label="History turns"></div>
+            <section class="history-preview" aria-label="Selected entry preview">
+              <h3>Preview</h3>
+              <div data-id="history-preview"><p class="muted">No entry selected.</p></div>
+              <div class="history-actions">
+                <p data-id="history-action-hint" class="muted" role="status"></p>
+                <div class="actions">
+                  <button data-id="history-jump" type="button" disabled>Jump</button>
+                  <button data-id="history-summarize" type="button" disabled>Jump with summary</button>
+                  <button data-id="history-fork" type="button" disabled>Fork</button>
+                  <button data-id="history-clone" type="button" disabled>Clone</button>
+                  <button data-id="history-delete" type="button" class="danger" disabled>Delete subtree</button>
+                  <button data-id="history-prune" type="button" class="danger" disabled>Keep active branch only</button>
+                </div>
+              </div>
+              <pre data-id="history-preview-text" class="history-preview-text" hidden></pre>
+            </section>
+          </div>
         </div>
       </section>
     </section>

@@ -35,7 +35,7 @@ or encryption.** Use only trusted internal networks/VPNs and firewall rules.
 ## Listener integration
 
 When enabled, the listener serves `/` (`index.html`), `/app.js`, `/client.js`,
-`/style.css`, and the read-only `/v1/hosts` registry. Browser WebSockets at
+`/history-tree.js`, `/style.css`, and the read-only `/v1/hosts` registry. Browser WebSockets at
 `/v1/stream` and `/v1/hosts/<key>/stream` use the page's origin. The listener accepts
 HTTP or HTTPS origins matching the request Host only;
 connections initiated by unrelated websites are rejected. Registered streams relay
@@ -99,7 +99,14 @@ The UI supports creation, attachment, control acquisition/takeover/release,
 prompts, abort, rename, questions, approvals, and queue inspection. Conversation
 content is rendered as text with expandable thinking/tool content. Structured
 approval titles expose their scope and preview before answering.
-Live editor effects, workspace editing, full history navigation, Markdown
+In a conversation, **History** shows the full tree or current branch. Filter by
+entry type, search user and assistant turns, and select a row to preview it before
+acting. Viewers can browse; changing history requires control of an idle session.
+Jumping to a user turn replaces the prompt draft. Clone opens a new session through
+the selected turn; Fork opens one just before a user turn and pre-fills its prompt.
+Delete subtree and Keep active branch only ask for confirmation in the conversation.
+
+Live editor effects other than history prompt prefill, workspace editing, Markdown
 formatting, image display, and offline session access are outside this draft.
 
 ## iPhone notifications

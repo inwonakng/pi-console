@@ -3,6 +3,7 @@ import { renderMarkdown } from "./markdown.js";
 import { snapshotQuery, mergeSnapshot } from "./snapshot.js";
 import { exportDiagnostics, clearDiagnostics, recordDiagnostic } from "./diagnostics.js";
 import { setupNotifications } from "./notifications.js";
+import { buildHistoryTree, historyText, historyTitle, historyView, isTurn } from "./history-tree.js";
 
 const $ = id => document.getElementById(id);
 const channel = document.documentElement.dataset.piChannel;
@@ -405,8 +406,8 @@ function receiptResult(receipt) {
   }
   return receipt;
 }
-async function terminalReceipt(connection, method, payload, receipt) {
-  for (let attempt = 0; receipt.status === "accepted" && attempt < 60; attempt++) {
+async function terminalReceipt(connection, method, payload, receipt, attempts = 60) {
+  for (let attempt = 0; receipt.status === "accepted" && attempt < attempts; attempt++) {
     await sleep(500);
     if (connection.closed) throw new Error(`Disconnected. Inspect command ${receipt.id} before trying again.`);
     receipt = receiptResult(await connection.request(method, payload));
@@ -673,7 +674,7 @@ function renderOverview() {
   $("session-list").replaceChildren(...rows.map(({ host, row }) => {
     const key = sessionKey(host.hello.hostId, row.id);
     const link = text("a", "", "session-row");
-    link.href = sessionRoute(host, row);
+    link.href = `${sessionRoute(host, row)}${conversations.get(key)?.historyOpen() ? "/history" : ""}`;
     link.dataset.key = key;
     link.draggable = false;
     link.setAttribute("aria-disabled", String(!host.connected || navigator.onLine === false));
@@ -856,7 +857,7 @@ function refreshDirectories() {
 }
 function renderScreens() {
   for (const [key, conversation] of conversations) {
-    conversation.setScreen(key === activeKey, activeScreen === "options");
+    conversation.setScreen(key === activeKey, activeScreen);
     conversation.syncRow(conversation.host.sessions.find(row => row.id === conversation.id));
   }
   $("overview").hidden = Boolean(activeKey);
@@ -872,7 +873,7 @@ function backTo(hash) {
   else navigate(hash, true);
 }
 function route() {
-  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(\/options)?$/.exec(location.hash);
+  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history))?$/.exec(location.hash);
   const previousKey = activeKey, previousScreen = activeScreen;
   if (!match) {
     // Keep old single-host bookmarks usable, without implicitly resuming history.
@@ -903,7 +904,7 @@ function route() {
     void conversation.reconnect();
   }
   activeKey = key;
-  activeScreen = match[3] ? "options" : "conversation";
+  activeScreen = match[3] || "conversation";
   renderScreens();
   if (previousKey !== key || previousScreen !== activeScreen) conversation.show();
   renderOverview();
@@ -1174,6 +1175,10 @@ function createConversation(host, row) {
   const answerDrafts = new Map(), submittedAnswers = new Set();
   const settingFields = new Map();
   let models = [], thinkingLevels = [], optionsKey = "", optionsLoad = null, optionsError = "";
+  let screen = "conversation";
+  let historyCache, historyRead, historyLoading = false, historyError = "", historyOperation;
+  let historyScope = "full", historyRows = [], historySelection;
+  const historyButtons = new Map();
   for (const [id, label, operation, choices] of [
     ["model", "Model", "model.set", []],
     ["thinking", "Thinking level", "thinking.set", []],
@@ -1217,13 +1222,19 @@ function createConversation(host, row) {
     // Detaching also cancels an automatic acquire already delivered to the service.
     if (acquiring && sameContext(acquiring.context)) acquiring.context.client.close(undefined, "session_reconnect");
   }
-  function setControlRuntime(revision) {
+  function setControlRuntime(revision, nextOwner = owner) {
     if (runtimeRevision === revision) return;
-    // Only a newly created session may carry its initial request across startup.
-    // Once ready and controlled, normal runtime changes still discard authority.
-    if (controlIntent?.startup) controlIntent.runtimeRevision = revision;
-    else clearControlIntent();
-    grant = null;
+    // Updates without an owner don't replace the last observed controller.
+    const controller = nextOwner?.controller;
+    // History changes fence the runtime before any confirmation is asked. Keep
+    // the current grant only for our operation and only if the owner still names it.
+    const keepGrant = historyOperation && grant && historyOperation.token === grant.token
+      && historyOperation.client === client && historyOperation.attachment === attachment
+      && controller?.attachmentId === attachment && controller.grantId === grant.grantId;
+    if (keepGrant || controlIntent?.startup) {
+      if (controlIntent) controlIntent.runtimeRevision = revision;
+    } else clearControlIntent();
+    if (!keepGrant) grant = null;
     runtimeRevision = revision;
   }
   function intentMatches() {
@@ -1322,7 +1333,7 @@ function createConversation(host, row) {
       if (update.sequence > authoritySequence) {
         authoritySequence = update.sequence;
         controlsChanged = runtimeRevision !== update.runtimeRevision || Boolean(update.owner);
-        setControlRuntime(update.runtimeRevision);
+        setControlRuntime(update.runtimeRevision, update.owner);
         if (update.owner) owner = { ...update.owner, sequence: update.sequence };
         if (grant && !grantCurrent()) { grant = null; controlsChanged = true; }
         observeControlOwner();
@@ -1367,16 +1378,20 @@ function createConversation(host, row) {
     snapshot = value;
     if (value.sequence >= authoritySequence) {
       authoritySequence = value.sequence;
-      setControlRuntime(value.runtimeRevision);
+      setControlRuntime(value.runtimeRevision, value);
       owner = value;
     }
     if (grant && !grantCurrent()) grant = null;
     observeControlOwner();
     renderSession();
+    if (historyVisible() && !historyOperation && !historyLoading && (!historyRead || !sameContext(historyRead))) void refreshHistory();
     void restoreControl();
   }
+  const revertingHistory = () => snapshot?.conversation?.statuses?.["pi-history-revert"] === "pending";
+  const executionActive = () => owner?.piState?.isStreaming || ["Working", "Compacting", "Retrying"].includes(owner?.status)
+    || owner?.subagentRuns?.some(run => !run.quiescent);
   function renderSend(controlled = Boolean(controlsCurrent()), ready = owner?.phase === "ready") {
-    $("send").disabled = !controlled || !ready || busy || !$("prompt").value.trim();
+    $("send").disabled = !controlled || !ready || busy || revertingHistory() || !$("prompt").value.trim();
   }
   function renderControls() {
     const controlled = Boolean(controlsCurrent());
@@ -1389,8 +1404,7 @@ function createConversation(host, row) {
     $("controller").textContent = !host.connected || navigator.onLine === false ? "Unknown / read only" : !row.live ? "Stopped / read only"
       : !connected ? "Unknown / read only" : controlled ? "You control this session"
       : owner?.controller ? `Controlled by ${owner.controller.label}` : "Read only / no controller";
-    const active = owner?.piState?.isStreaming || ["Working", "Compacting", "Retrying"].includes(owner?.status)
-      || owner?.subagentRuns?.some(run => !run.quiescent);
+    const active = executionActive();
     $("abort").hidden = !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
@@ -1404,11 +1418,248 @@ function createConversation(host, row) {
       : !host.connected || !connected ? host.recovery.blocked || recovery.blocked || !recoveryAllowed
         ? "Disconnected. Review the host registration or reconnect explicitly."
         : "Disconnected. Reconnecting..."
-      : !controlled ? "Take control in Options to send a prompt."
-      : !ready ? "Waiting for session setup." : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
+      : revertingHistory() ? "Wait for history to finish undoing work before sending."
+      : !controlled ? "Take control in Options to send a prompt." : !ready ? "Waiting for session setup."
+      : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
+    renderHistoryControls();
     renderSettings();
     renderWorkers();
     if (snapshot) renderInteractions();
+    // Clone, fork and cross-workspace jumps can also ask for approval.
+    if (screen === "history" && historyOperation && historyOperation.client === client && historyOperation.attachment === attachment
+      && owner?.interactions?.pending.some(item => !item.submitted)) historyChat();
+  }
+  const historyVisible = () => !element.hidden && screen === "history";
+  const historyAvailable = () => !disposed && !pageLeaving && connected && !client.closed
+    && snapshot && host.connected && row.live && navigator.onLine !== false;
+  function historyDisabledReason() {
+    if (historyOperation) return "Wait for the history operation to finish.";
+    if (!historyAvailable()) return "Attach to this session to load history.";
+    if (historyLoading) return "Wait for history to load.";
+    if (!controlsCurrent()) return "Read only. Take control in Options to change history.";
+    if (busy || owner?.phase !== "ready" || executionActive() || ["Busy", "Waiting"].includes(owner?.status) || revertingHistory()) {
+      return "Wait until the session and its subagents are idle.";
+    }
+    if (!historyCache || !sameContext(historyCache.context) || historyError) return "Refresh the history before making changes.";
+    return "";
+  }
+  function renderHistoryControls() {
+    if (!historyVisible()) return;
+    const reason = historyDisabledReason();
+    const node = historySelection?.node;
+    for (const [id, control] of historyButtons) {
+      control.disabled = Boolean(reason) || (id === "prune" ? !historyCache?.leafId : !node
+        || id === "fork" && node.kind !== "user" || id === "clone" && !isTurn(node));
+    }
+    $("history-refresh").disabled = !historyAvailable() || historyLoading || Boolean(historyOperation);
+    $("history-status").textContent = historyLoading ? "Loading history…" : historyError
+      || (!historyAvailable() ? "Connect to this session to refresh history." : "");
+    $("history-action-hint").textContent = reason || (!historyCache?.leafId ? "There is no active branch to keep."
+      : !node ? "Select a row to use turn actions."
+      : node.kind === "user" ? "Jump replaces your prompt draft." : isTurn(node) ? "Fork is available on user turns only."
+      : "Fork requires a user turn. Clone requires a user or assistant turn.");
+  }
+  async function refreshHistory() {
+    if (!historyAvailable() || historyLoading || historyOperation) return;
+    const captured = historyRead = context(), epoch = hello.serviceEpoch;
+    const kind = hello.capabilities?.includes("history.treeEntries") ? "treeEntries" : "entries";
+    // Runtime changes also fence destructive edits made from another frontend.
+    const cached = historyCache?.epoch === epoch && historyCache.context.runtimeRevision === captured.runtimeRevision ? historyCache : null;
+    let since = cached?.entries.at(-1)?.id;
+    const read = async () => (await captured.client.request("session.read", {
+      kind, runtimeRevision: captured.runtimeRevision, ...(since ? { since } : {}),
+    })).data;
+    historyLoading = true;
+    historyError = "";
+    renderHistoryControls();
+    try {
+      let data;
+      try { data = await read(); }
+      catch (error) {
+        if (!since || !error.message.includes("Entry not found:") || !sameContext(captured)) throw error;
+        since = undefined;
+        data = await read();
+      }
+      if (!sameContext(captured)) return;
+      const rebuild = !since || data.entries.length > 0;
+      const changed = rebuild || data.leafId !== cached.leafId;
+      const entries = since ? (rebuild ? cached.entries.concat(data.entries) : cached.entries) : data.entries;
+      const model = rebuild ? buildHistoryTree(entries) : cached.model;
+      historyCache = { context: captured, epoch, entries, leafId: data.leafId, model };
+      if (changed) renderHistoryTree();
+    } catch (error) {
+      if (sameContext(captured)) historyError = `Could not load history: ${error.message}`;
+    } finally {
+      historyLoading = false;
+      renderHistoryControls();
+      if (historyVisible() && historyAvailable() && !sameContext(captured)) void refreshHistory();
+    }
+  }
+  function renderHistoryTree(searching = false) {
+    const query = $("history-query").value;
+    const view = historyCache && historyView(historyCache.model, historyCache.leafId, { scope: historyScope, filter: $("history-filter").value, query });
+    historyRows = view?.rows ?? [];
+    const matches = historyRows.filter(row => row.match);
+    $("history-match-count").textContent = query.trim() ? `${matches.length} ${matches.length === 1 ? "match" : "matches"}` : "";
+    $("history-previous").disabled = $("history-next").disabled = !matches.length;
+    const selected = historyRows.find(row => row.node.startId === historySelection?.node.startId);
+    const selection = searching && !selected?.match ? matches[0] ?? selected : selected;
+    const list = $("history-list"), fragment = document.createDocumentFragment();
+    for (const row of historyRows) {
+      const node = row.node;
+      const item = row.button = button("", () => selectHistoryRow(row));
+      item.className = "history-turn";
+      item.dataset.kind = node.kind;
+      item.setAttribute("aria-pressed", "false");
+      item.classList.toggle("history-context", row.context);
+      if (row.current) item.setAttribute("aria-current", "true");
+      const connector = text("span", row.connector, "history-connector");
+      connector.setAttribute("aria-hidden", "true");
+      const workspace = node.transition ?? node.workspace;
+      const heading = [historyTitle(node), workspace && `${node.transition && node.kind !== "location" ? "→ " : ""}${workspace.label}`].filter(Boolean).join(" · ");
+      const start = Math.max(0, (row.match?.[0][0] ?? 0) - 14);
+      const summary = historyText(node).slice(start, start + 240).replace(/\s+/g, " ").trim();
+      const label = text("span", "", "history-row-label");
+      label.append(text("strong", heading), text("span", (start ? "…" : "") + (summary || "(no text)")));
+      item.append(connector, label);
+      if (row.current) item.append(text("span", "● Current", "history-current"));
+      fragment.append(item);
+    }
+    if (!historyRows.length && historyCache) fragment.append(text("p", query.trim() ? "No matching turns." : "No entries in this view.", "empty"));
+    list.replaceChildren(fragment);
+    selectHistoryRow(selection ?? view?.focus ?? historyRows[0], true);
+  }
+  function selectHistoryRow(row, reveal = false) {
+    historySelection?.button.setAttribute("aria-pressed", "false");
+    historySelection = row;
+    row?.button.setAttribute("aria-pressed", "true");
+    if (reveal && row && historyVisible()) {
+      const list = $("history-list"), bounds = list.getBoundingClientRect(), target = row.button.getBoundingClientRect();
+      if (target.top < bounds.top) list.scrollTop -= bounds.top - target.top;
+      if (target.bottom > bounds.bottom) list.scrollTop += target.bottom - bounds.bottom;
+    }
+    const preview = $("history-preview"), body = $("history-preview-text");
+    preview.replaceChildren();
+    body.replaceChildren();
+    body.hidden = !row;
+    if (!row) preview.append(text("p", "No entry selected.", "muted"));
+    else {
+      const { node } = row;
+      const metadata = document.createElement("dl");
+      const add = (label, value) => { if (value) metadata.append(text("dt", label), text("dd", value)); };
+      const timestamp = value => value && new Date(value).toLocaleString();
+      const first = node.records[0].timestamp, last = node.records.at(-1).timestamp;
+      add("Time", [timestamp(first), last !== first && timestamp(last)].filter(Boolean).join(" → "));
+      add("Parent", row.parent && historyTitle(row.parent.node));
+      const workspace = node.transition ?? node.workspace;
+      add(node.transition ? "Workspace transition" : "Workspace", workspace?.label);
+      add("Directory", workspace?.cwd);
+      const content = historyText(node) || "(no display text)";
+      let offset = 0;
+      for (const [start, end] of row.match ?? []) {
+        body.append(content.slice(offset, start), text("mark", content.slice(start, end)));
+        offset = end;
+      }
+      body.append(content.slice(offset));
+      preview.append(text("h3", historyTitle(node), "history-preview-title"), metadata);
+      preview.parentElement.scrollTop = 0;
+    }
+    renderHistoryControls();
+  }
+  function moveHistoryMatch(direction) {
+    const count = historyRows.length;
+    let index = historyRows.indexOf(historySelection);
+    if (index < 0 && direction < 0) index = 0;
+    for (let step = 0; step < count; step++) {
+      index = (index + direction + count) % count;
+      if (historyRows[index].match) { selectHistoryRow(historyRows[index], true); break; }
+    }
+  }
+  for (const scope of ["full", "branch"]) $("history-" + scope).addEventListener("click", () => {
+    historyScope = scope;
+    for (const name of ["full", "branch"]) $("history-" + name).setAttribute("aria-pressed", String(name === scope));
+    renderHistoryTree();
+  });
+  $("history-filter").addEventListener("change", () => renderHistoryTree());
+  $("history-query").addEventListener("input", () => renderHistoryTree(true));
+  $("history-previous").addEventListener("click", () => moveHistoryMatch(-1));
+  $("history-next").addEventListener("click", () => moveHistoryMatch(1));
+  $("history-refresh").addEventListener("click", () => { void refreshHistory(); });
+  async function openHistoryResult(target, epoch, { sessionId, editorText }) {
+    const connection = target.client;
+    const current = () => registered(target) && target.connected && target.client === connection && target.hello.serviceEpoch === epoch;
+    const newKey = sessionKey(identity, sessionId);
+    if (typeof editorText === "string") stoppedPromptDrafts.set(newKey, editorText);
+    const refreshSummaries = async () => {
+      if (!current()) throw new Error("Host connection changed.");
+      const result = await connection.request("sessions.subscribe");
+      if (!current() || !setSummaries(target, result)) throw new Error("Host connection changed.");
+    };
+    try {
+      await refreshSummaries();
+      // Clone/fork register a saved session, not a running worker. The explicit
+      // Clone/Fork action also asks us to open it, so resume that new identity.
+      if (!target.sessions.some(item => item.id === sessionId && item.live)) {
+        await hostCommand(target, "host.resume", { sessionId });
+      }
+      for (let attempt = 0; attempt < 5 && !target.sessions.some(item => item.id === sessionId && item.live); attempt++) {
+        if (attempt) await sleep(200);
+        await refreshSummaries();
+      }
+      if (!target.sessions.some(item => item.id === sessionId && item.live)) throw new Error("The new session didn't appear in the open sessions list.");
+      if (!disposed && current()) navigate(sessionRoute(target, { id: sessionId }));
+    } catch (error) {
+      throw new Error(`${error.message} The new session was saved; find it in Overview or History.`);
+    }
+  }
+  function historyChat() {
+    if (historyVisible()) navigate(sessionRoute(host, row), true);
+    else if (screen === "history") { screen = "conversation"; renderOverview(); }
+  }
+  async function changeHistory(action) {
+    const node = historySelection?.node;
+    if (historyDisabledReason() || historyButtons.get(action).disabled) return;
+    const navigating = action === "jump" || action === "summarize";
+    const deleting = action === "delete" || action === "prune";
+    const operation = `history.${navigating ? "navigate" : action}`;
+    const payload = action === "prune" ? {} : { entryId: action === "delete" ? node.startId : node.targetId };
+    if (navigating) payload.summarize = action === "summarize";
+    const captured = historyOperation = { ...context(), token: grant.token }, target = host, serviceEpoch = hello.serviceEpoch;
+    notice();
+    renderHistoryControls();
+    try {
+      const pending = command(operation, payload);
+      // Leave the chat's Questions and approvals controls enabled while we wait.
+      if (deleting) historyChat();
+      const receipt = await pending;
+      const { result } = await terminalReceipt(captured.client, "command.status", { serviceEpoch, commandId: receipt.id }, receipt, Infinity);
+      if (disposed || host !== target || hello?.serviceEpoch !== serviceEpoch) return;
+      if (navigating) {
+        if (captured.client !== client || captured.client.closed || captured.attachment !== attachment
+          || !controlsCurrent() || captured.token !== grant.token || result?.contextRevision !== runtimeRevision) return;
+        if (node.kind === "user" && typeof result.editorText === "string") {
+          $("prompt").value = result.editorText;
+          resizePrompt();
+        }
+        historyChat();
+      } else if (result?.sessionId) await openHistoryResult(target, serviceEpoch, result);
+    } catch (error) {
+      if (!disposed) notice(error.message);
+    } finally {
+      historyOperation = null;
+      // An inactive subtree may be removed without removing our cached tail.
+      // Always re-read in full after a destructive operation.
+      if (deleting) historyCache = null;
+      if (!disposed) {
+        renderControls();
+        if (deleting || navigating || historyVisible()) void refreshHistory();
+      }
+    }
+  }
+  for (const action of ["jump", "summarize", "fork", "clone", "delete", "prune"]) {
+    const control = $("history-" + action);
+    historyButtons.set(action, control);
+    control.addEventListener("click", () => { void changeHistory(action); });
   }
   const workerViews = new Map();
   let workersContext;
@@ -2116,7 +2367,7 @@ function createConversation(host, row) {
   $("composer").addEventListener("submit", event => {
     event.preventDefault();
     const value = $("prompt").value;
-    if (!value.trim()) return;
+    if (revertingHistory() || !value.trim()) return;
     if (value.trimStart().startsWith("/")) { notice("Slash commands are not supported here. Send a regular prompt."); return; }
     run(async () => {
       const captured = context();
@@ -2157,6 +2408,8 @@ function createConversation(host, row) {
   $("back").addEventListener("click", () => backTo(""));
   $("options").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/options`));
   $("options-back").addEventListener("click", () => backTo(sessionRoute(host, row)));
+  $("history").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/history`));
+  $("history-back").addEventListener("click", () => backTo(sessionRoute(host, row)));
   $("detach").addEventListener("click", () => detachConversation(key));
   async function stopSession() {
     if (!connected) await reconnect();
@@ -2366,14 +2619,17 @@ function createConversation(host, row) {
       if (snapshot) renderSession();
       else { setStatus($("session-status"), displayStatus(), owner || row.live); renderControls(); }
     },
-    setScreen(visible, options) {
-      const chat = $("chat-screen"), settings = $("options-screen");
+    historyOpen: () => screen === "history",
+    setScreen(visible, nextScreen) {
+      const chat = $("chat-screen");
       const wasChat = !element.hidden && !chat.hidden;
-      const showChat = visible && !options;
+      const showChat = visible && nextScreen === "conversation";
       if (wasChat && !showChat) savedScrollTop = $("transcript").scrollTop;
+      if (visible) screen = nextScreen;
       element.hidden = !visible;
-      chat.hidden = options;
-      settings.hidden = !options;
+      chat.hidden = screen !== "conversation";
+      $("options-screen").hidden = screen !== "options";
+      $("history-screen").hidden = screen !== "history";
       if (!wasChat && showChat) {
         $("transcript").scrollTop = savedScrollTop;
         resizePrompt();
@@ -2383,7 +2639,8 @@ function createConversation(host, row) {
     },
     show() {
       if (snapshot) renderSession();
-      (activeScreen === "options" ? $("options-screen") : $("chat-screen")).focus({ preventScroll: true });
+      $(screen === "conversation" ? "chat-screen" : `${screen}-screen`).focus({ preventScroll: true });
+      if (screen === "history") void refreshHistory();
     },
     dispose(cause = "session_disposed") {
       clearControlIntent();

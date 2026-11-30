@@ -206,7 +206,12 @@ summary jumps, and refresh.
   navigating the conversation; `n` / `N` select the next/previous matching turn.
   The preview highlights matches. Use `/` and clear the query to restore the tree
   while keeping the located turn selected; Esc cancels search editing.
-- Enter jumps to a turn; `S` jumps with a branch summary. These preserve history.
+- Enter jumps to a turn; `S` jumps with a branch summary. Both preserve history.
+  Jumping to a user turn replaces the current input with that turn's text.
+  Other jumps leave the input alone.
+- `f` forks just before the selected user turn and opens the new session in a
+  new tmux window, with the selected turn's text in the input. The original
+  stays open.
 - `c` clones the path through the selected user/assistant turn, **including it**,
   into a new session in a new window. The original stays open. Cloning is blocked
   inside managed workspaces; return to the origin checkout first. This copies
