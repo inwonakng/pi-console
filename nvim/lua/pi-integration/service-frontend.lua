@@ -604,6 +604,13 @@ ctx.ui.prompt_blocked = function()
 	end
 	return false
 end
+-- Initial or requested control is on its way; a takeover prompt does not count.
+-- `control_acquisition` is the stamp of the in-flight acquire_control.
+ctx.ui.control_acquiring = function()
+	local acquisition = ctx.ui.control_acquisition
+	return auto_control_selection ~= nil or ctx.ui.reopen ~= nil
+		or acquisition ~= nil and same_selection(acquisition)
+end
 ctx.transcript.win_valid = function()
 	state.transcript_win = buffer.find_window(state.transcript_buf, state.transcript_win)
 	return state.transcript_win ~= nil
@@ -707,11 +714,14 @@ local function update_status_state()
 		if run.status == "running" then state.spawn_running_count = state.spawn_running_count + 1 end
 	end
 	state.session_activity = attachment and owner and owner.status or nil
+	local initializing = attachment ~= nil and owner and owner.phase == "initializing"
+	local acquiring = attachment ~= nil and not terminal and ctx.ui.control_acquiring()
 	state.is_loading = job ~= nil and (not hello or session_status == "checking" or session_status == "attaching"
-		or session_status == "restoring" or attachment ~= nil and owner and owner.phase == "initializing")
+		or session_status == "restoring" or initializing or acquiring)
 	local stages = { checking = "checking session", attaching = "receiving session", restoring = "starting worker" }
 	state.loading_stage = state.is_loading and (not hello and "connecting" or stages[session_status]
-		or owner and owner.trust and owner.trust.state == "pending" and "waiting for trust" or "initializing worker") or nil
+		or owner and owner.trust and owner.trust.state == "pending" and "waiting for trust"
+		or initializing and "initializing worker" or "acquiring control") or nil
 	state.is_agent_running = state.session_activity == "Working" or state.session_activity == "Compacting"
 	state.is_streaming = attachment ~= nil and pi_state.isStreaming == true
 	state.is_retrying = state.session_activity == "Retrying"
@@ -916,6 +926,8 @@ local function apply_snapshot(value)
 			auto_control_selection = nil
 			if explicit then ctx.ui.take_control() else acquire_control(false, stamp()) end
 		end
+		-- The snapshot was rendered while acquisition was still pending.
+		if not auto_control_selection then render(true) end
 	end
 	if state.frontend_visible then tree.update(tree_ctx) end
 	if advance_start then advance_start() end
@@ -1560,9 +1572,15 @@ acquire_control = function(takeover, captured)
 	if not same_context(captured) or captured.controller ~= (current_controller() and current_controller().grantId) then
 		notify("Attachment/controller changed; request control again for this session."); return
 	end
+	ctx.ui.control_acquisition = captured
+	local function settle()
+		if ctx.ui.control_acquisition == captured then ctx.ui.control_acquisition = nil end
+	end
 	local function failed(message)
+		settle()
 		if starting then fail_start(message .. " Submitted text remains in :PiDrafts.")
 		else notify(message, vim.log.levels.WARN) end
+		render()
 	end
 	command(takeover and "control.takeover" or "control.acquire", takeover and { confirmed = true } or {}, function(ok)
 		if not ok or not same_context(captured) then failed("Control was not acquired."); return end
@@ -1581,6 +1599,7 @@ acquire_control = function(takeover, captured)
 					or loss_generation ~= control_loss_generation then
 					failed("Control was not acquired."); return
 				end
+				settle()
 				grant, state.control_loss_reason = value, nil
 				render()
 				advance_start()
@@ -3236,13 +3255,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 		if snapshot.serviceEpoch ~= hello.serviceEpoch or snapshot.runtimeRevision ~= current_revision() then
 			return false, "runtime synchronization pending"
 		end
-		if auto_control_selection or ctx.ui.reopen then return false, "initial control acquisition pending" end
-		for _, pending in pairs(callbacks) do
-			if pending.method == "grant" or pending.method == "command"
-				and (pending.operation == "control.acquire" or pending.operation == "control.takeover") then
-				return false, "control acquisition pending"
-			end
-		end
+		if ctx.ui.control_acquiring() then return false, "control acquisition pending" end
 		return true -- Authority checks remain in the action; a viewer can still request control.
 	end,
 	pending = function()
