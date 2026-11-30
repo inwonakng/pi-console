@@ -1378,8 +1378,7 @@ connect = function(automatic)
 				and value.update.runtimeRevision == current_revision() then
 				workspace_stats.due = 0
 			end
-			local streaming = event and (event.type == "message_update" or event.type == "tool_execution_update"
-				or event.type == "extension_ui_request" and (event.method == "setStatus" or event.method == "setWidget"))
+			local streaming = event and (event.type == "message_update" or event.type == "tool_execution_update")
 			local immediate = value.update.owner or receipt or value.update.acceptedQueue
 				or change and not streaming and change.type ~= "status" and change.type ~= "widget"
 			refresh(not not immediate)
@@ -2601,6 +2600,7 @@ function M.pick_jobs()
 		command = function(operation, payload, accepted, terminal) return command(operation, payload, accepted, captured, terminal) end })
 end
 function M.pick_spawn()
+	if not snapshot or not attachment then notify("Attach to a session first."); return end
 	-- Keep subagent metadata compact, with task text and paths on separate lines.
 	local function fields(lines, data, names)
 		if type(data) ~= "table" then return end
@@ -2614,10 +2614,10 @@ function M.pick_spawn()
 			end
 		end
 	end
-	local data, captured = status_data("pi-spawn-runs"), stamp()
-	local function pick_actions(run)
-		if not run or not same_context(captured) then return end
-		local assignment = (run.assignments or {})[#(run.assignments or {})] or {}
+	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
+	local captured = stamp()
+	local function describe_run(run)
+		local assignment = run.assignment or {}
 		local state_line = tostring(run.execution or run.status)
 		if assignment.outcome and assignment.outcome ~= vim.NIL then state_line = state_line .. " · " .. tostring(assignment.outcome) end
 		if run.readyForReview then state_line = state_line .. " · ready for review" end
@@ -2627,18 +2627,47 @@ function M.pick_spawn()
 		if run.integration ~= nil and run.integration ~= vim.NIL and run.integration ~= "not_applicable" then
 			fields(details, run, { { "integration", "Integration" }, { "integrationReason", "Integration details" } })
 		end
-		fields(details, run.integrationBlock, { { "integration", "Integration blocked" }, { "reason", "Reason" } })
-		for _, pending in ipairs(run.requests or {}) do
-			if pending.state == "pending" then fields(details, pending, { { "question", "Pending question" } }) end
+		for _, pending in ipairs(run.pendingRequests or {}) do
+			fields(details, pending, { { "question", "Pending question" }, { "tool", "Pending permission" } })
 		end
-		for _, pending in ipairs(run.permissionRequests or {}) do
-			if pending.state == "pending" then
-				local kind = type(pending.permission) == "table" and pending.permission.kind or nil
-				fields(details, { value = tostring(pending.tool) .. (kind and (" · " .. tostring(kind)) or "") }, { { "value", "Pending permission" } })
+		return details
+	end
+	local function inspect_run(run)
+		local assignments = run.assignments or {}
+		local assignment = assignments[#assignments] or {}
+		local lines = { "# Subagent", "", "**Model:** " .. run_model(run), "", "## Assignment", "" }
+		fields(lines, assignment, { { "id", "Assignment" }, { "prompt", "Current task" }, { "outcome", "Outcome" } })
+		for _, requests in ipairs({ run.requests or {}, run.permissionRequests or {} }) do
+			for _, pending in ipairs(requests) do
+				if pending.state == "pending" then
+					fields(lines, pending, { { "workerId", "Worker" }, { "assignmentId", "Assignment" }, { "id", "Request" },
+						{ "question", "Question (to orchestrator)" }, { "tool", "Permission tool" }, { "cwd", "Execution directory" },
+						{ "runtimeId", "Worker runtime" }, { "parentRuntimeId", "Parent runtime" } })
+				end
 			end
 		end
-		vim.list_extend(details, { "## Current task", "" })
-		vim.list_extend(details, vim.split(tostring(assignment.prompt or run.prompt or ""), "\n", { plain = true }))
+		vim.list_extend(lines, { "## Profile and execution", "" })
+		fields(lines, run, { { "agent", "Subagent profile" }, { "role", "Role" }, { "execution", "Execution" },
+			{ "readyForReview", "Ready for review" }, { "writerOwned", "Contribution unresolved" }, { "status", "Status" },
+			{ "startedAt", "Started" }, { "completedAt", "Completed" },
+			{ "accessMode", "Access mode" }, { "isolation", "Isolation" }, { "mode", "Interaction mode" },
+			{ "error", "Error" }, { "cleanupError", "Cleanup error" }, { "progress", "Progress" },
+			{ "joined", "Joined" }, { "joinRequested", "Join requested" }, { "cancellationRequested", "Cancelled without joining" },
+			{ "settled", "Cleanup finished" }, { "integration", "Integration" },
+			{ "integrationReason", "Integration details" }, { "agentSource", "Agent source" }, { "agentProfilePath", "Agent profile" },
+			{ "parentSessionFile", "Parent session file" }, { "statusPath", "Status file" },
+			{ "briefPath", "Brief" }, { "resultPath", "Result" }, { "transcriptPath", "Transcript" },
+			{ "agentPromptPath", "Agent prompt" }, { "worktreePath", "Worktree" }, { "patchPath", "Recovery patch" } })
+		fields(lines, run.integrationBlock, { { "integration", "Integration blocked" }, { "reason", "Reason" } })
+		if run.prompt ~= assignment.prompt then fields(lines, run, { { "prompt", "Original task" } }) end
+		for _, path in ipairs(run.changedFiles or {}) do table.insert(lines, "Changed: " .. path) end
+		for _, path in ipairs(run.unpreservedFiles or {}) do table.insert(lines, "Not preserved: " .. path) end
+		return lines
+	end
+	local function pick_actions(run)
+		if not run or not same_context(captured) then return end
+		local details = describe_run(run)
+		table.insert(details, "Select Inspect to load the current task and full status.")
 		vim.ui.select({ "Artifacts", "Inspect", "Join", "Stop" }, {
 			prompt = run_label(run), preview_title = run_label(run),
 			preview_text = table.concat(details, "\n"), preview_filetype = "markdown",
@@ -2648,44 +2677,29 @@ function M.pick_spawn()
 			if action == "Artifacts" then require("pi-integration.spawn-artifacts").pick_run({ state = state, ui = { notify = notify },
 				resources = owner_resources(), on_dismiss = return_to_actions }, run)
 			elseif action == "Inspect" then
-				local lines = { "# Subagent", "", "**Model:** " .. run_model(run), "", "## Assignment", "" }
-				fields(lines, assignment, { { "id", "Assignment" }, { "prompt", "Current task" }, { "outcome", "Outcome" } })
-				for _, requests in ipairs({ run.requests or {}, run.permissionRequests or {} }) do
-					for _, pending in ipairs(requests) do
-						if pending.state == "pending" then
-							fields(lines, pending, { { "workerId", "Worker" }, { "assignmentId", "Assignment" }, { "id", "Request" },
-								{ "question", "Question (to orchestrator)" }, { "tool", "Permission tool" }, { "cwd", "Execution directory" },
-								{ "runtimeId", "Worker runtime" }, { "parentRuntimeId", "Parent runtime" } })
-						end
-					end
+				local function show(lines)
+					local win = logs.detail(table.concat(lines, "\n"), "Subagent", return_to_actions)
+					local buf = vim.api.nvim_win_get_buf(win)
+					local markdown = require("pi-integration.markdown-render")
+					markdown.prepare_buffer(buf)
+					markdown.render(buf, win)
 				end
-				vim.list_extend(lines, { "## Profile and execution", "" })
-				fields(lines, run, { { "agent", "Subagent profile" }, { "role", "Role" }, { "execution", "Execution" },
-					{ "readyForReview", "Ready for review" }, { "writerOwned", "Contribution unresolved" }, { "status", "Status" },
-					{ "startedAt", "Started" }, { "completedAt", "Completed" },
-					{ "accessMode", "Access mode" }, { "isolation", "Isolation" }, { "mode", "Interaction mode" },
-					{ "error", "Error" }, { "cleanupError", "Cleanup error" }, { "progress", "Progress" },
-					{ "joined", "Joined" }, { "joinRequested", "Join requested" }, { "cancellationRequested", "Cancelled without joining" },
-					{ "settled", "Cleanup finished" }, { "integration", "Integration" },
-					{ "integrationReason", "Integration details" }, { "agentSource", "Agent source" }, { "agentProfilePath", "Agent profile" },
-					{ "parentSessionFile", "Parent session file" }, { "runDir", "Artifacts directory" }, { "statusPath", "Status file" },
-					{ "briefPath", "Brief" }, { "resultPath", "Result" }, { "transcriptPath", "Transcript" },
-					{ "agentPromptPath", "Agent prompt" }, { "worktreePath", "Worktree" }, { "patchPath", "Recovery patch" } })
-				fields(lines, run.integrationBlock, { { "integration", "Integration blocked" }, { "reason", "Reason" } })
-				if run.prompt ~= assignment.prompt then fields(lines, run, { { "prompt", "Original task" } }) end
-				for _, path in ipairs(run.changedFiles or {}) do table.insert(lines, "Changed: " .. path) end
-				if (tonumber(run.changedFilesOmitted) or 0) > 0 then table.insert(lines, string.format("Changed: %d more files (full list in status file)", run.changedFilesOmitted)) end
-				for _, path in ipairs(run.unpreservedFiles or {}) do table.insert(lines, "Not preserved: " .. path) end
-				if (tonumber(run.unpreservedFilesOmitted) or 0) > 0 then table.insert(lines, string.format("Not preserved: %d more files (full list in status file)", run.unpreservedFilesOmitted)) end
-				local win = logs.detail(table.concat(lines, "\n"), "Subagent", return_to_actions)
-				local buf = vim.api.nvim_win_get_buf(win)
-				local markdown = require("pi-integration.markdown-render")
-				markdown.prepare_buffer(buf)
-				markdown.render(buf, win)
-			elseif action == "Join" or action == "Stop" then command(action == "Join" and "spawn.join" or "spawn.stop", { id = run.runId }, nil, captured) end
+				local function unavailable_status(message)
+					local lines = describe_run(run)
+					table.insert(lines, "Full status unavailable: " .. message)
+					show(lines)
+				end
+				owner_resources().document({ kind = "spawn", artifact = "status", runId = run.runId }, function(raw)
+					local ok, record = pcall(vim.json.decode, raw)
+					if ok and type(record) == "table" and record.runId == run.runId then show(inspect_run(record))
+					else unavailable_status("Invalid subagent status.") end
+				end, unavailable_status, unavailable_status)
+			elseif action == "Join" or action == "Stop" then
+				command(action == "Join" and "spawn.join" or "spawn.stop", { id = run.runId }, nil, captured)
+			end
 		end)
 	end
-	vim.ui.select(data and data.runs or {}, { prompt = "Subagents", format_item = run_label }, pick_actions)
+	vim.ui.select(owner.subagentRuns or {}, { prompt = "Subagents", format_item = run_label }, pick_actions)
 end
 function M.toggle_notifications()
 	setting("notifications.set", { enabled = state.notification_status ~= "notify on" })

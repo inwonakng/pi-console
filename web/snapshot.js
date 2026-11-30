@@ -3,7 +3,7 @@ const fields = {
   history: ["messages", "messageKeys", "omittedMessages", "historyRevision", "hydrated"],
   tools: ["tools"],
   activity: ["partialAssistant", "diagnostics", "permissions", "omittedPermissions", "work", "queue", "execution"],
-  status: ["statuses", "widgets", "title", "piState", "stats"],
+  status: ["statuses", "widgets", "title", "stats"],
 };
 // Finish one immutable owner snapshot before replacing the rendered baseline.
 // Each request is bounded; the accumulated transcript has no message/byte cap.

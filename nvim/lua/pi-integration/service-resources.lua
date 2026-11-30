@@ -68,7 +68,7 @@ function M.new(options)
 		end, true)
 	end
 	-- Small complete documents preserve existing renderers. Large text uses explicit pages.
-	function resource.document(query, callback, on_error)
+	function resource.document(query, callback, on_error, on_oversize)
 		if not alive() then options.notify("Session context changed; reopen the resource."); return end
 		viewer_sequence = viewer_sequence + 1
 		local ticket, parts, bytes = viewer_sequence, {}, 0
@@ -82,9 +82,12 @@ function M.new(options)
 				end
 				local page = result.data
 				bytes = bytes + #page.text
-				if bytes > MAX_VIEW_BYTES then
-					options.notify("Document exceeds the 4 MiB rendered-view limit; opening paged text instead.")
-					resource.open(query, "Large document", "text")
+				if bytes > MAX_VIEW_BYTES or (on_oversize and page.size > MAX_VIEW_BYTES) then
+					if on_oversize then on_oversize("Document exceeds the 4 MiB rendered-view limit.")
+					else
+						options.notify("Document exceeds the 4 MiB rendered-view limit; opening paged text instead.")
+						resource.open(query, "Large document", "text")
+					end
 					return
 				end
 				table.insert(parts, page.text)

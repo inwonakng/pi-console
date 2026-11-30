@@ -1,6 +1,6 @@
 import { registerServiceOperation } from "./shared/service-operation";
 import { SERVICE_DIALOG_STATUS, serviceDialogTag, serviceUi } from "./shared/service-ui";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
   SessionManager,
   buildSessionProjection,
@@ -60,6 +60,28 @@ type SideTool = Omit<ToolStart, "type"> & {
   result?: ToolEnd["result"];
   isError?: boolean;
 };
+
+function sideDisplay(value: AgentMessage | AgentToolResult, toolName?: string): object {
+  if ("role" in value && value.role === "assistant") {
+    const { usage: _usage, ...message } = value;
+    return { ...message, content: Array.isArray(message.content) ? message.content.map(block => {
+      if (block?.type !== "thinking" || !("thinkingSignature" in block)) return block;
+      const { thinkingSignature: _signature, ...visible } = block;
+      return visible;
+    }) : message.content };
+  }
+  if ("role" in value && value.role === "toolResult") {
+    const { usage: _usage, ...message } = value;
+    toolName = message.toolName;
+    value = message;
+  }
+  if (toolName === "web_search" && "details" in value && value.details && typeof value.details === "object"
+    && !Array.isArray(value.details) && "results" in value.details) {
+    const { results: _results, ...details } = value.details;
+    return { ...value, details };
+  }
+  return value;
+}
 
 type Generation = {
   id: string;
@@ -251,11 +273,15 @@ export default function sideExtension(pi: ExtensionAPI) {
       conversations: latest().map(chat => ({ id: chat.id, title: chat.title || "New side chat",
         createdAt: chat.createdAt, lastUsedAt: chat.lastUsedAt, running: chat.running, preview: preview(chat) })),
       capturedAt: g.reference?.source.capturedAt,
-      messages: g.messages,
-      tools: g.tools,
+      messages: g.messages.map(message => sideDisplay(message)),
+      tools: g.tools.map(tool => tool.toolName !== "web_search" ? tool : {
+        ...tool,
+        result: tool.result && sideDisplay(tool.result, tool.toolName),
+        partialResult: tool.partialResult && sideDisplay(tool.partialResult, tool.toolName),
+      }),
       messageKeys: g.messages.map(messageKey),
       permissions,
-      partialMessage: g.partialMessage,
+      partialMessage: g.partialMessage && sideDisplay(g.partialMessage),
       running: g.running,
       draft: g.draft,
       error: g.error,

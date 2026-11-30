@@ -328,7 +328,7 @@ local function with_tool_executions(messages, tools)
 			end
 		end
 		if at and matched_result then starts[matched_result] = tool.startedAt end
-		if at and not has_result then
+		if at and not has_result and (tool.state ~= "completed" or tool.result) then
 			at_message[at] = at_message[at] or {}
 			table.insert(at_message[at], tool)
 		end
@@ -414,8 +414,6 @@ local function render_dependencies(state)
 		workspace_cwd = workspace.cwd,
 		todo_status = state.todo_status,
 		session_file = state.session_file,
-		spawn_runs_session_file = state.spawn_runs_session_file,
-		spawn_runs = state.spawn_runs,
 		subagent = state.subagent,
 	}
 end

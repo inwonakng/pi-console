@@ -24,6 +24,7 @@ import { loadExtensionSettings, type SubagentModelSetting } from "./shared/exten
 import { saveSessionSetting } from "./shared/session-settings";
 import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
 import { spawnRunIds } from "./shared/session-deletion";
+import { spawnDisplayDetails } from "./shared/spawn-display.mjs";
 import { agentContext, newAssignment, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerRequest, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
 import {
   createWorkspace,
@@ -776,52 +777,30 @@ function ownsWriter(run: SpawnRun): boolean {
     || !(isWorkspaceFinalized(record) || record.lifecycle === "discarded");
 }
 
-function artifactDetails(run: SpawnRun): Record<string, unknown> {
+function runDisplayFields(run: SpawnRun) {
   return {
-    version: 1,
     runId: run.id,
-    parentId: run.parentId,
-    lifetime: run.lifetime,
-    execution: run.execution,
-    assignment: run.assignments.at(-1),
-    writerOwned: ownsWriter(run),
-    quiescent: run.settled && !run.cleanupError,
-    readyForReview: run.settled && !run.cleanupError && run.assignments.at(-1)?.outcome === "completed" && ownsWriter(run),
-    assignments: run.assignments,
-    permissionRequests: run.permissionRequests,
-    runtimeId: run.runtimeId,
-    requests: run.requests,
-    deliveredEvents: run.deliveredEvents,
-    runDir: run.runDir,
-    briefPath: run.briefPath,
-    resultPath: run.resultPath,
-    transcriptPath: run.transcriptPath,
-    statusPath: run.statusPath,
-    agentPromptPath: run.agentPromptPath,
-    ...workspaceDetails(worktreeInfo(run)),
-    accessMode: run.accessMode,
-    isolation: run.isolation,
-    mode: run.mode,
-    role: run.role ?? null,
-    agent: run.profile?.name ?? run.requestedAgent ?? null,
-    agentSource: run.profile?.source ?? null,
-    agentProfilePath: run.profile?.filePath ?? null,
-    modelSelection: run.modelSelection ?? null,
-    selectedModel: run.selectedModel ?? null,
     status: run.status,
     progress: run.progress ?? null,
-    joined: run.joined,
-    cancellationRequested: run.cancellationRequested ?? false,
-    settled: run.settled,
-    joinRequested: run.joinRequested ?? false,
+    role: run.role ?? null,
+    agent: run.profile?.name ?? run.requestedAgent ?? null,
+    resultPath: run.resultPath,
+    transcriptPath: run.transcriptPath,
   };
+}
+
+function artifactDetails(run: SpawnRun, request?: WorkerRequest): Record<string, unknown> {
+  return spawnDisplayDetails({
+    ...runDisplayFields(run),
+    patchPath: worktreeInfo(run)?.patchPath,
+    requests: request ? [request] : undefined,
+  });
 }
 
 function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
   return {
     version: 1,
-    status: run.status,
-    runId: run.id,
+    ...runDisplayFields(run),
     parentId: run.parentId,
     lifetime: run.lifetime,
     execution: run.execution,
@@ -845,8 +824,6 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     accessMode: run.accessMode,
     isolation: run.isolation,
     mode: run.mode,
-    role: run.role ?? null,
-    agent: run.profile?.name ?? run.requestedAgent ?? null,
     agentSource: run.profile?.source ?? null,
     agentProfilePath: run.profile?.filePath ?? null,
     modelSelection: run.modelSelection ?? null,
@@ -854,15 +831,12 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     startedAt: run.startedAt,
     completedAt: run.completedAt ?? null,
     error: run.error ?? null,
-    progress: run.progress ?? null,
     notified: run.notified,
     joined: run.joined,
     joinRequested: run.joinRequested ?? false,
     integrationBlock: run.integrationBlock,
     cleanupError: run.cleanupError,
     briefPath: run.briefPath,
-    resultPath: run.resultPath,
-    transcriptPath: run.transcriptPath,
     agentPromptPath: run.agentPromptPath,
     statusPath: run.statusPath,
     ...workspaceDetails(worktreeInfo(run), durable),
@@ -1276,7 +1250,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         // An idle custom start marks Pi busy synchronously. Deliver only one;
         // the parent can consume the remaining events through its tools.
         pi.sendMessage({ customType: "spawn_event", content: event.content, display: false,
-          details: { ...event.details, eventId: key, version: 1, sender: { kind: "worker", id: event.run.id } },
+          details: { ...event.details, sender: { kind: "worker", id: event.run.id } },
         }, { triggerTurn: true, deliverAs: "followUp" });
         return;
       }
@@ -2414,7 +2388,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
       try {
         if (action === "list") {
           publishSpawnStatus();
-          emitCommandResult(Array.from(runs.values()).map(formatRunStatus).join("\n\n") || "No spawned subagents in this session.", spawnStatusPayload());
+          const allRuns = [...runs.values()];
+          emitCommandResult(allRuns.map(formatRunStatus).join("\n\n") || "No spawned subagents in this session.", { runs: allRuns.map(run => artifactDetails(run)) });
           return;
         }
         if (action === "status") {
@@ -2677,7 +2652,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
       if (params.action === "list") {
         const text = allRuns.length === 0 ? "No spawned subagents in this session." : allRuns.map(formatRunStatus).join("\n\n");
-        return { content: [{ type: "text", text }], details: { runs: allRuns.map(run => statusJson(run)) } };
+        return { content: [{ type: "text", text }], details: { runs: allRuns.map(run => artifactDetails(run)) } };
       }
 
       if (params.action === "status") {
@@ -2781,7 +2756,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             throw error;
           }
           publishSpawnStatus();
-          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }], details: artifactDetails(run) };
+          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }], details: artifactDetails(run, request) };
         }
         if (params.action === "followup") {
           const writer = !!run.worktree;
@@ -2874,7 +2849,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         }
         await Promise.all(selected.map((run) => run.finished));
         const text = selected.map((run) => `Stopped ${run.id}: ${run.status}${run.error ? ` (${run.error})` : ""}`).join("\n");
-        return { content: [{ type: "text", text }], details: { runs: selected.map(run => statusJson(run)) } };
+        return { content: [{ type: "text", text }], details: { runs: selected.map(run => artifactDetails(run)) } };
       }
 
       if (params.action === "join") {
@@ -2900,8 +2875,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
         return finalizeJoin(selected, signal, "tool", () => ({
           content: [{ type: "text" as const, text: selected.map((run) => `## ${run.id}\n\n${resultSummary(run)}`).join("\n\n---\n\n") }],
           isError: selected.some(runHasError),
-          details: { runs: selected.map(run => statusJson(run)) },
-        }), () => onUpdate?.({ content: [{ type: "text", text: `Waiting for ${selected.length} subagent(s)…` }], details: { runs: selected.map(run => statusJson(run)) } }));
+          details: { runs: selected.map(run => artifactDetails(run)) },
+        }), () => onUpdate?.({ content: [{ type: "text", text: `Waiting for ${selected.length} subagent(s)…` }], details: { runs: selected.map(run => artifactDetails(run)) } }));
       }
 
       return { content: [{ type: "text", text: `Unknown action: ${String(params.action)}` }], isError: true, details: undefined };

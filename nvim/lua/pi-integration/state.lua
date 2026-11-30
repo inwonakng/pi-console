@@ -65,8 +65,6 @@ function M.new()
 		model_id = nil,
 		model_status = nil,
 		thinking_level = nil,
-		spawn_runs = {},
-		spawn_runs_session_file = nil,
 		spawn_running_count = 0,
 		bash_running_count = 0,
 		bash_unresolved_count = 0,

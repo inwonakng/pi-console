@@ -1,8 +1,9 @@
-import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type TranscriptPreview, type HistoryIdentity, type HistoryKind, type HistoryData, type ProjectedHistory } from "./session-history.js";
+import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./session-history.js";
 import { lstat, open } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
 import { hostCommand, hostFingerprint, type HostReceipt } from "./host-commands.js";
@@ -15,7 +16,7 @@ import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState }
 import { PiCommandError, PiProcess, type PiExit, type PiProcessOptions } from "./pi-process.js";
 import type { InteractionSnapshot } from "./pi-interactions.js";
 import { dialogRequest, object, type PiEvent } from "./pi-records.js";
-import { PiConversation, messageKey, type ConversationChange, type ConversationSnapshot, type ConversationRevisions, type ConversationSections, type FrontendEffect } from "./pi-conversation.js";
+import { PiConversation, messageKey, type ConversationChange, type ConversationSnapshot, type ConversationRevisions, type ConversationSections, type FrontendEffect, type FrontendHistory } from "./pi-conversation.js";
 import { SessionSubscription } from "./session-subscription.js";
 import { CommandError, SessionControl, commandFingerprint, sessionCommand, type CommandReceipt, type Controller,
   type ControlGrant, type SessionCommand, validPromptText } from "./session-commands.js";
@@ -58,7 +59,7 @@ type SessionActivity = {
   subagentRuns: {
     runId: string; status: string; execution?: string; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
     agent?: string; role?: string; selectedModel?: { provider: string; id: string }; progress?: string;
-    assignment?: { id: string; prompt?: string; outcome?: string };
+    assignment?: { id: string; outcome?: string };
     pendingRequests: { id: string; assignmentId: string; kind: "question" | "permission"; question?: string; tool?: string }[];
     integration?: string; integrationReason?: string; error?: string; cleanupError?: string; hasPatch: boolean;
   }[];
@@ -81,7 +82,7 @@ export type OwnedSessionState = SessionActivity & {
     rpcReadyMs: number; commandDiscoveryMs: number; historyCapabilityMs: number; trustMs: number; workspaceMs: number };
 };
 export type SnapshotCursor = { sessionId: string; serviceEpoch: string; runtimeRevision: number; conversationRevisions: ConversationRevisions; historyDelta?: true };
-export type OwnedSessionSnapshot = OwnedSessionState & { sequence: number; preview?: TranscriptPreview; conversation: ConversationSnapshot; conversationRevisions: ConversationRevisions; commands: CommandReceipt[]; acceptedQueue: AcceptedQueueSnapshot };
+export type OwnedSessionSnapshot = OwnedSessionState & { sequence: number; preview?: FrontendHistory; conversation: ConversationSnapshot; conversationRevisions: ConversationRevisions; commands: CommandReceipt[]; acceptedQueue: AcceptedQueueSnapshot };
 export type OwnedSessionPatch = Omit<OwnedSessionSnapshot, "conversation"> & { conversationSections: ConversationSections };
 export type OwnedSessionSummary = Pick<OwnedSessionState, "phase" | "runtimeRevision" | "controller" | keyof SessionActivity> & {
   sequence: number;
@@ -108,7 +109,8 @@ export type OwnedSessionUpdate = {
   sequence: number;
   owner?: OwnedSessionState;
   closeFrontend?: { attachmentId: string; commandId: string };
-  conversation?: ConversationChange;
+  conversation?: Exclude<ConversationChange, { type: "history" | "event" | "pi_state" }>
+    | { type: "event"; event: { type: Extract<ConversationChange, { type: "event" }>["event"]["type"] } };
   effect?: EffectOffer;
   command?: CommandReceipt;
   acceptedQueue?: AcceptedQueueSnapshot;
@@ -627,9 +629,9 @@ export class OwnedSession {
   private phase: OwnedSessionState["phase"] = "initializing";
   private startupTimings?: OwnedSessionState["startupTimings"];
   private readonly conversation = new PiConversation();
-  private preview?: TranscriptPreview;
+  private preview?: FrontendHistory;
   private retainedHistory?: { version: string; historyRevision: number };
-  private projectionBase?: { worker: PiProcess; identity: HistoryIdentity; messages: ProjectedHistory["messages"] };
+  private projectionBase?: { worker: PiProcess; identity: HistoryIdentity; history: FrontendHistory };
   private previewGeneration = 0;
   private readonly viewers = new Set<SessionSubscription>();
   private readonly reservations = new QueueReservations(() => this.queueChanged());
@@ -663,6 +665,7 @@ export class OwnedSession {
   private turnRecipient: Controller | null | undefined;
   private mainEffectsAmbiguous = false;
   private readonly spawnRecipients = new Map<string, Controller | undefined>();
+  private subagentRuns: SessionActivity["subagentRuns"] = [];
   private readonly publications: string[] = [];
   private publishing = false;
   private admission: Promise<void> = Promise.resolve();
@@ -700,7 +703,7 @@ export class OwnedSession {
 
   constructor(private readonly catalog: SessionCatalog, private readonly record: CatalogSession, private readonly options: HostOwnerOptions & { environment: NodeJS.ProcessEnv }, revision: number, sequence = 0, private readonly assertSavedIdle: () => void = () => {},
     private readonly notify: (notification: DesktopNotification) => void = () => {},
-    private readonly previousTranscript?: { preview: TranscriptPreview; version: string; piSessionId: string }) {
+    private readonly previousTranscript?: { preview: FrontendHistory; version: string; piSessionId: string }) {
     this.runtimeRevision = revision;
     this.sequence = sequence;
     this.running = Promise.resolve().then(() => this.run());
@@ -724,7 +727,7 @@ export class OwnedSession {
   }
 
   /** Only a file-stable, authoritative history baseline may cross owner replacement. */
-  retainedTranscript(): { preview: TranscriptPreview; version: string; piSessionId: string } | undefined {
+  retainedTranscript(): { preview: FrontendHistory; version: string; piSessionId: string } | undefined {
     if (!this.finished || !this.retainedHistory) return;
     const { messages, messageKeys, omittedMessages, historyRevision } = this.conversation.snapshot();
     if (historyRevision !== this.retainedHistory.historyRevision) return;
@@ -1783,44 +1786,6 @@ export class OwnedSession {
       : busyLabel ? "Busy"
       : this.conversation.turnOutcome === "error" ? "Error"
       : this.conversation.turnOutcome === "completed" && this.conversation.completedTurns > this.viewedCompletionSeq ? "Done" : "Idle";
-    const subagentRuns: SessionActivity["subagentRuns"] = [];
-    const raw = this.conversation.status("pi-spawn-runs");
-    if (raw) {
-      try {
-        const value: unknown = JSON.parse(raw);
-        if (object(value) && Array.isArray(value.runs)) {
-          for (const run of value.runs) {
-            if (!object(run) || typeof run.runId !== "string" || typeof run.status !== "string") continue;
-            const assignment = Array.isArray(run.assignments) ? run.assignments.at(-1) : undefined;
-            const pendingRequests: SessionActivity["subagentRuns"][number]["pendingRequests"] = [];
-            for (const [kind, requests] of [["question", run.requests], ["permission", run.permissionRequests]] as const) {
-              for (const request of Array.isArray(requests) ? requests : []) {
-                if (!object(request) || request.state !== "pending" || typeof request.id !== "string" || typeof request.assignmentId !== "string") continue;
-                pendingRequests.push({ id: request.id, assignmentId: request.assignmentId, kind,
-                  question: typeof request.question === "string" ? request.question : undefined,
-                  tool: typeof request.tool === "string" ? request.tool : undefined });
-              }
-            }
-            subagentRuns.push({ runId: run.runId, status: run.status,
-              execution: typeof run.execution === "string" ? run.execution : undefined,
-              writerOwned: run.writerOwned === true, readyForReview: run.readyForReview === true, quiescent: run.quiescent === true,
-              hasPatch: typeof run.patchPath === "string" && run.patchPath !== "",
-              assignment: object(assignment) && typeof assignment.id === "string" ? { id: assignment.id,
-                prompt: typeof assignment.prompt === "string" ? assignment.prompt : undefined,
-                outcome: typeof assignment.outcome === "string" ? assignment.outcome : undefined } : undefined,
-              pendingRequests, integration: typeof run.integration === "string" ? run.integration : undefined,
-              integrationReason: typeof run.integrationReason === "string" ? run.integrationReason : undefined,
-              error: typeof run.error === "string" ? run.error : undefined,
-              cleanupError: typeof run.cleanupError === "string" ? run.cleanupError : undefined,
-              agent: typeof run.agent === "string" ? run.agent : undefined,
-              role: typeof run.role === "string" ? run.role : undefined,
-              selectedModel: object(run.selectedModel) && typeof run.selectedModel.provider === "string" && typeof run.selectedModel.id === "string"
-                ? { provider: run.selectedModel.provider, id: run.selectedModel.id } : undefined,
-              progress: typeof run.progress === "string" ? run.progress : undefined });
-          }
-        }
-      } catch { /* A malformed extension status cannot change owner activity. */ }
-    }
     let runningCommands = 0, unresolvedCommands = 0;
     try {
       const counts: unknown = JSON.parse(this.conversation.status("pi-bash-jobs") ?? "null");
@@ -1829,7 +1794,7 @@ export class OwnedSession {
         if (Number.isSafeInteger(counts.unresolved) && Number(counts.unresolved) >= 0) unresolvedCommands = Number(counts.unresolved);
       }
     } catch { /* Status is never log content or execution authority. */ }
-    return { status, ...(status === "Busy" && busyLabel ? { busyLabel } : {}), runningCommands, unresolvedCommands, completionSeq: this.conversation.completedTurns, turnOutcome: this.conversation.turnOutcome, subagentRuns };
+    return { status, ...(status === "Busy" && busyLabel ? { busyLabel } : {}), runningCommands, unresolvedCommands, completionSeq: this.conversation.completedTurns, turnOutcome: this.conversation.turnOutcome, subagentRuns: this.subagentRuns };
   }
 
   private ownerState(): OwnedSessionState {
@@ -1997,9 +1962,8 @@ export class OwnedSession {
   }
 
   private async interruptTurn(revision: number, worker: PiProcess, receipt: CommandReceipt): Promise<CommandReceipt["result"]> {
-    const state = this.conversation.snapshot();
-    const active = this.queueRunPending || this.conversation.awaitingSettlement || state.execution.running || state.piState?.isCompacting || state.execution.compaction?.type === "compaction_start"
-      || state.execution.retry?.type === "auto_retry_start" || !!state.execution.summarization;
+    const active = this.queueRunPending || this.conversation.awaitingSettlement || this.conversation.running
+      || this.conversation.compacting || this.conversation.retrying;
     this.aborting++;
     try {
       // Fence completion delivery and initiate agent cancellation BEFORE any
@@ -2468,21 +2432,9 @@ export class OwnedSession {
       this.consumeRenameResult(event.statusText);
       return; // Private result: neither snapshot state nor a frontend effect.
     }
-    if (event.type === "extension_ui_request" && event.method === "setStatus" && typeof event.statusText === "string") {
-      if (event.statusKey === "pi-spawn-runs") {
-        try {
-          const payload: unknown = JSON.parse(event.statusText);
-          if (object(payload) && Array.isArray(payload.runs)) {
-            const ids = new Set<string>();
-            for (const run of payload.runs) if (object(run) && typeof run.runId === "string") {
-              ids.add(run.runId);
-              if (!this.spawnRecipients.has(run.runId)) this.spawnRecipients.set(run.runId,
-                run.status === "running" && !this.conversation.idle && !this.mainEffectsAmbiguous ? this.turnRecipient ?? undefined : undefined);
-            }
-            for (const id of this.spawnRecipients.keys()) if (!ids.has(id)) this.spawnRecipients.delete(id);
-          }
-        } catch { /* Retained state is still data, never an instruction to replay. */ }
-      }
+    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "pi-spawn-runs") {
+      this.updateSubagentRuns(event.statusText);
+      return; // Owner-only input; never retain it as a frontend conversation status.
     }
     // Persist conversation activity, never token deltas or status polling.
     if (event.type === "message_start" || event.type === "message_end" || event.type === "compaction_end" || event.type === "session_info_changed"
@@ -2572,9 +2524,9 @@ export class OwnedSession {
       }
       if (history.read.identity.kind === "projection" && !history.error) {
         if (history.terminalCurrent && this.currentHistory(history)) {
-          const projection = history.data as ProjectedHistory;
+          const projection = history.data as FrontendHistory;
           this.retain({ type: "history", ...projection });
-          this.projectionBase = { worker: history.worker, identity: history.read.identity, messages: projection.messages };
+          this.projectionBase = { worker: history.worker, identity: history.read.identity, history: projection };
         } else this.refreshAgain = true;
       }
       return;
@@ -2650,7 +2602,7 @@ export class OwnedSession {
     const previous = this.projectionBase;
     const base = kind === "projection" && previous?.worker === worker && previous.identity.runtimeId === identity.runtimeId
       && previous.identity.sessionId === identity.sessionId && previous.identity.sessionFile === identity.sessionFile ? previous : undefined;
-    const flight: HistoryFlight = { worker, revision: this.runtimeRevision, read: new HistoryRead(identity, base?.messages),
+    const flight: HistoryFlight = { worker, revision: this.runtimeRevision, read: new HistoryRead(identity, base?.history),
       message: `/${HISTORY_COMMAND} ${JSON.stringify({ ...identity, since, base: base?.identity.invocationId })}` };
     const guard = () => {
       this.catalog.assertExecutionAllowed(); check();
@@ -2804,7 +2756,52 @@ export class OwnedSession {
     return this.bundled?.operation === "history.navigate" && this.bundled.dispatched;
   }
 
+  private updateSubagentRuns(raw?: string): void {
+    let payload: unknown;
+    try { payload = raw === undefined ? { runs: [] } : JSON.parse(raw); } catch { return; }
+    if (!object(payload) || !Array.isArray(payload.runs)) return;
+    const ids = new Set<string>();
+    const subagentRuns: SessionActivity["subagentRuns"] = [];
+    for (const run of payload.runs) {
+      if (!object(run) || typeof run.runId !== "string") continue;
+      ids.add(run.runId);
+      if (!this.spawnRecipients.has(run.runId)) this.spawnRecipients.set(run.runId,
+        run.status === "running" && !this.conversation.idle && !this.mainEffectsAmbiguous ? this.turnRecipient ?? undefined : undefined);
+      if (typeof run.status !== "string") continue;
+      const assignment = Array.isArray(run.assignments) ? run.assignments.at(-1) : undefined;
+      const pendingRequests: SessionActivity["subagentRuns"][number]["pendingRequests"] = [];
+      for (const [kind, requests] of [["question", run.requests], ["permission", run.permissionRequests]] as const) {
+        for (const request of Array.isArray(requests) ? requests : []) {
+          if (!object(request) || request.state !== "pending" || typeof request.id !== "string" || typeof request.assignmentId !== "string") continue;
+          pendingRequests.push({ id: request.id, assignmentId: request.assignmentId, kind,
+            question: typeof request.question === "string" ? request.question : undefined,
+            tool: typeof request.tool === "string" ? request.tool : undefined });
+        }
+      }
+      subagentRuns.push({ runId: run.runId, status: run.status,
+        execution: typeof run.execution === "string" ? run.execution : undefined,
+        writerOwned: run.writerOwned === true, readyForReview: run.readyForReview === true, quiescent: run.quiescent === true,
+        hasPatch: typeof run.patchPath === "string" && run.patchPath !== "",
+        assignment: object(assignment) && typeof assignment.id === "string" ? { id: assignment.id,
+          outcome: typeof assignment.outcome === "string" ? assignment.outcome : undefined } : undefined,
+        pendingRequests, integration: typeof run.integration === "string" ? run.integration : undefined,
+        integrationReason: typeof run.integrationReason === "string" ? run.integrationReason : undefined,
+        error: typeof run.error === "string" ? run.error : undefined,
+        cleanupError: typeof run.cleanupError === "string" ? run.cleanupError : undefined,
+        agent: typeof run.agent === "string" ? run.agent : undefined,
+        role: typeof run.role === "string" ? run.role : undefined,
+        selectedModel: object(run.selectedModel) && typeof run.selectedModel.provider === "string" && typeof run.selectedModel.id === "string"
+          ? { provider: run.selectedModel.provider, id: run.selectedModel.id } : undefined,
+        progress: typeof run.progress === "string" ? run.progress : undefined });
+    }
+    for (const id of this.spawnRecipients.keys()) if (!ids.has(id)) this.spawnRecipients.delete(id);
+    if (isDeepStrictEqual(this.subagentRuns, subagentRuns)) return;
+    this.subagentRuns = subagentRuns;
+    this.changed();
+  }
+
   private retain(change: ConversationChange): void {
+    if (change.type === "runtime_ended") this.subagentRuns = [];
     if (change.type === "history" || change.type === "invalidate_history" || change.type === "event"
       && ["message_start", "message_end", "entry_appended"].includes(change.event.type)) this.retainedHistory = undefined;
     if (change.type === "history") { this.preview = undefined; this.previewGeneration++; }
@@ -2812,9 +2809,11 @@ export class OwnedSession {
     // next projection can share these objects without touching the live clone boundary.
     this.conversation.apply(change.type === "history" ? change : structuredClone(change));
     if (change.type === "invalidate_history" && this.refresh) this.refreshAgain = true;
-    // History baselines can exceed the subscription's 8-MiB backlog budget.
-    // Both frontends refresh revisioned snapshot sections on every checkpoint.
-    this.publish(change.type === "history" ? {} : { conversation: change });
+    // Frontends refresh revisioned snapshots on checkpoints. Only the event
+    // type is needed for refresh cadence; do not relay private Pi payloads.
+    if (change.type === "event") this.publish({ conversation: { type: "event", event: { type: change.event.type } } });
+    else if (change.type === "history" || change.type === "pi_state") this.publish({});
+    else this.publish({ conversation: change });
   }
 
   private publish(change: Pick<OwnedSessionUpdate, "owner" | "conversation" | "effect" | "command" | "acceptedQueue" | "closeFrontend">): void {

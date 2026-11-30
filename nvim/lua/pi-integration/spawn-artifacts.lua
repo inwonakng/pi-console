@@ -227,11 +227,12 @@ function M.open_output(ctx, output, start_label)
 end
 
 function M.pick_run(ctx, run)
-	local choices = artifact_choices(M.paths(run) or {})
-	if #choices == 0 then
-		ctx.ui.notify("No artifacts for this subagent yet", vim.log.levels.WARN)
-		if ctx.on_dismiss then ctx.on_dismiss() end
-		return
+	local choices = {}
+	for _, artifact in ipairs(artifact_types) do
+		if artifact.key ~= "patch" or run.hasPatch then
+			table.insert(choices, { label = artifact.label, kind = artifact.key, filetype = artifact.filetype,
+				runId = run.runId, subagent = { agent = run.agent, role = run.role } })
+		end
 	end
 	local artifact_ctx = {
 		state = ctx.state,

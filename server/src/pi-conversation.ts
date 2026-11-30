@@ -1,5 +1,6 @@
 import type { JsonAgentSessionEvent, RpcCommand, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { messageKey, PERMISSION_HISTORY, updatePermissionHistory, type PermissionHistoryItem } from "../../pi/scripts/permission-history.mjs";
+import { spawnDisplayDetails } from "../../pi/extensions/shared/spawn-display.mjs";
 import { object, type PiEvent } from "./pi-records.js";
 export { messageKey } from "../../pi/scripts/permission-history.mjs";
 
@@ -7,10 +8,59 @@ type Success<C extends string> = Extract<RpcResponse, { command: C; success: tru
 export type PiMessage = Success<"get_messages">["data"]["messages"][number];
 
 type Assistant = Extract<PiMessage, { role: "assistant" }>;
+type FrontendAssistant = Omit<Assistant, "usage"> & { usage?: Assistant["usage"] };
+type FrontendMessage = Exclude<PiMessage, Assistant> | FrontendAssistant;
+export type FrontendHistory = { messages: FrontendMessage[]; messageKeys: string[]; omittedMessages: number };
+
+function frontendMessage(message: Assistant, streaming: true): Assistant;
+function frontendMessage(message: PiMessage, streaming?: false): FrontendMessage;
+function frontendMessage(message: PiMessage, streaming = false): FrontendMessage {
+  switch (message.role) {
+    case "assistant": {
+      const { usage, ...rest } = message;
+      const content = Array.isArray(message.content) ? message.content.map(block => {
+        if (block?.type !== "thinking" || !("thinkingSignature" in block)) return block;
+        const { thinkingSignature: _signature, ...visible } = block;
+        return visible;
+      }) : message.content;
+      return streaming ? { ...rest, content, usage } : { ...rest, content };
+    }
+    case "system": {
+      const { sections: _sections, toolsAdded: _toolsAdded, ...visible } = message;
+      return visible;
+    }
+    case "toolResult": {
+      const { usage: _usage, ...visible } = message;
+      return frontendDetails(message.toolName, visible);
+    }
+    case "custom": return frontendDetails(message.customType, message);
+    default: return message;
+  }
+}
+
+function frontendDetails<T extends { details?: unknown }>(name: string, value: T): T {
+  if (!object(value?.details)) return value;
+  if (name === "web_search" && "results" in value.details) {
+    const { results: _results, ...details } = value.details;
+    return { ...value, details };
+  }
+  if (["spawn", "spawn_control", "spawn_event", "spawn_control_result", "spawn_completion"].includes(name)) {
+    const details = spawnDisplayDetails(value.details);
+    if (details !== value.details) return { ...value, details };
+  }
+  return value;
+}
+
+export function historyMessage(message: PiMessage): { message: FrontendMessage; key: string } {
+  // Permission and tool anchors refer to hashes of the original Pi content.
+  return { key: messageKey(message), message: frontendMessage(message) };
+}
+
 type SessionStats = Success<"get_session_stats">["data"];
 type ToolStart = Extract<JsonAgentSessionEvent, { type: "tool_execution_start" }>;
 type ToolEnd = Extract<JsonAgentSessionEvent, { type: "tool_execution_end" }>;
-export type ToolState = Omit<ToolStart, "type"> & {
+export type ToolState = Omit<ToolStart, "type" | "args"> & {
+  args?: ToolStart["args"];
   state: "running" | "completed" | "interrupted";
   partialResult?: Extract<JsonAgentSessionEvent, { type: "tool_execution_update" }>["partialResult"];
   result?: ToolEnd["result"];
@@ -39,14 +89,11 @@ export type ConversationDiagnostic = {
   /** Keep diagnostics with the in-flight response until its final key is known. */
   assistantTimestamp?: number;
 };
-export type ConversationSnapshot = {
-  /** Complete current Pi projection, not the full session tree. */
-  messages: PiMessage[];
-  messageKeys: string[];
-  omittedMessages: number;
+/** Current Pi projection for display, not the full session tree. */
+export type ConversationSnapshot = FrontendHistory & {
   historyRevision: number;
   hydrated: boolean;
-  partialAssistant?: { message: Assistant; toolArguments: Record<number, string>; interrupted: boolean };
+  partialAssistant?: { message: FrontendAssistant; toolArguments: Record<number, string>; interrupted: boolean };
   tools: ToolState[];
   diagnostics: ConversationDiagnostic[];
   permissions: PermissionHistoryItem[];
@@ -66,7 +113,6 @@ export type ConversationSnapshot = {
   statuses: Record<string, string>;
   widgets: Record<string, { lines: string[]; placement: "aboveEditor" | "belowEditor" }>;
   title?: string;
-  piState?: RpcSessionState;
   stats?: SessionStats;
 };
 
@@ -75,7 +121,7 @@ export const CONVERSATION_SECTIONS = {
   history: ["messages", "messageKeys", "omittedMessages", "historyRevision", "hydrated"],
   tools: ["tools"],
   activity: ["partialAssistant", "diagnostics", "permissions", "omittedPermissions", "work", "queue", "execution"],
-  status: ["statuses", "widgets", "title", "piState", "stats"],
+  status: ["statuses", "widgets", "title", "stats"],
 } as const satisfies Record<string, readonly (keyof ConversationSnapshot)[]>;
 export type ConversationSection = keyof typeof CONVERSATION_SECTIONS;
 export type ConversationRevisions = Record<ConversationSection, number>;
@@ -91,7 +137,7 @@ export type FrontendEffect =
 // Internal owner updates, NOT a client protocol or a raw RPC dispatch API.
 export type ConversationChange =
   | { type: "event"; event: JsonAgentSessionEvent }
-  | { type: "history"; messages: PiMessage[]; omittedMessages?: number }
+  | ({ type: "history" } & FrontendHistory)
   | { type: "permission_history"; permissions: PermissionHistoryItem[]; omitted: number }
   | { type: "diagnostic"; message: string }
   | { type: "pi_state"; state: RpcSessionState }
@@ -116,6 +162,7 @@ export class PiConversation {
     tools: [], diagnostics: [], permissions: [], omittedPermissions: 0, work: [], queue: { steering: [], followUp: [] },
     execution: { running: false, interrupted: false }, statuses: {}, widgets: {},
   };
+  private piState?: RpcSessionState;
   private readonly revisions: ConversationRevisions = { history: 0, tools: 0, activity: 0, status: 0 };
   private version = 0;
   private unsettled = false;
@@ -176,12 +223,13 @@ export class PiConversation {
   get historyVersion(): number { return this.version; }
   get historyRevision(): number { return this.state.historyRevision; }
   get awaitingSettlement(): boolean { return this.unsettled; }
+  get running(): boolean { return this.state.execution.running; }
   get hydrated(): boolean { return this.state.hydrated; }
   get timelineAnchor(): { afterMessage: string | null } | undefined {
     if (!this.state.hydrated && !this.state.messageKeys.length) return;
     return { afterMessage: this.state.messageKeys.at(-1) ?? null };
   }
-  get sessionState(): RpcSessionState | undefined { return this.state.piState; }
+  get sessionState(): RpcSessionState | undefined { return this.piState; }
   get completedTurns(): number { return this.completionSeq; }
   get turnOutcome(): ConversationSnapshot["execution"]["outcome"] { return this.state.execution.outcome; }
   get continuationPending(): boolean { return this.workspaceContinuation !== undefined; }
@@ -191,7 +239,7 @@ export class PiConversation {
     return this.continuationPending || this.state.tools.some(tool => tool.state === "running" && tool.toolName === "workspace"
       && object(tool.args) && ["enter", "integrate", "discard", "revert", "undo"].includes(String(tool.args.action)));
   }
-  get compacting(): boolean { return this.state.piState?.isCompacting === true || this.state.execution.compaction?.type === "compaction_start"; }
+  get compacting(): boolean { return this.piState?.isCompacting === true || this.state.execution.compaction?.type === "compaction_start"; }
   get retrying(): boolean { return this.state.execution.retry?.type === "auto_retry_start" || !!this.state.execution.summarization; }
   status(key: string): string | undefined { return this.state.statuses[key]; }
   get idle(): boolean {
@@ -203,12 +251,12 @@ export class PiConversation {
   /** Unlike isStreaming/get_state, only agent_settled closes an observed run.
    * Native pending messages stay distinct from the owner's editable queue. */
   get executionSettled(): boolean {
-    return this.idle && !this.unsettled && !this.state.piState?.isStreaming && !this.state.piState?.isCompacting
+    return this.idle && !this.unsettled && !this.piState?.isStreaming && !this.piState?.isCompacting
       && this.state.execution.compaction?.type !== "compaction_start"
       && this.state.execution.retry?.type !== "auto_retry_start" && !this.state.execution.summarization;
   }
   get settled(): boolean {
-    return !this.continuationPending && this.executionSettled && !this.state.queue.steering.length && !this.state.queue.followUp.length && !this.state.piState?.pendingMessageCount;
+    return !this.continuationPending && this.executionSettled && !this.state.queue.steering.length && !this.state.queue.followUp.length && !this.piState?.pendingMessageCount;
   }
 
   /** Separate effects before retention. Closure is consumed by PiInteractions. */
@@ -265,7 +313,7 @@ export class PiConversation {
       || change.type === "event" && change.event.type === "message_end") this.revisions.history++;
     if (change.type === "runtime_ended" || change.type === "event" && change.event.type.startsWith("tool_execution_")) this.revisions.tools++;
     if (!["status", "widget", "title", "session_stats"].includes(change.type)) this.revisions.activity++;
-    if (["status", "widget", "title", "pi_state", "session_stats", "runtime_ended"].includes(change.type)) this.revisions.status++;
+    if (["status", "widget", "title", "session_stats", "runtime_ended"].includes(change.type)) this.revisions.status++;
     switch (change.type) {
       case "diagnostic": {
         if (this.state.diagnostics.length >= 128) {
@@ -283,15 +331,10 @@ export class PiConversation {
         break;
       }
       case "history": {
-        const { messages, messageKeys } = this.state;
         this.state.messages = [];
         this.state.messageKeys = [];
-        this.state.omittedMessages = change.omittedMessages ?? 0;
-        let reusedPrefix = true;
-        for (const [index, message] of change.messages.entries()) {
-          reusedPrefix &&= message === messages[index];
-          this.append(message, reusedPrefix ? messageKeys[index] : undefined);
-        }
+        this.state.omittedMessages = change.omittedMessages;
+        for (const [index, message] of change.messages.entries()) this.append(message, change.messageKeys[index]!);
         this.state.historyRevision++;
         this.state.hydrated = true;
         if (this.state.partialAssistant?.interrupted) {
@@ -315,7 +358,7 @@ export class PiConversation {
       case "invalidate_history": this.state.hydrated = false; this.version++; break;
       case "pi_state":
         this.reserve("pi_state", change.state);
-        this.state.piState = change.state;
+        this.piState = change.state;
         this.state.execution.running = change.state.isStreaming;
         break;
       case "session_stats":
@@ -355,14 +398,17 @@ export class PiConversation {
         this.state.execution = { running: false, interrupted: true };
         this.setPermissions(this.state.permissions.map(item => item.state === "pending"
           ? { ...item, state: "cancelled", reason: "Runtime ended without a recorded permission decision." } : item));
-        if (this.state.partialAssistant) this.state.partialAssistant.interrupted = true;
+        if (this.state.partialAssistant) {
+          this.state.partialAssistant.interrupted = true;
+          delete this.state.partialAssistant.message.usage;
+        }
         for (const tool of this.state.tools) if (tool.state === "running") tool.state = "interrupted";
         for (const work of this.state.work) if (work.state === "dispatched") work.state = "uncertain";
         this.state.queue = { steering: [], followUp: [] };
         this.state.statuses = {};
         this.state.widgets = {};
         this.state.title = undefined;
-        this.state.piState = undefined;
+        this.piState = undefined;
         // A cwd-bound runtime replacement keeps the managed session's totals
         // visible until the incoming runtime supplies a fresh snapshot.
         if (!change.preserveContinuation) {
@@ -394,11 +440,8 @@ export class PiConversation {
     this.liveBytes = total;
   }
 
-  private append(message: PiMessage, key?: string): void {
-    if (key === undefined) {
-      if (size(message) > HISTORY_BYTES) throw new Error("Pi conversation message exceeds 16 MiB");
-      key = messageKey(message);
-    }
+  private append(message: FrontendMessage, key: string): void {
+    if (message.role === "toolResult" && this.state.tools.length) this.compactExecution(message.toolCallId);
     if (message.role === "assistant") {
       for (const diagnostic of this.state.diagnostics) {
         if (diagnostic.assistantTimestamp !== undefined && diagnostic.assistantTimestamp === message.timestamp) {
@@ -410,6 +453,26 @@ export class PiConversation {
     }
     this.state.messages.push(message);
     this.state.messageKeys.push(key);
+  }
+
+  private latestToolAnchor(toolCallId: string): string | undefined {
+    for (let index = this.state.messages.length - 1; index >= 0; index--) {
+      const message = this.state.messages[index]!;
+      if (message.role === "assistant" && Array.isArray(message.content)
+        && message.content.some(block => block?.type === "toolCall" && block.id === toolCallId)) return this.state.messageKeys[index];
+    }
+  }
+
+  private compactExecution(toolCallId: string): void {
+    const tool = this.state.tools.find(item => item.toolCallId === toolCallId);
+    if (!tool?.result || !tool.messageKey || tool.parentToolCallId || tool.state !== "completed") return;
+    // IDs can repeat. Only the latest call before this result can own it.
+    if (this.latestToolAnchor(toolCallId) !== tool.messageKey) return;
+    delete tool.args;
+    delete tool.result;
+    delete tool.partialResult;
+    this.reserve(`tool:${toolCallId}`, tool);
+    this.revisions.tools++;
   }
 
   private setPermissions(items: PermissionHistoryItem[]): void {
@@ -430,9 +493,7 @@ export class PiConversation {
   }
 
   private reduceEvent(event: JsonAgentSessionEvent): void {
-    const state = this.state.piState;
-    const isStreaming = state?.isStreaming, isCompacting = state?.isCompacting, pendingMessageCount = state?.pendingMessageCount;
-    const sessionName = state?.sessionName, thinkingLevel = state?.thinkingLevel;
+    const state = this.piState;
     this.version++;
     switch (event.type) {
       case "entry_appended":
@@ -442,18 +503,22 @@ export class PiConversation {
         break;
       case "message_start":
         if (event.message.role === "assistant") {
-          this.reserve("partial", event.message);
-          this.state.partialAssistant = { message: event.message, toolArguments: {}, interrupted: false };
+          const message = frontendMessage(event.message, true);
+          this.reserve("partial", message);
+          this.state.partialAssistant = { message, toolArguments: {}, interrupted: false };
         }
         break;
       case "message_update": this.updateAssistant(event); break;
-      case "message_end":
-        this.append(event.message);
+      case "message_end": {
+        if (size(event.message) > HISTORY_BYTES) throw new Error("Pi conversation message exceeds 16 MiB");
+        const { message, key } = historyMessage(event.message);
+        this.append(message, key);
         if (event.message.role === "assistant") {
           this.state.partialAssistant = undefined;
           this.reserve("partial", undefined);
         }
         break;
+      }
       case "tool_execution_start": {
         // Providers may reuse a call ID in a later run/runtime. Completed
         // conversation results live in messages, not this live-output index.
@@ -470,17 +535,9 @@ export class PiConversation {
           this.state.tools.splice(index, 1);
         }
         const { type: _type, ...tool } = event;
-        let anchor = tool.parentToolCallId
-          ? this.state.tools.find((parent) => parent.toolCallId === tool.parentToolCallId)?.messageKey : undefined;
-        if (!anchor) {
-          for (let index = this.state.messages.length - 1; index >= 0; index--) {
-            const message = this.state.messages[index]!;
-            if (message.role === "assistant" && message.content.some((block) => block.type === "toolCall" && block.id === tool.toolCallId)) {
-              anchor = this.state.messageKeys[index];
-              break;
-            }
-          }
-        }
+        const parent = tool.parentToolCallId
+          ? this.state.tools.find(item => item.toolCallId === tool.parentToolCallId) : undefined;
+        const anchor = parent?.messageKey ?? this.latestToolAnchor(tool.toolCallId);
         const execution: ToolState = { ...tool, messageKey: anchor, state: "running", startedAt: new Date().toISOString() };
         this.reserve(`tool:${tool.toolCallId}`, execution);
         this.state.tools.push(execution);
@@ -489,17 +546,19 @@ export class PiConversation {
       case "tool_execution_update": {
         const tool = this.state.tools.find((tool) => tool.toolCallId === event.toolCallId);
         if (!tool) throw new Error("Pi tool update has no start");
-        this.reserve(`tool:${tool.toolCallId}`, { ...tool, partialResult: event.partialResult });
-        tool.partialResult = event.partialResult;
+        const partialResult = frontendDetails(tool.toolName, event.partialResult);
+        this.reserve(`tool:${tool.toolCallId}`, { ...tool, partialResult });
+        tool.partialResult = partialResult;
         break;
       }
       case "tool_execution_end": {
         const tool = this.state.tools.find((tool) => tool.toolCallId === event.toolCallId);
         if (!tool) throw new Error("Pi tool result has no start");
-        this.reserve(`tool:${tool.toolCallId}`, { ...tool, partialResult: undefined, result: event.result });
+        const result = frontendDetails(tool.toolName, event.result);
+        this.reserve(`tool:${tool.toolCallId}`, { ...tool, partialResult: undefined, result });
         tool.state = "completed";
         tool.partialResult = undefined;
-        tool.result = event.result;
+        tool.result = result;
         tool.isError = event.isError;
         tool.durationMs = event.durationMs;
         break;
@@ -559,20 +618,17 @@ export class PiConversation {
       case "summarization_retry_scheduled": case "summarization_retry_attempt_start": this.reserve("execution:summarization", event); this.state.execution.summarization = event; break;
       case "summarization_retry_finished": this.reserve("execution:summarization", undefined); this.state.execution.summarization = undefined; break;
       case "session_info_changed":
-        if (this.state.piState) {
-          this.reserve("pi_state", { ...this.state.piState, sessionName: event.name });
-          this.state.piState.sessionName = event.name;
+        if (state) {
+          this.reserve("pi_state", { ...state, sessionName: event.name });
+          state.sessionName = event.name;
         }
         break;
-      case "thinking_level_changed": if (this.state.piState) this.state.piState.thinkingLevel = event.level; break;
+      case "thinking_level_changed": if (state) state.thinkingLevel = event.level; break;
     }
-    if (this.state.piState) {
-      this.state.piState.isStreaming = this.state.execution.running;
-      this.state.piState.isCompacting = this.state.execution.compaction?.type === "compaction_start";
-      this.state.piState.pendingMessageCount = this.state.queue.steering.length + this.state.queue.followUp.length;
-      if (isStreaming !== this.state.piState.isStreaming || isCompacting !== this.state.piState.isCompacting
-        || pendingMessageCount !== this.state.piState.pendingMessageCount || sessionName !== this.state.piState.sessionName
-        || thinkingLevel !== this.state.piState.thinkingLevel) this.revisions.status++;
+    if (state) {
+      state.isStreaming = this.state.execution.running;
+      state.isCompacting = this.state.execution.compaction?.type === "compaction_start";
+      state.pendingMessageCount = this.state.queue.steering.length + this.state.queue.followUp.length;
     }
   }
 
@@ -584,8 +640,10 @@ export class PiConversation {
     // Deltas are charged once. End records may duplicate their block content;
     // this conservative upper bound is released at authoritative message_end.
     this.reserveBytes("partial", (this.liveSizes.get("partial") ?? 0) + ("delta" in update ? size(update.delta) : size(update)));
-    if (update.type === "done") { partial.message = update.message; return; }
-    if (update.type === "error") { partial.message = update.error; return; }
+    if (update.type === "done" || update.type === "error") {
+      partial.message = frontendMessage(update.type === "done" ? update.message : update.error, true);
+      return;
+    }
     if (update.type === "start") return;
     const index = update.contentIndex;
     if (!Number.isSafeInteger(index) || index < 0 || index > 4096) throw new Error("Invalid Pi assistant content index");

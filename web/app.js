@@ -1414,28 +1414,52 @@ function createConversation(host, row) {
   let workersContext;
   function createWorkerView(worker, captured) {
     const details = text("details", "", "subagent-runs"), summary = text("summary", "");
-    const info = text("div", ""), actions = text("div", "", "actions"), output = text("div", "");
+    const info = text("div", ""), task = text("div", ""), actions = text("div", "", "actions"), output = text("div", "");
     details.dataset.runId = worker.runId;
-    details.append(summary, info, actions, output);
-    const view = { details, summary, info, actions, buttons: {} };
-    let selection = 0;
-    const current = ticket => !disposed && connected && sameContext(captured) && ticket === selection
-      && workerViews.get(worker.runId) === view && details.isConnected;
+    details.append(summary, info, task, actions, output);
+    const view = { details, summary, info, actions, buttons: {}, assignmentId: worker.assignment?.id, readTask };
+    let selection = 0, taskSelection = 0;
+    const current = () => sameContext(captured) && workerViews.get(worker.runId) === view && details.isConnected;
+    const readSpawn = async (artifact, offset = 0, version) => (await captured.client.request("resource.read", {
+      kind: "spawn", runId: worker.runId, artifact, offset, ...(version ? { version } : {}), runtimeRevision: captured.runtimeRevision,
+    })).data;
+    async function readTask() {
+      const ticket = ++taskSelection;
+      const open = () => current() && details.open && ticket === taskSelection;
+      if (!open()) return;
+      task.replaceChildren(text("p", "Loading current task..."));
+      try {
+        const chunks = [];
+        let offset = 0, version;
+        do {
+          const page = await readSpawn("status", offset, version);
+          if (!open()) return;
+          chunks.push(page.text);
+          offset = page.nextOffset;
+          version = page.version;
+        } while (offset != null);
+        const record = JSON.parse(chunks.join(""));
+        const prompt = record.assignments?.at(-1)?.prompt ?? record.prompt;
+        task.replaceChildren(...(prompt ? [text("h4", "Current task"), text("pre", prompt)] : []));
+      } catch (error) {
+        if (open()) task.replaceChildren(text("p", `Could not load current task: ${error.message}`), button("Retry", readTask));
+      }
+    }
+    details.addEventListener("toggle", readTask);
     async function read(artifact, offset = 0, version) {
-      if (!current(selection)) return;
+      if (!current()) return;
       const ticket = ++selection;
       output.replaceChildren(text("p", "Loading artifact..."));
       try {
-        const result = await captured.client.request("resource.read", { kind: "spawn", runId: worker.runId, artifact, offset, ...(version ? { version } : {}), runtimeRevision: captured.runtimeRevision });
-        if (!current(ticket)) return;
-        const page = result.data;
+        const page = await readSpawn(artifact, offset, version);
+        if (!current() || ticket !== selection) return;
         const report = artifact === "result" && page.offset === 0 && page.nextOffset == null ? reportNodes(page.text) : undefined;
         if (report) { output.replaceChildren(...report, button("Reload", () => read(artifact))); return; }
         output.replaceChildren(text("p", `${artifact}: bytes ${page.offset}..${page.offset + new TextEncoder().encode(page.text).length}/${page.size}`), text("pre", page.text));
         if (page.nextOffset != null) output.append(button("Next chunk", () => read(artifact, page.nextOffset, page.version)));
         output.append(button("Reload", () => read(artifact)));
       } catch (error) {
-        if (current(ticket)) output.replaceChildren(text("p", error.message));
+        if (current() && ticket === selection) output.replaceChildren(text("p", error.message));
       }
     }
     for (const [artifact, label] of [["transcript", "transcript"], ["result", "report"], ["patch", "diff"]]) {
@@ -1469,8 +1493,11 @@ function createConversation(host, row) {
       for (const pending of worker.pendingRequests || []) info.push(text("p", `Pending ${pending.kind}: ${pending.question || pending.tool || ""}`));
       if (worker.error || worker.cleanupError) info.push(text("p", [worker.error, worker.cleanupError].filter(Boolean).join("\n")));
       if (worker.integration && worker.integration !== "not_applicable") info.push(text("p", `Integration: ${worker.integration}${worker.integrationReason ? ` (${worker.integrationReason})` : ""}`));
-      if (worker.assignment?.prompt) info.push(text("h4", "Current task"), text("pre", worker.assignment.prompt));
       view.info.replaceChildren(...info);
+      if (view.assignmentId !== worker.assignment?.id) {
+        view.assignmentId = worker.assignment?.id;
+        void view.readTask();
+      }
       for (const action of view.actions.children) action.disabled = !connected;
       view.buttons.patch.hidden = !worker.hasPatch;
       if ($("workers").children[index] !== view.details) $("workers").insertBefore(view.details, $("workers").children[index] || null);
@@ -1681,7 +1708,7 @@ function createConversation(host, row) {
           && entry.message.content.some(block => block.type === "toolCall" && block.id === tool.toolCallId)) : [];
       return [entry, ...tools.flatMap(tool => {
         const key = `tool-${tool.messageKey || entry.anchor}-${tool.toolCallId}`;
-        if (historyKeys.has(key)) return [];
+        if (historyKeys.has(key) || tool.state === "completed" && !tool.result) return [];
         const message = tool.result ? { ...tool.result, role: "toolResult", toolName: tool.toolName,
           toolCallId: tool.toolCallId, isError: tool.isError || tool.result.isError } : { role: "toolResult" };
         return [{ key, message, tool: tool.result ? undefined : tool, execution: tool }];
@@ -1730,9 +1757,8 @@ function createConversation(host, row) {
         const name = execution && skillName(execution.toolName, execution.args);
         const skill = skillCalls.get(id) || (name ? { name, path: execution.args.path } : undefined);
         if (!skill) continue;
-        if (execution) Object.assign(skill, { result: execution.result || execution.partialResult, state: execution.state,
-          isError: execution.isError || execution.result?.isError });
-        else Object.assign(skill, { result: message, state: "completed", isError: message.isError });
+        if (message.toolCallId) Object.assign(skill, { result: message, state: "completed", isError: message.isError });
+        else if (execution) Object.assign(skill, { result: execution.partialResult, state: execution.state, isError: execution.isError });
         skills.set(key, skill);
       }
     }

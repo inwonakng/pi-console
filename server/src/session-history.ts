@@ -1,14 +1,12 @@
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { RpcResponse } from "@earendil-works/pi-coding-agent";
-import { messageKey, type PiMessage } from "./pi-conversation.js";
+import { historyMessage, type FrontendHistory, type PiMessage } from "./pi-conversation.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
 import { readResource, type ResourceContext } from "./resource-reads.js";
 
-export type TranscriptPreview = { messages: PiMessage[]; messageKeys: string[]; omittedMessages: number };
-
 /** Best-effort saved-history fallback. Complex projections remain worker-owned. */
-export async function savedHistoryPreview(context: ResourceContext): Promise<TranscriptPreview | undefined> {
+export async function savedHistoryPreview(context: ResourceContext): Promise<FrontendHistory | undefined> {
   let page = await readResource(context, { kind: "history" });
   const version = page.version;
   let text = page.text;
@@ -36,7 +34,8 @@ export async function savedHistoryPreview(context: ResourceContext): Promise<Tra
     entries.set(entry.id, entry);
     leaf = entry.id;
   }
-  const messages: PiMessage[] = [];
+  const messages: FrontendHistory["messages"] = [];
+  const messageKeys: string[] = [];
   const seen = new Set<string>();
   while (leaf) {
     if (seen.has(leaf)) return;
@@ -46,12 +45,13 @@ export async function savedHistoryPreview(context: ResourceContext): Promise<Tra
     if (!entry) return;
     if (entry.type === "message") {
       if (!object(entry.message) || typeof entry.message.role !== "string") return;
-      messages.push(entry.message as PiMessage);
+      const { message, key } = historyMessage(entry.message as PiMessage);
+      messages.push(message);
+      messageKeys.push(key);
     }
     leaf = entry.parentId as string | undefined;
   }
-  messages.reverse();
-  return { messages, messageKeys: messages.map(messageKey), omittedMessages: 0 };
+  return { messages: messages.reverse(), messageKeys: messageKeys.reverse(), omittedMessages: 0 };
 }
 
 // Private worker wire contract; public snapshot paging is handled separately.
@@ -60,24 +60,24 @@ export const HISTORY_STATUS = "pi-console-history-result";
 export const HISTORY_RESULT_BYTES = 80 * 1024 * 1024 - 64 * 1024;
 export type HistoryKind = "projection" | "entries" | "tree" | "treeEntries";
 export type HistoryIdentity = { version: 1; invocationId: string; runtimeId: string; sessionId: string; sessionFile: string; kind: HistoryKind };
-export type ProjectedHistory = { messages: PiMessage[]; omittedMessages: number };
 type Entries = Extract<RpcResponse, { command: "get_entries"; success: true }>["data"];
 type Tree = Extract<RpcResponse, { command: "get_tree"; success: true }>["data"];
 type TreeEntries = { entries: Record<string, unknown>[]; leafId: string | null };
-export type HistoryData = ProjectedHistory | Entries | Tree | TreeEntries;
+export type HistoryData = FrontendHistory | Entries | Tree | TreeEntries;
 
 /** Correlated history stream with bounded messages. Malformed transport fails closed. */
 export class HistoryRead {
   private readonly chunks: string[] = [];
   private bytes = 0;
   private index = 0;
-  private readonly messages: PiMessage[] = [];
+  private readonly messages: FrontendHistory["messages"] = [];
+  private readonly messageKeys: string[] = [];
   private terminal = false;
   private failure?: CommandError;
   private data?: HistoryData;
   readonly limit: number;
 
-  constructor(readonly identity: HistoryIdentity, private readonly base?: readonly PiMessage[]) {
+  constructor(readonly identity: HistoryIdentity, private readonly base?: FrontendHistory) {
     this.limit = identity.kind === "projection" ? 16 * 1024 * 1024 : HISTORY_RESULT_BYTES;
   }
 
@@ -100,7 +100,9 @@ export class HistoryRead {
         if (Buffer.byteLength(text) > this.limit) throw new Error("Projected message limit exceeded");
         const message: unknown = JSON.parse(text);
         if (!object(message) || typeof message.role !== "string") throw new Error("Invalid projected message");
-        this.messages.push(message as PiMessage);
+        const visible = historyMessage(message as PiMessage);
+        this.messages.push(visible.message);
+        this.messageKeys.push(visible.key);
         this.chunks.length = 0;
         this.bytes = 0;
       }
@@ -115,14 +117,19 @@ export class HistoryRead {
         || Object.keys(value).some(key => !keys.includes(key))) throw new Error("Invalid history refusal");
       this.chunks.length = 0;
       this.messages.length = 0;
+      this.messageKeys.length = 0;
       this.failure = new CommandError(value.code, value.error);
     } else if (this.identity.kind === "projection") {
       keys.push("status", "messages", "keep");
       const keep = value.keep;
       if (value.status !== "completed" || value.messages !== this.messages.length || this.chunks.length
-        || keep !== undefined && (typeof keep !== "number" || !Number.isSafeInteger(keep) || keep < 0 || keep > (this.base?.length ?? -1))
+        || keep !== undefined && (typeof keep !== "number" || !Number.isSafeInteger(keep) || keep < 0 || keep > (this.base?.messages.length ?? -1))
         || Object.keys(value).some(key => !keys.includes(key))) throw new Error("Invalid projection completion");
-      this.data = { messages: keep ? this.base!.slice(0, keep).concat(this.messages) : this.messages, omittedMessages: 0 };
+      this.data = {
+        messages: keep ? this.base!.messages.slice(0, keep).concat(this.messages) : this.messages,
+        messageKeys: keep ? this.base!.messageKeys.slice(0, keep).concat(this.messageKeys) : this.messageKeys,
+        omittedMessages: 0,
+      };
     } else {
       keys.push("status", "bytes");
       const text = this.chunks.join("");

@@ -302,20 +302,6 @@ local function merge_details(old_details, new_details)
 	return merged
 end
 
-local function spawn_details(state, details)
-	local id = run_id(details)
-	if type(id) ~= "string" or type(state.session_file) ~= "string"
-		or state.spawn_runs_session_file ~= state.session_file then
-		return details
-	end
-	for _, run in ipairs(state.spawn_runs or {}) do
-		if run_id(run) == id then
-			return merge_details(details, run)
-		end
-	end
-	return details
-end
-
 local function markdown_code_span(text)
 	text = tostring(text or "")
 	local longest = 0
@@ -779,7 +765,6 @@ function M.store(state, tool_name, text, filetype, details, display, tool_call_i
 	state.next_tool_output_id = state.next_tool_output_id + 1
 	local id = state.next_tool_output_id
 	local call = tool_call_id and state.tool_calls and state.tool_calls[tool_call_id]
-	if tool_name == "spawn" and not is_error then details = spawn_details(state, details) end
 	state.tool_outputs[id] = {
 		name = tool_name or "tool",
 		text = text or "",
@@ -822,7 +807,6 @@ function M.store_or_update_live(state, tool_name, tool_call_id, text, filetype, 
 		output.display = display or output.display
 		output.args = call_args_for_id(state, tool_call_id) or output.args
 		if output.name == "spawn" and not output.is_error then
-			output.details = spawn_details(state, output.details)
 			M.bind_spawn_run(state, output.details, output_id)
 		end
 		output.spawn = spawn_artifacts(output.name, output.text, output.details)
@@ -869,7 +853,7 @@ function M.store_or_update_spawn_run(state, run, text)
 		end
 		output.text = text or output.text or ""
 		output.filetype = infer_filetype(output.name, output.text)
-		output.details = spawn_details(state, merge_details(output.details, run))
+		output.details = merge_details(output.details, run)
 		output.display = nil
 		output.spawn = spawn_artifacts(output.name, output.text, output.details)
 		M.bind_spawn_run(state, output.details, output_id)
