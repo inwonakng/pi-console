@@ -132,7 +132,7 @@ function prepareSessionStop(host, row, pending = {}) {
     if (pendingStops.get(key) !== pending) return;
     try {
       if (!canStopSession(host, row) || host.client !== connection || host.hello.serviceEpoch !== envelope.serviceEpoch) {
-        throw new Error("Host connection changed. Stop was cancelled; it was not replayed.");
+        throw new Error("Host connection changed. Stop cancelled.");
       }
       const receipt = receiptResult(await connection.request("session.manage", envelope));
       await terminalReceipt(connection, "session.manage.status", {
@@ -566,7 +566,7 @@ async function restartHost(host, force = false) {
     } catch (error) {
       if (error.delivery === "rejected" || error.delivery === "not_sent") throw error;
       // Lost acknowledgement: query the original ID only. Never replay restart.
-      host.restartMessage = `Acknowledgement lost. Checking restart ${query.id}; it was not replayed.`;
+      host.restartMessage = `Connection lost. Checking restart ${query.id}...`;
     }
     const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
@@ -592,7 +592,7 @@ async function restartHost(host, force = false) {
       }
       host.client.close("Refreshing the replacement server identity.", "server_identity_refresh");
     }
-    throw new Error(`Restart ${query.id} is unconfirmed. Check Last restart or service.log before retrying. Restart was not replayed.`);
+    throw new Error(`Restart ${query.id} is unconfirmed. Check Last restart or service.log before retrying.`);
   } catch (error) {
     host.restartMessage = error.message;
     throw error;
@@ -1134,7 +1134,7 @@ window.addEventListener("pagehide", event => {
     host.client?.close(undefined, "pagehide");
   }
   for (const conversation of conversations.values()) {
-    if (event.persisted) conversation.disconnect("Page suspended. Commands were not replayed.", "pagehide");
+    if (event.persisted) conversation.disconnect("Page suspended.", "pagehide");
     else conversation.dispose("pagehide");
   }
 });
@@ -1278,7 +1278,7 @@ function createConversation(host, row) {
     try { receipt = receiptResult(await connection.request("command", envelope)); }
     catch (error) {
       if (error.delivery === "uncertain") {
-        $("command-status").textContent = `${operation}: outcome unknown (${envelope.id}). Not replayed; inspect before retrying.`;
+        $("command-status").textContent = `${operation}: outcome unknown (${envelope.id}). Check before retrying.`;
         error.message += ` Command: ${envelope.id}. Inspect before resubmitting.`;
       }
       throw error;
@@ -1403,7 +1403,7 @@ function createConversation(host, row) {
       : !row.live && host.connected ? "Session stopped. Resume it from History."
       : !host.connected || !connected ? host.recovery.blocked || recovery.blocked || !recoveryAllowed
         ? "Disconnected. Review the host registration or reconnect explicitly."
-        : "Disconnected. Recovering while online and visible; commands are not replayed."
+        : "Disconnected. Reconnecting..."
       : !controlled ? "Take control in Options to send a prompt."
       : !ready ? "Waiting for session setup." : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
     renderSettings();

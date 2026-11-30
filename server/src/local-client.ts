@@ -24,7 +24,7 @@ export class LocalClient {
   private constructor(private readonly socket: Duplex, private readonly event: (record: Record<string, unknown>) => void) {
     this.writer = new RecordWriter(socket);
     socket.on("error", (error: Error) => this.failed(error));
-    void this.read().catch((error) => this.failed(error)).finally(() => this.failed(Object.assign(new Error("Service disconnected; accepted mutations were not replayed. Reconnect and inspect command status."), { code: "service_disconnected" })));
+    void this.read().catch((error) => this.failed(error)).finally(() => this.failed(Object.assign(new Error("Service disconnected. Reconnect to check command status."), { code: "service_disconnected" })));
   }
   static async open(root: string, channel: Channel, event: (record: Record<string, unknown>) => void = () => undefined,
     signal?: AbortSignal): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {

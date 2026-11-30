@@ -70,7 +70,7 @@ function M.open(options, workspace_id, pinned)
 		end
 	end
 	local function ensure_windows()
-		if not vim.api.nvim_win_is_valid(list_win) then options.notify("File list closed; reopen the review. Drafts are unchanged."); return false end
+		if not vim.api.nvim_win_is_valid(list_win) then options.notify("File list closed; reopen the review."); return false end
 		if not before_win or not vim.api.nvim_win_is_valid(before_win) then
 			local blank = vim.api.nvim_create_buf(false, true)
 			vim.bo[blank].bufhidden = "wipe"
@@ -117,7 +117,7 @@ function M.open(options, workspace_id, pinned)
 	end
 	local function alive() return options.current(captured) end
 	local function query(payload, callback)
-		if not alive() then options.notify("Review context changed; reopen it. Local drafts are unchanged."); return end
+		if not alive() then options.notify("Review context changed; reopen it."); return end
 		options.request("resource.read", vim.tbl_extend("force", payload, { runtimeRevision = captured.revision }), function(ok, result)
 			if not alive() then return end
 			if not ok then options.notify(result.message or "Workspace review unavailable"); return end
@@ -134,14 +134,14 @@ function M.open(options, workspace_id, pinned)
 		if not action or not action.pending then return false end
 		if not alive() then options.notify("Old review context; inspect the original review action via :PiLogs / :PiDrafts."); return true end
 		options.request("command.status", { commandId = action.pending, serviceEpoch = captured.epoch }, function(ok, receipt)
-			if ok then action.status(receipt) else options.notify("Review action status unavailable; original ID retained.") end
+			if ok then action.status(receipt) else options.notify("Review action status unavailable.") end
 		end)
 		return true
 	end
 	local function mutate(buf, reference, operation, path)
 		local action = actions[buf]
 		if action and action.pending then lookup_action(buf); return end
-		if not alive() then options.notify("Old review context cannot mutate; drafts retained."); return end
+		if not alive() then options.notify("Review context changed; reopen it."); return end
 		if not present(reference) or action and action.used then options.notify("Reopen the review before another index/restore action."); return end
 		local function unsaved_restore()
 			if operation ~= "restore" then return false end
@@ -165,7 +165,7 @@ function M.open(options, workspace_id, pinned)
 				if receipt.status == "completed" or receipt.status == "failed" then
 					action.pending = nil
 					action.used = receipt.status == "completed"
-					if receipt.status == "completed" then options.notify("Review action completed. Reopen the review for fresh versions; local drafts are unchanged. Restore recovery is in :PiLogs.") end
+					if receipt.status == "completed" then options.notify("Review action completed. Reopen the review for fresh versions. Restore recovery is in :PiLogs.") end
 				end
 			end
 			action.pending = options.command("workspace.review." .. operation, { actionId = reference, confirmed = operation == "restore" and true or nil }, function(ok, receipt)
@@ -186,7 +186,7 @@ function M.open(options, workspace_id, pinned)
 		local pair = files[path]
 		if pair then
 			if vim.api.nvim_buf_is_valid(pair.before) and vim.api.nvim_buf_is_valid(pair.after) then display_file(pair)
-			else options.notify("Review buffer closed; reopen the review. Other drafts are unchanged.") end
+			else options.notify("Review buffer closed; reopen the review.") end
 			return
 		end
 		local payload = { kind = "workspaceReviewFile", reviewId = review.reviewId, path = path }
@@ -210,7 +210,7 @@ function M.open(options, workspace_id, pinned)
 			local function lookup()
 				if not save_id or not alive() then return end
 				options.request("command.status", { commandId = save_id, serviceEpoch = captured.epoch }, function(ok, result)
-					if not ok then options.notify("Save status unavailable; original ID and draft retained."); return end
+					if not ok then options.notify("Save status unavailable."); return end
 					status(result)
 				end)
 			end
@@ -218,7 +218,7 @@ function M.open(options, workspace_id, pinned)
 				if save_id then options.notify("Unresolved save; checking the original request only."); lookup(); return end
 				if lookup_action(target) then return end
 				if not editable then options.notify(page.unsupported or "Historical reviews are read-only"); return end
-				if not alive() then options.notify("Old review context cannot save; draft retained."); return end
+				if not alive() then options.notify("Review context changed; cannot save."); return end
 				submitted = contents(target)
 				save_id = options.command("workspace.review.save", { resourceId = resource_id, expectedVersion = version, text = submitted }, function(ok, result)
 					if ok then status(result)
@@ -367,7 +367,7 @@ function M.open(options, workspace_id, pinned)
 		end
 		vim.keymap.set("n", "gS", function() lookup_action(buf) end, { buffer = buf, desc = "Look up original review action" })
 		vim.keymap.set("n", "r", function()
-			if not alive() then options.notify("Review context changed; use :PiWorkspaceReview for the current selection. Drafts are unchanged."); return end
+			if not alive() then options.notify("Review context changed; use :PiWorkspaceReview for the current selection."); return end
 			M.open(options, workspace_id, pinned)
 		end, { buffer = buf, desc = "Open fresh review (preserve drafts)" })
 		for row = 1, #output do

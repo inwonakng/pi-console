@@ -164,7 +164,7 @@ async function main(): Promise<void> {
   const port = listenerPort(flags.get("--port"), channel);
   if (action === "reconcile") {
     await reconcileService({ root, channel, appRoot: options.appRoot });
-    console.log("Reconciled ownership. Reboot-interrupted job outcomes remain unknown. No worker started or command replayed; start the service, inspect saved data, then explicitly resume."); return;
+    console.log("Reconciled ownership. Start the service, then resume sessions as needed."); return;
   }
   if (action === "run") {
     await managementIdentity(options.appRoot, channel);
@@ -196,7 +196,7 @@ async function main(): Promise<void> {
       if (!(error instanceof ServiceRecoveryRequired) || !["start", "restart"].includes(action!)
         || !process.stdin.isTTY || !process.stderr.isTTY) throw error;
       console.error(terminalText(error.reason, "33", process.stderr));
-      console.error("Reconciliation preserves saved data and does not replay commands or resume sessions. Live or unresolved workers still block startup.");
+      console.error("Live or unresolved workers still block startup.");
       const prompt = createInterface({ input: process.stdin, output: process.stderr });
       let answer: string;
       try { answer = await prompt.question("Reconcile interrupted ownership and start the server? [y/N] "); }
@@ -205,14 +205,11 @@ async function main(): Promise<void> {
       // Management has released its lock. Recovery acquires its own locks and
       // rechecks ownership; the retry then performs normal startup checks again.
       await reconcileService({ root, channel, appRoot: options.appRoot });
-      console.error("Reconciled ownership. Interrupted job outcomes may remain unknown. Starting the server; saved sessions remain stopped.");
+      console.error("Reconciled ownership. Starting the server.");
       result = await manage();
     }
     if (result.hello) await reportStarted(result.hello, result.alreadyRunning, result.startup);
     else if (result.message) console.log(terminalText(result.message, "22;32", process.stdout));
-    if (action === "stop" || action === "restart" || action === "disable") {
-      console.log("Saved history is preserved; sessions are not resumed by this command.");
-    }
     return;
   }
   if (action === "status") {

@@ -62,7 +62,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
             throw new Error("Incompatible service identity/protocol/channel/capabilities; no fallback");
           }
           if (target.hostId && hello.hostId !== target.hostId) {
-            throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching. No mutation was sent.");
+            throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching.");
           }
           const { endpoint: _endpoint, remoteEndpoint: _remoteEndpoint, ...publicHello } = hello;
           await send({ type: "response", id: record.id, success: true, result: { ...publicHello,

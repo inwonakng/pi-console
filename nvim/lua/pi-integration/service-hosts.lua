@@ -454,17 +454,17 @@ function M.open(entry, in_place)
 			if opening[key] ~= intent or not host.connected or host.connection ~= connection
 				or host.hello.serviceEpoch ~= epoch then return end
 			intent.checking = nil
-			if not ok then notify(result.message or "Session state unavailable; no resume was sent"); return end
+			if not ok then notify(result.message or "Session state unavailable"); return end
 			if result.serviceEpoch ~= epoch then return end
 			for _, row in ipairs(result.sessions or {}) do
 				if row.id == entry.session_id then
-					if row.archived or row.deleted then notify("Session is archived or deleted; no resume was sent"); return end
+					if row.archived or row.deleted then notify("Session is archived or deleted"); return end
 					if row.live then select(true)
 					else opening[key] = nil; resume_session() end
 					return
 				end
 			end
-			notify("Session no longer exists; no resume was sent")
+			notify("Session no longer exists")
 		end)
 	elseif resume and not local_selection and not intent then
 		if not require("pi-integration.backends.tmux").available() then return nil, "Opening a conversation from this view requires tmux" end
@@ -501,7 +501,7 @@ saved_request = function(host, envelope, callback)
 			notify(envelope.operation .. ": " .. receipt.status .. (receipt.error and ("\n" .. receipt.error.message) or ""))
 			if callback then callback(receipt) end
 		else
-			notify("Saved-session request was not replayed. " .. tostring(receipt.message or "Disconnected") .. " Inspect :PiSavedOperations.")
+			notify("Saved-session request outcome unknown. " .. tostring(receipt.message or "Disconnected") .. " Inspect :PiSavedOperations.")
 			if callback then callback({ status = "unknown", error = { message = receipt.message or "Disconnected; inspect :PiSavedOperations" } }) end
 		end
 	end)
@@ -527,7 +527,7 @@ function M.saved_operations()
 				end)
 				require("pi-integration.logs").notify(item.envelope.operation .. ": " .. outcome_label(receipt), vim.log.levels.INFO, { title = "Saved-session outcome" })
 				if receipt.status == "unknown" or receipt.status == "uncertain" then
-					vim.ui.select({ "Allow a new saved-session request", "Keep protected" }, { prompt = "Original work may have partially or fully run. Inspect the session/workspace state on that host first. This does not replay it." }, function(choice)
+					vim.ui.select({ "Allow a new saved-session request", "Keep protected" }, { prompt = "Original work may have partially or fully run. Inspect the session/workspace state on that host first." }, function(choice)
 						if choice ~= "Allow a new saved-session request" then return end
 						local saved, err = store.update("saved-requests", vim.empty_dict(), function(records)
 							local entry = records[item.host_id .. "/" .. item.envelope.id]
@@ -537,7 +537,7 @@ function M.saved_operations()
 						if not saved then notify(err) end
 					end)
 				end
-			else notify(receipt.message or "Status unavailable; nothing replayed") end
+			else notify(receipt.message or "Status unavailable") end
 		end)
 	end)
 end
@@ -740,7 +740,7 @@ function M.history_picker(identity, opts)
 						end
 					end
 					if #chosen == 1 then open(); return end
-					local lines = { "Resume/open " .. #chosen .. " conversations on " .. label .. "? No work is replayed." }
+					local lines = { "Resume/open " .. #chosen .. " conversations on " .. label .. "?" }
 					for _, row in ipairs(chosen) do
 						table.insert(lines, host_label(owners[row].host) .. " | " .. session_title(row) .. (row.cwd and (" | " .. row.cwd) or ""))
 					end
@@ -906,7 +906,7 @@ local function save_management(host_id, envelope, receipt)
 end
 function M.management_operations()
 	local records = store.load("management", vim.empty_dict())
-	vim.ui.select(vim.tbl_values(records), { prompt = "Management outcomes (status only; never replay)", format_item = function(item)
+	vim.ui.select(vim.tbl_values(records), { prompt = "Management outcomes", format_item = function(item)
 		local host = M.find(item.host_id)
 		return host_label(host or {}) .. " | " .. session_label(host, item.envelope.sessionId) .. " | " .. item.envelope.operation .. " | " .. (item.receipt and item.receipt.status or "unknown")
 	end }, function(item)
@@ -959,7 +959,7 @@ function M.manage(entry, action, argument)
 		local saved, err = save_management(entry.host_id, envelope)
 		if not saved then notify("Nothing sent: " .. tostring(err)); return end
 		connection.request("session.manage", envelope, function(ok, receipt)
-			if not ok then notify(tostring(receipt.message) .. " Inspect :PiManagement; nothing was replayed."); return end
+			if not ok then notify(tostring(receipt.message) .. " Inspect :PiManagement."); return end
 			local stored, failure = save_management(entry.host_id, envelope, receipt)
 			if not stored then notify(failure) end
 			local attempts = 0
@@ -1069,7 +1069,7 @@ local function poll_restart(host, pending)
 	if hosts[host.key] ~= host or host.target.enabled == false then host.restart = nil; return end
 	if vim.uv.hrtime() / 1e6 > pending.deadline then
 		host.restart = nil
-		notify(host.alias .. ": restart outcome unconfirmed. Use Last server restart or inspect service.log. Request " .. pending.id .. ". Restart was not replayed.")
+		notify(host.alias .. ": restart outcome unconfirmed. Use Last server restart or inspect service.log. Request " .. pending.id .. ".")
 		return
 	end
 	if host.connected and host.connection and pending.connection ~= host.connection then pending.reading = false end
@@ -1098,7 +1098,7 @@ local function poll_restart(host, pending)
 end
 restart_server = function(host, force)
 	if not restart_supported(host) then notify("Connect to a server supporting frontend restart first"); return end
-	if host.restart then notify("A restart is pending. Use Last server restart; it will not be replayed."); return end
+	if host.restart then notify("A restart is pending. Use Last server restart."); return end
 	local identity, epoch, connection = host.host_id, host.hello.serviceEpoch, host.connection
 	local label = force and "Force restart server" or "Restart server"
 	vim.ui.select({ label, "Cancel" }, { prompt = label .. " on " .. host_label(host) .. " [" .. channel .. "]? "
@@ -1110,7 +1110,7 @@ restart_server = function(host, force)
 		connection.request("service.restart", { id = pending.id, serviceEpoch = epoch, hostId = identity, confirmed = true, force = pending.force }, function(ok, result)
 			if not ok then
 				if result.code and result.code ~= "disconnected" and result.code ~= "service_disconnected" then host.restart = nil end
-				notify(result.message .. "\nRequest " .. pending.id .. ". Restart was not replayed.")
+				notify(result.message .. "\nRequest " .. pending.id .. ".")
 			end
 		end)
 		poll_restart(host, pending)

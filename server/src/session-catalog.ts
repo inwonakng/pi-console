@@ -475,7 +475,7 @@ export class SessionCatalog {
       // Indexed bulk transition, no historical receipt hydration. Recovery blobs
       // are separate and unchanged. Old envelopes never regain admission authority.
       this.db.prepare(`UPDATE commands SET status='uncertain', receipt=json_set(receipt, '$.status','uncertain',
-        '$.error',json_object('code','owner_interrupted','message','Service stopped before a durable command outcome; review, do not replay')) WHERE status='accepted'`).run();
+        '$.error',json_object('code','owner_interrupted','message','Service stopped before the command outcome was recorded; outcome unknown')) WHERE status='accepted'`).run();
       const sessions = this.db.prepare("SELECT DISTINCT session_id FROM queue").all();
       for (const row of sessions) {
         const items = this.queue(String(row.session_id));

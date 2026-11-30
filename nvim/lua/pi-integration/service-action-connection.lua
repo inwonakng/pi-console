@@ -39,7 +39,7 @@ function M.new(ctx)
 			action = nil
 			status(nil)
 			if not ok then
-				ctx.notify((reason or "Connection recovery failed.") .. " Text remains local; no action was retried.")
+				ctx.notify((reason or "Connection recovery failed.") .. " Text kept in the input.")
 				return
 			end
 			executing = true

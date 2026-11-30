@@ -16,7 +16,7 @@ export type ReviewRecovery = { path: string; existed: boolean; encoding: "base64
 export type ReviewGit = (args: string[], index?: string) => Promise<Buffer>;
 
 function digest(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
-function conflict(): never { throw new CommandError("resource_conflict", "Review file, index or HEAD changed; reopen the review. No automatic retry is allowed."); }
+function conflict(): never { throw new CommandError("resource_conflict", "Review file, index or HEAD changed; reopen the review."); }
 function unavailable(message: string): never { throw new CommandError("resource_unavailable", message); }
 function missing(error: unknown): boolean { return error instanceof Error && "code" in error && error.code === "ENOENT"; }
 function identity(path: string): string {

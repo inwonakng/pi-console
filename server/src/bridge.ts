@@ -125,7 +125,7 @@ async function main(): Promise<void> {
     if (closed) { client.close(); return; }
     control = new BridgeControl(client, output, () => writer.queuedBytes);
     if (expectedHost && opened.hello.hostId !== expectedHost) {
-      throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching. No mutation was sent.");
+      throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching.");
     }
     output({ type: "hello", result: opened.hello });
     ready = true;

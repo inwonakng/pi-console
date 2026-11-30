@@ -61,7 +61,7 @@ function M.open(options)
 			pending[job.jobId] = "accepting"
 			local id = invoke("bash.join", { jobId = job.jobId }, function(result)
 				pending[job.jobId] = nil
-				options.notify(result and result.kind == "bash_join_cancelled" and "Bash join cancelled; command not stopped." or "Bash join finished (agent result remains uncollected).")
+				options.notify(result and result.kind == "bash_join_cancelled" and "Bash join cancelled; command still running." or "Bash join finished (agent result remains uncollected).")
 				refresh()
 			end, function(receipt)
 				if receipt.status == "accepted" and receipt.result then pending[job.jobId] = receipt.result.waitId end

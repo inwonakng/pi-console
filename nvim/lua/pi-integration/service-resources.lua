@@ -174,12 +174,12 @@ function M.edit(options, resource, query, title, filetype, anchor)
 			if not alive() then options.notify("Session context changed; inspect the original command via :PiLogs / :PiDrafts."); return end
 			options.request("command.status", { commandId = save_id, serviceEpoch = captured.epoch }, function(ok, receipt)
 				if not alive() then return end
-				if ok then status(receipt) else options.notify("Save status unavailable; draft and original ID retained.") end
+				if ok then status(receipt) else options.notify("Save status unavailable.") end
 			end)
 		end
 		local function save()
 			if save_id then options.notify("Unresolved save; checking the original request only."); lookup(); return end
-			if not alive() then options.notify("Session context changed; cannot save. Local draft retained."); return end
+			if not alive() then options.notify("Session context changed; cannot save."); return end
 			submitted = contents()
 			save_id = options.command("workspace.review.save", { resourceId = resource_id, expectedVersion = version, text = submitted }, function(ok, receipt)
 				if not alive() then return end

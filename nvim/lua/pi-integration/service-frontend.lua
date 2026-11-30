@@ -145,7 +145,7 @@ local function fields(lines, data, names)
 	end
 end
 local function operation_summary(envelope, receipt)
-	local lines = { "# Action details", "", "Inspect only. Work is never replayed automatically.", "" }
+	local lines = { "# Action details", "" }
 	fields(lines, envelope, { { "operation", "Operation" } })
 	fields(lines, envelope and envelope.payload, {
 		{ "text", "Submitted text" }, { "command", "Shell command" }, { "title", "Session name" },
@@ -179,7 +179,7 @@ local function operation_summary(envelope, receipt)
 		{ "mode", "Original file mode" }, { "encoding", "Recovery encoding" }, { "content", "Original file contents" },
 	})
 	if receipt and receipt.recoveryAvailable then table.insert(lines, "Full recovery text is available through the original operation lookup.") end
-	if not receipt then table.insert(lines, "Outcome unknown. This request is never replayed automatically.") end
+	if not receipt then table.insert(lines, "Outcome unknown.") end
 	return table.concat(lines, "\n")
 end
 local function queue_summary(item)
@@ -277,7 +277,7 @@ local function object_payload(payload)
 end
 local record_command
 local function request(method, payload, callback, background)
-	if not job then notify("Disconnected. Use :PiReconnect; no mutation was retried.", vim.log.levels.WARN); return end
+	if not job then notify("Disconnected. Use :PiReconnect.", vim.log.levels.WARN); return end
 	local id = uid()
 	local done = callback or function() end
 	callbacks[id] = { callback = function(ok, result)
@@ -552,7 +552,7 @@ local function recovered_draft(draft)
 				notify("Attach to the original review session on " .. owner_label(draft.review_host) .. " before status lookup."); return
 			end
 			request("command.status", { serviceEpoch = draft.review_command_epoch, commandId = draft.review_command_id }, function(ok, result)
-				if ok then draft_buffer(scratch_name("review-save-receipt"), operation_summary(nil, result)) else notify(result.message or "Save status unavailable; original identity retained.") end
+				if ok then draft_buffer(scratch_name("review-save-receipt"), operation_summary(nil, result)) else notify(result.message or "Save status unavailable.") end
 			end)
 		end, { buffer = buf, desc = "Inspect recovered original review save" })
 	end
@@ -1002,7 +1002,7 @@ local function disconnected(reason, details, intentional)
 	local waiting_start = pending_host and starting and not starting.context and not starting.busy
 		and starting.entry and not starting.entry.sent and starting or nil
 	for _, envelope in pairs(unresolved) do
-		record_command({ id = envelope.id, status = "unknown", error = { message = "Connection lost before the outcome was confirmed. Reconnect to check its status; nothing will be resent automatically." } }, envelope)
+		record_command({ id = envelope.id, status = "unknown", error = { message = "Connection lost before the outcome was confirmed. Reconnect to check its status." } }, envelope)
 	end
 	tree.close(tree_ctx)
 	state.history_operation, state.history_send = nil, nil
@@ -1122,7 +1122,7 @@ attach = function(id, initial)
 end
 local function host_operation(operation, payload)
 	if not hello or not job then notify("Connect to the service first; no host request was sent."); return end
-	if pending_host then notify("Host request is unresolved. Inspect :PiHostRequest; it was not replayed."); return end
+	if pending_host then notify("Host request is unresolved. Inspect :PiHostRequest."); return end
 	local captured = stamp()
 	local envelope = { id = uid(), serviceEpoch = hello.serviceEpoch, operation = operation, payload = payload }
 	pending_host, pending_host_select = envelope, true
@@ -1231,9 +1231,9 @@ local function recover_host(allow_restore)
 			end
 		else
 			fail_start("Session creation could not be confirmed; submitted text remains in :PiDrafts. Inspect :PiHostRequest before retrying.")
-			notify("Host request outcome unresolved. Inspect :PiHostRequest before explicitly creating/resuming; no replay occurred.", vim.log.levels.WARN)
+			notify("Host request outcome unresolved. Inspect :PiHostRequest before creating or resuming.", vim.log.levels.WARN)
 			if same_selection(captured) then
-				session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :PiHostRequest; no work was replayed."
+				session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :PiHostRequest."
 				render()
 			end
 		end
@@ -1841,7 +1841,7 @@ function M.pick_queue()
 					-- Only this editor's acknowledged edit advances its revision;
 					-- snapshots must not authorize saving over another edit/dispatch.
 					editor.buf = draft_buffer(scratch_name("queue-draft"), item.text, function(buf)
-						if queue_editor ~= editor then notify("Queue editing pause ended; reopen the queue before saving. Draft retained."); return end
+						if queue_editor ~= editor then notify("Queue editing pause ended; reopen the queue before saving."); return end
 						local submitted = text(buf)
 						command("queue.edit", { itemId = item.id, expectedRevision = expected_revision, text = submitted }, function(saved, edit_receipt)
 							if saved and edit_receipt.result and edit_receipt.result.queueItemId == item.id then
@@ -2027,7 +2027,7 @@ function M.show_pending_request()
 	vim.keymap.set("n", "q", close_approval, { buffer = approval_buf })
 end
 function M.show_offers()
-	vim.ui.select(offers, { prompt = "Inspect-only offers (never applied)", format_item = function(update)
+	vim.ui.select(offers, { prompt = "Offers", format_item = function(update)
 		local effect = update.effect.data
 		return effect.type .. ": " .. preview(effect.text or effect.message or effect.key)
 	end }, function(update)
@@ -2954,7 +2954,7 @@ function M.show_drafts()
 	local values = { { value = local_snapshot(), current = true } }
 	local ok, saved = pcall(require("pi-integration.service-drafts").list)
 	if ok then vim.list_extend(values, saved) else notify(tostring(saved), vim.log.levels.ERROR) end
-	vim.ui.select(values, { prompt = "Local draft recovery (inspect only; never replayed)", format_item = function(item)
+	vim.ui.select(values, { prompt = "Local draft recovery", format_item = function(item)
 		local value = item.value
 		return (item.current and "Current frontend " or "") .. tostring(value.saved_at) .. " " .. owner_label(value.host or value.expected_host, value.service_remote, value.service_root)
 			.. " " .. tostring(value.channel or "") .. ": " .. preview(table.concat(value.input_lines or {}, " "))
@@ -2966,7 +2966,7 @@ function M.show_drafts()
 				recovered_draft(draft)
 			end
 			if next(value.unresolved or {}) or value.pending_host or next(value.feedback or {}) then
-				local summaries = { "# Recovered actions", "Inspect only; never replayed." }
+				local summaries = { "# Recovered actions" }
 				for _, entry in ipairs(value.feedback or {}) do table.insert(summaries, operation_summary(entry, entry.receipt)) end
 				for _, envelope in pairs(value.unresolved or {}) do table.insert(summaries, operation_summary(envelope)) end
 				if value.pending_host then table.insert(summaries, operation_summary(value.pending_host)) end
@@ -3211,7 +3211,7 @@ function M.open(restore)
 			request("heartbeat", { controlToken = grant.token, reservationId = editor.id }, function(ok, result)
 				if ok and result.reservationCurrent == false and queue_editor == editor then
 					queue_editor = nil
-					log("Queue editing pause expired; draft retained. Reopen the queue before saving.", vim.log.levels.WARN)
+					log("Queue editing pause expired; reopen the queue before saving.", vim.log.levels.WARN)
 				end
 			end)
 		end
