@@ -79,7 +79,6 @@ function M.new()
 		live_tool_output_by_call = {},
 		tool_items_by_output = {},
 		activity_expanded = {},
-		spawn_run_output_by_id = {},
 		thinking_outputs = {},
 		next_thinking_output_id = 0,
 		skill_tool_calls = {},

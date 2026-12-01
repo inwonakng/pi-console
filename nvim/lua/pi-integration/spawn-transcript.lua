@@ -177,7 +177,6 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		next_tool_output_id = 0,
 		tool_calls = {},
 		live_tool_output_by_call = {},
-		spawn_run_output_by_id = {},
 		thinking_outputs = {},
 		next_thinking_output_id = 0,
 		skill_tool_calls = {},

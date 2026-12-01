@@ -6,13 +6,14 @@ local pi_thinking_output = require("pi-integration.thinking-output")
 local message_utils = require("pi-integration.utils.message")
 local time_utils = require("pi-integration.utils.time")
 local activity = require("pi-integration.activity")
+local spawn_interaction = require("pi-integration.spawn-interaction")
 
 local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
 	if role == "custom" and message.customType == "pi-handoff" then return "Handoff" end
 	local details = type(message.details) == "table" and message.details or {}
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
-	local sender = details.sender or (context and context.sender)
+	local sender = context and context.sender
 	if role == "custom" and type(sender) == "table" and (sender.kind == "parent" or sender.kind == "worker") then
 		return message_utils.agent_label(sender, details)
 	end
@@ -100,28 +101,15 @@ local function write_tool_output(ctx, lines, items, output_id)
 	return activity.write_tool(ctx.state, items, output_id, #lines + 1, line_writer(lines))
 end
 
-local function update_existing_spawn_output(ctx, lines, items, message, text)
-	local updated, remaining, represented = pi_tool_output.update_spawn_outputs(ctx.state, message.details, text)
-	for _, output_id in ipairs(updated) do write_tool_output(ctx, lines, items, output_id) end
-	return represented, remaining
-end
-
 local function render_tool_summary(ctx, lines, items, message, ensure_assistant_block)
-	if not ctx.state.show_nested_tools and pi_tool_output.is_codemode_child(ctx.state, message) then return false end
 	local name = message.toolName or "tool"
+	if not ctx.state.show_nested_tools and not spawn_interaction.is_interaction(name)
+		and pi_tool_output.is_codemode_child(ctx.state, message) then return false end
 	local text = message_utils.extract_text(message) or ""
 	local tool_call_id = message_utils.tool_call_id(message)
-	local details = message.details
-	if name == "spawn_control" then
-		local call = ctx.state.tool_calls[tool_call_id]
-		if not message.isError and details == nil and call and call.execution_status == "running" then return false end
-		local represented, remaining = update_existing_spawn_output(ctx, lines, items, message, not message.isError and text or nil)
-		if not message.isError and represented then return false end
-		if not message.isError then details = remaining end
-	end
 	if ensure_assistant_block and not has_tool_item(ctx.state, tool_call_id) then ensure_assistant_block() end
 	local output_id = pi_tool_output.store_or_update_live(
-		ctx.state, name, tool_call_id, text, nil, details,
+		ctx.state, name, tool_call_id, text, nil, message.details,
 		pi_tool_output.display_for_result(ctx.state, message), message.isError
 	)
 	local added = write_tool_output(ctx, lines, items, output_id)
@@ -401,7 +389,7 @@ end
 -- tool_items_by_output also belongs to the renderer and shares objects with items.
 local output_state_fields = {
 	"tool_outputs", "next_tool_output_id", "tool_calls", "live_tool_output_by_call",
-	"spawn_run_output_by_id", "tool_items_by_output",
+	"tool_items_by_output",
 	"thinking_outputs", "next_thinking_output_id",
 	"skill_tool_calls", "skill_outputs", "next_skill_output_id",
 }
@@ -431,7 +419,7 @@ end
 -- With a cache, this collector owns output resets. Without one, callers retain
 -- the existing reset contract. Cache only the prefix before the latest user turn:
 -- retry-error suppression cannot cross that boundary. Suffix events may still
--- update earlier spawn/tool/skill rows, so restore a fresh, shared object graph.
+-- update earlier tool/skill rows, so restore a fresh, shared object graph.
 function M.collect_message_lines(ctx, messages, tools, cache)
 	local lines = ctx.transcript.metadata_lines()
 	local metadata = cache and vim.deepcopy(lines)
@@ -477,8 +465,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 	local function record_execution_call(name, id, args, status, parent, started_at)
 		local state = ctx.state
 		local call = id and state.tool_calls and state.tool_calls[id]
-		-- A silent restart can change whether a tool counts as failed without
-		-- rewriting its row (e.g. spawn_control with no details).
+		-- A silent restart can change whether a tool counts as failed.
 		if status and (call ~= nil and call.execution_status == "interrupted") ~= (status == "interrupted") then
 			local output_id = id and state.live_tool_output_by_call and state.live_tool_output_by_call[id]
 			local entry = output_id and state.tool_items_by_output[output_id]
@@ -595,9 +582,6 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 					appended = render_tool_summary(ctx, lines, items, message, ensure_assistant_block)
 					rendered_kind = appended and "tool" or nil
 				end
-			elseif name == "spawn" and not message.isError and not has_tool_item(ctx.state, tool_call_id)
-				and update_existing_spawn_output(ctx, lines, items, message, text) then
-				appended = false
 			else
 				appended = render_tool_summary(ctx, lines, items, message, ensure_assistant_block)
 				rendered_kind = appended and "tool" or nil
@@ -648,17 +632,12 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			end
 		elseif role == "custom" then
 			local name = message_utils.spawn_custom_tool_name(message)
-			if name then
-				local text = message_utils.extract_text(message) or ""
-				local represented, remaining = update_existing_spawn_output(ctx, lines, items, message, name ~= "spawn" and text or nil)
-				if not represented then
-					ensure_assistant_block()
-					-- A fallback control/completion row is not an owning spawn ack.
-					local output_id = pi_tool_output.store(ctx.state, "spawn_control", text, nil, remaining)
-					appended = write_tool_output(ctx, lines, items, output_id)
-					if appended then table.insert(lines, "") end
-					rendered_kind = appended and "tool" or nil
-				end
+			if name and message.display ~= false then
+				ensure_assistant_block()
+				local output_id = pi_tool_output.store(ctx.state, name, message_utils.extract_text(message), nil, message.details)
+				appended = write_tool_output(ctx, lines, items, output_id)
+				if appended then table.insert(lines, "") end
+				rendered_kind = appended and "tool" or nil
 			elseif message.display == false then
 				appended = false
 			else

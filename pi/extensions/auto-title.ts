@@ -2,8 +2,8 @@ import { registerServiceOperation } from "./shared/service-operation";
 import { serviceRuntimeId, serviceUi } from "./shared/service-ui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadExtensionSettings } from "./shared/extension-settings";
+import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./shared/labels";
 
-const TITLE_LIMIT = 80;
 const TITLE_MAX_TOKENS = 800;
 const TITLE_TIMEOUT_MS = 60_000;
 const LABEL_ENTRY = "pi-session-label";
@@ -91,10 +91,6 @@ function isPromptTitleCandidate(text: string) {
 	return trimmed !== "" && !trimmed.startsWith("/") && !trimmed.startsWith("!") && !trimmed.startsWith("#");
 }
 
-function normalizeWhitespace(text: string) {
-	return text.replace(/\s+/g, " ").trim();
-}
-
 function stripLeadingCommandLanguage(text: string) {
 	return text
 		.replace(/^(can you|could you|please|pls|hey|hi|hello)[,:\s]+/i, "")
@@ -109,20 +105,6 @@ export function deterministicTitle(text: string) {
 		return normalized || "New session";
 	}
 	return `${normalized.slice(0, TITLE_LIMIT - 3).trimEnd()}...`;
-}
-
-function cleanTitle(text: string, limit = TITLE_LIMIT) {
-	return normalizeWhitespace(text)
-		.replace(/^["'`*_]+|["'`*_]+$/g, "")
-		.replace(/^(title|session title)\s*[:\-]\s*/i, "")
-		.replace(/[.?!:;,]+$/g, "")
-		.slice(0, limit)
-		.trim();
-}
-
-function validSlug(value: unknown): value is string {
-	return typeof value === "string" && value === value.toLowerCase()
-		&& /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+){0,3}$/u.test(value);
 }
 
 function cleanModelLabel(text: string): SessionLabel | undefined {

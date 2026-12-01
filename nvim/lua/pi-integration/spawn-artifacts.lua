@@ -5,11 +5,10 @@ local message_utils = require("pi-integration.utils.message")
 
 local M = {}
 
--- text_label matches the "- Label: path" lines in spawn tool output.
 local artifact_types = {
-	{ key = "transcript", run_key = "transcriptPath", label = "transcript", text_label = "Transcript", filetype = "json" },
-	{ key = "result", run_key = "resultPath", label = "report", text_label = "Result", filetype = "markdown" },
-	{ key = "patch", label = "diff", text_label = "Patch", filetype = "diff" },
+	{ key = "transcript", label = "transcript" },
+	{ key = "result", label = "report", filetype = "markdown" },
+	{ key = "patch", label = "diff", filetype = "diff" },
 }
 
 -- result.md holds the worker's report envelope; show the report, not the JSON.
@@ -30,73 +29,8 @@ local function report_markdown(text)
 	return table.concat(lines, "\n")
 end
 
-local function run_label(run)
-	local name = type(run.agent) == "string" and run.agent ~= "" and run.agent
-		or type(run.role) == "string" and run.role ~= "" and run.role or "Subagent"
-	return name .. (type(run.status) == "string" and run.status ~= "" and (" · " .. run.status) or "")
-end
-
-function M.paths(run, text)
-	run = type(run) == "table" and run or {}
-	if type(run.runs) == "table" then
-		local runs = {}
-		for _, member in ipairs(run.runs) do
-			local paths = M.paths(member)
-			if paths then
-				table.insert(runs, { runId = member.runId or member.id, label = run_label(member), artifacts = paths })
-			end
-		end
-		-- List text can contain matched runs too. Never infer a remaining
-		-- run's artifacts from the first paths in that unfiltered text.
-		return #runs > 0 and { runs = runs } or nil
-	end
-	local artifacts, found = {}, false
-	for _, artifact in ipairs(artifact_types) do
-		local path = artifact.run_key and run[artifact.run_key]
-		if artifact.key == "patch" then
-			local worktree = type(run.worktree) == "table" and run.worktree or nil
-			path = run.patchPath or (worktree and worktree.patchPath)
-		end
-		if (type(path) ~= "string" or path == "") and type(text) == "string" then
-			path = text:match("%- " .. artifact.text_label .. ": ([^\n]+)")
-		end
-		if type(path) == "string" and path ~= "" then
-			artifacts[artifact.key] = path
-			found = true
-		end
-	end
-	artifacts.runId = run.runId or run.id
-	artifacts.agent = run.agent
-	artifacts.role = run.role
-	return found and artifacts or nil
-end
-
-local function artifact_choices(artifacts)
-	local choices = {}
-	if artifacts.runs then
-		for index, run in ipairs(artifacts.runs) do
-			local label = (run.label or "Subagent") .. " " .. index
-			for _, choice in ipairs(artifact_choices(run.artifacts)) do
-				choice.label = choice.label .. " · " .. label
-				table.insert(choices, choice)
-			end
-		end
-		return choices
-	end
-	for _, artifact in ipairs(artifact_types) do
-		local path = artifacts[artifact.key]
-		if type(path) == "string" and path ~= "" then
-			table.insert(choices, {
-				label = artifact.label, kind = artifact.key, path = path, filetype = artifact.filetype,
-				runId = artifacts.runId or path:match("/runs/([^/]+)/"),
-				subagent = { agent = artifacts.agent, role = artifacts.role },
-			})
-		end
-	end
-	return choices
-end
-
-local function open_text(ctx, title, path, filetype, is_output, page, query, anchor)
+function M.open_resource(ctx, query, title, filetype, page, anchor)
+	local path = page.path
 	assert(ctx.resources and page, "Artifact page required")
 	local text = page.text
 	-- Reports are small; render only when this page holds the whole file.
@@ -171,69 +105,47 @@ local function open_text(ctx, title, path, filetype, is_output, page, query, anc
 		vim.keymap.set("n", "<CR>", function() require("pi-integration.utils.markdown-links").follow(nil, ctx.resources) end, { buffer = buf, desc = "Follow link" })
 		if anchor then pcall(require("pi-integration.utils.markdown-links").jump_to_heading, anchor) end
 	end
-	local description = is_output and "spawn output" or "spawn artifact"
 	local dismiss = function()
 		if ctx.resources then ctx.resources.select() end
 		floats.dismiss_window(win)
 		if state.spawn_win == win then state.spawn_win, state.spawn_buf = nil, nil end
 	end
-	vim.keymap.set("n", "q", dismiss, { buffer = buf, silent = true, desc = "Close " .. description })
-	vim.keymap.set("n", "<Esc>", dismiss, { buffer = buf, silent = true, desc = "Close " .. description })
+	vim.keymap.set("n", "q", dismiss, { buffer = buf, silent = true, desc = "Close artifact" })
+	vim.keymap.set("n", "<Esc>", dismiss, { buffer = buf, silent = true, desc = "Close artifact" })
 	vim.keymap.set("n", "y", function()
 		vim.fn.setreg("+", text)
-		ctx.ui.notify("Yanked " .. description)
-	end, { buffer = buf, silent = true, desc = "Yank " .. description })
+		ctx.ui.notify("Yanked artifact")
+	end, { buffer = buf, silent = true, desc = "Yank artifact" })
 end
 
-local function select_artifact(ctx, choices, prompt, is_output)
-	local ticket = ctx.resources and ctx.resources.select()
+local function select_artifact(ctx, run)
+	local choices = vim.tbl_filter(function(artifact) return artifact.key ~= "patch" or run.hasPatch end, artifact_types)
+	local ticket = ctx.resources.select()
 	vim.ui.select(choices, {
-		prompt = prompt,
+		prompt = "Artifacts · " .. message_utils.subagent_label(run),
 		pi_select_layout = "compact",
 		format_item = function(item)
 			return item.label
 		end,
 	}, function(choice)
-		if ctx.resources and not ctx.resources.current(ticket) then return end
+		if not ctx.resources.current(ticket) then return end
 		if not choice then
 			if ctx.on_dismiss then ctx.on_dismiss() end
 			return
 		end
-		local function return_to_picker()
-			select_artifact(ctx, choices, prompt, is_output)
-		end
-		if choice.kind == "transcript" then
-			local query = ctx.resources and { kind = "spawn", runId = choice.runId, artifact = choice.kind } or nil
+		local function return_to_picker() select_artifact(ctx, run) end
+		local query = { kind = "spawn", runId = run.runId, artifact = choice.key }
+		local title = message_utils.subagent_title(run) .. " · " .. choice.label
+		if choice.key == "transcript" then
 			require("pi-integration.spawn-transcript").open(vim.tbl_extend("force", ctx, { on_dismiss = return_to_picker }),
-				choice.path, "Spawn transcript", query, nil, choice.subagent)
+				nil, title, query, nil, run)
 		else
-			ctx.resources.open({ kind = "spawn", runId = choice.runId, artifact = choice.kind }, "Spawn " .. choice.label, choice.filetype, nil, return_to_picker)
+			ctx.resources.open(query, title, choice.filetype, nil, return_to_picker)
 		end
 	end)
 end
 
--- Inline outputs already contain normalized artifact paths in output.spawn.
-function M.open_output(ctx, output, start_label)
-	if not output.spawn then
-		return false
-	end
-	local choices = artifact_choices(output.spawn)
-	if #choices == 0 then
-		ctx.ui.notify("No spawn artifacts found for this tool call", vim.log.levels.WARN)
-		return true
-	end
-	select_artifact(ctx, choices, "Open spawn artifact · " .. start_label, true)
-	return true
-end
-
 function M.pick_run(ctx, run)
-	local choices = {}
-	for _, artifact in ipairs(artifact_types) do
-		if artifact.key ~= "patch" or run.hasPatch then
-			table.insert(choices, { label = artifact.label, kind = artifact.key, filetype = artifact.filetype,
-				runId = run.runId, subagent = { agent = run.agent, role = run.role } })
-		end
-	end
 	local artifact_ctx = {
 		state = ctx.state,
 		resources = ctx.resources,
@@ -241,10 +153,6 @@ function M.pick_run(ctx, run)
 		on_dismiss = ctx.on_dismiss,
 		window = { parent = ctx.state.transcript_win },
 	}
-	select_artifact(artifact_ctx, choices, run_label(run), false)
-end
-
-function M.open_resource(ctx, query, title, filetype, page, anchor)
-	open_text(ctx, title, page.path, filetype, false, page, query, anchor)
+	select_artifact(artifact_ctx, run)
 end
 return M

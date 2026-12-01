@@ -24,7 +24,8 @@ import { loadExtensionSettings, type SubagentModelSetting } from "./shared/exten
 import { saveSessionSetting } from "./shared/session-settings";
 import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
 import { spawnRunIds } from "./shared/session-deletion";
-import { spawnDisplayDetails } from "./shared/spawn-display.mjs";
+import { cleanTitle, TITLE_LIMIT, validSlug } from "./shared/labels";
+import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractionOutcome, type SpawnInteractionRun } from "./shared/spawn-display.mjs";
 import { agentContext, newAssignment, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerRequest, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
 import {
   createWorkspace,
@@ -105,6 +106,8 @@ type ModelSelection = ModelIdentity & { source: "override" | "settings" | "profi
 
 type SpawnRun = {
   id: string;
+  slug: string | null;
+  title: string | null;
   parentId: string;
   lifetime: WorkerLifetime;
   execution: WorkerExecution;
@@ -780,27 +783,50 @@ function ownsWriter(run: SpawnRun): boolean {
 function runDisplayFields(run: SpawnRun) {
   return {
     runId: run.id,
-    status: run.status,
-    progress: run.progress ?? null,
+    slug: run.slug,
+    title: run.title,
     role: run.role ?? null,
     agent: run.profile?.name ?? run.requestedAgent ?? null,
-    resultPath: run.resultPath,
-    transcriptPath: run.transcriptPath,
   };
 }
 
-function artifactDetails(run: SpawnRun, request?: WorkerRequest): Record<string, unknown> {
-  return spawnDisplayDetails({
-    ...runDisplayFields(run),
-    patchPath: worktreeInfo(run)?.patchPath,
-    requests: request ? [request] : undefined,
-  });
+function waitOutcome(run: SpawnRun): SpawnInteractionOutcome {
+  if (run.permissionRequests.some((request) => request.state === "pending")) return "permission";
+  if (run.requests.some((request) => request.state === "pending")) return "question";
+  if (["working", "waiting_parent", "waiting_user", "closing"].includes(run.execution)) return "running";
+  if (run.cleanupError) return "failed";
+  if (run.execution === "cancelled") return "cancelled";
+  const outcome = run.assignments.at(-1)?.outcome;
+  if (outcome === "incomplete") return outcome;
+  if (run.execution === "failed") return "failed";
+  return outcome === "completed" || outcome === "blocked" ? outcome : "closed";
+}
+
+function outcomeFields(run: SpawnRun, outcome: SpawnInteractionOutcome, text: string, error = run.cleanupError): SpawnInteractionRun {
+  return { ...runDisplayFields(run), outcome, error: error && !text.includes(error) ? error : undefined };
+}
+
+function spawnFields(run: SpawnRun, text: string): SpawnInteractionRun {
+  const model = run.selectedModel ?? run.modelSelection;
+  return {
+    ...outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error),
+    model: model && { provider: model.provider, id: model.id, confirmed: !!run.selectedModel },
+  };
+}
+
+function stopFields(run: SpawnRun, text: string, stopRequested: boolean): SpawnInteractionRun {
+  const outcome = run.cleanupError ? "failed" : stopRequested ? "stopped" : waitOutcome(run);
+  return outcomeFields(run, outcome, text, run.cleanupError ?? run.error);
 }
 
 function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
   return {
     version: 1,
     ...runDisplayFields(run),
+    status: run.status,
+    progress: run.progress ?? null,
+    resultPath: run.resultPath,
+    transcriptPath: run.transcriptPath,
     parentId: run.parentId,
     lifetime: run.lifetime,
     execution: run.execution,
@@ -1076,6 +1102,8 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
   const finished = new Promise<SpawnRun>((resolvePromise) => { resolveFinished = resolvePromise; });
   const run: SpawnRun = {
     id: data.runId,
+    slug: typeof data.slug === "string" ? data.slug : null,
+    title: typeof data.title === "string" ? data.title : null,
     parentId: typeof data.parentId === "string" ? data.parentId : `legacy-parent-${data.runId}`,
     lifetime: data.lifetime === "conversational" ? "conversational" : "bounded",
     execution: storedStatus === "completed" || (data.version === 1 && data.execution === "closed" && assignments.at(-1)?.report?.outcome === "blocked")
@@ -1174,7 +1202,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const permissionExecutions = new Map<string, PermissionWait>();
   const permissionRecords = () => [...permissionWaits, ...permissionExecutions];
   const pendingJoins = new Set<{ runIds: Set<string>; delivery: "tool" | "command"; cancellation: AbortController; finished: Promise<void> }>();
-  const eventQueue = new Map<string, { run: SpawnRun; content: string; details: Record<string, unknown> }>();
+  const eventQueue = new Map<string, { run: SpawnRun; content: string; details: SpawnInteractionDetails }>();
   let runtimeContext: ExtensionContext | undefined;
   let compacting = false;
 
@@ -1249,24 +1277,24 @@ export default function spawnExtension(pi: ExtensionAPI) {
         writeStatus(event.run);
         // An idle custom start marks Pi busy synchronously. Deliver only one;
         // the parent can consume the remaining events through its tools.
-        pi.sendMessage({ customType: "spawn_event", content: event.content, display: false,
-          details: { ...event.details, sender: { kind: "worker", id: event.run.id } },
+        pi.sendMessage({ customType: "spawn_event", content: event.content, display: true,
+          details: event.details,
         }, { triggerTurn: true, deliverAs: "followUp" });
         return;
       }
     });
   };
-  const queueEvent = (run: SpawnRun, key: string, content: string) => {
+  const queueEvent = (run: SpawnRun, key: string, outcome: SpawnInteractionOutcome, content: string) => {
     signalChange(run);
     if (retired || run.cancellationRequested || run.deliveredEvents.includes(key)) return;
-    eventQueue.set(key, { run, content, details: artifactDetails(run) });
+    eventQueue.set(key, { run, content, details: spawnDisplayDetails("event", [outcomeFields(run, outcome, content)]) });
     flushEvents();
   };
   const announceCompletion = (run: SpawnRun) => {
     if (run.execution === "working" || run.execution === "waiting_parent" || run.execution === "waiting_user" || run.execution === "closing") return;
     const failed = run.execution === "failed";
     const key = failed ? `${run.id}:execution:failed` : `${run.id}:${run.assignments.at(-1)?.id}:result`;
-    queueEvent(run, key, agentContext({ kind: "worker", id: run.id }, {
+    queueEvent(run, key, waitOutcome(run), agentContext({ kind: "worker", id: run.id }, {
       event: failed ? "execution_failure" : "assignment_result", runId: run.id,
       assignmentId: run.assignments.at(-1)?.id, execution: run.execution, report: resultSummary(run),
       next: "Inspect with join/report/diff. Acceptance is explicit. Request corrections with followup before acceptance, or close the conversation. Discard explicitly disposes an unwanted contribution. Incomplete turns are not success.",
@@ -1412,18 +1440,17 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (failures.length) throw new Error(`Could not save subagent shutdown state: ${failures.join("; ")}`);
   });
 
-  const stopRun = (run: SpawnRun, reason: string) => {
+  const stopRun = (run: SpawnRun, reason: string): boolean => {
     if (run.settled) {
-      if (run.execution === "idle") {
-        run.stopReason = reason;
-        run.closing = true;
-        run.execution = reason === "closed_by_parent" ? "closed" : "cancelled";
-        run.cancellationRequested = reason !== "closed_by_parent";
-        writeStatus(run);
-        signalChange(run);
-        publishSpawnStatus();
-      }
-      return;
+      if (run.execution !== "idle") return false;
+      run.stopReason = reason;
+      run.closing = true;
+      run.execution = reason === "closed_by_parent" ? "closed" : "cancelled";
+      run.cancellationRequested = reason !== "closed_by_parent";
+      writeStatus(run);
+      signalChange(run);
+      publishSpawnStatus();
+      return true;
     }
     if (reason === "parent_abort" || reason === "stopped_by_parent" || reason === "session_switch") run.cancellationRequested = true;
     run.stopReason ??= reason;
@@ -1468,6 +1495,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       // Abort listeners must not throw or prevent cancellation of sibling runs.
       run.cleanupError ??= `Could not record cancellation: ${error instanceof Error ? error.message : String(error)}`;
     }
+    return true;
   };
 
   pi.on("session_shutdown", () => { unsubscribeAuthority?.(); unsubscribeAuthority = undefined; });
@@ -1510,9 +1538,10 @@ export default function spawnExtension(pi: ExtensionAPI) {
     selected: SpawnRun[],
     signal: AbortSignal | undefined,
     delivery: "tool" | "command",
-    report: () => T,
+    report: (waitedMs: number) => T,
     onWaiting?: () => void,
   ): Promise<T> => {
+    const startedAt = performance.now();
     const cancellation = new AbortController();
     signal = AbortSignal.any([runtimeCancellation.signal, cancellation.signal, ...(signal ? [signal] : [])]);
     const previouslyJoined = new Map(selected.map((run) => [run.id, run.joined]));
@@ -1539,7 +1568,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         run.joined = run.settled || run.execution === "idle";
         writeStatus(run);
       }
-      const result = report();
+      const result = report(Math.round(performance.now() - startedAt));
       if (delivery === "tool") {
         // Consume only after collection succeeds. Failed joins leave events
         // queued for automatic delivery once the tool stops owning them.
@@ -1647,7 +1676,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     return run;
   };
 
-  const emitCommandResult = (text: string, details?: Record<string, unknown>) => {
+  const emitCommandResult = (text: string, details: SpawnInteractionDetails) => {
     if (!ui) throw new Error("Spawn runtime has no active UI for command results.");
     pi.sendMessage({
       customType: "spawn_control_result",
@@ -1659,6 +1688,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
   const createRun = (input: {
     prompt: string;
+    slug: string;
+    title: string;
     role?: string;
     requestedAgent?: string;
     profile?: SubagentProfile;
@@ -1689,6 +1720,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
     const run: SpawnRun = {
       id,
+      slug: input.slug,
+      title: input.title,
       parentId: sessionManager?.getSessionId() ?? randomUUID(),
       lifetime: input.lifetime,
       execution: "working",
@@ -1933,7 +1966,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     run.execution = "waiting_parent";
     writeStatus(run);
     publishSpawnStatus();
-    queueEvent(run, request.id, agentContext({ kind: "worker", id: run.id }, { event: "permission", ...request,
+    queueEvent(run, request.id, "permission", agentContext({ kind: "worker", id: run.id }, { event: "permission", ...request,
       next: "Worker blocked: awaiting your permission decision. Use spawn_control approve or deny with id=workerId, assignmentId, requestId=id, runtimeId, parentRuntimeId from this request before observing this worker again. Insufficient authority opens the existing user approval UI; clarification replies cannot grant it. status and join cannot resume the worker; join after responding." }));
     return true;
   };
@@ -1958,7 +1991,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       run.execution = "waiting_parent";
       writeStatus(run);
       publishSpawnStatus();
-      queueEvent(run, request.id, agentContext(request.sender, { event: "question", ...request, next: "Worker blocked: awaiting your clarification reply. Use spawn_control action=reply with id=workerId, assignmentId, requestId=id, message before observing this worker again. Read needed context or ask the user if a decision is missing. This is clarification, never permission approval. status and join cannot resume the worker; join after responding." }));
+      queueEvent(run, request.id, "question", agentContext(request.sender, { event: "question", ...request, next: "Worker blocked: awaiting your clarification reply. Use spawn_control action=reply with id=workerId, assignmentId, requestId=id, message before observing this worker again. Read needed context or ask the user if a decision is missing. This is clarification, never permission approval. status and join cannot resume the worker; join after responding." }));
       return true;
     }
     if (operation.operation === "report") {
@@ -2361,18 +2394,24 @@ export default function spawnExtension(pi: ExtensionAPI) {
     });
   };
 
+  const joinFromCommand = (run: SpawnRun, signal?: AbortSignal) => finalizeJoin([run], signal, "command", (waitedMs) => {
+    const text = resultSummary(run);
+    emitCommandResult(text, spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs));
+  });
+
   for (const operation of ["spawn.join", "spawn.stop"] as const) {
     registerServiceOperation(pi, operation, async ({ id }, ctx) => {
       ui = ctx.ui;
       const run = runs.get(id);
       if (!run || retired) return;
       if (operation === "spawn.join") {
-        await finalizeJoin([run], ctx.signal, "command", () => emitCommandResult(resultSummary(run), artifactDetails(run)));
+        await joinFromCommand(run, ctx.signal);
       } else {
-        stopRun(run, "stopped_by_parent");
+        const stopRequested = stopRun(run, "stopped_by_parent");
         await run.finished;
         publishSpawnStatus();
-        emitCommandResult(`Stopped ${run.id}: ${run.status}`, artifactDetails(run));
+        const text = `Stopped ${run.id}: ${run.status}`;
+        emitCommandResult(text, spawnDisplayDetails("stop", [stopFields(run, text, stopRequested)]));
       }
       return { changed: true, status: run.status, integration: worktreeInfo(run)?.integration };
     });
@@ -2384,37 +2423,41 @@ export default function spawnExtension(pi: ExtensionAPI) {
       ui = ctx.ui;
       const parts = (args || "").trim().split(/\s+/).filter(Boolean);
       const action = parts[0] || "list";
+      if (action !== "list" && action !== "status" && action !== "join" && action !== "stop") {
+        ui?.notify("Usage: /spawn-control list|status|join|stop <id>", "warning");
+        return;
+      }
       const id = parts[1];
       try {
         if (action === "list") {
           publishSpawnStatus();
           const allRuns = [...runs.values()];
-          emitCommandResult(allRuns.map(formatRunStatus).join("\n\n") || "No spawned subagents in this session.", { runs: allRuns.map(run => artifactDetails(run)) });
+          emitCommandResult(allRuns.map(formatRunStatus).join("\n\n") || "No spawned subagents in this session.", spawnDisplayDetails("list", allRuns.map(runDisplayFields)));
           return;
         }
         if (action === "status") {
           const run = getRunById(id);
-          emitCommandResult(formatRunStatus(run), artifactDetails(run));
+          emitCommandResult(formatRunStatus(run), spawnDisplayDetails("status", [runDisplayFields(run)]));
           return;
         }
         if (action === "join") {
           const run = getRunById(id);
-          await finalizeJoin([run], ctx.signal, "command", () => emitCommandResult(resultSummary(run), artifactDetails(run)));
+          await joinFromCommand(run, ctx.signal);
           return;
         }
         if (action === "stop") {
           const run = getRunById(id);
-          stopRun(run, "stopped_by_parent");
+          const stopRequested = stopRun(run, "stopped_by_parent");
           await run.finished;
           publishSpawnStatus();
-          emitCommandResult(`Stopped ${run.id}: ${run.status}${run.error ? ` (${run.error})` : ""}`, artifactDetails(run));
-          return;
+          const text = `Stopped ${run.id}: ${run.status}${run.error ? ` (${run.error})` : ""}`;
+          emitCommandResult(text, spawnDisplayDetails("stop", [stopFields(run, text, stopRequested)]));
         }
-        ui?.notify("Usage: /spawn-control list|status|join|stop <id>", "warning");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         ui?.notify(message, "error");
-        emitCommandResult(`spawn-control ${action} failed: ${message}`);
+        const run = id ? runs.get(id) : undefined;
+        emitCommandResult(`spawn-control ${action} failed: ${message}`, spawnDisplayDetails(action, run ? [runDisplayFields(run)] : []));
       }
     },
   });
@@ -2428,6 +2471,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     promptGuidelines: [
       "Use the packaged orchestration skill when delegating a task or coordinating an approved project. Keep trivial tasks and discussion in the parent; delegation is not mandatory for every change.",
       "Delegate approved implementation with sufficient context, settled behavior, explicit file ownership, acceptance criteria, and evidence requirements. Keep user decisions and overall scope in the parent.",
+      "Give each worker a concise slug for compact labels and a descriptive title for detail views.",
       "Discover profiles and resolved model identities with spawn_control action=models. Use defaults without asking; obtain user authorization before selecting alternatives unless already authorized for this scope. Never inspect credentials or guess provider IDs. Unknown/unavailable selections fail without substitution; model configuration changes apply only to new workers.",
       "spawn defaults to background. If your response depends on the subagent result, call spawn_control with action=join or join_all before answering.",
       "Prefer researcher for investigation and summarization, reviewer for review, verifier for verification, and worker for self-contained tasks requiring file changes.",
@@ -2437,6 +2481,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       prompt: Type.String({ description: "The complete bounded prompt/task for the subagent." }),
+      slug: Type.String({ description: "Compact worker label: 1–4 lowercase words of letters or numbers joined by single hyphens, e.g. backend-review." }),
+      title: Type.String({ description: `Descriptive single-line worker title for detail views, up to ${TITLE_LIMIT} characters.` }),
       agent: Type.Optional(Type.String({ description: "Named bundled, user, or trusted project profile. Discover roles and exact model identities with spawn_control action=models." })),
       role: Type.Optional(Type.String({ description: "Backward-compatible role/instructions label. If it matches a subagent profile and agent is omitted, that profile is loaded." })),
       lifetime: Type.Optional(Type.Union([Type.Literal("bounded"), Type.Literal("conversational")], { description: "Bounded by default. Conversational keeps the same conversation for follow-up. Isolated edit workers stop all tracked processes for review and resume that conversation only for corrections before acceptance." })),
@@ -2460,6 +2506,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if (retired) throw new Error("Cannot launch subagent from a retired runtime");
+      if (!validSlug(params.slug)) throw new Error("Invalid spawn slug: use 1–4 lowercase words of letters or numbers joined by single hyphens.");
+      const title = typeof params.title === "string" ? cleanTitle(params.title) : "";
+      if (!title) throw new Error("Invalid spawn title: provide a non-empty descriptive title.");
       ui = ctx.ui;
       const mode = parseSpawnMode(params.mode);
       if (mode === "background") {
@@ -2468,7 +2517,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           return {
             content: [{ type: "text", text: `Too many background subagents running (${running}). Limit is ${MAX_BACKGROUND_RUNS}. Use spawn_control list/join/stop before spawning more.` }],
             isError: true,
-            details: { status: "error", running, limit: MAX_BACKGROUND_RUNS },
+            details: spawnDisplayDetails("spawn", []),
           };
         }
       }
@@ -2527,6 +2576,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
       const run = createRun({
         prompt: params.prompt,
+        slug: params.slug,
+        title,
         role: params.role,
         requestedAgent: params.agent,
         profile: subagent,
@@ -2543,19 +2594,19 @@ export default function spawnExtension(pi: ExtensionAPI) {
       await startRun(run, { model: modelSelection.id, provider: modelSelection.provider, timeoutSeconds: params.timeoutSeconds });
 
       if (mode === "background") {
-        onUpdate?.({ content: [{ type: "text", text: `${runLabel(run)} ${run.id} started (${accessMode}).` }], details: artifactDetails(run) });
-        return {
-          content: [{ type: "text", text: formatSpawnStarted(run) }],
-          details: artifactDetails(run),
-        };
+        const progress = `${runLabel(run)} ${run.id} started (${accessMode}).`;
+        onUpdate?.({ content: [{ type: "text", text: progress }], details: spawnDisplayDetails("spawn", [spawnFields(run, progress)]) });
+        const text = formatSpawnStarted(run);
+        return { content: [{ type: "text", text }], details: spawnDisplayDetails("spawn", [spawnFields(run, text)]) };
       }
 
-      onUpdate?.({ content: [{ type: "text", text: `${runLabel(run)} ${run.id} running in foreground (${accessMode}).` }], details: artifactDetails(run) });
-      return finalizeJoin([run], signal, "tool", () => ({
-        content: [{ type: "text" as const, text: resultSummary(run) }],
-        isError: runHasError(run),
-        details: artifactDetails(run),
-      }));
+      const progress = `${runLabel(run)} ${run.id} running in foreground (${accessMode}).`;
+      onUpdate?.({ content: [{ type: "text", text: progress }], details: spawnDisplayDetails("spawn", [spawnFields(run, progress)]) });
+      return finalizeJoin([run], signal, "tool", (waitedMs) => {
+        const text = resultSummary(run);
+        return { content: [{ type: "text" as const, text }], isError: runHasError(run),
+          details: spawnDisplayDetails("spawn", [spawnFields(run, text)], waitedMs) };
+      });
     },
   });
 
@@ -2645,19 +2696,19 @@ export default function spawnExtension(pi: ExtensionAPI) {
             return { ...description, resolvedModel: null, available: false, error: error instanceof Error ? error.message : String(error) };
           }
         });
-        const details = { parentModel: ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : null, roles,
+        const models = { parentModel: ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : null, roles,
           precedence: ["authorized override", "YAML role default", "profile model", "parent model"], appliesTo: "new workers only" };
-        return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
+        return { content: [{ type: "text", text: JSON.stringify(models, null, 2) }], details: spawnDisplayDetails("models", []) };
       }
 
       if (params.action === "list") {
         const text = allRuns.length === 0 ? "No spawned subagents in this session." : allRuns.map(formatRunStatus).join("\n\n");
-        return { content: [{ type: "text", text }], details: { runs: allRuns.map(run => artifactDetails(run)) } };
+        return { content: [{ type: "text", text }], details: spawnDisplayDetails("list", allRuns.map(runDisplayFields)) };
       }
 
       if (params.action === "status") {
         const run = getRun(params.id);
-        return { content: [{ type: "text", text: formatRunStatus(run) }], details: artifactDetails(run) };
+        return { content: [{ type: "text", text: formatRunStatus(run) }], details: spawnDisplayDetails("status", [runDisplayFields(run)]) };
       }
 
       if (params.action === "approve" || params.action === "deny") {
@@ -2672,6 +2723,17 @@ export default function spawnExtension(pi: ExtensionAPI) {
         permissionCurrent(wait);
         wait.deciding = true;
         const { request } = wait;
+        const action = params.action;
+        const details = () => {
+          const decision = request.decision;
+          return spawnDisplayDetails(action, [{
+            ...runDisplayFields(run), outcome: decision?.outcome,
+            permission: decision && decision.actor !== "worker" ? {
+              tool: request.tool, kind: request.permission.kind, preview: request.preview.text || undefined,
+              decidedBy: decision.actor === "user" ? "user" : "orchestrator",
+            } : undefined,
+          }]);
+        };
         try {
           if (params.action === "deny") {
             request.state = "denied";
@@ -2715,7 +2777,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
           request.decision ??= { actor: denied ? "user" : "parent", outcome: denied ? "denied" : "cancelled", reason: String(error) };
           permissionWaits.delete(request.id);
           if (!run.closing) permissionResponse(wait, false);
-          throw error;
+          // Match Pi's error result text while retaining the permission decision snapshot.
+          return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: details() };
         }
         request.resolvedAt = new Date().toISOString();
         eventQueue.delete(request.id);
@@ -2723,10 +2786,11 @@ export default function spawnExtension(pi: ExtensionAPI) {
         writeStatus(run);
         appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: request.resolvedAt, event: { type: "permission_decision", ...request } })}\n`);
         permissionResponse(wait, request.state === "approved");
-        return { content: [{ type: "text", text: `Permission ${request.id}: ${request.state}.` }], details: artifactDetails(run) };
+        return { content: [{ type: "text", text: `Permission ${request.id}: ${request.state}.` }], details: details() };
       }
 
-      if (["reply", "followup", "accept", "report", "diff", "close", "discard"].includes(params.action)) {
+      if (params.action === "reply" || params.action === "followup" || params.action === "accept" || params.action === "report"
+        || params.action === "diff" || params.action === "close" || params.action === "discard") {
         const run = getRun(params.id);
         const assignment = run.assignments.at(-1)!;
         if (params.action === "reply") {
@@ -2756,7 +2820,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
             throw error;
           }
           publishSpawnStatus();
-          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }], details: artifactDetails(run, request) };
+          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }],
+            details: spawnDisplayDetails("reply", [{ ...runDisplayFields(run), outcome: "answered", question: request.question }]) };
         }
         if (params.action === "followup") {
           const writer = !!run.worktree;
@@ -2801,7 +2866,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
             throw error;
           }
           publishSpawnStatus();
-          return { content: [{ type: "text", text: formatSpawnStarted(run) }], details: artifactDetails(run) };
+          const text = formatSpawnStarted(run);
+          return { content: [{ type: "text", text }],
+            details: spawnDisplayDetails("followup", [outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error)]) };
         }
         if (params.action === "close") {
           if (!run.settled && run.execution !== "idle") throw new Error("Close requires an idle worker; use stop to cancel active work");
@@ -2834,33 +2901,42 @@ export default function spawnExtension(pi: ExtensionAPI) {
         }
         if (params.action === "diff") {
           const patch = run.settled && !run.cleanupError ? worktreeInfo(run)?.patchPath : undefined;
-          return { content: [{ type: "text", text: patch && existsSync(patch) ? truncateText(readFileSync(patch, "utf8"), 24000) : "No prepared recovery patch. Inspection does not snapshot or integrate live workers." }], details: artifactDetails(run) };
+          return { content: [{ type: "text", text: patch && existsSync(patch) ? truncateText(readFileSync(patch, "utf8"), 24000) : "No prepared recovery patch. Inspection does not snapshot or integrate live workers." }], details: spawnDisplayDetails("diff", [runDisplayFields(run)]) };
         }
         const summary = resultSummary(run);
         consumeEvents(run);
         publishSpawnStatus();
-        return { content: [{ type: "text", text: summary }], details: artifactDetails(run) };
+        const action = params.action;
+        let fields: SpawnInteractionRun = runDisplayFields(run);
+        if (action === "accept") {
+          const integration = worktreeInfo(run)?.integration ?? "not_applicable";
+          const accepted = integration === "applied" || integration === "none" || integration === "not_applicable";
+          fields = { ...outcomeFields(run, accepted ? "accepted" : "failed", summary), integration };
+        } else if (action === "close") {
+          fields = outcomeFields(run, run.cleanupError ? "failed" : "closed", summary);
+        } else if (action === "discard") {
+          fields.outcome = "discarded";
+        }
+        return { content: [{ type: "text", text: summary }], details: spawnDisplayDetails(action, [fields]) };
       }
 
       if (params.action === "stop") {
         const selected = params.ids?.length ? params.ids.map((id: string) => getRun(id)) : [getRun(params.id)];
-        for (const run of selected) {
-          stopRun(run, "stopped_by_parent");
-        }
+        const stops = selected.map((run) => ({ run, stopRequested: stopRun(run, "stopped_by_parent") }));
         await Promise.all(selected.map((run) => run.finished));
         const text = selected.map((run) => `Stopped ${run.id}: ${run.status}${run.error ? ` (${run.error})` : ""}`).join("\n");
-        return { content: [{ type: "text", text }], details: { runs: selected.map(run => artifactDetails(run)) } };
+        return { content: [{ type: "text", text }], details: spawnDisplayDetails("stop", stops.map(({ run, stopRequested }) => stopFields(run, text, stopRequested))) };
       }
 
       if (params.action === "join") {
         const run = getRun(params.id);
-        return finalizeJoin([run], signal, "tool", () => ({
-          content: [{ type: "text" as const, text: resultSummary(run) }],
-          isError: runHasError(run),
-          details: artifactDetails(run),
-        }), () => {
+        return finalizeJoin([run], signal, "tool", (waitedMs) => {
+          const text = resultSummary(run);
+          return { content: [{ type: "text" as const, text }], isError: runHasError(run),
+            details: spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs) };
+        }, () => {
           if (run.status === "running") {
-            onUpdate?.({ content: [{ type: "text", text: `Waiting for subagent ${run.id}…` }], details: artifactDetails(run) });
+            onUpdate?.({ content: [{ type: "text", text: `Waiting for subagent ${run.id}…` }], details: spawnDisplayDetails("join", [runDisplayFields(run)]) });
           }
         });
       }
@@ -2870,13 +2946,17 @@ export default function spawnExtension(pi: ExtensionAPI) {
           ? params.ids.map((id: string) => getRun(id))
           : allRuns.filter((run) => run.status === "running" || !run.joined);
         if (selected.length === 0) {
-          return { content: [{ type: "text", text: "No spawned subagents to join." }], details: { runs: [] } };
+          return { content: [{ type: "text", text: "No spawned subagents to join." }], details: spawnDisplayDetails("join_all", [], 0) };
         }
-        return finalizeJoin(selected, signal, "tool", () => ({
-          content: [{ type: "text" as const, text: selected.map((run) => `## ${run.id}\n\n${resultSummary(run)}`).join("\n\n---\n\n") }],
-          isError: selected.some(runHasError),
-          details: { runs: selected.map(run => artifactDetails(run)) },
-        }), () => onUpdate?.({ content: [{ type: "text", text: `Waiting for ${selected.length} subagent(s)…` }], details: { runs: selected.map(run => artifactDetails(run)) } }));
+        return finalizeJoin(selected, signal, "tool", (waitedMs) => {
+          const summaries = selected.map((run) => ({ run, text: resultSummary(run) }));
+          return {
+            content: [{ type: "text" as const, text: summaries.map(({ run, text }) => `## ${run.id}\n\n${text}`).join("\n\n---\n\n") }],
+            isError: selected.some(runHasError),
+            details: spawnDisplayDetails("join_all", summaries.map(({ run, text }) => outcomeFields(run, waitOutcome(run), text)), waitedMs),
+          };
+        }, () => onUpdate?.({ content: [{ type: "text", text: `Waiting for ${selected.length} subagent(s)…` }],
+          details: spawnDisplayDetails("join_all", selected.map(runDisplayFields)) }));
       }
 
       return { content: [{ type: "text", text: `Unknown action: ${String(params.action)}` }], isError: true, details: undefined };

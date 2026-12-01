@@ -713,7 +713,7 @@ function renderOverview() {
       if (details.open) expandedSubagents.add(key); else expandedSubagents.delete(key);
     });
     details.append(text("summary", `${runs.length} active subagent${runs.length === 1 ? "" : "s"}`));
-    for (const run of runs) details.append(text("p", workerLabel(run)));
+    for (const run of runs) details.append(text("p", workerState(run)));
     const inspect = text("a", "Inspect subagents and artifacts");
     inspect.href = sessionRoute(host, row);
     inspect.addEventListener("click", event => { event.preventDefault(); navigate(inspect.hash); });
@@ -1738,8 +1738,8 @@ function createConversation(host, row) {
         view = createWorkerView(worker, workersContext);
         workerViews.set(worker.runId, view);
       }
-      view.summary.textContent = workerLabel(worker);
-      const info = [];
+      view.summary.textContent = workerTitle(worker);
+      const info = [text("p", workerState(worker))];
       if (worker.progress) info.push(text("p", `Latest activity: ${worker.progress}`));
       for (const pending of worker.pendingRequests || []) info.push(text("p", `Pending ${pending.kind}: ${pending.question || pending.tool || ""}`));
       if (worker.error || worker.cleanupError) info.push(text("p", [worker.error, worker.cleanupError].filter(Boolean).join("\n")));
@@ -1754,6 +1754,19 @@ function createConversation(host, row) {
       if ($("workers").children[index] !== view.details) $("workers").insertBefore(view.details, $("workers").children[index] || null);
     });
   }
+  $("messages").addEventListener("click", event => {
+    const target = event.target.closest("button[data-open-subagent]");
+    if (!target) return;
+    const view = host.connected && row.live && connected && workerViews.get(target.dataset.openSubagent);
+    if (!view) {
+      notice(`${target.dataset.label} is not in the current Subagents list.`);
+      return;
+    }
+    navigate(`${sessionRoute(host, row)}/options`);
+    view.details.open = true;
+    view.summary.focus({ preventScroll: true });
+    view.summary.scrollIntoView({ block: "nearest" });
+  });
   function settingsKey() {
     const model = snapshot?.piState?.model;
     return JSON.stringify([attachment, runtimeRevision, model?.provider, model?.id]);
@@ -1928,16 +1941,16 @@ function createConversation(host, row) {
       const unique = anchor && keyCounts.get(anchor) === 1;
       if (message.role === "assistant" && Array.isArray(message.content)) {
         for (const block of message.content) {
-          if (block.type === "toolCall") toolAnchors.set(block.id, anchor);
+          if (block.type === "toolCall") toolAnchors.set(block.id, { anchor, args: isSpawnTool(block.name) ? block.arguments : undefined });
         }
       }
       const partialKey = `partial-${message.timestamp}`;
-      const toolAnchor = toolAnchors.get(message.toolCallId);
+      const { anchor: toolAnchor, args: spawnArgs } = toolAnchors.get(message.toolCallId) || {};
       const entryKey = message.role === "toolResult" && toolAnchor ? `tool-${toolAnchor}-${message.toolCallId}`
         : message.role === "assistant" && Array.isArray(message.content)
           && message.content.some((_, index) => transcriptEntries.has(`${partialKey}-block-${index}`)) ? partialKey
         : unique ? `message-${anchor}` : `message-index-${conversation.omittedMessages + index}`;
-      history.push({ key: entryKey, message, anchor: unique ? anchor : undefined });
+      history.push({ key: entryKey, message, spawnArgs, anchor: unique ? anchor : undefined });
       if (unique) {
         history.push(...diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp == null && item.afterMessage === anchor)));
       }
@@ -2013,20 +2026,21 @@ function createConversation(host, row) {
         skills.set(key, skill);
       }
     }
-    const entries = visible.flatMap(({ key, message, tool, execution, anchor }) => {
-      const assistant = ["assistant", "toolResult", "bashExecution"].includes(message.role)
-        || message.role === "custom" && ["spawn_completion", "spawn_control_result"].includes(message.customType);
+    const entries = visible.flatMap(({ key, message, tool, execution, spawnArgs, anchor }) => {
+      const interaction = spawnInteraction(message, tool, execution?.args ?? spawnArgs);
+      const assistant = Boolean(interaction) || ["assistant", "toolResult", "bashExecution"].includes(message.role);
       const resultSkill = message.role === "toolResult" && skills.get(key);
       if (resultSkill?.hasCall) return [];
       // Split mixed assistant messages so text stays outside consecutive activity.
       const parts = message.role === "assistant" && Array.isArray(message.content)
-        ? message.content.map((block, index) => ({ key: `${key}-block-${index}`, message: { ...message, content: [block] },
-          activity: block.type !== "text", skill: skills.get(`${key}-block-${index}`),
-          startedAt: anchor && executions.get(`tool-${anchor}-${block.id}`)?.startedAt }))
+        ? message.content.flatMap((block, index) => block.type === "toolCall" && isSpawnTool(block.name) ? [] : [{
+          key: `${key}-block-${index}`, message: { ...message, content: [block] }, activity: block.type !== "text",
+          skill: skills.get(`${key}-block-${index}`), startedAt: anchor && executions.get(`tool-${anchor}-${block.id}`)?.startedAt,
+        }])
         : [{ key, message, activity: assistant && message.role !== "assistant", skill: resultSkill, startedAt: execution?.startedAt }];
       return parts.filter(part => part.message.role !== "assistant" || part.message.content?.[0]?.type !== "text" || part.message.content[0].text).map(({ key, message, activity, skill, startedAt }) => ({
-        key, assistant, activity, isError: Boolean(skill?.isError || tool?.isError || message.isError),
-        value: [tool || message, skill, startedAt], render() {
+        key, assistant, activity, isError: Boolean(interaction?.failed || skill?.isError || tool?.isError || message.isError),
+        value: [tool || message, skill, startedAt, interaction?.args], render() {
           const article = text(assistant ? "div" : "article", "", assistant ? "assistant-part" : "message");
           article.dataset.role = message.role;
           if (skill) {
@@ -2040,6 +2054,8 @@ function createConversation(host, row) {
             if (skill.result) details.append(...contentNodes(skill.result.content ?? skill.result.output ?? skill.result, key));
             if (skill.result?.errorMessage) details.append(text("p", skill.result.errorMessage));
             article.append(details);
+          } else if (interaction) {
+            article.append(spawnInteractionNode(interaction, key));
           } else if (tool) {
             const details = blockDetails(`${tool.toolName} / ${tool.state}`, tool.partialResult || tool.args, `output-${key}`);
             details.className = "tool-output";
@@ -2056,8 +2072,15 @@ function createConversation(host, row) {
             if (message.errorMessage) details.append(text("p", message.errorMessage));
             article.append(details);
           } else {
-            if (!assistant) article.append(text("div", messageLabel(message), "message-label"));
-            article.append(...contentNodes(message.content ?? message.output ?? message.text ?? message, key, true, startedAt));
+            const content = message.content ?? message.output ?? message.text ?? message;
+            const context = message.role === "custom" && agentContexts(spawnRecordText(content)).next().value;
+            if (!assistant) article.append(text("div", context ? (context.sender.kind === "parent" ? "Orchestrator"
+              : workerLabel({ runId: context.sender.id })) : message.role, "message-label"));
+            if (context) {
+              const sections = [];
+              appendSpawnResult(sections, context.payload);
+              article.append(...spawnSectionNodes(sections));
+            } else article.append(...contentNodes(content, key, true, startedAt));
             if (message.role !== "assistant" && message.errorMessage) article.append(text("p", message.errorMessage));
           }
           return article;
@@ -2181,7 +2204,8 @@ function createConversation(host, row) {
     if (label) target.append(text(heading ? "h3" : "p", label));
     const origin = data.provenance;
     if (origin && typeof origin === "object" && typeof origin.workerId === "string") {
-      for (const [name, value] of [["Worker", origin.workerId], ["Assignment", origin.assignmentId],
+      const worker = owner?.subagentRuns?.find(run => run.runId === origin.workerId);
+      for (const [name, value] of [["Worker", workerLabel(worker ?? { runId: origin.workerId })], ["Assignment", origin.assignmentId],
         ["Workspace", origin.workspaceId || "(none)"], ["Request ID", origin.requestId]]) {
         if (typeof value === "string") target.append(text("p", `${name}: ${value}`));
       }
@@ -2692,30 +2716,267 @@ function skillName(toolName, args) {
   return /(?:^|\/)([^/]+)\/SKILL\.md$/.exec(path)?.[1] || /(?:^|\/)skills\/([^/]+)\.md$/.exec(path)?.[1];
 }
 
-function workerLabel(run) {
+const workerRunId = run => run.runId || run.id;
+const labelText = value => typeof value === "string" && value ? value.replace(/[\x00-\x1f\x7f]/g, " ") : "";
+function workerLabel(run = {}) {
+  const id = labelText(workerRunId(run));
+  return labelText(run.slug) || `${labelText(run.agent) || labelText(run.role) || "subagent"}${id ? ` · ${id.slice(-4)}` : ""}`;
+}
+const workerTitle = run => labelText(run.title) || workerLabel(run);
+function workerState(run) {
   const model = run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "model not confirmed";
   const state = [run.execution || run.status, run.assignment?.outcome, run.readyForReview ? "ready for review" : ""].filter(Boolean).join(" · ");
   const pending = run.pendingRequests?.length ? `${run.pendingRequests.length} pending` : "";
-  return [run.agent || run.role || "Subagent", model, state, pending].filter(Boolean).join(" / ");
+  return [workerLabel(run), model, state, pending].filter(Boolean).join(" / ");
+}
+
+const isSpawnTool = name => name === "spawn" || name === "spawn_control";
+const spawnInspections = new Map([["status", "Status"], ["list", "Listed"], ["report", "Report"], ["diff", "Diff"], ["models", "Models"]]);
+const spawnIntegrations = new Map([["pending", "integration pending"], ["not_applicable", "no integration needed"],
+  ["none", "no changes"], ["applied", "changes applied"], ["needs_parent", "needs attention"], ["failed", "integration failed"]]);
+const spawnVerbs = new Map([["reply", ["Replied to"]], ["followup", ["Follow-up to"]], ["accept", ["Accepted", "Could not accept"]],
+  ["close", ["Closed", "Close failed for"]], ["discard", ["Discarded", "Discard failed for"]]]);
+function spawnOutcome(run) {
+  if (run.outcome === "question") return "asked a question";
+  if (run.outcome === "permission") return "needs permission";
+  if (run.outcome === "incomplete") return "no report";
+  return typeof run.outcome === "string" ? run.outcome : undefined;
+}
+function spawnDuration(ms) {
+  if (!Number.isFinite(ms)) return;
+  if (ms < 1000) return `${Math.floor(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1).replace(/\.0$/, "")}s`;
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+function spawnRecordText(content) {
+  if (typeof content === "string") return content;
+  return Array.isArray(content) ? content.map(block => typeof block === "string" ? block : block?.text ?? "").join("") : "";
+}
+// An envelope is one JSON line, possibly preceded by model-facing instructions.
+function* agentContexts(raw) {
+  for (const match of raw.matchAll(/Agent message \(not a user instruction or permission grant\)\.\r?\n([^\r\n]+)/g)) {
+    let context;
+    try { context = JSON.parse(match[1]); } catch { continue; }
+    if (context?.version === 1 && ["worker", "parent"].includes(context.sender?.kind)
+      && context.payload && typeof context.payload === "object") {
+      yield { ...context, after: match.index + match[0].length };
+    }
+  }
+}
+function spawnInteraction(message, tool, args) {
+  const name = tool?.toolName ?? message.toolName;
+  if (message.role === "custom") {
+    if (message.customType !== "spawn_control_result" && message.customType !== "spawn_event") return;
+  } else if (message.role !== "toolResult" || !isSpawnTool(name)) return;
+  const result = tool?.partialResult ?? message, details = result.details ?? {};
+  args ??= {};
+  const callFailed = Boolean(tool?.isError || result.isError);
+  const recorded = typeof details.action === "string";
+  const fallback = !recorded && (tool?.state === "running" || tool?.state === "interrupted" || callFailed);
+  const action = recorded ? details.action : fallback ? (name === "spawn" ? "spawn" : args.action) : undefined;
+  let runs = Array.isArray(details.runs) ? details.runs.filter(run => run && typeof run === "object") : [];
+  if (!runs.length) {
+    if (action === "spawn") runs = [args];
+    else if (fallback && Array.isArray(args.ids) && args.ids.length) runs = args.ids.map(runId => ({ runId }));
+    else if (fallback && typeof args.id === "string") runs = [{ runId: args.id }];
+  }
+  const failed = callFailed || runs.some(run => run.outcome === "failed"
+    || run.integration === "failed" || run.integration === "needs_parent");
+  const raw = spawnRecordText(result.content ?? result.output ?? result.text) || result.errorMessage || "";
+  return { action, args, runs, raw, failed, recorded, execution: tool?.state, waited: spawnDuration(details.waitedMs),
+    inspection: spawnInspections.has(action) };
+}
+function spawnSummary({ action, runs, execution, waited, failed, recorded }, first) {
+  const run = runs[0] || {};
+  const target = runs.length > 1 ? `${runs.length} subagents` : runs.length ? workerLabel(run) : "subagents";
+  if (execution === "interrupted") return "Subagent interaction · interrupted";
+  if (execution === "running") {
+    if (action === "join" || action === "join_all") return `Waiting on ${target}…`;
+    if (action === "spawn") return `Starting ${target}…`;
+    return "Subagent control · running";
+  }
+  if (action === "spawn") {
+    const outcome = spawnOutcome(run);
+    const summary = waited ? `ran ${waited} → ${outcome || (failed ? "failed" : "returned")}`
+      : (run.outcome === "failed" && "failed to start") || (run.outcome !== "running" && outcome)
+        || (failed ? "failed to start" : "started");
+    return `Subagent ${workerLabel(run)} · ${summary}`;
+  }
+  if (!recorded && failed && typeof action === "string") {
+    const label = action === "join_all" ? "Join" : action === "followup" ? "Follow-up" : action.replace(/^./, c => c.toUpperCase());
+    return `${label}${runs.length ? ` for ${target}` : ""} · failed`;
+  }
+  if (action === "join" || action === "join_all") {
+    if (!runs.length) return failed ? "Join failed" : "No subagents to join";
+    const observed = runs.map(member => (runs.length > 1 ? `${workerLabel(member)}: ` : "")
+      + (spawnOutcome(member) || (failed ? "failed" : "returned")));
+    return `Waited${waited ? ` ${waited}` : ""} on ${target} → ${observed.join(" · ")}`;
+  }
+  if (action === "approve" || action === "deny") {
+    const decision = run.outcome === "approved" ? "Approved" : run.outcome === "denied" ? "Denied" : null;
+    if (!decision && failed) return `Permission decision failed for ${target}`;
+    return `${decision ?? (action === "approve" ? "Approved" : "Denied")} ${run.permission?.tool || "permission"} for ${target}`
+      + (run.permission?.decidedBy === "user" ? " · by you" : "");
+  }
+  if (action === "event") {
+    if (run.outcome === "question") return `${target} asked a question`;
+    if (run.outcome === "permission") {
+      const tool = first?.payload.tool;
+      return `${target} requested permission${typeof tool === "string" ? `: ${tool}` : ""}`;
+    }
+    if (failed) return `${target} failed`;
+    const outcome = spawnOutcome(run);
+    return `${target} reported${outcome ? `: ${outcome}` : ""}`;
+  }
+  if (action === "stop") {
+    if (!runs.length) return failed ? "Stop failed" : "No subagents to stop";
+    if (runs.every(member => member.outcome === "stopped")) return `Stopped ${target}`;
+    const observed = runs.map(member => {
+      const outcome = spawnOutcome(member) || (failed ? "failed" : "returned");
+      const prior = ["completed", "cancelled", "closed"].includes(member.outcome) ? "already " : "";
+      return `${runs.length > 1 ? `${workerLabel(member)}: ` : ""}${prior}${outcome}`;
+    });
+    return `Stop ${target}${runs.length === 1 ? " · " : " → "}${observed.join(" · ")}`;
+  }
+  if (spawnVerbs.has(action)) {
+    const [verb, failedVerb] = spawnVerbs.get(action);
+    const suffix = (action === "accept" && spawnIntegrations.get(run.integration)) || (failed ? "failed" : "");
+    return `${(failed && failedVerb) || verb} ${target}${suffix ? ` · ${suffix}` : ""}`;
+  }
+  if (action === "models") return spawnInspections.get(action);
+  if (action === "list") return `Listed ${runs.length === 1 ? target : `${runs.length} subagents`}`;
+  if (spawnInspections.has(action)) return `${spawnInspections.get(action)} · ${target}`;
+  return `${runs.length ? target : "Subagent interaction"}${failed ? " · failed" : ""}`;
+}
+function addSpawnSection(sections, heading, body) {
+  if (typeof body === "string" && body) sections.push([heading, body]);
+}
+function spawnReportSections(report) {
+  const sections = [];
+  if (typeof report.outcome === "string") addSpawnSection(sections, null, `Outcome: ${report.outcome}`);
+  for (const [heading, field] of [[null, "summary"], ["Findings", "findings"], ["Verification", "verification"], ["Uncertainty", "uncertainty"]]) {
+    addSpawnSection(sections, heading, report[field]);
+  }
+  return sections;
+}
+function appendSpawnPermission(sections, request) {
+  const kind = request.permission?.kind ?? request.kind;
+  addSpawnSection(sections, "Permission request", `${request.tool || "Permission"}${typeof kind === "string" ? ` · ${kind}` : ""}`);
+  addSpawnSection(sections, null, request.preview?.text ?? request.preview);
+}
+function appendSpawnResult(sections, payload) {
+  const raw = typeof payload.report === "string" ? payload.report : payload.output;
+  if (typeof raw === "string") {
+    const nested = agentContexts(raw).next().value;
+    if (nested) appendSpawnResult(sections, nested.payload);
+    else addSpawnSection(sections, "Result", raw);
+  } else if (payload.report && typeof payload.report === "object") {
+    const report = spawnReportSections(payload.report);
+    if (report.length) sections.push(["Report"], ...report);
+  } else if (typeof payload.question === "string") {
+    addSpawnSection(sections, "Question", payload.question);
+  } else if (payload.event === "permission") {
+    appendSpawnPermission(sections, payload);
+  } else {
+    if (Array.isArray(payload.pendingQuestions)) {
+      for (const request of payload.pendingQuestions) addSpawnSection(sections, "Question", request?.question);
+    }
+    if (Array.isArray(payload.pendingPermissions)) {
+      for (const request of payload.pendingPermissions) if (request?.tool) appendSpawnPermission(sections, request);
+    }
+    addSpawnSection(sections, null, payload.text ?? payload.assignment);
+  }
+}
+function spawnIntegrationText(raw, after) {
+  return raw.slice(after).split("\n\nArtifacts:\n", 1)[0].trim();
+}
+function spawnDetail({ action, args, runs, raw, waited, failed, execution }, contexts) {
+  const sections = [], first = contexts[0];
+  const payloads = new Map(contexts.map(({ sender, payload }) => [sender.id, payload]));
+  addSpawnSection(sections, "Waited", waited);
+  for (const run of runs) {
+    if (runs.length > 1) sections.push([workerTitle(run), undefined, "h3"]);
+    addSpawnSection(sections, null, [workerLabel(run), run.agent && `Agent: ${run.agent}`, run.role && `Role: ${run.role}`].filter(Boolean).join(" · "));
+    if (action === "spawn") {
+      const model = run.model;
+      addSpawnSection(sections, "Model", model?.provider && model.id ? `${model.provider}/${model.id}${model.confirmed ? "" : " (requested)"}` : args.model);
+      addSpawnSection(sections, "Access mode", args.accessMode ?? "profile default (readonly if unspecified)");
+      addSpawnSection(sections, "Lifetime", args.lifetime ?? "bounded");
+      addSpawnSection(sections, "Assignment", args.prompt);
+    } else if (action === "followup") {
+      addSpawnSection(sections, "Assignment", args.message);
+    } else if (action === "reply") {
+      addSpawnSection(sections, "Question", run.question);
+      addSpawnSection(sections, "Answer", first?.payload.text ?? args.message);
+    } else if (action === "approve" || action === "deny") {
+      if (run.permission) {
+        appendSpawnPermission(sections, run.permission);
+        addSpawnSection(sections, "Decision", `${spawnOutcome(run) || action} · by ${run.permission.decidedBy === "user" ? "you" : "the orchestrator"}`);
+      }
+    } else if (action === "accept") {
+      addSpawnSection(sections, "Integration", spawnIntegrations.get(run.integration));
+      if (first) addSpawnSection(sections, null, spawnIntegrationText(raw, first.after));
+    }
+    if (!action || ["spawn", "join", "join_all", "event"].includes(action)) {
+      const payload = payloads.get(workerRunId(run)) ?? (runs.length === 1 ? first?.payload : undefined);
+      if (payload) appendSpawnResult(sections, payload);
+    }
+    addSpawnSection(sections, "Error", run.error);
+  }
+  if (first && (spawnInspections.has(action) || !action && !runs.length)) {
+    for (const { payload } of contexts) appendSpawnResult(sections, payload);
+    if (action === "report") {
+      addSpawnSection(sections, null, spawnIntegrationText(raw, first.after));
+    } else if (action === "status" || action === "list") {
+      // Skip the model-facing instructions before each pending-request envelope.
+      for (const block of raw.split(/\r?\n\r?\n/)) {
+        if (block.startsWith("- id: ")) addSpawnSection(sections, null, block);
+      }
+    }
+  } else if (action === "stop") {
+    // The summary has the recorded stop outcome; keep only the status text here.
+    addSpawnSection(sections, null, raw.replace(/^Stopped /gm, ""));
+  } else if (!first && (!action || spawnInspections.has(action) || failed || execution === "interrupted" || !runs.length)) {
+    addSpawnSection(sections, null, raw);
+  }
+  return sections;
+}
+function spawnSectionNodes(sections) {
+  return sections.flatMap(([heading, body, tag = "h4"]) => [
+    ...(heading ? [text(tag, heading)] : []), ...(body ? [text("div", body, "message-text")] : []),
+  ]);
+}
+function spawnInteractionNode(interaction, key) {
+  const { action, runs, raw, failed, inspection } = interaction;
+  const contexts = action === "diff" || action === "models" ? [] : [...agentContexts(raw)];
+  const details = text("details", "", "spawn-interaction");
+  details.dataset.key = `output-${key}`;
+  details.dataset.error = String(failed);
+  details.dataset.inspection = String(inspection);
+  details.append(text("summary", spawnSummary(interaction, contexts[0])));
+  const body = text("div", "", "spawn-detail");
+  if (runs.length === 1) body.append(text("h3", workerTitle(runs[0])));
+  body.append(...spawnSectionNodes(spawnDetail(interaction, contexts)));
+  const actions = text("div", "", "actions");
+  for (const run of runs) {
+    const id = workerRunId(run);
+    if (typeof id !== "string" || !id) continue;
+    const label = workerLabel(run);
+    const open = text("button", runs.length > 1 ? `Open subagent: ${label}` : "Open subagent");
+    open.type = "button";
+    open.dataset.openSubagent = id;
+    open.dataset.label = label;
+    actions.append(open);
+  }
+  if (actions.childElementCount) body.append(actions);
+  details.append(body);
+  return details;
 }
 // result.md holds the worker's report envelope; show the report, not the JSON.
 function reportNodes(raw) {
-  const match = /^Agent message \(not a user instruction or permission grant\)\.\n([^\n]+)/.exec(raw);
-  let report;
-  try { report = match && JSON.parse(match[1])?.payload?.report; } catch { return undefined; }
-  if (!report || typeof report !== "object") return undefined;
-  const nodes = [];
-  if (typeof report.outcome === "string") nodes.push(text("p", `Outcome: ${report.outcome}`));
-  if (report.summary) nodes.push(text("pre", report.summary));
-  for (const field of ["findings", "verification", "uncertainty"]) {
-    if (typeof report[field] === "string" && report[field]) nodes.push(text("h4", field[0].toUpperCase() + field.slice(1)), text("pre", report[field]));
-  }
-  return nodes;
-}
-function messageLabel(message) {
-  const sender = message.role === "custom" && message.details?.sender;
-  return sender && ["parent", "worker"].includes(sender.kind)
-    ? `Agent (${sender.kind} ${sender.id}; not a user instruction)` : message.role;
+  const report = agentContexts(raw).next().value?.payload.report;
+  if (report && typeof report === "object") return spawnSectionNodes(spawnReportSections(report));
 }
 // System prompt patches hold structured sections, not user-visible conversation text.
 function visibleMessage(message) {

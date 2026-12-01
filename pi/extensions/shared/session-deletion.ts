@@ -71,7 +71,9 @@ export function spawnRunIds(record: { type?: unknown; customType?: unknown; data
 	if (record.type === "custom" && record.customType === "pi-spawn-owner") details = record.data;
 	else if (record.type === "message" && object(record.message) && record.message.role === "toolResult"
 		&& (record.message.toolName === "spawn" || record.message.toolName === "spawn_control")) details = record.message.details;
-	else if (record.type === "custom_message" && (record.customType === "spawn_completion" || record.customType === "spawn_control_result")) details = record.details;
+	// Older sessions could record completion before a pi-spawn-owner marker was required.
+	else if (record.type === "custom_message" && (record.customType === "spawn_completion"
+		|| record.customType === "spawn_control_result" || record.customType === "spawn_event")) details = record.details;
 	if (!object(details)) return [];
 	const values = Array.isArray(details.runs) ? details.runs : [details];
 	return values.flatMap((value) => object(value) && typeof value.runId === "string" ? [value.runId] : []);

@@ -39,24 +39,40 @@ function M.extract_text(message)
 	return nil
 end
 
--- Decode only the runtime's agent envelope, not arbitrary JSON in message text.
-function M.agent_context(text)
-	if type(text) ~= "string" then return nil end
-	local encoded = text:match("^Agent message %(not a user instruction or permission grant%)%.\n([^\n]+)")
-	local context = encoded and json.decode_object(encoded) or nil
-	local sender = context and context.sender
-	if context and context.version == 1 and type(sender) == "table"
-		and (sender.kind == "parent" or sender.kind == "worker") and type(context.payload) == "table" then
-		return context
+-- Iterate only runtime envelopes, not arbitrary JSON in message text. The
+-- protocol writes one JSON line; join results can have prose before that line.
+function M.agent_contexts(text)
+	local matches = (type(text) == "string" and text or "")
+		:gmatch("Agent message %(not a user instruction or permission grant%)%.\r?\n([^\r\n]+)()")
+	return function()
+		for encoded, after in matches do
+			local context = json.decode_object(encoded)
+			local sender = context and context.sender
+			if context and context.version == 1 and type(sender) == "table"
+				and (sender.kind == "parent" or sender.kind == "worker") and type(context.payload) == "table" then
+				return context, after
+			end
+		end
 	end
-	return nil
+end
+
+function M.agent_context(text)
+	return M.agent_contexts(text)()
+end
+
+local function label_text(value)
+	return type(value) == "string" and value ~= "" and value:gsub("[%c]", " ") or nil
 end
 
 function M.subagent_label(run)
 	run = type(run) == "table" and run or {}
-	local role = type(run.agent) == "string" and run.agent ~= "" and run.agent
-		or type(run.role) == "string" and run.role ~= "" and run.role or nil
-	return "Subagent" .. (role and (" (" .. role:gsub("^%l", string.upper) .. ")") or "")
+	local id = label_text(run.runId) or label_text(run.id)
+	return label_text(run.slug) or ((label_text(run.agent) or label_text(run.role) or "subagent")
+		.. (id and (" · " .. id:sub(-4)) or ""))
+end
+
+function M.subagent_title(run)
+	return type(run) == "table" and label_text(run.title) or M.subagent_label(run)
 end
 
 function M.agent_label(sender, run)
@@ -101,10 +117,10 @@ function M.spawn_custom_tool_name(message)
 	if type(message) ~= "table" or message.role ~= "custom" then
 		return nil
 	end
-	if message.customType == "spawn_completion" then
-		return "spawn"
-	elseif message.customType == "spawn_control_result" then
+	if message.customType == "spawn_control_result" then
 		return "spawn_control"
+	elseif message.customType == "spawn_event" then
+		return "spawn_event"
 	end
 	return nil
 end

@@ -3,6 +3,7 @@ local runtime = require("pi-integration.runtime")
 local pins = require("pi-integration.service-pins")
 local organization = require("pi-integration.session-organization")
 local icons = require("pi-integration.status-icons")
+local message_utils = require("pi-integration.utils.message")
 local M = {}
 
 function M.text(value)
@@ -76,7 +77,7 @@ function M.subagent_label(node)
 		if request.kind == "question" then state = "Waiting for reply" end
 		if request.kind == "permission" then state = "Waiting for approval"; break end
 	end
-	local parts = { state }
+	local parts = { message_utils.subagent_label(run), state }
 	if (execution == "working" or execution == "running") and #pending == 0 then
 		local progress = M.text(run.progress)
 		local agent = M.text(run.agent)

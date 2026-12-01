@@ -1,6 +1,5 @@
 import type { JsonAgentSessionEvent, RpcCommand, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { messageKey, PERMISSION_HISTORY, updatePermissionHistory, type PermissionHistoryItem } from "../../pi/scripts/permission-history.mjs";
-import { spawnDisplayDetails } from "../../pi/extensions/shared/spawn-display.mjs";
 import { object, type PiEvent } from "./pi-records.js";
 export { messageKey } from "../../pi/scripts/permission-history.mjs";
 
@@ -33,7 +32,6 @@ function frontendMessage(message: PiMessage, streaming = false): FrontendMessage
       const { usage: _usage, ...visible } = message;
       return frontendDetails(message.toolName, visible);
     }
-    case "custom": return frontendDetails(message.customType, message);
     default: return message;
   }
 }
@@ -43,10 +41,6 @@ function frontendDetails<T extends { details?: unknown }>(name: string, value: T
   if (name === "web_search" && "results" in value.details) {
     const { results: _results, ...details } = value.details;
     return { ...value, details };
-  }
-  if (["spawn", "spawn_control", "spawn_event", "spawn_control_result", "spawn_completion"].includes(name)) {
-    const details = spawnDisplayDetails(value.details);
-    if (details !== value.details) return { ...value, details };
   }
   return value;
 }

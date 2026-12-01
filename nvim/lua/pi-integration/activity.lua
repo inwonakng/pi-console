@@ -3,6 +3,7 @@
 -- fold under the header; running children stay visible below the fold.
 local message_utils = require("pi-integration.utils.message")
 local tool_output = require("pi-integration.tool-output")
+local spawn_interaction = require("pi-integration.spawn-interaction")
 
 local M = {}
 
@@ -18,6 +19,7 @@ local function tool_failed(state, output)
 	local status = type(output.details) == "table" and output.details.status or nil
 	local call = tool_call(state, output)
 	return output.is_error or (call and call.execution_status == "interrupted")
+		or (spawn_interaction.is_interaction(output.name) and spawn_interaction.failed(output))
 		or status == "error" or status == "failed" or status == "aborted"
 end
 

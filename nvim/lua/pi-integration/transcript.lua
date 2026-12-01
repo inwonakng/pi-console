@@ -1,6 +1,7 @@
 local markdown_render = require("pi-integration.markdown-render")
 local activity = require("pi-integration.activity")
 local tool_output = require("pi-integration.tool-output")
+local spawn_interaction = require("pi-integration.spawn-interaction")
 local buffer = require("pi-integration.utils.buffer")
 
 local M = {}
@@ -433,11 +434,12 @@ function M.transcript_item_at_line(ctx, line)
 end
 
 function M.open_item_under_cursor(ctx, resources)
-	if require("pi-integration.utils.markdown-links").follow(nil, resources) then return end
 	local item = M.transcript_item_at_line(ctx, vim.api.nvim_win_get_cursor(0)[1])
-	if not item then return end
 	local inspect = { state = ctx.state, ui = ctx.ui, resources = resources,
 		window = { parent = vim.api.nvim_get_current_win() } }
+	local output = item and item.kind == "tool" and ctx.state.tool_outputs[item.output_id]
+	if output and spawn_interaction.is_interaction(output.name) then return tool_output.open_float(inspect, item.output_id) end
+	if require("pi-integration.utils.markdown-links").follow(nil, resources) or not item then return end
 	if item.kind == "activity" then activity.toggle(ctx, item); M.render(ctx)
 	elseif item.kind == "tool" then tool_output.open_float(inspect, item.output_id)
 	elseif item.kind == "thinking" then require("pi-integration.thinking-output").open_float(inspect, item.output_id)

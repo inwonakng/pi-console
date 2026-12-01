@@ -38,7 +38,7 @@ These defaults select spawned workers only. Select/save the orchestrator's paren
 
 ## Discover roles and inspect selection
 
-`spawn_control({action: "models"})` returns model-visible JSON text and the same data in tool `details`:
+`spawn_control({action: "models"})` returns JSON text with these fields. In Neovim and the browser, open the Models row to see the same text.
 
 - `parentModel`: current `{provider, id}` or null.
 - `roles`: union of configured role names and discovered profiles, with `role`, `profile` (source/path/description/accessMode/model, or null), `configuredModel`, `resolvedModel` (`provider`, `id`, `source`), `available`, and an `error` on failure.
@@ -50,17 +50,23 @@ Worker list/status results, status artifacts, and `pi-spawn-runs` expose `modelS
 
 ## Delegate and review
 
+Each `spawn` call requires a `slug` for compact worker labels and a descriptive `title` for detail views. Use 1–4 lowercase words of letters or numbers joined by single hyphens for the slug (for example, `backend-review`). Titles are cleaned to one line and capped at 80 characters. Follow-ups keep the worker's original label.
+
 Use bounded lifetime for a single assignment. Both lifetimes support clarification and permission requests. Conversational lifetime supports readonly/no-isolation workers and isolated edit workers; edit conversations accept corrections only before acceptance. Every worker must call `spawn_report`; ordinary text is not completion. Restricted profiles retain `spawn_question` and `spawn_report`, while nested spawn/control are unavailable.
 
 Only one unresolved writer is supported. The parent cannot write the repository or run unsandboxed Bash while a child owns a contribution, including during input waits, review, failure, and cleanup. There is no override. Readonly research/review can run in parallel. Inspect with `join`, `status`, `report`, and `diff`; none integrate. Answer clarification through `reply`, permissions through `approve`/`deny` with exact request/runtime identities and the existing approval UI. Request conversational corrections with `followup`, review again, then `accept` explicitly. After acceptance, further writing needs a new worker/baseline. `stop` retains ownership; `discard` explicitly disposes a quiescent unwanted contribution. Final parent integration keeps the configured integration policy.
 
 ## Worker views and lifecycle
 
-Workers stay grouped under their orchestrator in the Neovim overview/sidebar and browser session list, including input waits, review, failures and unresolved contributions. Expand the session to see its workers. Rows identify the confirmed provider/model, execution state, assignment and pending request IDs, and integration/ownership state. Closed workers remain available for artifact inspection.
+Workers stay grouped under their orchestrator in the Neovim overview/sidebar and browser session list. Expand the session to see its workers. The Neovim overview/sidebar includes input waits, review, failures and unresolved contributions. Its rows identify the confirmed provider/model, execution state, assignment and pending request IDs, and integration/ownership state. Closed workers remain available for artifact inspection.
 
-In Neovim, open the orchestrator and use `<leader>pS` to inspect current assignments, questions, permissions, results and recovery artifacts. In the browser, open the orchestrator's Options -> Subagents; expand a worker to read its transcript, result, brief, status, prompt or patch. Artifact reads are read-only, attachment/runtime-bound and paginated. A missing artifact is reported rather than replaced with another worker's output.
+In Neovim, expand the transcript activity and press `Enter` on a subagent row to read that interaction. The row records what happened at the time, including worker questions, permission requests, and reports that wake an idle orchestrator. Press `s` in the detail to open the worker's current action menu. If the interaction refers to several workers, select one first. Use `<leader>pS` to browse current workers and their artifacts directly.
 
-Worker questions go to the orchestrator; they are not direct user-approval dialogs. The orchestrator can answer from the approved scope or ask the user through the existing question UI. Permission escalation uses the existing approval dialog, with worker/assignment/request attribution. Only the current controller can answer; observers can inspect. Agent-authored assignments and replies retain their sender in stored/model-visible context and are labeled as agent messages when displayed. Runtime wakeups and management snapshots do not add routine transcript rows.
+In the browser, expand Activity and open a subagent row to read the recorded interaction. Join rows show what came back and how long the orchestrator waited. Worker questions, permission requests, and reports that wake an idle orchestrator have their own rows. Within a row, select **Open subagent** to open Options -> Subagents with that worker expanded and focused. If the row refers to several workers, each has its own button. If the worker is no longer listed, the browser shows a notice.
+
+The browser session list shows active workers by slug, alongside their model, execution state, and pending request count. Options -> Subagents uses worker titles and shows current state, the current task, and artifact controls for the transcript, report, and diff. Artifact reads are read-only, attachment/runtime-bound and paginated. A missing artifact is reported rather than replaced with another worker's output.
+
+Worker questions go to the orchestrator; they are not direct user-approval dialogs. The orchestrator can answer from the approved scope or ask the user through the existing question UI. Permission escalation uses the existing approval dialog, with worker/assignment/request attribution. Only the current controller can answer; observers can inspect. Agent-authored assignments and replies retain their sender in stored/model-visible context and are labeled as agent messages when displayed.
 
 Disconnecting a frontend does not stop service-owned Pi or its workers. Reattach to the same orchestrator to inspect current state and unanswered dialogs. Completed actions are not replayed. Stop/abort and explicit shutdown still cancel work and invalidate its pending authority; stopping a writer retains its unresolved contribution and recovery artifacts. Guarded service shutdown refuses active workers and unresolved contributions. Runtime/history/workspace changes retain the existing cleanup and ownership gates. Process/service/machine termination does not automatically restart or replay assignments or approvals.
 

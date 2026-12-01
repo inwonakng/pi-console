@@ -1,7 +1,7 @@
 local floats = require("pi-integration.floats")
 local json = require("pi-integration.utils.json")
 local message_utils = require("pi-integration.utils.message")
-local pi_spawn_artifacts = require("pi-integration.spawn-artifacts")
+local spawn_interaction = require("pi-integration.spawn-interaction")
 local time_utils = require("pi-integration.utils.time")
 
 local M = {}
@@ -255,7 +255,7 @@ local function compact_text(text)
 	return (text:gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\n", " ⏎ "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-local function truncate_spawn_text(text, max_len)
+local function truncate_diagnostic(text, max_len)
 	text = compact_text(text)
 	max_len = max_len or 120
 	if #text <= max_len then
@@ -272,17 +272,6 @@ local function truncate_spawn_text(text, max_len)
 		end
 	end
 	return truncated .. (open_ticks or "") .. "…"
-end
-
-local function run_id(run)
-	if type(run) ~= "table" then
-		return nil
-	end
-	return run.runId or run.id
-end
-
-local function is_spawn_output_name(name)
-	return name == "spawn" or name == "spawn_control"
 end
 
 local function merge_details(old_details, new_details)
@@ -369,11 +358,6 @@ local function display_for_call(state, name, args)
 	return nil
 end
 
-local function spawn_artifacts(tool_name, text, details)
-	if not is_spawn_output_name(tool_name) then return nil end
-	return pi_spawn_artifacts.paths(details, text)
-end
-
 local function sanitize_buf_name_part(value)
 	return tostring(value or "tool"):gsub("[^%w%._%-]+", "-")
 end
@@ -387,7 +371,6 @@ function M.reset(state)
 	state.next_tool_output_id = 0
 	state.tool_calls = {}
 	state.live_tool_output_by_call = {}
-	state.spawn_run_output_by_id = {}
 end
 
 function M.record_calls(state, message)
@@ -443,7 +426,7 @@ function M.record_execution_call(state, tool_name, tool_call_id, args, execution
 	call.args = type(args) == "table" and args or call.args
 	call.parent_tool_call_id = parent_tool_call_id or call.parent_tool_call_id
 	call.display = display_for_call(state, call.name, call.args) or call.display
-	-- Execution can finish while details.status still describes a running background job.
+	-- Tool execution can finish while the background job it started is still running.
 	call.execution_status = execution_status or call.execution_status
 	call.started_at = started_at or call.started_at
 	state.tool_calls[tool_call_id] = call
@@ -501,40 +484,21 @@ end
 local function agent_exchange_title(output)
 	if output.name == "spawn_question" then return "Question to orchestrator" end
 	if output.name == "spawn_report" then return "Assignment report" end
-	if output.name == "spawn_control" and type(output.args) == "table" and output.args.action == "reply" then
-		return "Orchestrator response"
-	end
 	return nil
 end
 
 local function agent_output(output)
-	if not is_spawn_output_name(output.name) and not agent_exchange_title(output) then return nil end
+	if not agent_exchange_title(output) then return nil end
 	local context = message_utils.agent_context(output.text)
 	local details = type(output.details) == "table" and output.details or {}
 	local args = type(output.args) == "table" and output.args or {}
 	local response = context and message_utils.agent_payload_text(context.payload) or nil
-	if output.name == "spawn_question" or output.name == "spawn_report" then
-		response = type(details.text) == "string" and details.text or response
-		local body = output.name == "spawn_question" and args.question
-			or message_utils.agent_payload_text({ report = args })
-		if type(body) ~= "string" then body = "Not recorded." end
-		return table.concat({ output.name == "spawn_question" and "Question" or "Assignment report", "", body,
-			"", "Orchestrator response", "", response or "Awaiting orchestrator response." }, "\n"), "text"
-	end
-	if agent_exchange_title(output) then
-		local question
-		for _, request in ipairs(details.requests or {}) do
-			if request.id == args.requestId then question = request.question; break end
-		end
-		response = response or args.message
-		local text = "Orchestrator response\n\n" .. (response or "Not recorded.")
-		if question then text = "Question\n\n" .. question .. "\n\n" .. text end
-		return text, "text"
-	end
-	if response then
-		return message_utils.agent_label(context.sender, details) .. "\n\n" .. response, "text"
-	end
-	return nil
+	response = type(details.text) == "string" and details.text or response
+	local body = output.name == "spawn_question" and args.question
+		or message_utils.agent_payload_text({ report = args })
+	if type(body) ~= "string" then body = "Not recorded." end
+	return table.concat({ output.name == "spawn_question" and "Question" or "Assignment report", "", body,
+		"", "Orchestrator response", "", response or "Awaiting orchestrator response." }, "\n"), "text"
 end
 
 local function rendered_output(output)
@@ -772,16 +736,12 @@ function M.store(state, tool_name, text, filetype, details, display, tool_call_i
 		filetype = filetype or infer_filetype(tool_name, text),
 		details = details,
 		display = display or (call and call.display),
-		spawn = spawn_artifacts(tool_name, text, details),
 		tool_call_id = tool_call_id,
 		args = call and call.args or nil,
 	}
 	if tool_call_id then
 		state.live_tool_output_by_call = state.live_tool_output_by_call or {}
 		state.live_tool_output_by_call[tool_call_id] = id
-	end
-	if tool_name == "spawn" and not is_error then
-		M.bind_spawn_run(state, details, id)
 	end
 	return id
 end
@@ -806,86 +766,9 @@ function M.store_or_update_live(state, tool_name, tool_call_id, text, filetype, 
 		end
 		output.display = display or output.display
 		output.args = call_args_for_id(state, tool_call_id) or output.args
-		if output.name == "spawn" and not output.is_error then
-			M.bind_spawn_run(state, output.details, output_id)
-		end
-		output.spawn = spawn_artifacts(output.name, output.text, output.details)
 		return output_id, true
 	end
 	return M.store(state, tool_name, text, filetype, details, display, tool_call_id, is_error), false
-end
-
-function M.bind_spawn_run(state, run, output_id)
-	local id = run_id(run)
-	if type(id) ~= "string" or id == "" then
-		return false
-	end
-	local output = output_id and state.tool_outputs[output_id]
-	local call = output and output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
-	if not output or output.name ~= "spawn" or output.is_error
-		or (call and call.execution_status == "running") then
-		return false
-	end
-	state.spawn_run_output_by_id = state.spawn_run_output_by_id or {}
-	local existing = state.spawn_run_output_by_id[id]
-	-- The original spawn output owns the run for the lifetime of this transcript.
-	if existing and existing ~= output_id then
-		return false
-	end
-	state.spawn_run_output_by_id[id] = output_id
-	return true
-end
-
-function M.store_or_update_spawn_run(state, run, text)
-	if type(run) ~= "table" then
-		return nil, false
-	end
-	local id = run_id(run)
-	if type(id) ~= "string" or id == "" then
-		return nil, false
-	end
-	state.spawn_run_output_by_id = state.spawn_run_output_by_id or {}
-	local output_id = state.spawn_run_output_by_id[id]
-	if output_id and state.tool_outputs[output_id] then
-		local output = state.tool_outputs[output_id]
-		if output.is_error then
-			return nil, false
-		end
-		output.text = text or output.text or ""
-		output.filetype = infer_filetype(output.name, output.text)
-		output.details = merge_details(output.details, run)
-		output.display = nil
-		output.spawn = spawn_artifacts(output.name, output.text, output.details)
-		M.bind_spawn_run(state, output.details, output_id)
-		return output_id, true
-	end
-	return nil, false
-end
-
--- Update only represented owning spawn rows. Rendering paths retain their
--- own placement/buffer behavior and render the unmatched remainder.
-function M.update_spawn_outputs(state, details, text)
-	if type(details) ~= "table" then return {}, details, false end
-	local is_list = type(details.runs) == "table"
-	local runs = is_list and details.runs or { details }
-	local updated, unmatched = {}, {}
-	for _, run in ipairs(runs) do
-		local id = run_id(run)
-		local owner = id and state.spawn_run_output_by_id[id]
-		local output_id = owner and state.tool_items_by_output[owner]
-			and M.store_or_update_spawn_run(state, run, not is_list and text or nil)
-		if output_id then
-			table.insert(updated, output_id)
-		else
-			table.insert(unmatched, run)
-		end
-	end
-	if #updated > 0 and #unmatched == 0 then return updated, nil, true end
-	if is_list then
-		local remaining = merge_details(details, { runs = unmatched })
-		return updated, remaining, false
-	end
-	return updated, details, false
 end
 
 local function failure_summary(output)
@@ -946,12 +829,11 @@ function M.summary_highlight(state, output_id)
 	end
 	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
 	local pending = call and (call.execution_status == "running" or call.execution_status == "interrupted")
-	if not output.is_error and not pending then
-		if is_spawn_output_name(output.name) then
-			return "PiSubagentQuote"
-		elseif is_todo_tool_name(output.name) then
-			return "PiTodoQuote"
-		end
+	if spawn_interaction.is_interaction(output.name) then
+		if spawn_interaction.failed(output) or (call and call.execution_status == "interrupted") then return "DiagnosticError" end
+		if not pending and not spawn_interaction.inspection(output) then return "PiSubagentQuote" end
+	elseif not output.is_error and not pending and is_todo_tool_name(output.name) then
+		return "PiTodoQuote"
 	end
 	return "PiToolQuote"
 end
@@ -963,6 +845,7 @@ function M.summary_text(state, output_id)
 	end
 	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
 	local execution = call and call.execution_status
+	if spawn_interaction.is_interaction(output.name) then return spawn_interaction.summary(output, execution) end
 	local pending = execution == "running" or execution == "interrupted"
 	local rendered_text = pending and output.text or rendered_output(output)
 	local lines = line_count_text(rendered_text)
@@ -979,40 +862,7 @@ function M.summary_text(state, output_id)
 		return label .. " · " .. status .. (lines > 0 and (" · " .. line_label) or "")
 	end
 	if not output.is_error and exchange_title then return label .. " · " .. line_label end
-	if not output.is_error and (output.name == "spawn" or output.name == "spawn_control") then
-		local details = type(output.details) == "table" and output.details or {}
-		label = message_utils.subagent_label(details)
-		if type(details.runs) == "table" then
-			local labels = {}
-			for index, run in ipairs(details.runs) do
-				run = type(run) == "table" and run or {}
-				table.insert(labels, message_utils.subagent_label(run) .. " " .. index .. " · " .. tostring(run.status or "unknown"))
-			end
-			return #labels > 0 and ("Subagents: " .. table.concat(labels, " · "))
-				or ("Subagents: " .. truncate_spawn_text(rendered_text ~= "" and rendered_text or "No subagents", 120))
-		end
-		local status = type(details.status) == "string" and details.status or nil
-		-- Prefer structured progress and keep protocol envelopes out of labels.
-		local progress_source = type(details.progress) == "string" and details.progress
-			or (run_id(details) and "" or rendered_text or "")
-		local progress = truncate_spawn_text(progress_source, 120)
-		if status and progress == status then
-			progress = ""
-		end
-		local parts = { label }
-		if status and status ~= "" then
-			table.insert(parts, status)
-		end
-		if progress ~= "" then
-			table.insert(parts, markdown_code_span(progress))
-		elseif not output.spawn then
-			table.insert(parts, line_label)
-		end
-		if output.spawn then
-			table.insert(parts, "artifacts")
-		end
-		return table.concat(parts, " · ")
-	elseif not output.is_error and is_todo_tool_name(output.name) then
+	if not output.is_error and is_todo_tool_name(output.name) then
 		local status = type(state.todo_status) == "string" and state.todo_status ~= "" and state.todo_status or nil
 		return "Todo: " .. (status or line_label)
 	elseif output.display and output.display.kind == "bash" and output.display.command then
@@ -1029,13 +879,12 @@ function M.summary_text(state, output_id)
 	end
 	if output.is_error then
 		local status, diagnostic = failure_summary(output)
-		local reason = truncate_spawn_text(diagnostic, 120)
+		local reason = truncate_diagnostic(diagnostic, 120)
 		return label .. " · " .. status .. (reason ~= "" and (" · " .. markdown_code_span(reason)) or "")
 			.. file_change_suffix(output)
 	end
-	local artifact_label = output.spawn and " · artifacts" or ""
 	local edit_label = output.name == "edit" and edit_change_label(output.args) or nil
-	return label .. " · " .. (edit_label or line_label) .. artifact_label .. file_change_suffix(output)
+	return label .. " · " .. (edit_label or line_label) .. file_change_suffix(output)
 end
 
 local function codemode_output(output)
@@ -1111,6 +960,10 @@ function M.open_float(ctx, output_id, resolved)
 		ctx.ui.notify("Tool output unavailable", vim.log.levels.WARN)
 		return true
 	end
+	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
+	if spawn_interaction.is_interaction(output.name) then
+		return spawn_interaction.open_float(ctx, output, call and call.execution_status)
+	end
 	if ctx.resources and not resolved and type(output.details) == "table" and type(output.details.fullOutputPath) == "string" then
 		local captured = vim.deepcopy(output)
 		ctx.resources.document({ kind = "output", path = output.details.fullOutputPath }, function(text)
@@ -1122,11 +975,7 @@ function M.open_float(ctx, output_id, resolved)
 		end)
 		return true
 	end
-	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
 	local pending = call and (call.execution_status == "running" or call.execution_status == "interrupted")
-	if not pending and not agent_exchange_title(output) and output.spawn and pi_spawn_artifacts.open_output(ctx, output, execution_start_label(state, output)) then
-		return true
-	end
 	if not pending and output.name == "edit" and not output.is_error then
 		local details = type(output.details) == "table" and output.details or {}
 		if open_edit_diff_float(ctx, output, output_path(output), details.patch) then return true end

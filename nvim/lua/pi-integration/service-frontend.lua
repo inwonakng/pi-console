@@ -188,14 +188,6 @@ local function queue_summary(item)
 	fields(lines, item.error, { { "message", "Error" } })
 	return table.concat(lines, "\n")
 end
-local function run_model(run)
-	return type(run.selectedModel) == "table" and (tostring(run.selectedModel.provider) .. "/" .. tostring(run.selectedModel.id)) or "not confirmed"
-end
-local function run_label(run)
-	local name = type(run.agent) == "string" and run.agent ~= "" and run.agent
-		or type(run.role) == "string" and run.role ~= "" and run.role or "Subagent"
-	return name .. " / " .. run_model(run) .. " / " .. (run.readyForReview and "ready for review" or tostring(run.execution or run.status))
-end
 local function unavailable(name)
 	notify(name .. " is unavailable on this service path. No local/RPC fallback was executed.", vim.log.levels.WARN)
 end
@@ -419,6 +411,10 @@ local function owner_resources()
 	local resource = resources.new(resource_options())
 	resource.review = function(id, pinned) open_workspace_review(id, pinned) end
 	resource.edit = function(query, title, filetype, anchor) open_owner_file(resource, query, title, filetype, anchor) end
+	resource.pick_spawn = function(run_id)
+		if resource.current() then M.pick_spawn(run_id)
+		else notify("Session context changed; reopen the subagent interaction.", vim.log.levels.WARN) end
+	end
 	return resource
 end
 function M.complete_files(prefix, callback)
@@ -2630,8 +2626,16 @@ function M.pick_jobs()
 		current = function() return current(captured) end,
 		command = function(operation, payload, accepted, terminal) return command(operation, payload, accepted, captured, terminal) end })
 end
-function M.pick_spawn()
+function M.pick_spawn(run_id)
 	if not snapshot or not attachment then notify("Attach to a session first."); return end
+	local message_utils = require("pi-integration.utils.message")
+	local function run_model(run)
+		return type(run.selectedModel) == "table" and (tostring(run.selectedModel.provider) .. "/" .. tostring(run.selectedModel.id)) or "not confirmed"
+	end
+	local function run_label(run)
+		local status = run.readyForReview and "ready for review" or tostring(run.execution or run.status or "unknown")
+		return message_utils.subagent_label(run) .. " · " .. status
+	end
 	-- Keep subagent metadata compact, with task text and paths on separate lines.
 	local function fields(lines, data, names)
 		if type(data) ~= "table" then return end
@@ -2652,7 +2656,7 @@ function M.pick_spawn()
 		local state_line = tostring(run.execution or run.status)
 		if assignment.outcome and assignment.outcome ~= vim.NIL then state_line = state_line .. " · " .. tostring(assignment.outcome) end
 		if run.readyForReview then state_line = state_line .. " · ready for review" end
-		local details = { "# Subagent", "", "**Model:** " .. run_model(run), "", "**State:** " .. state_line, "" }
+		local details = { "# " .. message_utils.subagent_title(run), "", "**Model:** " .. run_model(run), "", "**State:** " .. state_line, "" }
 		fields(details, run, { { "agent", "Subagent profile" }, { "role", "Role" }, { "progress", "Latest activity" },
 			{ "error", "Error" }, { "cleanupError", "Cleanup error" } })
 		if run.integration ~= nil and run.integration ~= vim.NIL and run.integration ~= "not_applicable" then
@@ -2666,12 +2670,12 @@ function M.pick_spawn()
 	local function inspect_run(run)
 		local assignments = run.assignments or {}
 		local assignment = assignments[#assignments] or {}
-		local lines = { "# Subagent", "", "**Model:** " .. run_model(run), "", "## Assignment", "" }
+		local lines = { "# " .. message_utils.subagent_title(run), "", "**Model:** " .. run_model(run), "", "## Assignment", "" }
 		fields(lines, assignment, { { "id", "Assignment" }, { "prompt", "Current task" }, { "outcome", "Outcome" } })
 		for _, requests in ipairs({ run.requests or {}, run.permissionRequests or {} }) do
 			for _, pending in ipairs(requests) do
 				if pending.state == "pending" then
-					fields(lines, pending, { { "workerId", "Worker" }, { "assignmentId", "Assignment" }, { "id", "Request" },
+					fields(lines, pending, { { "assignmentId", "Assignment" }, { "id", "Request" },
 						{ "question", "Question (to orchestrator)" }, { "tool", "Permission tool" }, { "cwd", "Execution directory" },
 						{ "runtimeId", "Worker runtime" }, { "parentRuntimeId", "Parent runtime" } })
 				end
@@ -2700,7 +2704,7 @@ function M.pick_spawn()
 		local details = describe_run(run)
 		table.insert(details, "Select Inspect to load the current task and full status.")
 		vim.ui.select({ "Artifacts", "Inspect", "Join", "Stop" }, {
-			prompt = run_label(run), preview_title = run_label(run),
+			prompt = run_label(run),
 			preview_text = table.concat(details, "\n"), preview_filetype = "markdown",
 		}, function(action)
 			if not same_context(captured) then return end
@@ -2709,7 +2713,7 @@ function M.pick_spawn()
 				resources = owner_resources(), on_dismiss = return_to_actions }, run)
 			elseif action == "Inspect" then
 				local function show(lines)
-					local win = logs.detail(table.concat(lines, "\n"), "Subagent", return_to_actions)
+					local win = logs.detail(table.concat(lines, "\n"), message_utils.subagent_title(run), return_to_actions)
 					local buf = vim.api.nvim_win_get_buf(win)
 					local markdown = require("pi-integration.markdown-render")
 					markdown.prepare_buffer(buf)
@@ -2730,7 +2734,16 @@ function M.pick_spawn()
 			end
 		end)
 	end
-	vim.ui.select(owner.subagentRuns or {}, { prompt = "Subagents", format_item = run_label }, pick_actions)
+	local runs = owner.subagentRuns or {}
+	if run_id then
+		for _, run in ipairs(runs) do
+			if run.runId == run_id then pick_actions(run); return end
+		end
+		notify("Subagent is no longer in this session's live worker list (" .. run_id:sub(-4) .. ").", vim.log.levels.WARN)
+		return
+	end
+	vim.ui.select(runs, { prompt = "Subagents", format_item = run_label,
+		preview_text = function(run) return table.concat(describe_run(run), "\n") end, preview_filetype = "markdown" }, pick_actions)
 end
 function M.toggle_notifications()
 	setting("notifications.set", { enabled = state.notification_status ~= "notify on" })

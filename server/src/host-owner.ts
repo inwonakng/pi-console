@@ -58,7 +58,7 @@ type SessionActivity = {
   turnOutcome?: ConversationSnapshot["execution"]["outcome"];
   subagentRuns: {
     runId: string; status: string; execution?: string; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
-    agent?: string; role?: string; selectedModel?: { provider: string; id: string }; progress?: string;
+    slug?: string; title?: string; agent?: string; role?: string; selectedModel?: { provider: string; id: string }; progress?: string;
     assignment?: { id: string; outcome?: string };
     pendingRequests: { id: string; assignmentId: string; kind: "question" | "permission"; question?: string; tool?: string }[];
     integration?: string; integrationReason?: string; error?: string; cleanupError?: string; hasPatch: boolean;
@@ -2788,6 +2788,8 @@ export class OwnedSession {
         integrationReason: typeof run.integrationReason === "string" ? run.integrationReason : undefined,
         error: typeof run.error === "string" ? run.error : undefined,
         cleanupError: typeof run.cleanupError === "string" ? run.cleanupError : undefined,
+        slug: typeof run.slug === "string" ? run.slug : undefined,
+        title: typeof run.title === "string" ? run.title : undefined,
         agent: typeof run.agent === "string" ? run.agent : undefined,
         role: typeof run.role === "string" ? run.role : undefined,
         selectedModel: object(run.selectedModel) && typeof run.selectedModel.provider === "string" && typeof run.selectedModel.id === "string"
