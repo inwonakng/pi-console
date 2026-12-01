@@ -469,6 +469,8 @@ function M.node_title(node)
 	elseif node.kind == "compaction" then
 		return "Compaction"
 	elseif node.kind == "custom" then
+		if node.record.customType == "pi-handoff-request" then return "Handoff request" end
+		if node.record.customType == "pi-handoff" then return "Handoff" end
 		return "Custom"
 	elseif node.kind == "location" then
 		return "→ Workspace"

@@ -1152,6 +1152,10 @@ function createConversation(host, row) {
   const $ = id => element.querySelector('[data-id="' + id + '"]');
   $("prompt").id = panelId + "-prompt";
   $("prompt-label").htmlFor = $("prompt").id;
+  $("handoff-title").id = panelId + "-handoff-title";
+  $("handoff-dialog").setAttribute("aria-labelledby", $("handoff-title").id);
+  $("handoff-instructions").id = panelId + "-handoff-instructions";
+  $("handoff-label").htmlFor = $("handoff-instructions").id;
   $("session-title").textContent = sessionName(row);
   $("session-directory").textContent = host.alias + " / " + row.cwd;
   const selectedId = row.id;
@@ -1161,7 +1165,7 @@ function createConversation(host, row) {
   stoppedPromptDrafts.delete(key);
   $("options-title").textContent = sessionName(row);
   let client, hello, snapshot, attachment, grant, owner;
-  let busy = false, connected = false, disposed = false;
+  let busy = false, connected = false, disposed = false, startingHandoff = false;
   let reconnectPromise, reconnectingClient, recoverPromise, connectionAttempt = 0, recoveryAllowed = true;
   let controlIntent, controlGeneration = 0, controlAcquiring, restoringControl;
   const recovery = recoveryState();
@@ -1390,8 +1394,9 @@ function createConversation(host, row) {
   const revertingHistory = () => snapshot?.conversation?.statuses?.["pi-history-revert"] === "pending";
   const executionActive = () => owner?.piState?.isStreaming || ["Working", "Compacting", "Retrying"].includes(owner?.status)
     || owner?.subagentRuns?.some(run => !run.quiescent);
+  const handoffPending = () => startingHandoff || Boolean(owner?.handoffId);
   function renderSend(controlled = Boolean(controlsCurrent()), ready = owner?.phase === "ready") {
-    $("send").disabled = !controlled || !ready || busy || revertingHistory() || !$("prompt").value.trim();
+    $("send").disabled = !controlled || !ready || busy || handoffPending() || revertingHistory() || !$("prompt").value.trim();
   }
   function renderControls() {
     const controlled = Boolean(controlsCurrent());
@@ -1404,13 +1409,15 @@ function createConversation(host, row) {
     $("controller").textContent = !host.connected || navigator.onLine === false ? "Unknown / read only" : !row.live ? "Stopped / read only"
       : !connected ? "Unknown / read only" : controlled ? "You control this session"
       : owner?.controller ? `Controlled by ${owner.controller.label}` : "Read only / no controller";
-    const active = executionActive();
+    const running = executionActive();
+    const active = running || Boolean(owner?.handoffId);
     $("abort").hidden = !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
     $("new-project").disabled = !host.connected || navigator.onLine === false || !projectDirectory();
     $("rename").disabled = !controlled || busy;
     const ready = owner?.phase === "ready";
+    $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
     $("prompt").disabled = !controlled || !ready;
     renderSend(controlled, ready);
     $("composer-hint").textContent = navigator.onLine === false ? "Offline. Recovery resumes when online."
@@ -1420,6 +1427,7 @@ function createConversation(host, row) {
         : "Disconnected. Reconnecting..."
       : revertingHistory() ? "Wait for history to finish undoing work before sending."
       : !controlled ? "Take control in Options to send a prompt." : !ready ? "Waiting for session setup."
+      : handoffPending() ? "Wait for the handoff to finish before sending."
       : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
     renderHistoryControls();
     renderSettings();
@@ -1585,7 +1593,7 @@ function createConversation(host, row) {
   $("history-previous").addEventListener("click", () => moveHistoryMatch(-1));
   $("history-next").addEventListener("click", () => moveHistoryMatch(1));
   $("history-refresh").addEventListener("click", () => { void refreshHistory(); });
-  async function openHistoryResult(target, epoch, { sessionId, editorText }) {
+  async function openDetachedSession(target, epoch, { sessionId, editorText }) {
     const connection = target.client;
     const current = () => registered(target) && target.connected && target.client === connection && target.hello.serviceEpoch === epoch;
     const newKey = sessionKey(identity, sessionId);
@@ -1597,8 +1605,8 @@ function createConversation(host, row) {
     };
     try {
       await refreshSummaries();
-      // Clone/fork register a saved session, not a running worker. The explicit
-      // Clone/Fork action also asks us to open it, so resume that new identity.
+      // Detached operations register a saved session, not a running worker.
+      // The action also asks us to open it, so resume that new identity.
       if (!target.sessions.some(item => item.id === sessionId && item.live)) {
         await hostCommand(target, "host.resume", { sessionId });
       }
@@ -1642,7 +1650,7 @@ function createConversation(host, row) {
           resizePrompt();
         }
         historyChat();
-      } else if (result?.sessionId) await openHistoryResult(target, serviceEpoch, result);
+      } else if (result?.sessionId) await openDetachedSession(target, serviceEpoch, result);
     } catch (error) {
       if (!disposed) notice(error.message);
     } finally {
@@ -1915,7 +1923,7 @@ function createConversation(host, row) {
     const live = Boolean(host.connected && row.live && connected);
     const revisions = snapshot.conversationRevisions;
     const key = JSON.stringify([snapshot.sessionId, snapshot.serviceEpoch, snapshot.runtimeRevision,
-      revisions.history, revisions.tools, revisions.activity, live]);
+      revisions.history, revisions.tools, revisions.activity, live, snapshot.handoffId]);
     if (key === transcriptKey) return;
     transcriptKey = key;
     const target = $("transcript"), container = $("messages");
@@ -1936,7 +1944,10 @@ function createConversation(host, row) {
     const toolAnchors = new Map();
     const history = diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp == null
       && item.afterMessage == null && !conversation.omittedMessages));
-    conversation.messages.forEach((message, index) => {
+    const handoffStart = snapshot.handoffId ? conversation.messages.findIndex(message =>
+      message.customType === "pi-handoff-request" && message.details?.invocationId === snapshot.handoffId) : -1;
+    const displayedMessages = handoffStart < 0 ? conversation.messages : conversation.messages.slice(0, handoffStart);
+    displayedMessages.forEach((message, index) => {
       const anchor = keys[index];
       const unique = anchor && keyCounts.get(anchor) === 1;
       if (message.role === "assistant" && Array.isArray(message.content)) {
@@ -1955,7 +1966,7 @@ function createConversation(host, row) {
         history.push(...diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp == null && item.afterMessage === anchor)));
       }
     });
-    if (conversation.partialAssistant) {
+    if (conversation.partialAssistant && handoffStart < 0) {
       const partial = conversation.partialAssistant.message;
       history.push({ key: `partial-${partial.timestamp}`, message: partial }, ...diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp != null
         && item.assistantTimestamp === partial.timestamp)));
@@ -2074,8 +2085,10 @@ function createConversation(host, row) {
           } else {
             const content = message.content ?? message.output ?? message.text ?? message;
             const context = message.role === "custom" && agentContexts(spawnRecordText(content)).next().value;
+            const label = message.customType === "pi-handoff-request" ? "Handoff request"
+              : message.customType === "pi-handoff" ? "Handoff" : message.role;
             if (!assistant) article.append(text("div", context ? (context.sender.kind === "parent" ? "Orchestrator"
-              : workerLabel({ runId: context.sender.id })) : message.role, "message-label"));
+              : workerLabel({ runId: context.sender.id })) : label, "message-label"));
             if (context) {
               const sections = [];
               appendSpawnResult(sections, context.payload);
@@ -2388,10 +2401,37 @@ function createConversation(host, row) {
     const title = prompt("Session title", $("session-title").textContent);
     if (title?.trim()) run(() => command("session.rename", { title: title.trim() }));
   });
+  $("handoff").addEventListener("click", () => {
+    $("handoff-instructions").value = "";
+    $("handoff-dialog").showModal();
+  });
+  $("handoff-cancel").addEventListener("click", () => $("handoff-dialog").close());
+  $("handoff-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if ($("handoff").disabled) return;
+    const instructions = $("handoff-instructions").value.trim();
+    const captured = context(), serviceEpoch = hello.serviceEpoch;
+    $("handoff-dialog").close();
+    startingHandoff = true;
+    notice();
+    renderControls();
+    navigate(sessionRoute(host, row), true);
+    // Don't hold the general UI lock: Stop and approvals remain available.
+    try {
+      const receipt = await command("session.handoff", { instructions });
+      const { result } = await terminalReceipt(captured.client, "command.status", { serviceEpoch, commandId: receipt.id }, receipt, Infinity);
+      if (!disposed && hello?.serviceEpoch === serviceEpoch && result?.sessionId) await openDetachedSession(host, serviceEpoch, result);
+    } catch (error) {
+      if (!disposed) notice(error.message);
+    } finally {
+      startingHandoff = false;
+      if (!disposed) renderControls();
+    }
+  });
   $("composer").addEventListener("submit", event => {
     event.preventDefault();
     const value = $("prompt").value;
-    if (revertingHistory() || !value.trim()) return;
+    if (handoffPending() || revertingHistory() || !value.trim()) return;
     if (value.trimStart().startsWith("/")) { notice("Slash commands are not supported here. Send a regular prompt."); return; }
     run(async () => {
       const captured = context();

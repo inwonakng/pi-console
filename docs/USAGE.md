@@ -69,13 +69,19 @@ even after the workspace has been cleaned up.
 
 To stop the current run, press Escape twice in the transcript buffer.
 
-Pi compacts model context automatically when it is nearly full. Use
-`<leader>pH` or `:PiHandoff` in an idle session to open a new session with a
-briefing. The new transcript starts with the briefing, the source session ID,
-and any custom instructions. The source transcript stays unchanged. The new
-agent waits for your next message and receives only the briefing from the old
-conversation. For custom instructions, Ctrl+Enter submits; `:q` cancels.
-Return to the origin checkout before handing off from a managed workspace.
+Pi compacts model context automatically when it is nearly full. To hand off an
+idle session, use `<leader>pH` or `:PiHandoff` in Neovim, or **Handoff** under
+**Options** in the web UI. You can add optional instructions. Writing the
+briefing runs as a normal turn in the source session and can reuse its prompt cache.
+While it runs, you can't submit or queue input. Use the normal Stop action to
+cancel without creating a new session.
+
+The source returns to its original branch. The request and response stay in
+history on a side branch, out of the main transcript. The new session starts
+with the briefing; the next agent gets that briefing and your next message, not
+the old conversation or its tool results. In Neovim's instructions editor,
+Ctrl+Enter submits and `:q` cancels. Return to the origin checkout before handing
+off from a managed workspace.
 
 ### Side conversations
 

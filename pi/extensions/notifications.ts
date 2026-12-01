@@ -40,6 +40,7 @@ function lastAssistantMessage(messages: unknown[]): { stopReason?: string } | un
 
 export default function notificationsExtension(pi: ExtensionAPI) {
 	let finalStopReason: string | undefined;
+	let handoff = false;
 	let questionNotification: { toolCallId: string; notified: boolean } | undefined;
 
 	pi.on("session_start", (_event, ctx) => {
@@ -66,6 +67,10 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 		}
 	});
 
+	pi.on("before_agent_start", (event) => {
+		handoff = event.messageType === "custom" && event.message.customType === "pi-handoff-request";
+	});
+
 	pi.on("agent_end", (event) => {
 		finalStopReason = lastAssistantMessage(event.messages || [])?.stopReason;
 	});
@@ -79,13 +84,14 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 	pi.on("agent_settled", (_event, ctx) => {
 		questionNotification = undefined;
 		const stopReason = finalStopReason;
+		const wasHandoff = handoff;
 		finalStopReason = undefined;
+		handoff = false;
 		if (stopReason === "error") {
 			notifyPiError(ctx);
 			return;
 		}
-		// A user abort needs no completion alert.
-		if (!stopReason || stopReason === "aborted" || getPendingWorkspaceId()) {
+		if (wasHandoff || !stopReason || stopReason === "aborted" || getPendingWorkspaceId()) {
 			return;
 		}
 		notifyPiFinished(ctx);

@@ -19,7 +19,12 @@ export default function serviceExtension(pi: ExtensionAPI): void {
     catch (error) { ctx.ui.notify(String(error), "error"); return { cancel: true }; }
   });
   const lifetime = new AbortController();
-  registerServiceOperation(pi, "session.handoff", ({ instructions }, ctx) => createSessionHandoff(ctx, instructions, lifetime.signal));
+  let aborted: boolean | undefined;
+  pi.on("agent_settled", event => { aborted = event.aborted; });
+  registerServiceOperation(pi, "session.handoff", ({ instructions }, ctx, { invocationId }) => {
+    aborted = undefined;
+    return createSessionHandoff(pi.sendMessage, ctx, instructions, invocationId, lifetime.signal, () => aborted);
+  });
   let initialized = false;
   pi.on("session_start", async (_event, ctx) => {
     if (!initialized) {

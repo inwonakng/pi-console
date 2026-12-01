@@ -235,8 +235,8 @@ local function spinner_label(state)
 	local status = state.session_activity
 	if status == "Compacting" then return "compacting" end
 	if status == "Retrying" then return "retry" end
-	if status == "Working" or state.is_streaming then return "work" end
 	if status == "Busy" then return state.busy_label or "working" end
+	if status == "Working" or state.is_streaming then return "work" end
 	return local_activity.current()
 end
 

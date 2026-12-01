@@ -78,7 +78,7 @@
           </section>
           <details data-id="queue-panel" class="queue-panel" hidden><summary data-id="queue-summary">Queued prompts</summary><div data-id="queue"></div></details>
           <section data-id="workers-section" class="option-section" hidden><h3>Subagents</h3><div data-id="workers"></div></section>
-          <section class="option-section"><h3>Session actions</h3><div class="session-actions"><button data-id="new-project">New session in this project</button><button data-id="rename" disabled>Rename session</button><button data-id="detach">Disconnect from session</button><button data-id="stop" class="danger" disabled>Stop session</button></div></section>
+          <section class="option-section"><h3>Session actions</h3><div class="session-actions"><button data-id="new-project">New session in this project</button><button data-id="rename" disabled>Rename session</button><button data-id="handoff" type="button" aria-haspopup="dialog" disabled>Handoff</button><button data-id="detach">Disconnect from session</button><button data-id="stop" class="danger" disabled>Stop session</button></div></section>
           <section data-id="connection-diagnostics" class="option-section connection-diagnostics">
             <h3>Diagnostics</h3>
             <div class="session-actions"><button data-id="export-diagnostics" type="button">Export diagnostics</button><button data-id="clear-diagnostics" type="button">Clear diagnostics</button><button data-id="layout-diagnostics" type="button">Toggle layout diagnostics</button></div>
@@ -88,6 +88,14 @@
           <p data-id="command-status" class="command-status" role="status"></p>
         </div>
       </section>
+      <dialog data-id="handoff-dialog">
+        <h2 data-id="handoff-title">Handoff</h2>
+        <form data-id="handoff-form">
+          <label data-id="handoff-label">Instructions (optional)</label>
+          <textarea data-id="handoff-instructions" rows="4" maxlength="65536" autofocus></textarea>
+          <div class="dialog-actions"><button data-id="handoff-cancel" type="button">Cancel</button><button type="submit">Start handoff</button></div>
+        </form>
+      </dialog>
       <section data-id="history-screen" class="history-screen" aria-label="Conversation history" tabindex="-1" hidden>
         <header class="screen-header">
           <button data-id="history-back" type="button" aria-label="Back to conversation">Back</button>

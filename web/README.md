@@ -96,8 +96,10 @@ available. Settings opens a modal with host connection status and reconnection
 controls; registrations for the same host share a single display entry.
 
 The UI supports creation, attachment, control acquisition/takeover/release,
-prompts, abort, rename, questions, approvals, and queue inspection. Conversation
-content is rendered as text with expandable thinking/tool content. Structured
+prompts, abort, rename, handoff, questions, approvals, and queue inspection.
+**Handoff** in Options creates a new session with a briefing and accepts optional
+instructions. The briefing runs in the source session; use **Stop** to cancel.
+Conversation content is rendered as text with expandable thinking/tool content. Structured
 approval titles expose their scope and preview before answering.
 In a conversation, **History** shows the full tree or current branch. Filter by
 entry type, search user and assistant turns, and select a row to preview it before

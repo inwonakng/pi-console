@@ -130,7 +130,7 @@ export type FrontendEffect =
 
 // Internal owner updates, NOT a client protocol or a raw RPC dispatch API.
 export type ConversationChange =
-  | { type: "event"; event: JsonAgentSessionEvent }
+  | { type: "event"; event: JsonAgentSessionEvent; sideBranch?: true }
   | ({ type: "history" } & FrontendHistory)
   | { type: "permission_history"; permissions: PermissionHistoryItem[]; omitted: number }
   | { type: "diagnostic"; message: string }
@@ -414,7 +414,7 @@ export class PiConversation {
         }
         this.version++;
         break;
-      case "event": this.reduceEvent(change.event); break;
+      case "event": this.reduceEvent(change.event, change.sideBranch); break;
     }
   }
 
@@ -486,7 +486,7 @@ export class PiConversation {
     for (const item of this.state.permissions) this.reserve(`permission:${item.id}`, item);
   }
 
-  private reduceEvent(event: JsonAgentSessionEvent): void {
+  private reduceEvent(event: JsonAgentSessionEvent, sideBranch = false): void {
     const state = this.piState;
     this.version++;
     switch (event.type) {
@@ -580,8 +580,10 @@ export class PiConversation {
         if (this.workspaceContinuation === "starting") this.workspaceContinuation = undefined;
         this.unsettled = true;
         this.pendingOutcome = undefined;
-        this.state.execution.outcome = undefined;
-        this.state.execution.completionSeq = undefined;
+        if (!sideBranch) {
+          this.state.execution.outcome = undefined;
+          this.state.execution.completionSeq = undefined;
+        }
         this.state.execution.running = true;
         this.state.execution.interrupted = false;
         break;
@@ -594,7 +596,7 @@ export class PiConversation {
       }
       // agent_end is not settlement: retries, compaction and queues can continue.
       case "agent_settled":
-        if (this.unsettled) {
+        if (this.unsettled && !sideBranch) {
           const outcome = event.aborted ? "aborted" : this.pendingOutcome;
           this.state.execution.outcome = outcome === "completed" && this.continuationPending ? undefined : outcome;
           if (this.state.execution.outcome === "completed") this.state.execution.completionSeq = ++this.completionSeq;

@@ -775,7 +775,8 @@ render = function(metadata_only)
 		omittedMessages = conversation and conversation.omittedMessages, diagnostics = conversation and conversation.diagnostics,
 		feedback = feedback, queue = snapshot and snapshot.acceptedQueue.items,
 		buf = state.transcript_buf, nested = state.show_nested_tools, workspace = state.workspace,
-		selection = selection, revision = current_revision(), generation = generation }
+		selection = selection, revision = current_revision(), generation = generation,
+		handoff = display_snapshot and display_snapshot.handoffId }
 	local metadata = transcript.metadata_lines(ctx)
 	local body_changed = not (metadata_only and rendered_transcript) and not vim.deep_equal(inputs, rendered_transcript)
 	local metadata_changed = not vim.deep_equal(metadata, rendered_metadata)
@@ -785,6 +786,15 @@ render = function(metadata_only)
 			notify(tostring(#unplaced) .. " unpositioned submissions (:PiLogs)", vim.log.levels.WARN)
 		end
 		state.unplaced_submissions = #unplaced
+		if inputs.handoff then
+			for i, message in ipairs(visible) do
+				if message.customType == "pi-handoff-request" and type(message.details) == "table"
+					and message.details.invocationId == inputs.handoff then
+					for j = #visible, i, -1 do visible[j] = nil end
+					break
+				end
+			end
+		end
 		local lines, items = messages.collect_message_lines(ctx, visible, conversation and conversation.tools, transcript_cache)
 		local split = {}
 		for _, line in ipairs(lines) do

@@ -66,7 +66,8 @@ export function historyTitle(node) {
       ? "Assistant (interrupted)" : "Assistant";
     case "branch_summary": return "Branch summary";
     case "compaction": return "Compaction";
-    case "custom": return "Custom";
+    case "custom": return node.records[0].customType === "pi-handoff-request" ? "Handoff request"
+      : node.records[0].customType === "pi-handoff" ? "Handoff" : "Custom";
     case "location": return "→ Workspace";
     case "meta": return { model_change: "Model", thinking_level_change: "Thinking", label: "Label" }[node.records[0].type];
   }

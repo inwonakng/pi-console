@@ -36,7 +36,7 @@ type WorkspaceStatus = { cwd: string; sessionFile: string; transitionPending: bo
 type BundledFlight = {
   worker: PiProcess; revision: number; runtimeId: string; invocationId: string; operation: BundledOperation["operation"];
   message: string; dispatched: boolean; requestId?: string; result?: OperationResult; resultRevision?: number; recipient?: Controller;
-  bashJobId?: string; cancelWaitId?: string;
+  bashJobId?: string; cancelWaitId?: string; cancelled?: boolean;
 };
 type RuntimeCommands = Extract<RpcResponse, { command: "get_commands"; success: true }>["data"]["commands"];
 type HistoryFlight = {
@@ -70,6 +70,7 @@ export type OwnedSessionState = SessionActivity & {
   runtimeRevision: number;
   phase: "initializing" | "ready" | "stopping" | "stopped" | "failed";
   provisional: boolean;
+  handoffId?: string;
   trust?: TrustStatus;
   workspace?: WorkspaceStatus;
   piState?: RpcSessionState;
@@ -977,6 +978,11 @@ export class OwnedSession {
       this.control.authorize(command);
       const recipient = this.control.snapshot();
       const worker = this.commandRuntime(command.runtimeRevision);
+      if (this.bundled?.operation === "session.handoff" && !command.operation.startsWith("control.")
+        && !command.operation.startsWith("interaction.")
+        && !["turn.abort", "session.kill", "retry.abort", "shell.abort", "queue.release"].includes(command.operation)) {
+        throw new CommandError("session_busy", "Handoff in progress; retry after it finishes", "not_sent");
+      }
       if (command.operation === "prompt.submit") this.assertPromptAllowed();
       // Side chats would otherwise turn an unused window into accepted work.
       if (command.operation.startsWith("side.") && this.catalog.get(this.id).provisional) {
@@ -1448,7 +1454,7 @@ export class OwnedSession {
     }
     if (!bash && this.workspaceTransitionPending) throw new CommandError("session_busy", "Workspace transition pending; wait for arrival before changing session settings");
     if (contextOperation(command.operation)) this.assertSavedIdle();
-    if (contextOperation(command.operation) || command.operation.startsWith("history.")) this.assertBashIdle();
+    if (contextOperation(command.operation) || command.operation.startsWith("history.") || command.operation === "session.handoff") this.assertBashIdle();
     const interruptingJoin = command.operation === "spawn.stop" && this.bundled?.operation === "spawn.join" && !this.bundledInterrupt;
     if (!bash && (this.rename || this.bundled && !interruptingJoin || this.bundledInterrupt || this.nativePending || this.aborting)) throw new CommandError("session_busy", "Another session operation is pending");
     if (this.phase !== "ready" || !bash && !this.usableWorkspace()) throw new CommandError("session_unavailable", "Trust/workspace state is not ready");
@@ -1472,11 +1478,12 @@ export class OwnedSession {
     let historyRefreshed = false;
     try {
       const guard = () => {
+        if (flight.cancelled) throw new CommandError("session_busy", "Handoff cancelled before starting", "not_sent");
         if (!bashOperation(flight.operation) && !contextOperation(flight.operation) && this.workspaceTransitionPending) {
           throw new CommandError("session_busy", "Workspace transition pending; operation was not dispatched");
         }
         if (contextOperation(flight.operation)) this.assertSavedIdle();
-        if (contextOperation(flight.operation) || flight.operation.startsWith("history.")) this.assertBashIdle();
+        if (contextOperation(flight.operation) || flight.operation.startsWith("history.") || flight.operation === "session.handoff") this.assertBashIdle();
         this.commandRuntime(flight.revision, flight.worker);
         if (this.phase !== "ready" || !bashOperation(flight.operation) && !this.usableWorkspace()) throw new CommandError("session_unavailable", "Trust/workspace state is not ready");
         if (!bashOperation(flight.operation)) this.assertReady(flight.revision);
@@ -1497,6 +1504,20 @@ export class OwnedSession {
         const result = flight.result;
         if (response.command !== "prompt" || response.data.disposition !== "handled" || !result) throw new Error("No correlated terminal operation result");
         outcome.status = result.status;
+        // The stream temporarily represented the handoff branch. Refresh the
+        // restored context before removing handoffId, even after a refusal/abort.
+        const checkRuntime = () => {
+          this.catalog.assertExecutionAllowed();
+          const runtime = flight.worker.interactionRuntime();
+          if (flight.worker !== this.worker || !runtime?.active || runtime.sessionId !== this.record.piSessionId
+            || runtime.sessionFile !== this.catalog.sessionFile(this.id)) throw new Error("Operation changed managed identity");
+        };
+        if (flight.operation === "session.handoff" && result.status !== "uncertain") {
+          await this.refresh;
+          checkRuntime();
+          await this.refreshConversation(checkRuntime);
+          historyRefreshed = !this.refreshAgain;
+        }
         if (result.status === "completed") {
           if (flight.operation === "session.handoff" || flight.operation === "history.clone" || flight.operation === "history.fork") {
             if (!result.data?.sessionFile || !result.data.cwd) throw new Error("Detached session result omitted identity");
@@ -1544,19 +1565,13 @@ export class OwnedSession {
           }
           // State may still name the outgoing runtime. Refresh against the same
           // managed file, then validate identity; never accept a fork on this ID.
-          const checkRuntime = () => {
-            this.catalog.assertExecutionAllowed();
-            const runtime = flight.worker.interactionRuntime();
-            if (flight.worker !== this.worker || !runtime?.active || runtime.sessionId !== this.record.piSessionId
-              || runtime.sessionFile !== this.catalog.sessionFile(this.id)) throw new Error("Operation changed managed identity");
-          };
           if (flight.operation === "history.navigate") {
             // Drain any pre-navigation capture, then hydrate the completed branch once.
             await this.refresh;
             checkRuntime();
             await this.refreshConversation(checkRuntime);
             historyRefreshed = !this.refreshAgain;
-          } else if (!modeOperation(flight.operation) && !bashOperation(flight.operation)) {
+          } else if (flight.operation !== "session.handoff" && !modeOperation(flight.operation) && !bashOperation(flight.operation)) {
             await flight.worker.request({ type: "get_state" }, checkRuntime);
           }
           // A correlated mode result already proves application. The agent may
@@ -1571,7 +1586,7 @@ export class OwnedSession {
           invocationId: flight.invocationId, runtimeId: flight.runtimeId, dispatched: flight.dispatched,
           status: outcome.status, error: asError(error).stack ?? asError(error).message }));
         outcome.error = { code: outcome.status === "failed" && error instanceof CommandError ? error.code : "operation_uncertain",
-          message: outcome.status === "failed" ? "Operation was not dispatched" : unconfirmed };
+          message: flight.cancelled ? "Handoff cancelled before starting" : outcome.status === "failed" ? "Operation was not dispatched" : unconfirmed };
       }
       if (outcome.status === "uncertain") this.commandFailure(new Error(outcome.error!.message));
       const completion = this.admission.then(async () => {
@@ -1780,6 +1795,7 @@ export class OwnedSession {
       : this.phase === "stopping" ? "Stopping"
       : pending ? "Waiting"
       : this.phase === "initializing" ? "Starting"
+      : this.bundled?.operation === "session.handoff" ? "Busy"
       : this.conversation.compacting ? "Compacting"
       : this.conversation.retrying ? "Retrying"
       : this.queueRunPending || this.conversation.continuationPending || !this.conversation.executionSettled ? "Working"
@@ -1803,6 +1819,7 @@ export class OwnedSession {
     return { ...structuredClone({
       ...this.activity(interactions.pending.some((item) => !item.submitted)), sessionId: this.id, serviceEpoch: this.catalog.epoch, runtimeRevision: this.runtimeRevision,
       phase: this.phase, provisional: provisional === true,
+      handoffId: this.bundled?.operation === "session.handoff" ? this.bundled.invocationId : undefined,
       trust: this.trust, workspace: this.workspace, piState: this.conversation.sessionState,
       controller: this.control.snapshot(), error: this.error?.message, lastFailure,
       exit: this.exit, startupTimings: this.startupTimings,
@@ -1962,7 +1979,9 @@ export class OwnedSession {
   }
 
   private async interruptTurn(revision: number, worker: PiProcess, receipt: CommandReceipt): Promise<CommandReceipt["result"]> {
-    const active = this.queueRunPending || this.conversation.awaitingSettlement || this.conversation.running
+    const handoff = this.bundled?.operation === "session.handoff" ? this.bundled : undefined;
+    if (handoff && !handoff.dispatched) handoff.cancelled = true;
+    const active = handoff || this.queueRunPending || this.conversation.awaitingSettlement || this.conversation.running
       || this.conversation.compacting || this.conversation.retrying;
     this.aborting++;
     try {
@@ -2443,6 +2462,8 @@ export class OwnedSession {
     }
     if (event.type === "session_info_changed") this.trackCommand(this.catalog.updateTitle(this.id, event.name));
     const change = this.conversation.event(event);
+    if (change?.type === "event" && this.bundled?.operation === "session.handoff"
+      && (change.event.type === "agent_start" || change.event.type === "agent_settled")) change.sideBranch = true;
     if (change) {
       if (change.type === "notification" || change.type === "editor_text" || change.type === "extension_signal") {
         this.offerEffect(change);
@@ -2753,7 +2774,7 @@ export class OwnedSession {
   }
 
   private navigationRefreshPending(): boolean {
-    return this.bundled?.operation === "history.navigate" && this.bundled.dispatched;
+    return this.bundled?.dispatched === true && ["history.navigate", "session.handoff"].includes(this.bundled.operation);
   }
 
   private updateSubagentRuns(raw?: string): void {

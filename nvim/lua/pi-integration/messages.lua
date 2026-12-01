@@ -11,6 +11,7 @@ local spawn_interaction = require("pi-integration.spawn-interaction")
 local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
 	if role == "custom" and message.customType == "pi-handoff" then return "Handoff" end
+	if role == "custom" and message.customType == "pi-handoff-request" then return "Handoff request" end
 	local details = type(message.details) == "table" and message.details or {}
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
 	local sender = context and context.sender
