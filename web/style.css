@@ -106,23 +106,27 @@ label { font-size: 12px; color: var(--muted); }
   .switch[aria-checked="true"]:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
 }
 .switch:focus-visible { outline-offset: 2px; }
-/* Segmented slider: radios share a track; ::before is the sliding thumb. */
-.segmented { position: relative; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; margin-top: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
-.segmented::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / var(--count, 1)); border-radius: 6px; background: var(--accent); transform: translateX(calc(100% * var(--index, 0))); transition: transform .18s ease; }
-.segmented[data-selected="false"]::before { opacity: 0; }
-.segmented label { position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 38px; margin: 0; padding: 0 6px; border-radius: 6px; color: var(--text); cursor: pointer; transition: color .18s ease; }
-.segmented label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.segmented label:has(input:checked) { color: var(--bg); font-weight: 600; }
-.segmented input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0; opacity: 0; cursor: inherit; }
-.segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-.segmented label:has(input:disabled) { cursor: default; }
+/* Stepped slider: each radio is a circle stop; ::before is the line, ::after fills it up to the checked stop. */
+.setting-steps { min-width: 0; margin: 0; padding: 0; border: 0; }
+.setting-steps legend { float: left; width: 100%; display: flex; justify-content: space-between; gap: 12px; padding: 0; font-size: 12px; color: var(--muted); }
+.step-value { color: var(--text); font-weight: 600; text-align: right; }
+/* Stops have 44px hit areas; the negative margin lines the end circles up with the legend edges. */
+.steps { clear: both; position: relative; display: flex; justify-content: space-between; margin: 0 -13px; }
+.steps::before, .steps::after { content: ""; position: absolute; top: 50%; left: 22px; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--border); }
+.steps::before { right: 22px; }
+.steps::after { width: calc((100% - 44px) * var(--progress, 0)); background: var(--accent); transition: width .18s ease; }
+.steps label { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0; cursor: pointer; }
+.steps input { appearance: none; -webkit-appearance: none; width: 18px; min-width: 0; height: 18px; min-height: 0; margin: 0; padding: 0; border: 2px solid var(--border); border-radius: 50%; background: var(--bg); cursor: inherit; transition: background .18s ease, border-color .18s ease, transform .18s ease; }
+.steps .passed input { border-color: var(--accent); background: var(--accent); }
+.steps input:checked { transform: scale(1.25); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
+.steps input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (hover: hover) {
-  .segmented label:not(:has(input:checked, input:disabled)):hover { background: var(--hover); }
+  .steps label:hover input:not(:checked, :disabled) { border-color: var(--accent); }
 }
-fieldset:disabled .segmented { opacity: .45; }
-fieldset:disabled .segmented label { cursor: default; }
+fieldset:disabled .steps { opacity: .45; }
+fieldset:disabled .steps label { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
-  .switch, .switch::before, .segmented::before, .segmented label { transition: none; }
+  .switch, .switch::before, .steps::after, .steps input { transition: none; }
 }
 .connection-diagnostics h3, .connection-diagnostics .session-actions { margin-bottom: 10px; }
 .connection-diagnostics p { font-size: 12px; }
@@ -268,8 +272,6 @@ pre { font: inherit; font-size: 12px; white-space: pre-wrap; overflow-wrap: anyw
 [data-id="controller"] { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; }
 .settings-fields { display: grid; gap: 14px; padding: 12px 0; }
 .settings-fields select { display: block; margin-top: 4px; }
-.setting-segmented { min-width: 0; margin: 0; padding: 0; border: 0; }
-.setting-segmented legend { padding: 0; font-size: 12px; color: var(--muted); }
 .setting-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 12px; color: var(--muted); }
 .settings-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); }
 [data-id="choose-directory"] { margin-bottom: 8px; max-width: 100%; }

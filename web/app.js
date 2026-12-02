@@ -1514,9 +1514,9 @@ function createConversation(host, row) {
   const historyButtons = new Map();
   for (const [id, label, operation, kind, choices] of [
     ["model", "Model", "model.set", "select", []],
-    ["thinking", "Thinking level", "thinking.set", "segmented", []],
-    ["access", "Access mode", "access.set", "segmented", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
-    ["integration", "Workspace integration", "integration.set", "segmented", [["ask", "Ask"], ["allowed", "Allowed"]]],
+    ["thinking", "Thinking level", "thinking.set", "steps", []],
+    ["access", "Access mode", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
+    ["integration", "Workspace integration", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allowed"]]],
     ["notifications", "Host notifications", "notifications.set", "switch", [["true", "On"], ["false", "Off"]]],
   ]) {
     const fieldId = `${panelId}-${id}`;
@@ -1529,15 +1529,20 @@ function createConversation(host, row) {
       labelNode.append(select);
       $("settings-fields").append(labelNode);
       select.addEventListener("change", () => apply(select.value));
-    } else if (kind === "segmented") {
+    } else if (kind === "steps") {
       const group = field.control = document.createElement("fieldset");
-      group.className = "setting-segmented";
+      group.className = "setting-steps";
       field.name = fieldId;
-      field.track = text("div", "", "segmented");
-      group.append(text("legend", label), field.track);
+      // The checked radio already announces the value, so the visible copy is hidden from assistive tech.
+      field.current = text("span", "", "step-value");
+      field.current.setAttribute("aria-hidden", "true");
+      const legend = text("legend", "");
+      legend.append(text("span", label), field.current);
+      field.track = text("div", "", "steps");
+      group.append(legend, field.track);
       $("settings-fields").append(group);
       field.track.addEventListener("change", event => {
-        syncSegmented(field.track);
+        syncSteps(field);
         apply(event.target.value);
       });
     } else {
@@ -1569,13 +1574,13 @@ function createConversation(host, row) {
       });
     }
   }
-  // Positions the sliding thumb under the checked segment.
-  function syncSegmented(track) {
-    const inputs = [...track.querySelectorAll("input")];
+  // Fills the line up to the checked stop and shows its label above.
+  function syncSteps(field, fallback = "") {
+    const inputs = [...field.track.querySelectorAll("input")];
     const index = inputs.findIndex(input => input.checked);
-    track.style.setProperty("--count", String(Math.max(inputs.length, 1)));
-    track.style.setProperty("--index", String(Math.max(index, 0)));
-    track.dataset.selected = String(index >= 0);
+    field.track.style.setProperty("--progress", String(index > 0 ? index / (inputs.length - 1) : 0));
+    inputs.forEach((input, i) => input.parentElement.classList.toggle("passed", index >= 0 && i <= index));
+    field.current.textContent = inputs[index]?.dataset.label ?? fallback;
   }
   function notice(message = "") {
     renderNotice($("notice"), message);
@@ -2189,8 +2194,7 @@ function createConversation(host, row) {
         : id === "thinking" ? thinkingLevels.map(level => [level, level]) : field.choices;
       const value = values[id] ?? "";
       const options = choices.map(([value, label]) => [value, label, false]);
-      // Segmented controls show an unknown value as no selection rather than a placeholder segment.
-      if (!choices.some(([choice]) => choice === value) && (value || field.kind === "select")) {
+      if (field.kind === "select" && !choices.some(([choice]) => choice === value)) {
         options.unshift([value, id === "model" && currentModel ? `${currentModel.provider} / ${currentModel.id}` : value || "Unavailable", true]);
       }
       const signature = JSON.stringify(options);
@@ -2201,24 +2205,25 @@ function createConversation(host, row) {
           return option;
         }));
         field.signature = signature;
-      } else if (field.kind === "segmented" && field.signature !== signature) {
-        field.track.replaceChildren(...options.map(([choice, label, disabled]) => {
-          const segment = document.createElement("label");
+      } else if (field.kind === "steps" && field.signature !== signature) {
+        field.track.replaceChildren(...options.map(([choice, label]) => {
+          const stop = document.createElement("label");
+          stop.title = label;
           const input = document.createElement("input");
           input.type = "radio";
           input.name = field.name;
           input.value = choice;
-          input.disabled = disabled;
-          segment.append(input, text("span", label));
-          return segment;
+          input.dataset.label = label;
+          stop.append(input, text("span", label, "sr-only"));
+          return stop;
         }));
         field.signature = signature;
       }
       let disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
       if (field.kind === "select") field.control.value = value;
-      else if (field.kind === "segmented") {
+      else if (field.kind === "steps") {
         for (const input of field.track.querySelectorAll("input")) input.checked = input.value === value;
-        syncSegmented(field.track);
+        syncSteps(field, value || "Unknown");
       } else {
         field.control.setAttribute("aria-checked", String(value === "true"));
         disabled ||= !value;
