@@ -36,11 +36,10 @@ function M.toggle(entry)
 	if not entry.host_id or not entry.session_id then return nil, "Session has no host identity" end
 	return store.update("pins", vim.empty_dict(), function(pins)
 		local id = key(entry)
-		if pins[id] then pins[id] = nil else
-			pins[id] = { id = entry.id, host_id = entry.host_id, session_id = entry.session_id,
-				host_name = entry.host_name, title = entry.title, cwd = entry.cwd, directory = entry.directory }
-		end
-		return true
+		if pins[id] then pins[id] = nil; return "unpinned" end
+		pins[id] = { id = entry.id, host_id = entry.host_id, session_id = entry.session_id,
+			host_name = entry.host_name, title = entry.title, cwd = entry.cwd, directory = entry.directory }
+		return "pinned"
 	end)
 end
 function M.merge(instances)

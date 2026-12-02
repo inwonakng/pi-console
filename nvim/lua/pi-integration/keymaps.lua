@@ -30,6 +30,7 @@ M.specs = {
 		{ lhs = "<leader>pj", action = "pick_jobs", desc = "Show Bash jobs" },
 		{ lhs = "<leader>ps", action = "toggle_side", desc = "Open/hide side chat" },
 		{ lhs = "<leader>pq", action = "pick_queue", desc = "View/edit queued messages" },
+		{ lhs = "<leader>pp", action = "toggle_pin", desc = "Pin/unpin session" },
 		{ lhs = "<leader>A", action = "pick_access_mode", desc = "Pick access mode" },
 		{ lhs = "<leader>I", action = "pick_integration_mode", desc = "Pick integration mode" },
 		{ lhs = "<leader>m", action = "pick_model", desc = "Pick model" },

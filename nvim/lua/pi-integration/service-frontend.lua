@@ -2759,6 +2759,18 @@ function M.toggle_notifications()
 	setting("notifications.set", { enabled = state.notification_status ~= "notify on" })
 end
 function M.retitle() command("title.generate", {}) end
+function M.toggle_pin()
+	local identity = M.config.expected_host
+	if not identity or not session_id then notify("Session has no host identity yet", vim.log.levels.WARN); return end
+	local host = require("pi-integration.service-hosts").find(identity)
+	local name = snapshot and snapshot.piState and snapshot.piState.sessionName
+	local cwd = state.session_cwd or selected_cwd
+	local result, err = require("pi-integration.service-pins").toggle({ id = vim.json.encode({ identity, session_id }),
+		host_id = identity, session_id = session_id, host_name = host and host.alias,
+		title = type(name) == "string" and name:match("%S") and name or "Untitled session", cwd = cwd, directory = cwd })
+	if result then notify(result == "pinned" and "Session pinned" or "Session unpinned")
+	else notify(err or "Could not toggle pin", vim.log.levels.WARN) end
+end
 function M.pick_workspace()
 	local captured = stamp()
 	vim.ui.select({ "Inspect state", "Enter", "Integrate and return", "Discard" }, { prompt = "Workspace" }, function(action)
