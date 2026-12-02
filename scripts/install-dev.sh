@@ -34,7 +34,7 @@ case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" 
 install_progress 10 'Checking prerequisites'
 missing=
 required_commands='node npm git realpath rg tar'
-if [ "$mode" = full ]; then required_commands="$required_commands nvim tmux fzf cargo cc tree-sitter curl tar"; fi
+if [ "$mode" = full ]; then required_commands="$required_commands nvim tmux fzf cargo cc tree-sitter curl unzip"; fi
 if [ "$(uname -s)" = Linux ]; then required_commands="$required_commands bwrap socat"; fi
 for command in $required_commands; do
     if ! command -v "$command" >/dev/null 2>&1; then missing="$missing $command"; fi
@@ -113,6 +113,10 @@ tar -C "$project_root" --exclude=node_modules --exclude=dist --exclude=.DS_Store
 tar -C "$staging/source" -xf "$staging/source.tar"
 install_progress 50 "Building $mode runtime"
 bash "$staging/source/scripts/build-runtime.sh"
+if [ "$mode" = full ]; then
+    install_progress 80 'Installing headless Chrome'
+    bash "$staging/source/scripts/install-chrome.sh"
+fi
 printf 'channel=dev\nref=checkout\ncommit=%s\ndirty=%s\nmode=%s\ncheckout=%s\n' \
     "$commit" "$dirty" "$mode" "$project_root" >"$staging/source/.pi-console-install"
 release="$commit-$mode-${staging##*.}"

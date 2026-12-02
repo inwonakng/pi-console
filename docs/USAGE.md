@@ -52,6 +52,11 @@ normal mode; `<leader>?` opens context-sensitive help.
 
 ### Prompts and tool output
 
+Ask Pi for a diagram or mockup to see it inline in an assistant response. A closed
+`html preview` fence displays a static preview. In Neovim, press `<CR>` on the
+opening fence to switch between the preview and its HTML. In the web UI, expand
+**Source** to see or copy the HTML. Plain `html` fences still display code.
+
 Submitting a prompt while Pi is working adds it to a queue. Open the queue with
 `<leader>pq` to preview, edit, or delete messages. They run in order after the
 current turn finishes. In the message editor, Ctrl+Enter saves; `:q` or `:q!`

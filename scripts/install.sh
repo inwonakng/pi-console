@@ -170,7 +170,7 @@ case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" 
 install_progress 10 'Checking prerequisites'
 missing=
 required_commands='curl git node npm realpath rg'
-if [ "$mode" = full ]; then required_commands="$required_commands nvim tmux fzf cargo cc tree-sitter curl tar"; fi
+if [ "$mode" = full ]; then required_commands="$required_commands nvim tmux fzf cargo cc tree-sitter tar unzip"; fi
 if [ "$(uname -s)" = Linux ]; then required_commands="$required_commands bwrap socat"; fi
 for command in $required_commands; do
     if ! command -v "$command" >/dev/null 2>&1; then missing="$missing $command"; fi
@@ -321,6 +321,10 @@ valid_commit "$commit" || fail 'Git returned an invalid commit.'
 [ -f "$source_dir/scripts/build-runtime.sh" ] || fail 'Selected ref predates service packaging; select a release with F1 packaging.'
 install_progress 50 "Building $mode runtime"
 bash "$source_dir/scripts/build-runtime.sh"
+if [ "$mode" = full ] && [ -f "$source_dir/scripts/install-chrome.sh" ]; then
+    install_progress 80 'Installing headless Chrome'
+    bash "$source_dir/scripts/install-chrome.sh"
+fi
 rm -rf -- "$source_dir/.git"
 printf 'ref=%s\ncommit=%s\nsource=%s\nchannel=stable\nmode=%s\n' "$install_ref" "$commit" "$repository" "$mode" >"$source_dir/.pi-console-install"
 # Every activation gets a fresh immutable directory, including same-commit mode changes.

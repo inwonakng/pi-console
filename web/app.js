@@ -2293,8 +2293,8 @@ function createConversation(host, row) {
       ? `Started: ${date.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit",
         hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" })}` : "Time unavailable", "muted");
   }
-  function contentNodes(content, prefix, markdown = true, startedAt) {
-    const messageText = value => markdown ? renderMarkdown(value) : text("div", value, "message-text");
+  function contentNodes(content, prefix, markdown = true, startedAt, previews = false) {
+    const messageText = value => markdown ? renderMarkdown(value, { previews }) : text("div", value, "message-text");
     if (typeof content === "string") return [messageText(content)];
     if (!Array.isArray(content)) return [text("pre", JSON.stringify(content, null, 2))];
     return content.map((block, index) => {
@@ -2493,7 +2493,7 @@ function createConversation(host, row) {
               const sections = [];
               appendSpawnResult(sections, context.payload);
               article.append(...spawnSectionNodes(sections));
-            } else article.append(...contentNodes(content, key, true, startedAt));
+            } else article.append(...contentNodes(content, key, true, startedAt, message.role === "assistant"));
             if (message.role !== "assistant" && message.errorMessage) article.append(text("p", message.errorMessage));
           }
           return article;
@@ -2942,6 +2942,7 @@ function createConversation(host, row) {
     scheduleViewedResponse();
   });
   transcriptResize.observe($("transcript"));
+  transcriptResize.observe($("messages"));
   const heartbeat = setInterval(() => {
     scheduleViewedResponse();
     if (!canRenewControl()) { void restoreControl(); return; }
@@ -3133,6 +3134,12 @@ function updateContent(current, next) {
     return current;
   }
   if (current.nodeType !== Node.ELEMENT_NODE) return current;
+  if (current.matches("figure.html-preview") && next.matches("figure.html-preview")) {
+    // Keep the loaded frame and its measured height through streaming updates.
+    if (current.querySelector("code").textContent === next.querySelector("code").textContent) return current;
+    current.replaceWith(next);
+    return next;
+  }
   for (const attribute of [...current.attributes]) {
     if (current.tagName === "DETAILS" && attribute.name === "open") continue;
     if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);

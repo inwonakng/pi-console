@@ -161,7 +161,7 @@ function M.open(transcript_buf, input_buf, resources, state)
 	render_state.transcript_buf, render_state.transcript_win = transcript_buf, transcript_win
 	vim.keymap.set("n", "<CR>", function()
 		transcript.open_item_under_cursor(render_context(), resources)
-	end, { buffer = transcript_buf, desc = "Follow link, toggle activity or open output" })
+	end, { buffer = transcript_buf, desc = "Toggle preview or activity, follow link, or open output" })
 	vim.wo[input_win].winbar = ""
 	vim.wo[input_win].winfixheight = true
 	for _, win in ipairs({ transcript_win, input_win }) do
@@ -183,7 +183,7 @@ function M.open(transcript_buf, input_buf, resources, state)
 					"- `<C-CR>` or `<C-s>` sends from the input (normal or insert mode).",
 					"- `<C-h/j/k/l>` or `<C-w>h/j/k/l` moves between windows normally.",
 					"- `<leader>wr` enters resize mode; `h/l` resize width, `j/k` resize height.",
-					"- `<CR>` in the transcript follows a link, toggles an activity, or opens output.",
+					"- `<CR>` in the transcript toggles a preview or activity, follows a link, or opens output.",
 					"- `q` / `<leader>ps` / `:q` hides both windows, preserving the draft and conversation.",
 					"- `<leader>s` / `:PiSides` picks a side chat; Ctrl-x in the picker deletes it.",
 					"- `<leader>pn` / `:PiSideNew` starts a new side chat, keeping this chat (normal mode).",
@@ -212,11 +212,7 @@ function M.render(buf, visible, tools, conversation_id)
 	render_state.transcript_buf = buf
 	local ctx = render_context()
 	local lines, items = messages.collect_message_lines(ctx, visible, tools, render_cache)
-	local split = {}
-	for _, line in ipairs(lines) do
-		vim.list_extend(split, vim.split(line, "\n", { plain = true }))
-	end
-	lines = split
+	lines = messages.split_transcript_lines(lines, render_state)
 	transcript.apply_collected_transcript_items(ctx, items)
 	local preserve = vim.api.nvim_get_current_win() == transcript_win
 		or vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), lines)

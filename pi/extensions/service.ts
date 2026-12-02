@@ -10,6 +10,9 @@ import { initializeModelReadiness, modelReady, recordModelSelection } from "./sh
 /** Extra lifecycle status for service-owned RPC workers; ordinary Pi is unchanged. */
 export default function serviceExtension(pi: ExtensionAPI): void {
   if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  pi.on("before_agent_start", event => {
+    event.systemPromptOptions.promptGuidelines.push("pi-console renders HTML previews in assistant responses. Use the html-preview skill when a visual would communicate more clearly than text.");
+  });
   registerServiceHistory(pi);
   // User-entered/RPC Bash keeps its existing unrestricted-shell semantics;
   // only ownership changes. Model-facing sandbox permissions remain separate.

@@ -795,12 +795,7 @@ render = function(metadata_only)
 			end
 		end
 		local lines, items = messages.collect_message_lines(ctx, visible, conversation and conversation.tools, transcript_cache)
-		local split = {}
-		for _, line in ipairs(lines) do
-			if line:find("\n", 1, true) then vim.list_extend(split, vim.split(line, "\n", { plain = true }))
-			else split[#split + 1] = line end
-		end
-		transcript.update_lines(ctx, split)
+		transcript.update_lines(ctx, messages.split_transcript_lines(lines, state))
 		transcript.apply_collected_transcript_items(ctx, items)
 		-- Feedback is local mutable state; owner snapshot sections are immutable.
 		inputs.feedback = vim.deepcopy(feedback)

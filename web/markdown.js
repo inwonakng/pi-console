@@ -48,24 +48,64 @@ function codeBlock(value) {
   wrapper.append(element("pre", element("code", document.createTextNode(value))));
   return wrapper;
 }
-function renderTokens(tokens) {
+const previewFrames = new WeakMap();
+const previewEncoder = new TextEncoder();
+window.addEventListener("message", event => {
+  if (event.origin !== "null") return;
+  const frame = previewFrames.get(event.source);
+  const { type, height } = event.data ?? {};
+  if (frame?.contentWindow === event.source && type === "html-preview-height" && Number.isSafeInteger(height) && height > 0) {
+    frame.height = height;
+  }
+});
+
+function isHtmlPreview(token) {
+  if (token.lang !== "html preview") return false;
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(token.raw)?.[1];
+  const closing = /\n {0,3}(`{3,}|~{3,}) *\n*$/.exec(token.raw)?.[1];
+  return opening && closing?.startsWith(opening) && previewEncoder.encode(token.text).length <= 65536;
+}
+
+function htmlPreview(source) {
+  const frame = element("iframe");
+  frame.src = "html-preview-frame.html";
+  frame.title = "HTML preview";
+  frame.tabIndex = -1;
+  frame.height = 1;
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.addEventListener("load", () => {
+    const target = frame.contentWindow;
+    if (!target) return;
+    previewFrames.set(target, frame);
+    // The web UI only supports the dark theme (see index.html's color-scheme).
+    target.postMessage({ type: "html-preview", html: source, theme: "dark" }, "*");
+  });
+  const details = element("details", element("summary", "Source"));
+  details.append(codeBlock(source));
+  const figure = element("figure", frame);
+  figure.className = "html-preview";
+  figure.append(details);
+  return figure;
+}
+
+function renderTokens(tokens, previews) {
   const fragment = document.createDocumentFragment();
   for (const token of tokens) {
     switch (token.type) {
       case "space": case "def": break;
       case "text":
-        fragment.append(token.tokens ? renderTokens(token.tokens) : document.createTextNode(decodeEntities(token.text)));
+        fragment.append(token.tokens ? renderTokens(token.tokens, previews) : document.createTextNode(decodeEntities(token.text)));
         break;
       case "escape": case "html":
         fragment.append(document.createTextNode(token.text));
         break;
       case "paragraph": case "blockquote": case "strong": case "em": case "del": case "heading": case "list_item": {
         const tag = { paragraph: "p", heading: `h${token.depth}`, list_item: "li" }[token.type] || token.type;
-        fragment.append(element(tag, renderTokens(token.tokens)));
+        fragment.append(element(tag, renderTokens(token.tokens, previews)));
         break;
       }
       case "code":
-        fragment.append(codeBlock(token.text));
+        fragment.append(previews && isHtmlPreview(token) ? htmlPreview(token.text) : codeBlock(token.text));
         break;
       case "codespan":
         fragment.append(element("code", document.createTextNode(token.text)));
@@ -74,7 +114,7 @@ function renderTokens(tokens) {
         fragment.append(element(token.type));
         break;
       case "link": {
-        const content = renderTokens(token.tokens);
+        const content = renderTokens(token.tokens, previews);
         const href = linkTarget(token.href);
         if (!href) { fragment.append(content); break; }
         const link = element("a", content);
@@ -89,7 +129,7 @@ function renderTokens(tokens) {
         fragment.append(document.createTextNode(`[Image: ${decodeEntities(token.text)}]`));
         break;
       case "list": {
-        const list = element(token.ordered ? "ol" : "ul", renderTokens(token.items));
+        const list = element(token.ordered ? "ol" : "ul", renderTokens(token.items, previews));
         if (token.ordered) list.start = token.start;
         fragment.append(list);
         break;
@@ -107,7 +147,7 @@ function renderTokens(tokens) {
         const row = (cells, tag) => {
           const tr = element("tr");
           cells.forEach((cell, index) => {
-            const td = element(tag, renderTokens(cell.tokens));
+            const td = element(tag, renderTokens(cell.tokens, previews));
             if (token.align[index]) td.dataset.align = token.align[index];
             tr.append(td);
           });
@@ -128,8 +168,8 @@ function renderTokens(tokens) {
   }
   return fragment;
 }
-export function renderMarkdown(source) {
-  const node = element("div", renderTokens(lexer(source ?? "", { gfm: true, breaks: true })));
+export function renderMarkdown(source, { previews = false } = {}) {
+  const node = element("div", renderTokens(lexer(source ?? "", { gfm: true, breaks: true }), previews));
   node.className = "message-text markdown";
   return node;
 }

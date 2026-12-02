@@ -45,7 +45,9 @@ export class RemoteListener {
       push?: WebPushNotifications }) {
     // Load the fixed asset set at startup; never resolve request paths on disk.
     const assets = new Map<string, { body: Buffer; type: string }>();
+    const previewFramePath = "/html-preview-frame.html";
     if (web) {
+      const previewCss = readFileSync(join(web.root, "html-preview.css"));
       for (const [path, file, type] of [
         ["/", "index.html", "text/html; charset=utf-8"],
         ["/app.js", "app.js", "text/javascript; charset=utf-8"],
@@ -57,6 +59,8 @@ export class RemoteListener {
         ["/snapshot.js", "snapshot.js", "text/javascript; charset=utf-8"],
         ["/history-tree.js", "history-tree.js", "text/javascript; charset=utf-8"],
         ["/markdown.js", "markdown.js", "text/javascript; charset=utf-8"],
+        [previewFramePath, "html-preview-frame.html", "text/html; charset=utf-8"],
+        ["/html-preview-frame.js", "html-preview-frame.js", "text/javascript; charset=utf-8"],
         ["/vendor/marked.js", "vendor/marked.js", "text/javascript; charset=utf-8"],
         ["/style.css", "style.css", "text/css; charset=utf-8"],
         ["/logo.svg", "logo.svg", "image/svg+xml"],
@@ -64,6 +68,10 @@ export class RemoteListener {
       ]) {
         let body = readFileSync(join(web.root, file));
         if (path === "/") body = Buffer.from(body.toString("utf8").replace("{{PI_CONSOLE_CHANNEL}}", web.channel));
+        // Inline only the shared, trusted CSS. Preview markup cannot fetch any stylesheet.
+        if (path === previewFramePath) {
+          body = Buffer.from(body.toString("utf8").replace("{{PI_CONSOLE_PREVIEW_CSS}}", () => previewCss.toString("utf8")));
+        }
         assets.set(path, { body, type });
       }
     }
@@ -99,7 +107,8 @@ export class RemoteListener {
         }
         return;
       }
-      const asset = assets.get(request.url?.split("?", 1)[0] ?? "");
+      const path = request.url?.split("?", 1)[0] ?? "";
+      const asset = assets.get(path);
       if (!asset) { response.writeHead(404, { Connection: "close" }); response.end(); return; }
       if (request.method !== "GET" && request.method !== "HEAD") {
         response.writeHead(405, { Allow: "GET, HEAD", Connection: "close" }); response.end(); return;
@@ -107,7 +116,9 @@ export class RemoteListener {
       response.writeHead(200, {
         "Content-Type": asset.type, "Content-Length": asset.body.length,
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "Content-Security-Policy": path === previewFramePath
+          ? "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+          : "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       });
       response.end(request.method === "HEAD" ? undefined : asset.body);
     });

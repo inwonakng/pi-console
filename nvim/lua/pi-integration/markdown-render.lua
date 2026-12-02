@@ -45,6 +45,7 @@ function M.render(buf, win, opts)
 	end
 
 	require("latex_renderer").queue(buf)
+	require("pi-integration.html-preview").render(buf, win, opts.html_previews)
 end
 
 return M

@@ -1,0 +1,27 @@
+/* Shared HTML preview contract (web and Neovim):
+ * Render only closed assistant Markdown fences with the trimmed info string
+ * `html preview` (case-sensitive), up to 65536 UTF-8 bytes of code content.
+ * A closing fence uses the opening marker (` or ~), at least as many times,
+ * with up to three leading spaces and only spaces after the marker.
+ * Wrap a fragment in a UTF-8 HTML document with scripts/network disabled,
+ * this stylesheet in the head, and data-theme="light" or "dark" on <html>.
+ * If the trimmed source starts with <!doctype or <html (case-insensitive),
+ * use the document's own styles instead. It is still a static preview.
+ */
+html {
+  /* Keep the body background from propagating to the transparent canvas. */
+  background: linear-gradient(transparent, transparent);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  display: flow-root;
+  margin: 0;
+  width: 100%;
+  padding: 16px;
+  border-radius: 8px;
+  background: #fff;
+  color: #181818;
+}
+html[data-theme="dark"] body { background: #2e2e2e; color: #e4e4e4; }
+svg { max-width: 100%; }

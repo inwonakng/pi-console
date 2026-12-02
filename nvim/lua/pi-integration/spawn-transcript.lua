@@ -27,7 +27,8 @@ local function read_messages(contents)
 		elseif type(record) == "table" and record.type == "custom_message" and record.customType == "pi-handoff" then
 			table.insert(messages, { role = "custom", customType = record.customType, content = record.content, details = record.details })
 		elseif type(record) == "table" and (record.type == "compaction" or record.type == "branch_summary") then
-			table.insert(messages, { role = "assistant", content = { { type = "text", text = record.type .. ": " .. tostring(record.summary or "") } } })
+			table.insert(messages, { role = "assistant", syntheticSummary = true,
+				content = { { type = "text", text = record.type .. ": " .. tostring(record.summary or "") } } })
 		elseif type(event) == "table" then
 			if event.type == "entry_appended" and type(event.entry) == "table" then
 				require("pi-integration.permission-output").add_record(messages, permissions, event.entry)
@@ -290,10 +291,11 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		end))
 	end
 	vim.keymap.set("n", "<CR>", function()
+		if require("pi-integration.html-preview").toggle() then return end
 		if not require("pi-integration.utils.markdown-links").follow((owner.workspace or {}).cwd, ctx.resources) then
 			open_item(ctx, state, win)
 		end
-	end, { buffer = buf, silent = true, desc = "Follow link or open nested spawn item" })
+	end, { buffer = buf, silent = true, desc = "Toggle preview, follow link, or open nested item" })
 end
 
 return M

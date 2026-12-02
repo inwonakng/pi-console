@@ -159,6 +159,15 @@ by source checkout. Launchers go in `~/.local/bin`. Override paths with
 Installation/uninstallation uses a sibling `<root>.install-lock` directory; after
 an interrupted installer, confirm it has exited before manually removing that lock.
 
+Full installs share Chrome Headless Shell in
+`${XDG_DATA_HOME:-$HOME/.local/share}/pi-console-shared/chrome-headless-shell/<version>/`.
+The dev uninstaller retains it for other installs. To update the pin in
+`nvim/scripts/chrome-headless-shell-version`, use `channels.Stable.version` from the
+[Chrome for Testing manifest](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
+and check that its `chrome-headless-shell` archives cover the platforms in
+`scripts/install-chrome.sh`. Older versions may be removed once no installed
+runtime needs them.
+
 Each installed revision has separate Neovim plugin data, state, and cache, using
 `pi-console-release-<commit>`. Development uses `pi-console-dev-nvim`. Neither
 changes your normal Neovim configuration. Release launches use the locked

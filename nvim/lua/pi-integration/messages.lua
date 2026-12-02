@@ -6,6 +6,7 @@ local pi_thinking_output = require("pi-integration.thinking-output")
 local message_utils = require("pi-integration.utils.message")
 local time_utils = require("pi-integration.utils.time")
 local activity = require("pi-integration.activity")
+local html_preview = require("pi-integration.html-preview")
 local spawn_interaction = require("pi-integration.spawn-interaction")
 
 local function message_role_title(message, state)
@@ -183,7 +184,7 @@ function M.append_error(lines, text, has_body, title)
 	M.append_text_message(lines, { role = title or "Error" }, tostring(text or ""), has_body)
 end
 
-local function append_assistant_blocks(ctx, lines, items, message, has_body, options)
+local function append_assistant_blocks(ctx, lines, items, previews, message, has_body, options)
 	options = options or {}
 	local content = message.content
 	if type(content) ~= "table" then
@@ -229,7 +230,9 @@ local function append_assistant_blocks(ctx, lines, items, message, has_body, opt
 		end
 		ensure_assistant_message()
 		ensure_inline_gap("message")
-		vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
+		local text_lines = vim.split(text, "\n", { plain = true })
+		if not message.syntheticSummary then html_preview.collect(text, text_lines, #lines, previews) end
+		vim.list_extend(lines, text_lines)
 		appended = true
 		last_rendered_kind = "message"
 	end
@@ -425,7 +428,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 	local lines = ctx.transcript.metadata_lines()
 	local metadata = cache and vim.deepcopy(lines)
 	local dependencies = cache and render_dependencies(ctx.state)
-	local items = {}
+	local items, previews = {}, {}
 	if cache then
 		pi_tool_output.reset(ctx.state)
 		pi_thinking_output.reset(ctx.state)
@@ -444,8 +447,9 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 		end
 		local checkpoint = cache.checkpoint
 		if prefix_matches(checkpoint, visible, prefix_end, metadata, dependencies) then
-			local restored = vim.deepcopy({ lines = checkpoint.lines, items = checkpoint.items, state = checkpoint.state })
-			lines, items = restored.lines, restored.items
+			local restored = vim.deepcopy({ lines = checkpoint.lines, items = checkpoint.items,
+				previews = checkpoint.previews, state = checkpoint.state })
+			lines, items, previews = restored.lines, restored.items, restored.previews
 			for _, field in ipairs(output_state_fields) do ctx.state[field] = restored.state[field] end
 			has_body = checkpoint.has_body
 			last_rendered_kind = checkpoint.last_rendered_kind
@@ -518,7 +522,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			flush_activities()
 			cache.checkpoint = vim.deepcopy({
 				count = prefix_end, metadata = metadata, dependencies = dependencies,
-				lines = lines, items = items, state = output_state,
+				lines = lines, items = items, previews = previews, state = output_state,
 				has_body = has_body, last_rendered_kind = last_rendered_kind,
 				assistant_block_open = assistant_block_open,
 			})
@@ -603,7 +607,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 		elseif role == "assistant" then
 			pi_tool_output.record_calls(ctx.state, message)
 			local skill_loads = pi_skills.collect_loads(ctx.state, message)
-			appended, rendered_kind = append_assistant_blocks(ctx, lines, items, message, has_body, {
+			appended, rendered_kind = append_assistant_blocks(ctx, lines, items, previews, message, has_body, {
 				continue_trace = assistant_block_open,
 				previous_kind = last_rendered_kind,
 			})
@@ -670,7 +674,30 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 	end
 
 	flush_activities()
+	ctx.state.transcript_html_previews = previews
 	return lines, items
+end
+
+-- Some activity summaries contain embedded newlines. Map assistant preview
+-- rows to the physical buffer lines when splitting those summaries.
+function M.split_transcript_lines(lines, state)
+	local split, offset, index = {}, 0, 1
+	local previews = state.transcript_html_previews
+	for row, line in ipairs(lines) do
+		local preview = previews[index]
+		if preview and preview.row == row - 1 then
+			preview.row, preview.last = preview.row + offset, preview.last + offset
+			index = index + 1
+		end
+		if line:find("\n", 1, true) then
+			local parts = vim.split(line, "\n", { plain = true })
+			vim.list_extend(split, parts)
+			offset = offset + #parts - 1
+		else
+			split[#split + 1] = line
+		end
+	end
+	return split
 end
 
 return M

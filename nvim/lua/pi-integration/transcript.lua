@@ -342,7 +342,8 @@ function M.render(ctx)
 						activity.apply_folds(state, win)
 					end
 				end
-				markdown_render.render(buf, state.transcript_win, { latex = true, event = "PiNvim" })
+				markdown_render.render(buf, state.transcript_win, { latex = true, event = "PiNvim",
+					html_previews = state.transcript_html_previews })
 				M.apply_quote_highlights(ctx)
 			end)
 			if pending and state.pending_transcript_scroll == pending then
@@ -434,6 +435,7 @@ function M.transcript_item_at_line(ctx, line)
 end
 
 function M.open_item_under_cursor(ctx, resources)
+	if require("pi-integration.html-preview").toggle() then return end
 	local item = M.transcript_item_at_line(ctx, vim.api.nvim_win_get_cursor(0)[1])
 	local inspect = { state = ctx.state, ui = ctx.ui, resources = resources,
 		window = { parent = vim.api.nvim_get_current_win() } }

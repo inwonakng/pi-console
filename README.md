@@ -22,6 +22,7 @@ setups. Future maintenance and support are not guaranteed.
 - Resume conversations from a history picker, or branch from an earlier message.
 - Track multiple conversations in a tmux popup, overview, or sidebar.
 - Open tool output, reasoning traces, and subagent transcripts when needed.
+- View static diagrams and UI mockups in assistant responses, with HTML source on demand.
 - Review permissions and changes before approving them.
 - Supports multi-device setup, allowing for attaching/detaching to sessions on different devices.
 - PWA compatible web UI for simplified experience.
@@ -51,7 +52,7 @@ Install these before starting (both installers check versions and required capab
 - Node.js >=22.19.0, Git >=2.45.0, Bash, curl, tar, npm, `realpath`, and `ripgrep`.
   Git must support `merge-tree --write-tree --merge-base` with raw tree operands.
 - For a full client: Neovim >=0.12.0 with `vim.pack.add` and Tree-sitter runtime ABI >=13,
-  tmux, `fzf`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
+  tmux, `fzf`, `unzip`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
   (`tree-sitter generate` and `tree-sitter build`; install through a package manager, not npm).
 - On Linux, `bubblewrap` and `socat` for command sandboxing.
 
@@ -62,6 +63,13 @@ Local server startup discovers `pi` on PATH and fails if it is missing or too ol
 
 Initial setup downloads packages, plugins, and parsers, so it needs network
 access. A Nerd Font and true-color terminal are recommended.
+
+Neovim HTML previews require a terminal with Kitty graphics and Unicode image
+placeholders (such as Kitty or Ghostty). In tmux, enable passthrough with
+[`tmux/graphics.conf`](tmux/graphics.conf). Full installs download Chrome Headless
+Shell on supported platforms; a compatible Chrome or Chromium on `PATH` works if the
+bundle is absent. On Linux the browser needs its system libraries (including NSS,
+NSPR and ALSA) and a working Chromium sandbox. Otherwise HTML stays visible as code.
 
 ## Install and launch
 
