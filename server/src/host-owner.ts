@@ -1547,9 +1547,6 @@ export class OwnedSession {
           } else if (flight.operation === "title.generate") {
             if (typeof result.data?.title !== "string") throw new Error("Missing generated title");
             outcome.result = { title: result.data.title };
-          } else if (flight.operation === "usage.refresh") {
-            if (typeof result.data?.changed !== "boolean" || !["refreshed", "not_applicable"].includes(result.data.status ?? "")) throw new Error("Missing usage refresh outcome");
-            outcome.result = { changed: result.data.changed, status: result.data.status };
           } else if (flight.operation === "notifications.set") {
             if (typeof result.data?.enabled !== "boolean") throw new Error("Missing notification setting");
             outcome.result = { enabled: result.data.enabled };

@@ -33,8 +33,7 @@ export type BundledOperation =
   | { operation: "spawn.join"; payload: { id: string } }
   | { operation: "spawn.stop"; payload: { id: string } }
   | { operation: "title.generate"; payload: Record<string, never> }
-  | { operation: "notifications.set"; payload: { enabled: boolean } }
-  | { operation: "usage.refresh"; payload: Record<string, never> };
+  | { operation: "notifications.set"; payload: { enabled: boolean } };
 export const OPERATION_RESULT = "pi-console-operation-result";
 export const operationCommand = (operation: BundledOperation["operation"]): string => `pi-console-${operation.replaceAll(".", "-")}`;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);

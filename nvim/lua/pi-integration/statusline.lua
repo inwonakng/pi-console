@@ -198,26 +198,6 @@ local function current_model_statusline_label(ctx)
 	return model
 end
 
-local function codex_limits_statusline_label(state)
-	if state.provider ~= "openai-codex" or type(state.codex_usage) ~= "table" then
-		return ""
-	end
-	local windows = state.codex_usage.windows
-	if type(windows) ~= "table" then
-		return ""
-	end
-
-	local parts = {}
-	for _, item in ipairs({ { "5h", windows.fiveHour }, { "wk", windows.weekly } }) do
-		local used = type(item[2]) == "table" and tonumber(item[2].usedPercent) or nil
-		if used then
-			local remaining = math.max(0, math.min(100, 100 - used))
-			table.insert(parts, string.format("%s %.0f%%", item[1], remaining))
-		end
-	end
-	return table.concat(parts, "·")
-end
-
 local function current_thinking_level_label(state)
 	local level = state.thinking_level
 	if type(level) ~= "string" or level == "" then
@@ -377,7 +357,6 @@ function M.render(ctx)
 	local model_label = status_delimiter .. current_model_statusline_label(ctx)
 	local thinking_level = current_thinking_level_label(state)
 	local thinking_label = thinking_level and (" [" .. thinking_level .. "]") or ""
-	local limits_text = codex_limits_statusline_label(state)
 	local stats_text, stats_statusline = format_session_stats(state)
 	local width = vim.api.nvim_win_get_width(state.status_win)
 	local mode_width = vim.fn.strdisplaywidth(mode_label)
@@ -389,18 +368,8 @@ function M.render(ctx)
 	local left_width = mode_width + integration_width + notification_width + workspace_width + model_width + thinking_width
 	local available_right_width = width - left_width - 3
 	local stats_plain = " " .. stats_text .. " "
-	local limits_plain = limits_text ~= "" and (" " .. limits_text .. " ") or ""
-	local both_plain = limits_text ~= "" and (" " .. limits_text .. "·" .. stats_text .. " ") or ""
 	local right_label = ""
-	if both_plain ~= "" and vim.fn.strdisplaywidth(both_plain) <= available_right_width then
-		right_label = "%#PiUsageStats# "
-			.. statusline_text(limits_text, "PiUsageStats")
-			.. "%#PiStatusSeparator#·"
-			.. stats_statusline
-			.. "%#PiUsageStats# "
-	elseif limits_plain ~= "" and vim.fn.strdisplaywidth(limits_plain) <= available_right_width then
-		right_label = "%#PiUsageStats# " .. statusline_text(limits_text, "PiUsageStats") .. " "
-	elseif vim.fn.strdisplaywidth(stats_plain) <= available_right_width then
+	if vim.fn.strdisplaywidth(stats_plain) <= available_right_width then
 		right_label = "%#PiUsageStats# " .. stats_statusline .. "%#PiUsageStats# "
 	end
 	local mode_highlight = mode_statusline_highlight(mode)

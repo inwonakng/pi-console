@@ -285,17 +285,6 @@ separately installed extension.
 
 </details>
 
-<details>
-<summary>OpenAI Codex usage</summary>
-
-A quick way to check how much Codex quota is left before starting another task.
-It shows the remaining five-hour and weekly quotas, when they reset, and how
-long until then.
-
-![OpenAI Codex usage view showing remaining quotas and reset times](../assets/codex-usage.png)
-
-</details>
-
 ## tmux integration
 
 Run this once to enable the installed release's shortcuts:
@@ -577,8 +566,8 @@ project's decision. Trust setup errors leave agent work blocked.
 ## Bundled Pi extensions
 
 The console includes access controls, session history and branching, automatic
-titles, notifications, and Codex usage. It also includes subagent and workspace
-tools, but those tools are disabled by default.
+titles, and notifications. It also includes subagent and workspace tools, which
+are disabled by default.
 
 To enable them, merge this into `~/.pi/agent/settings.json` and restart:
 

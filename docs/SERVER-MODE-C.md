@@ -19,7 +19,7 @@ Unknown fields, nonprimitive enums and unknown operations refuse before admissio
 | Native delivery/settings | `followUp.mode {mode: all | one-at-a-time}`; `compaction.auto` / `retry.auto {enabled}`; `retry.abort {}`. |
 | Handoff | `session.handoff {instructions}` creates a detached session seeded with a briefing, leaves the source unchanged and returns the new session ID. |
 | Access/integration pickers and cycle shortcuts | `access.set {mode: readonly | ask | edit | full}`, `integration.set {mode: ask | allowed}`. `access.cycle` / `integration.cycle {modes}` advances owner state in the configured, validated order, without optimistic frontend state. |
-| Rename/retitle/notification/usage shortcuts | Existing `session.rename {title}`; `title.generate {}`; `notifications.set {enabled}`; `usage.refresh {}`. Usage is explicitly not-applicable outside Codex; no credentials are supplied by a frontend. Notification settings remain session-owned; headless desktop delivery remains disabled. |
+| Rename/retitle/notification shortcuts | Existing `session.rename {title}`; `title.generate {}`; `notifications.set {enabled}`. Notification settings remain session-owned; headless desktop delivery remains disabled. |
 | History/tree navigation | `history.navigate {entryId, summarize}`. Retains existing before-user/after-other-entry positions, summary restrictions, trust and workspace restoration. |
 | Fork/clone | `history.fork {entryId}` forks **before a user message**; `history.clone {entryId}` copies **through the selected entry**. Both are detached copies with new Pi/service IDs; neither repurposes the source handle. Only the initiating frontend selects the new session. |
 | Tree delete, including undo-work choice | `history.delete {entryId}`. Existing mode selection, final confirmation, stale leaf/file checks, rollback/recovery and cleanup remain owner-side. There is no client `--yes` bypass. |
@@ -31,7 +31,7 @@ Unknown fields, nonprimitive enums and unknown operations refuse before admissio
 | Dialog answers/cancellation and control | Existing typed operations and B3 lifetimes; closing/detaching/takeover is not cancellation. |
 
 Read-only `session.read {kind, runtimeRevision}` permits only `models`, `thinking`,
-`entries`, `tree`, `stats`, `forkMessages`. It checks context before pipe dispatch
+`entries`, `tree`, `forkMessages`. It checks context before pipe dispatch
 and after the response. Entries/tree are bounded by the adapter record limit, not
 a new paginated resource API. Catalog/snapshot/status reads remain available to viewers.
 
@@ -117,7 +117,7 @@ Temporary probes (not shipped):
   output continues in the same runtime after both Neovims, bridges **and protocol
   observers** close.
 - `pi-c-extra-final.mjs`: all native settings, access/integration cycle, retitle,
-  not-applicable usage refresh, distinct before-user fork versus inclusive clone,
+  distinct before-user fork versus inclusive clone,
   fork-ID and reordered-model-payload deduplication, owner shell, workspace
   enter/integrate plus ask-mode integration/discard cancellation, native steering and
   follow-up with both texts checkpointed before abort, actual Pi manual compaction

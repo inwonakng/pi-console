@@ -110,7 +110,3 @@ end, { desc = "Abort only the side conversation" })
 vim.api.nvim_create_user_command("PiLogs", function()
 	require("pi-integration").show_logs()
 end, { desc = "Show pi-console client log" })
-
-vim.api.nvim_create_user_command("PiUsage", function()
-	require("pi-integration").show_usage()
-end, { desc = "Show OpenAI Codex usage limits" })

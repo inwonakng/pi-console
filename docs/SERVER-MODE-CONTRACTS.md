@@ -1498,8 +1498,8 @@ uncertain/persistence and real-Pi component cases before claiming parity.
   clipboard/Zotero. Remote cwd/path strings must never become local filesystem
   operations.
 - Preserve all existing status consumers: trust, access/integration modes,
-  history, titles/labels, tree, todos, notifications, side, spawn, Codex usage and
-  workspaces. Controller changes do not reset or broaden runtime grants.
+  history, titles/labels, tree, todos, notifications, side, spawn and workspaces.
+  Controller changes do not reset or broaden runtime grants.
 - Use a typed, validated operation allowlist, not a raw RPC tunnel. Mutations need
   command ID, epoch and applicable session/runtime/control fences. Lookup uncertain
   commands instead of resending. Separate acceptance from completion.

@@ -702,7 +702,6 @@ local function update_status_state()
 		if pi_state.thinkingLevel then initial.thinkingLevel = nil end
 		if conversation and conversation.stats then initial.sessionStats = nil end
 	end
-	state.codex_usage = status_data("pi-codex-usage")
 	state.bash_running_count = tonumber(owner and owner.runningCommands) or 0
 	state.bash_unresolved_count = tonumber(owner and owner.unresolvedCommands) or 0
 	state.spawn_running_count = 0
@@ -2818,29 +2817,6 @@ function M.pick_workspace_reviews()
 		end)
 	end)
 end
-function M.show_usage()
-	local function inspect() owner_read("stats", function(data)
-		local lines = { "# Usage", "" }
-		fields(lines, data, { { "userMessages", "User messages" }, { "assistantMessages", "Assistant messages" },
-			{ "toolCalls", "Tool calls" }, { "toolResults", "Tool results" }, { "totalMessages", "Total messages" },
-			{ "sessionFile", "Session file" }, { "cost", "Cost" } })
-		fields(lines, data.tokens, { { "input", "Input tokens" }, { "output", "Output tokens" },
-			{ "cacheRead", "Cache read tokens" }, { "cacheWrite", "Cache write tokens" }, { "total", "Total tokens" } })
-		fields(lines, data.contextUsage, { { "tokens", "Context tokens" }, { "contextWindow", "Context window" }, { "percent", "Context used (%)" } })
-		local usage = status_data("pi-codex-usage")
-		fields(lines, usage, { { "stale", "Codex usage stale" }, { "error", "Codex usage error" } })
-		if usage and usage.updatedAt then table.insert(lines, "Codex updated: " .. os.date("%Y-%m-%d %H:%M:%S", usage.updatedAt)) end
-		for _, window in ipairs({ { "fiveHour", "Five-hour" }, { "weekly", "Weekly" } }) do
-			local value = usage and usage.windows and usage.windows[window[1]]
-			if value then
-				fields(lines, value, { { "usedPercent", window[2] .. " used (%)" } })
-				if value.resetsAt then table.insert(lines, window[2] .. " resets: " .. os.date("%Y-%m-%d %H:%M:%S", value.resetsAt)) end
-			end
-		end
-		draft_buffer(scratch_name("owner-usage"), table.concat(lines, "\n"))
-	end) end
-	if control_current() then command("usage.refresh", {}, nil, stamp(), inspect) else inspect() end
-end
 local function history_command(operation, payload, captured, completed)
 	command(operation, payload, nil, captured, function(receipt)
 		if receipt.status == "completed" then completed(receipt.result or {}) end
@@ -3338,7 +3314,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
 	"rename_session", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "toggle_side", "new_side", "pick_side", "abort_side",
-	"pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews", "show_usage",
+	"pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
 	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode", "toggle_notifications" }) do
 	local fn = M[name]

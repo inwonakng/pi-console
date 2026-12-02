@@ -40,13 +40,12 @@ export function nativeCommand(command: NativeOperation): RpcCommand {
   }
 }
 export function isNative(value: { operation: string }): value is NativeOperation { return (NATIVE_OPERATIONS as readonly string[]).includes(value.operation); }
-export const SESSION_READS = ["models", "thinking", "entries", "tree", "treeEntries", "stats", "forkMessages", "commands"] as const;
+export const SESSION_READS = ["models", "thinking", "entries", "tree", "treeEntries", "forkMessages", "commands"] as const;
 export type SessionRead = typeof SESSION_READS[number];
 export function readCommand(kind: Exclude<SessionRead, "entries" | "tree" | "treeEntries">): RpcCommand {
   switch (kind) {
     case "models": return { type: "get_available_models" };
     case "thinking": return { type: "get_available_thinking_levels" };
-    case "stats": return { type: "get_session_stats" };
     case "forkMessages": return { type: "get_fork_messages" };
     case "commands": return { type: "get_commands" };
   }

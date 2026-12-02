@@ -334,7 +334,7 @@ startup arguments. Existing running services retain their old runtime until rest
 C adds typed model/thinking/mode pickers and cycles, owner `!` / `!!` shell,
 native steering / `:PiFollowUp`, session handoff (`:PiHandoff` / `<leader>pH`),
 history navigation/fork/clone/delete, `:PiWorkspace` enter/integrate/discard,
-side/spawn controls, retitle/notifications/usage and confirmed owner-session restart.
+side/spawn controls, retitle/notifications and confirmed owner-session restart.
 `:PiKill` / `<leader>pk` stops the session worker and closes this frontend after
 preserving drafts. `<leader>qq` offers Stop, Detach and Cancel, in that order.
 Detach closes the frontend while the worker keeps running. Stop uses the

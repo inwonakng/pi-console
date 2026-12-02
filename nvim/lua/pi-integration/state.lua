@@ -16,8 +16,6 @@ function M.new()
 		header_win = nil,
 		help_buf = nil,
 		help_win = nil,
-		usage_buf = nil,
-		usage_win = nil,
 		spawn_buf = nil,
 		spawn_win = nil,
 		tree_buf = nil,
@@ -87,7 +85,6 @@ function M.new()
 		session_stats = nil,
 		todo_status = nil,
 		notification_status = nil,
-		codex_usage = nil,
 	}
 end
 
