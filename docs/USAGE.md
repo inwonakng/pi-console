@@ -145,9 +145,10 @@ It lists open sessions, whether they're working, idle, done, or waiting for me,
 and their directories and workspaces. `Done` means a turn finished normally while
 I was elsewhere; focusing that conversation clears it to `Idle`. `Waiting` means
 an outstanding question or approval still needs a response. Reopened sessions
-start idle; unread status is not saved. The overview and sidebar share named
-groups and manual ordering. Pins (``) stay within their groups: press `p` on a
-saved session to keep it visible after its window closes and across restarts,
+start idle; unread status is not saved. Execution hosts store groups and pins;
+the overview and sidebar share local display ordering. Pins (``) stay within
+their groups. Press `p` in the list or `<leader>pp` in the session view to pin a
+saved session and keep it visible after its window closes and across restarts,
 with status `Not Open`. Enter attaches here to an open session or explicitly
 resumes a stopped pin on its owning host.
 Unpinning a closed session hides it, without removing its history or group assignment.
@@ -166,9 +167,9 @@ Both lists use the same controls:
 | `dd` | Kill/close a session, or delete a group without killing its sessions |
 | `<leader>?` | Show the list's keys |
 
-Deleting a nonempty group asks for confirmation and appends all its sessions,
-including remembered closed sessions, to Ungrouped in their existing order.
-Pins are preserved. Ungrouped cannot be deleted or reordered and stays last;
+Deleting a group asks for confirmation and moves its sessions on connected hosts,
+including closed sessions, to Ungrouped. Pins are preserved.
+Ungrouped cannot be deleted or reordered and stays last;
 it hides when empty. Explicit groups remain even when empty. Closing an unpinned
 session hides its row but preserves its group and position for reopening.
 

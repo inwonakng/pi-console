@@ -95,10 +95,13 @@ function M.open(config)
 			return
 		end
 		if reveal then last_focused_at = latest.last_focused_at end
-		local waiting = 0
-		for _, entry in ipairs(entries) do waiting = waiting + (entry.status == "Waiting" and 1 or 0) end
+		local active, waiting = 0, 0
+		for _, entry in ipairs(entries) do
+			if session_list.active(entry) then active = active + 1 end
+			if entry.status == "Waiting" then waiting = waiting + 1 end
+		end
 		local width = math.max(1, vim.api.nvim_win_get_width(win) - 2)
-		local lines = { " 󰕮 · " .. #instances .. " open", "" }
+		local lines = { " 󰕮 · " .. active .. " open", "" }
 		local highlights = { { row = 0, start = 0, finish = #lines[1], group = "Title" } }
 		local function highlight(row, first, last, group)
 			table.insert(highlights, { row = row - 1, start = first, finish = last, group = group })

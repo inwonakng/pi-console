@@ -285,6 +285,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             });
             break;
           }
+          case "host.organize":
+            await owner.organize(p, remoteAdmission);
+            result = {};
+            break;
           case "host.history": {
             exact(p, ["serviceEpoch", "sessionId", "offset", "version"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; reopen history");

@@ -22,10 +22,23 @@ local function recent_directories(paths)
 	return directories
 end
 
+function M.default_cwd(rows, group)
+	local newest, matching
+	local function later(row, previous)
+		return not previous or row.createdAt > previous.createdAt or row.createdAt == previous.createdAt and row.id < previous.id
+	end
+	for _, row in ipairs(rows) do
+		if not row.archived then
+			if later(row, newest) then newest = row end
+			if row.group == group and later(row, matching) then matching = row end
+		end
+	end
+	return matching and matching.cwd or newest and newest.cwd or "~/"
+end
+
 -- Owner directories are display strings here, never arguments to local fs helpers.
 function M.owner_input(opts, on_choice)
 	local store = require("pi-integration.frontend-store")
-	local saved = store.load("owner-directories", vim.empty_dict())
 	local browse, input
 	local function current()
 		if opts.current() then return true end
@@ -33,8 +46,6 @@ function M.owner_input(opts, on_choice)
 		return false
 	end
 	local function choose(path)
-		local ok_save, err = store.update("owner-directories", vim.empty_dict(), function(data) data[opts.key] = path; return true end)
-		if not ok_save then require("pi-integration.logs").notify(tostring(err), vim.log.levels.WARN) end
 		local ok_history, history_err = store.update("owner-directory-history", vim.empty_dict(), function(data)
 			local directories = recent_directories(data[opts.key])
 			add_recent(directories, path)
@@ -88,7 +99,7 @@ function M.owner_input(opts, on_choice)
 		-- The preceding fzf picker can leave insertion pending across native input().
 		vim.cmd("stopinsert")
 		local ok, err = pcall(vim.ui.input, {
-			prompt = "Directory on " .. opts.label .. " (Ctrl-o browse): ", default = default or saved[opts.key] or "~/",
+			prompt = "Directory on " .. opts.label .. " (Ctrl-o browse): ", default = default,
 		}, function(path)
 			cleanup()
 			if not path or path == "" or not current() then return end
@@ -119,6 +130,6 @@ function M.owner_input(opts, on_choice)
 			end)
 		end)
 	end
-	input()
+	input(opts.default)
 end
 return M

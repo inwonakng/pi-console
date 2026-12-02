@@ -19,14 +19,14 @@
   <div id="stop-notices" aria-label="Scheduled session stops"></div>
   <main id="panels">
     <section id="overview" aria-label="Session overview" tabindex="-1">
-      <div class="overview-heading"><h1><button id="refresh-app" class="brand" type="button" aria-label="pi-console: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">pi-console</button></h1><div class="actions"><button id="settings" type="button" aria-haspopup="dialog">Settings</button><button id="history">History</button><button id="new-session" disabled>New session</button></div></div>
+      <div class="overview-heading"><h1><button id="refresh-app" class="brand" type="button" aria-label="pi-console: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">pi-console</button></h1><div class="actions"><button id="settings" type="button" aria-haspopup="dialog">Settings</button><button id="history">History</button><button id="new-group" type="button" disabled>New group</button><button id="new-session" disabled>New session</button></div></div>
       <div class="filters">
         <label for="search">Filter sessions<input id="search" type="search" placeholder="Title, directory or host" autocomplete="off"></label>
         <label for="host-filter">Host<select id="host-filter"><option value="">All hosts</option></select></label>
       </div>
-      <p id="reorder-help" class="sr-only">Drag a session row to reorder it. On touchscreens, press and hold first; swipe vertically to scroll. Swipe left to reveal Stop; swipe farther and release to stop. Active work will be interrupted; history is kept. Undo is available for five seconds before stopping. You can also focus the session row and use up and down arrow keys to reorder, or left to reveal Stop. Escape closes it.</p>
+      <p id="reorder-help" class="sr-only">Drag a session row to reorder it within its group. On touchscreens, press and hold first; swipe vertically to scroll. Swipe left on a running session to reveal Stop; swipe farther and release to stop. Active work will be interrupted; history is kept. Undo is available for five seconds before stopping. You can also focus the session row and use up and down arrow keys to reorder, or left to reveal Stop. Escape closes it.</p>
       <p id="reorder-status" class="sr-only" role="status"></p>
-      <nav id="session-list" aria-label="Open sessions"><p class="empty">Connect to see sessions across registered hosts.</p></nav>
+      <nav id="session-list" aria-label="Live and pinned sessions"><p class="empty">Connect to see sessions across registered hosts.</p></nav>
     </section>
   </main>
   <template id="conversation-template">
@@ -166,12 +166,22 @@
     <header class="dialog-heading"><h2 id="session-actions-title">Session actions</h2><button id="session-actions-close" type="button">Close</button></header>
     <p id="session-actions-name"></p>
     <p id="session-actions-project" class="muted"></p>
-    <div class="session-actions"><button id="session-actions-create" type="button">New session in this project</button><button id="session-actions-stop" type="button" class="danger" disabled>Stop session</button></div>
+    <p id="session-actions-status" class="muted" role="status"></p>
+    <div class="session-actions"><button id="session-actions-pin" type="button">Pin</button><button id="session-actions-create" type="button">New session in this project</button><button id="session-actions-stop" type="button" class="danger" disabled>Stop session</button></div>
+    <label for="session-actions-group">Move to group</label>
+    <div class="move-to-group"><select id="session-actions-group"></select><button id="session-actions-move" type="button">Move</button></div>
   </dialog>
-  <dialog id="create-dialog">
+  <dialog id="group-actions-dialog" aria-labelledby="group-actions-title">
+    <header class="dialog-heading"><h2 id="group-actions-title">Group actions</h2><button id="group-actions-close" type="button">Close</button></header>
+    <p id="group-actions-name"></p>
+    <p id="group-actions-status" class="muted"></p>
+    <div id="group-actions-buttons" class="session-actions"></div>
+  </dialog>
+  <dialog id="create-dialog" aria-labelledby="create-title">
     <form id="create-form">
-      <h2>New session</h2>
+      <h2 id="create-title">New session</h2>
       <label for="create-host">Execution host</label><select id="create-host" required></select>
+      <label for="create-group">Group</label><select id="create-group"></select>
       <label for="cwd">Directory on the host</label>
       <input id="cwd" placeholder="/absolute/project/path or ~/project" required autocomplete="off" autocapitalize="none" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cwd-suggestions" aria-describedby="cwd-help cwd-status">
       <div id="cwd-suggestions" role="listbox" aria-label="Directory suggestions" hidden></div>

@@ -251,15 +251,15 @@ local function launch_window(shell_command, cwd, entry, callback)
 	end)
 end
 
-function M.launch_service(launcher, target, session_id, cwd, resume, group_id, options)
+function M.launch_service(launcher, target, session_id, cwd, resume, group, options)
 	if not M.available() then return nil, "Opening a conversation window requires tmux" end
 	local args = { "bash", launcher }
 	if options and options.initial_draft_file then
 		-- Also clean up if the launcher exits before Neovim consumes the file.
 		args = { "env", "PI_CONSOLE_INITIAL_DRAFT_FILE=" .. options.initial_draft_file,
 			"bash", "-c", [[trap 'rm -f -- "$PI_CONSOLE_INITIAL_DRAFT_FILE"' EXIT; bash "$@"]], "bash", launcher }
-	elseif not session_id and group_id and group_id ~= "" then
-		args = { "env", "PI_CONSOLE_INITIAL_GROUP=" .. group_id, "bash", launcher }
+	elseif not session_id and group then
+		args = { "env", "PI_CONSOLE_INITIAL_GROUP=" .. group, "bash", launcher }
 	end
 	if session_id then vim.list_extend(args, { resume == "reopen" and "--reopen" or resume and "--resume" or "--attach", session_id })
 	else
@@ -281,7 +281,7 @@ function M.launch_service(launcher, target, session_id, cwd, resume, group_id, o
 	-- This is a local frontend window; an owner's cwd is never a local tmux path.
 	launch_window(shell_command, vim.fn.getcwd(), { frontend_attachment = true,
 		host_id = target.expected_host, session_id = session_id, title = "Conversation",
-		initial_group = not session_id and group_id or nil }, function(opened, err)
+		intended_group = not session_id and group or nil }, function(opened, err)
 		if key then pending_launches[key] = nil end
 		if not opened then
 			if options and options.on_error then options.on_error(err)

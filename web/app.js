@@ -76,13 +76,14 @@ bindDiagnostics($("overview-diagnostics"));
 const notifications = setupNotifications($("notification-toggle"), $("notification-status"));
 const sessionName = row => row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled session";
 const sessionKey = (hostId, sessionId) => `${hostId}/${sessionId}`;
-const sessionRoute = (host, row) => `#sessions/${host.hello.hostId}/${row.id}`;
-let hosts = [], conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
+const sessionRoute = (host, row) => `#sessions/${host.hostId}/${row.id}`;
+let hosts = [], registryLoaded = false, conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
 let controllerLabel = "webui";
 let pageLeaving = false, recoveryTimer, recoveryCheck = false;
 const recoveryState = () => ({ attempt: 0, due: 0, blocked: false });
 const canRecover = () => !pageLeaving && !document.hidden && navigator.onLine !== false;
 const registered = host => hosts.includes(host) && host.enabled !== false;
+const hostOnline = host => registered(host) && host.connected && navigator.onLine !== false;
 function recoveryFailed(state, client) {
   state.blocked = client?.recoveryBlocked === true;
   state.attempt = Math.min(10, state.attempt + 1);
@@ -129,34 +130,86 @@ function recoverConnections() {
   scheduleRecovery(recoveryCheck);
 }
 const expandedSubagents = new Set();
-const sessionOrderStorage = `pi-console:${channel}:session-order`;
-let sessionOrder = [];
-try {
-  const saved = JSON.parse(localStorage.getItem(sessionOrderStorage));
-  if (Array.isArray(saved)) sessionOrder = [...new Set(saved.filter(key => typeof key === "string"))];
-} catch { /* Storage may be unavailable; retain order for this page. */ }
-let sessionDrag, revealedSession, sessionActionsTarget;
+const ungrouped = "Ungrouped", newGroupOption = "\n";
+const groupOf = row => row.group ?? ungrouped;
+const layoutKey = `pi-console:${channel}:group-layout`, cacheKey = `pi-console:${channel}:group-discovery`;
+function readLocal(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+function writeLocal(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Keep state in this page. */ }
+}
+const savedLayout = readLocal(layoutKey);
+const strings = value => Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
+const groupLayout = {
+  groups: strings(savedLayout?.groups),
+  sessions: new Map(Object.entries(savedLayout?.sessions || {}).map(([name, order]) => [name, strings(order)])),
+  collapsed: new Set(strings(savedLayout?.collapsed)),
+};
+function saveGroupLayout() {
+  writeLocal(layoutKey, { groups: groupLayout.groups, sessions: Object.fromEntries(groupLayout.sessions), collapsed: [...groupLayout.collapsed] });
+}
+// Cache only the metadata needed to show offline pins. Never use it to connect.
+const cachedHosts = new Map();
+const savedDiscovery = readLocal(cacheKey);
+for (const saved of Array.isArray(savedDiscovery) ? savedDiscovery : []) {
+  if (saved?.hostId && Array.isArray(saved.groups) && Array.isArray(saved.sessions)) cachedHosts.set(saved.hostId, saved);
+}
+function cacheSummaries(host) {
+  const entry = { hostId: host.hostId, key: host.key, alias: host.alias, groups: host.groups,
+    sessions: host.sessions.filter(row => row.pinned && !row.archived)
+      .map(({ id, name, cwd, createdAt, group, pinned }) => ({ id, name, cwd, createdAt, group, pinned }))
+      .sort((a, b) => a.id.localeCompare(b.id)) };
+  if (JSON.stringify(entry) === JSON.stringify(cachedHosts.get(host.hostId))) return;
+  for (const [id, saved] of cachedHosts) if (id !== host.hostId && saved.key === host.key) cachedHosts.delete(id);
+  cachedHosts.set(host.hostId, entry);
+  writeLocal(cacheKey, [...cachedHosts.values()]);
+}
+function cachedHost(host) {
+  return host.hostId ? cachedHosts.get(host.hostId) : [...cachedHosts.values()].find(saved => saved.key === host.key);
+}
+function overviewHosts() {
+  if (!registryLoaded) return [...cachedHosts.values()];
+  const visible = new Map();
+  for (const host of uniqueHosts()) {
+    const id = host.hostId || cachedHost(host)?.hostId || host.key;
+    if (!visible.has(id) || hostOnline(host)) visible.set(id, host);
+  }
+  return [...visible.values()];
+}
+const overviewRows = host => (hostOnline(host) ? host : cachedHost(host))?.sessions ?? [];
+const keyOf = (host, row) => sessionKey(host.hostId || cachedHost(host)?.hostId, row.id);
+const findSessionEntry = key => [...$("session-list").querySelectorAll(".session-entry")].find(entry => entry.dataset.key === key);
+let sessionDrag, revealedSession, sessionActionsTarget, groupActionsTarget;
 const pendingStops = new Map();
 function canStopSession(host, row) {
-  return !pageLeaving && registered(host) && host.connected && navigator.onLine !== false
-    && host.hello.capabilities.includes("session.manage") && !!row?.live && row.live.status !== "Stopping";
+  return !pageLeaving && hostOnline(host) && host.hello.capabilities.includes("session.manage")
+    && !!row?.live && row.live.status !== "Stopping";
 }
 function canRequestSessionStop(host, row) {
   return canStopSession(host, row) && !pendingStops.has(sessionKey(host.hello.hostId, row.id));
 }
 function renderSessionActions() {
-  if (!sessionActionsTarget) return;
+  if (!$("session-actions-dialog").open || !sessionActionsTarget) return;
   const { host, id } = sessionActionsTarget;
-  const row = host.sessions.find(row => row.id === id);
+  const row = overviewRows(host).find(row => row.id === id);
+  const issue = !hostOnline(host) ? "Host offline. Reconnect before changing this session."
+    : !row || row.archived ? "Session unavailable."
+    : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
   $("session-actions-name").textContent = row ? sessionName(row) : "Session unavailable";
-  $("session-actions-project").textContent = row?.live?.project || "Project directory unavailable.";
-  $("session-actions-create").disabled = !registered(host) || !host.connected || navigator.onLine === false || !row?.live?.project;
+  $("session-actions-project").textContent = row?.live?.project || row?.cwd || "";
+  $("session-actions-status").textContent = issue;
+  $("session-actions-create").disabled = !hostOnline(host) || !row?.live?.project;
   $("session-actions-stop").disabled = !canRequestSessionStop(host, row);
+  $("session-actions-pin").textContent = row?.pinned ? "Unpin" : "Pin";
+  $("session-actions-pin").disabled = $("session-actions-group").disabled = $("session-actions-move").disabled = Boolean(issue);
+  fillGroupOptions($("session-actions-group"), $("session-actions-group").value, true);
 }
 function showSessionActions(host, row) {
-  sessionActionsTarget = { host, id: row.id };
-  renderSessionActions();
+  sessionActionsTarget = { host, id: row.id, key: keyOf(host, row) };
   $("session-actions-dialog").showModal();
+  renderSessionActions();
+  $("session-actions-group").value = row.group ?? "";
 }
 function prepareSessionStop(host, row, pending = {}) {
   const key = sessionKey(host.hello.hostId, row.id);
@@ -200,7 +253,7 @@ function queueSessionStop(host, row) {
     pendingStops.delete(key);
     message.remove();
     renderOverview();
-    ([...$("session-list").children].find(entry => entry.dataset.key === key)?.querySelector(".session-row") || $("overview"))
+    (findSessionEntry(key)?.querySelector(".session-row") || $("overview"))
       .focus({ preventScroll: true });
     $("reorder-status").textContent = `Stop cancelled for ${sessionName(row)}.`;
   });
@@ -218,37 +271,36 @@ function queueSessionStop(host, row) {
   renderOverview();
   undo.focus({ preventScroll: true });
 }
-function saveSessionOrder() {
-  try { localStorage.setItem(sessionOrderStorage, JSON.stringify(sessionOrder)); } catch { /* Keep the in-page order. */ }
-}
-function rememberSessions(host) {
-  const known = new Set(sessionOrder);
-  const added = host.sessions.map(row => sessionKey(host.hello.hostId, row.id)).filter(key => !known.has(key));
-  if (added.length) { sessionOrder.push(...added); saveSessionOrder(); }
-}
-function moveSession(key, target, after) {
-  const next = sessionOrder.filter(item => item !== key);
+const ordered = (saved, current) => [...new Set([...(saved || []), ...current])];
+function moveItem(order, key, target, after) {
+  const next = order.filter(item => item !== key);
   const index = next.indexOf(target);
-  if (index < 0 || key === target) return;
+  if (index < 0) return order;
   next.splice(index + Number(after), 0, key);
-  sessionOrder = next;
+  return next;
 }
-function bindSessionReorder(link, key, name) {
+function sessionOrderFor(group, keys) { return ordered(groupLayout.sessions.get(group), keys); }
+function saveSessionOrder(group, order) {
+  groupLayout.sessions.set(group, order);
+  saveGroupLayout();
+}
+function bindSessionReorder(link, key, name, group, keys, canStop) {
   link.setAttribute("aria-describedby", "reorder-help");
-  link.title = "Swipe left to stop; drag to reorder (press and hold on touch). Arrow keys: left for Stop, up/down to reorder.";
+  link.title = `Drag to reorder within this group (press and hold on touch). Arrow keys: up/down to reorder.${canStop ? " Swipe left or press Left Arrow for Stop." : ""}`;
   link.addEventListener("keydown", event => {
     if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
-    const keys = [...$("session-list").children].map(node => node.dataset.key);
-    const adjacent = keys[keys.indexOf(key) + (event.key === "ArrowUp" ? -1 : 1)];
+    const after = event.key === "ArrowDown";
+    const visible = [...link.closest(".group-rows").children].map(node => node.dataset.key);
+    const adjacent = visible[visible.indexOf(key) + (after ? 1 : -1)];
     if (!adjacent) return;
-    moveSession(key, adjacent, event.key === "ArrowDown");
-    saveSessionOrder(); renderOverview();
-    [...$("session-list").children].find(node => node.dataset.key === key)?.querySelector(".session-row").focus();
-    $("reorder-status").textContent = `${name} moved ${event.key === "ArrowUp" ? "up" : "down"}.`;
+    saveSessionOrder(group, moveItem(sessionOrderFor(group, keys), key, adjacent, after));
+    renderOverview();
+    findSessionEntry(key)?.querySelector(".session-row").focus();
+    $("reorder-status").textContent = `${name} moved ${after ? "down" : "up"}.`;
   });
 }
-function bindSessionDrag(heading, key, stop, onStop) {
+function bindSessionDrag(heading, key, group, keys, stop, onStop) {
   const list = $("session-list"), swipe = heading.parentElement;
   const revealWidth = 88;
   let holdTimer;
@@ -265,10 +317,10 @@ function bindSessionDrag(heading, key, stop, onStop) {
     swipe.classList.toggle("open", open);
     swipe.style.setProperty("--swipe-x", `${open ? -revealWidth : 0}px`);
   };
-  reveal(revealedSession === key);
+  reveal(!stop.disabled && revealedSession === key);
   stop.addEventListener("focus", () => reveal(true));
   heading.addEventListener("keydown", event => {
-    if (event.target.closest("button") || !["ArrowLeft", "ArrowRight", "Escape"].includes(event.key)) return;
+    if (stop.disabled || event.target.closest("button") || !["ArrowLeft", "ArrowRight", "Escape"].includes(event.key)) return;
     event.preventDefault();
     reveal(event.key === "ArrowLeft");
     if (event.key === "ArrowLeft") stop.focus();
@@ -287,7 +339,7 @@ function bindSessionDrag(heading, key, stop, onStop) {
   }, true);
   const start = (point, touch) => {
     sessionDrag = { key, entry: heading.closest(".session-entry"), pointerId: point.pointerId,
-      startX: point.clientX, startY: point.clientY, touch, active: false, initial: [...sessionOrder], moved: false,
+      startX: point.clientX, startY: point.clientY, touch, active: false, order: sessionOrderFor(group, keys), moved: false,
       revealed: revealedSession === key, swiping: false, offset: revealedSession === key ? revealWidth : 0 };
     window.addEventListener("blur", cancel);
   };
@@ -339,10 +391,10 @@ function bindSessionDrag(heading, key, stop, onStop) {
     const overview = $("overview"), bounds = overview.getBoundingClientRect();
     if (point.clientY < bounds.top + 60) overview.scrollTop -= 16;
     else if (point.clientY > bounds.bottom - 60) overview.scrollTop += 16;
-    const over = document.elementFromPoint(point.clientX, point.clientY)?.closest("#session-list > .session-entry");
-    if (!over || over === drag.entry) return;
+    const over = document.elementFromPoint(point.clientX, point.clientY)?.closest(".session-entry");
+    if (!over || over === drag.entry || over.parentElement !== drag.entry.parentElement) return;
     const rect = over.getBoundingClientRect(), after = point.clientY > rect.top + rect.height / 2;
-    moveSession(key, over.dataset.key, after);
+    drag.order = moveItem(drag.order, key, over.dataset.key, after);
     const before = after ? over.nextSibling : over;
     if (before !== drag.entry) over.parentElement.insertBefore(drag.entry, before);
   };
@@ -360,8 +412,7 @@ function bindSessionDrag(heading, key, stop, onStop) {
     document.removeEventListener("touchend", touchFinish);
     document.removeEventListener("touchcancel", touchFinish);
     if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
-    if (cancelled) sessionOrder = [...drag.initial, ...sessionOrder.filter(key => !drag.initial.includes(key))];
-    if (drag.moved && !drag.swiping) saveSessionOrder();
+    if (!cancelled && drag.moved && !drag.swiping) saveSessionOrder(group, drag.order);
     swipe.classList.remove("swiping", "stop-ready");
     stop.textContent = "Stop";
     if (drag.swiping) reveal(cancelled ? drag.revealed : drag.offset >= revealWidth / 2);
@@ -374,7 +425,7 @@ function bindSessionDrag(heading, key, stop, onStop) {
     setTimeout(() => list.removeEventListener("click", suppressClick, true), 0);
     if (drag.swiping && drag.commit && !cancelled) onStop();
     renderOverview();
-    if (!pendingStops.get(key)?.message) [...list.children].find(node => node.dataset.key === key)?.querySelector(".session-row").focus({ preventScroll: true });
+    if (!pendingStops.get(key)?.message) findSessionEntry(key)?.querySelector(".session-row").focus({ preventScroll: true });
   };
   const cancel = () => finish(true);
   const pointerMove = event => { if (event.pointerId === sessionDrag?.pointerId) move(event); };
@@ -469,7 +520,8 @@ function setSummaries(host, value) {
     return false;
   }
   host.sessions = value.sessions;
-  rememberSessions(host);
+  host.groups = strings(value.groups);
+  cacheSummaries(host);
   for (const conversation of conversations.values()) {
     if (conversation.identity === host.hello.hostId && (!conversation.host.connected || !hosts.includes(conversation.host))) conversation.rebind(host);
   }
@@ -567,7 +619,16 @@ async function connectAll() {
         for (const conversation of conversations.values()) if (conversation.host === host) conversation.disconnect();
       }
     }
-    renderHostOptions();
+    registryLoaded = true;
+    let cacheChanged = false;
+    for (const [id, saved] of cachedHosts) {
+      if (!hosts.some(host => host.hostId ? host.hostId === id : host.key === saved.key)) {
+        cachedHosts.delete(id);
+        cacheChanged = true;
+      }
+    }
+    if (cacheChanged) writeLocal(cacheKey, [...cachedHosts.values()]);
+    renderOverview();
     await Promise.allSettled(hosts.map(async host => {
       if (!registered(host)) return;
       if (host.connected) {
@@ -640,7 +701,7 @@ async function restartHost(host, force = false) {
     }
   }
 }
-function hostIdentity(host) { return host.hello?.hostId || host.key; }
+function hostIdentity(host) { return host.hostId || host.key; }
 function uniqueHosts() {
   const result = new Map();
   for (const host of hosts) {
@@ -669,24 +730,54 @@ function renderHostOptions() {
     if (choices.some(option => option.value === nextValue && !option.disabled)) select.value = nextValue;
   }
 }
-function filteredRows(historyView = false) {
-  const query = $(historyView ? "history-search" : "search").value.toLowerCase();
-  const filter = $(historyView ? "history-host" : "host-filter").value;
-  const sources = filter ? hosts.filter(host => host.key === filter) : uniqueHosts();
-  return sources.flatMap(host => (historyView ? host.historyRows || host.sessions : host.sessions).filter(row => (historyView || row.live)
-    && `${sessionName(row)} ${row.cwd} ${host.alias}`.toLowerCase().includes(query)).map(row => ({ host, row })));
+const matchesSession = (host, row, query) => `${sessionName(row)} ${row.cwd} ${host.alias}`.toLowerCase().includes(query);
+const groupsFor = host => (hostOnline(host) ? host : cachedHost(host))?.groups ?? [];
+function groupNames() {
+  const current = new Set(overviewHosts().flatMap(groupsFor));
+  return ordered(groupLayout.groups, [...current].sort()).filter(name => current.has(name));
+}
+function fillGroupOptions(select, value, allowNew = false) {
+  const choices = [new Option(ungrouped, ""), ...groupNames().map(name => new Option(name, name))];
+  if (allowNew) choices.push(new Option("+ New group…", newGroupOption));
+  if (select.length !== choices.length || choices.some((option, index) => option.value !== select.options[index].value)) {
+    select.replaceChildren(...choices);
+  }
+  select.value = choices.some(option => option.value === value) ? value : "";
+}
+function overviewSections() {
+  const byGroup = new Map([...groupNames(), ungrouped].map(name => [name, []]));
+  for (const host of overviewHosts()) {
+    for (const row of overviewRows(host)) {
+      if (row.archived || !(row.live || row.pinned)) continue;
+      byGroup.get(groupOf(row))?.push({ host, row, key: keyOf(host, row) });
+    }
+  }
+  const sections = [...byGroup].map(([name, entries]) => {
+    // Keep first-time rows stable even when the host sorts summaries by activity.
+    entries.sort((a, b) => (a.row.createdAt ?? "").localeCompare(b.row.createdAt ?? "") || a.key.localeCompare(b.key));
+    const byKey = new Map(entries.map(entry => [entry.key, entry]));
+    return { name, entries: sessionOrderFor(name, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
+  });
+  const named = sections.slice(0, -1);
+  return [...named.filter(section => section.entries.length), sections.at(-1), ...named.filter(section => !section.entries.length)];
 }
 function renderOverview() {
+  const knownGroups = ordered(groupLayout.groups, groupNames());
+  if (knownGroups.length > groupLayout.groups.length) { groupLayout.groups = knownGroups; saveGroupLayout(); }
   const visible = uniqueHosts();
-  const connected = visible.filter(host => host.connected && navigator.onLine !== false).length;
+  const connected = visible.filter(hostOnline).length;
+  const selectedHost = $("create-host").value;
   renderHostOptions();
+  if ($("create-dialog").open) {
+    const selection = $("create-group").value;
+    fillGroupOptions($("create-group"), selection);
+    if ($("create-host").value !== selectedHost || $("create-group").value !== selection) refreshCreateDirectory();
+  }
   $("connection-state").textContent = `${connected}/${visible.length} connected`;
   $("connection-state").className = connected ? "connected" : "";
   $("connect").textContent = hosts.length ? "Refresh hosts" : "Connect";
   $("new-session").disabled = !connected;
-  const focusedRow = document.activeElement.closest("#session-list a")?.dataset.key;
-  const focusedStop = document.activeElement.closest(".session-stop")?.closest(".session-entry")?.dataset.key;
-  const focusedActions = document.activeElement.closest(".session-menu")?.closest(".session-entry")?.dataset.key;
+  $("new-group").disabled = !visible.some(host => hostOnline(host) && host.hello.capabilities.includes("host.organize"));
   renderSessionActions();
   $("hosts").replaceChildren(...visible.map(host => {
     const node = text("div", "", "host-state");
@@ -703,85 +794,138 @@ function renderOverview() {
     return node;
   }));
   if (sessionDrag) return;
-  const ranks = new Map(sessionOrder.map((key, index) => [key, index]));
-  const rows = filteredRows().filter(({ host, row }) => !pendingStops.get(sessionKey(host.hello.hostId, row.id))?.message)
-    .sort((a, b) => ranks.get(sessionKey(a.host.hello.hostId, a.row.id)) - ranks.get(sessionKey(b.host.hello.hostId, b.row.id)));
-  $("session-list").replaceChildren(...rows.map(({ host, row }) => {
-    const key = sessionKey(host.hello.hostId, row.id);
-    const link = text("a", "", "session-row");
-    link.href = `${sessionRoute(host, row)}${conversations.get(key)?.historyOpen() ? "/history" : ""}`;
-    link.dataset.key = key;
-    link.draggable = false;
-    link.setAttribute("aria-disabled", String(!host.connected || navigator.onLine === false));
-    link.addEventListener("click", event => {
-      event.preventDefault();
-      if (host.connected && navigator.onLine !== false) navigate(link.hash);
+  const focus = document.activeElement, entry = focus.closest("#session-list .session-entry"), section = focus.closest("#session-list .session-group");
+  const rowControl = ["session-row", "session-stop", "session-menu"].find(name => focus.classList.contains(name));
+  const groupControl = ["group-toggle", "group-menu"].find(name => focus.classList.contains(name));
+  const query = $("search").value.toLowerCase(), filter = $("host-filter").value;
+  const sections = overviewSections();
+  let count = 0;
+  $("session-list").replaceChildren(...sections.map(({ name, entries }, index) => {
+    const matching = entries.filter(({ host, row, key }) => (!filter || host.key === filter)
+      && matchesSession(host, row, query) && !pendingStops.get(key)?.message);
+    count += matching.length;
+    const group = text("section", "", "session-group");
+    group.dataset.group = name;
+    const header = text("header", "", "group-heading");
+    const rows = text("div", "", "group-rows");
+    rows.id = `group-rows-${index}`;
+    const toggle = button("", () => {
+      if (rows.hidden) groupLayout.collapsed.delete(name); else groupLayout.collapsed.add(name);
+      saveGroupLayout();
+      renderOverview();
     });
-    const heading = text("div", "", "row-heading");
-    const state = sessionStatus(host, row);
-    const status = text("span", "", "status");
-    setStatus(status, state, row.live);
-    heading.append(text("span", sessionName(row), "row-title"), status);
-    link.append(heading, text("span", `${host.alias} / ${row.live?.project || row.cwd}`, "row-directory"));
-    const group = text("div", "", "session-entry");
-    group.dataset.key = key;
-    const headingRow = text("div", "", "session-entry-heading");
-    bindSessionReorder(link, key, sessionName(row));
-    const actions = button("...", () => showSessionActions(host, row));
-    actions.className = "session-menu";
-    actions.setAttribute("aria-label", `Actions for ${sessionName(row)}`);
-    actions.setAttribute("aria-haspopup", "dialog");
-    actions.setAttribute("aria-controls", "session-actions-dialog");
-    headingRow.append(link, actions);
-    const swipe = text("div", "", "session-swipe");
-    const stop = button("Stop", () => queueSessionStop(host, row), !canRequestSessionStop(host, row));
-    stop.className = "session-stop";
-    stop.setAttribute("aria-label", `Stop ${sessionName(row)}; history is kept`);
-    swipe.append(stop, headingRow);
-    group.append(swipe);
-    bindSessionDrag(headingRow, key, stop, () => queueSessionStop(host, row));
-    const runs = host.connected ? (row.live?.subagentRuns || []).filter(run => run.status === "running") : [];
-    if (!runs.length) return group;
-    const details = text("details", "", "subagent-runs");
-    details.open = expandedSubagents.has(key);
-    details.addEventListener("toggle", () => {
-      if (details.open) expandedSubagents.add(key); else expandedSubagents.delete(key);
-    });
-    details.append(text("summary", `${runs.length} active subagent${runs.length === 1 ? "" : "s"}`));
-    for (const run of runs) details.append(text("p", workerState(run)));
-    const inspect = text("a", "Inspect subagents and artifacts");
-    inspect.href = sessionRoute(host, row);
-    inspect.addEventListener("click", event => { event.preventDefault(); navigate(inspect.hash); });
-    details.append(inspect);
-    group.append(details);
+    rows.hidden = groupLayout.collapsed.has(name);
+    toggle.className = "group-toggle";
+    toggle.setAttribute("aria-controls", rows.id);
+    toggle.setAttribute("aria-expanded", String(!rows.hidden));
+    const label = text("span", name, "group-name");
+    const size = text("span", String(matching.length), "group-count");
+    const arrow = text("span", rows.hidden ? "▸" : "▾", "group-chevron");
+    arrow.setAttribute("aria-hidden", "true");
+    toggle.append(arrow, label, size);
+    const menu = button("...", () => showGroupActions(name));
+    menu.className = "group-menu";
+    menu.setAttribute("aria-label", `Actions for ${name}`);
+    menu.setAttribute("aria-haspopup", "dialog");
+    menu.setAttribute("aria-controls", "group-actions-dialog");
+    header.append(toggle, menu);
+    const keys = entries.map(entry => entry.key);
+    if (!rows.hidden) rows.append(...matching.map(entry => renderSessionEntry(entry, name, keys)));
+    group.append(header, rows);
     return group;
   }));
-  if (!rows.length) $("session-list").append(text("p", "No open sessions match. Start a new session or open History to resume a stopped one.", "empty"));
-  if (focusedRow) [...$("session-list").querySelectorAll("a")].find(link => link.dataset.key === focusedRow)?.focus({ preventScroll: true });
-  if (focusedStop) [...$("session-list").children].find(entry => entry.dataset.key === focusedStop)?.querySelector(".session-stop").focus({ preventScroll: true });
-  if (focusedActions) [...$("session-list").children].find(entry => entry.dataset.key === focusedActions)?.querySelector(".session-menu").focus({ preventScroll: true });
+  if (!count) $("session-list").append(text("p", "No matching live or pinned sessions. Start a session or open History to resume one.", "empty"));
+  if (entry && rowControl) findSessionEntry(entry.dataset.key)?.querySelector(`.${rowControl}`).focus({ preventScroll: true });
+  if (section && groupControl) findGroupSection(section.dataset.group)?.querySelector(`.${groupControl}`).focus({ preventScroll: true });
+}
+function findGroupSection(name) {
+  return [...$("session-list").querySelectorAll(".session-group")].find(section => section.dataset.group === name);
+}
+function renderSessionEntry({ host, row, key }, name, keys) {
+  const online = hostOnline(host);
+  const link = text("a", "", "session-row");
+  if (online) link.href = `${sessionRoute(host, row)}${conversations.get(key)?.historyOpen() ? "/history" : ""}`;
+  else { link.tabIndex = 0; link.setAttribute("role", "link"); link.setAttribute("aria-disabled", "true"); }
+  link.dataset.key = key;
+  link.draggable = false;
+  link.addEventListener("click", event => {
+    event.preventDefault();
+    if (!hostOnline(host)) { notice(`Reconnect ${host.alias} before opening this session.`); return; }
+    if (row.live) navigate(link.hash); else void perform(() => openHistorySession(host, row));
+  });
+  const heading = text("div", "", "row-heading");
+  const status = text("span", "", "status");
+  setStatus(status, online ? sessionStatus(host, row) : "Offline", row.live);
+  heading.append(text("span", sessionName(row), "row-title"), status);
+  link.append(heading, text("span", `${row.pinned ? "Pinned · " : ""}${host.alias} / ${row.live?.project || row.cwd}`, "row-directory"));
+  const entry = text("div", "", "session-entry");
+  entry.dataset.key = key;
+  const headingRow = text("div", "", "session-entry-heading");
+  const canStop = canRequestSessionStop(host, row);
+  bindSessionReorder(link, key, sessionName(row), name, keys, canStop);
+  const actions = button("...", () => showSessionActions(host, row));
+  actions.className = "session-menu";
+  actions.setAttribute("aria-label", `Actions for ${sessionName(row)}`);
+  actions.setAttribute("aria-haspopup", "dialog");
+  actions.setAttribute("aria-controls", "session-actions-dialog");
+  headingRow.append(link, actions);
+  const swipe = text("div", "", "session-swipe");
+  const stop = button("Stop", () => queueSessionStop(host, row), !canStop);
+  stop.className = "session-stop";
+  stop.setAttribute("aria-label", `Stop ${sessionName(row)}; history is kept`);
+  swipe.append(stop, headingRow);
+  entry.append(swipe);
+  bindSessionDrag(headingRow, key, name, keys, stop, () => queueSessionStop(host, row));
+  const runs = online ? (row.live?.subagentRuns || []).filter(run => run.status === "running") : [];
+  if (!runs.length) return entry;
+  const details = text("details", "", "subagent-runs");
+  details.open = expandedSubagents.has(key);
+  details.addEventListener("toggle", () => {
+    if (details.open) expandedSubagents.add(key); else expandedSubagents.delete(key);
+  });
+  details.append(text("summary", `${runs.length} active subagent${runs.length === 1 ? "" : "s"}`));
+  for (const run of runs) details.append(text("p", workerState(run)));
+  const inspect = text("a", "Inspect subagents and artifacts");
+  inspect.href = sessionRoute(host, row);
+  inspect.addEventListener("click", event => { event.preventDefault(); navigate(inspect.hash); });
+  details.append(inspect);
+  entry.append(details);
+  return entry;
+}
+async function openHistorySession(host, row) {
+  if (!hostOnline(host)) throw new Error(`Reconnect ${host.alias} before opening this session.`);
+  if (host.busy) return;
+  row = host.sessions.find(item => item.id === row.id);
+  if (!row || row.archived) throw new Error("Session unavailable.");
+  host.busy = true;
+  if ($("history-dialog").open) renderHistory();
+  try {
+    if (!row.live) {
+      if (!confirm(`Resume "${sessionName(row)}" on ${host.alias}?`)) return;
+      const connection = host.client;
+      await hostCommand(host, "host.resume", { sessionId: row.id });
+      const summaries = await connection.request("sessions.subscribe");
+      if (!hostOnline(host) || host.client !== connection || !setSummaries(host, summaries)) throw new Error("Host connection changed.");
+    }
+    $("history-dialog").close();
+    const old = conversations.get(sessionKey(host.hostId, row.id));
+    if (old && !old.connected()) await old.reconnect();
+    navigate(sessionRoute(host, row));
+  } finally {
+    host.busy = false;
+    if ($("history-dialog").open) renderHistory();
+  }
 }
 function renderHistory() {
-  $("history-list").replaceChildren(...filteredRows(true).map(({ host, row }) => {
+  const query = $("history-search").value.toLowerCase(), filter = $("history-host").value;
+  const sources = filter ? hosts.filter(host => host.key === filter) : uniqueHosts();
+  const entries = sources.flatMap(host => (host.historyRows || host.sessions).filter(row => matchesSession(host, row, query)).map(row => ({ host, row })));
+  $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
     description.append(text("div", sessionName(row)), text("div", `${host.alias} / ${row.cwd} / ${sessionStatus(host, row)}${row.archived ? " / archived" : ""}`, "row-directory"));
-    const open = button(row.live ? "Open" : "Resume", () => perform(async () => {
-      if (host.busy) return;
-      host.busy = true;
-      renderHistory();
-      try {
-        if (!row.live) {
-          if (!confirm(`Resume "${sessionName(row)}" on ${host.alias}?`)) return;
-          await hostCommand(host, "host.resume", { sessionId: row.id });
-          setSummaries(host, await host.client.request("sessions.subscribe"));
-        }
-        $("history-dialog").close();
-        const old = conversations.get(sessionKey(host.hello.hostId, row.id));
-        if (old && !old.connected()) await old.reconnect();
-        navigate(sessionRoute(host, row));
-      } finally { host.busy = false; renderHistory(); }
-    }), !host.connected || navigator.onLine === false || host.busy || Boolean(row.archived));
+    const open = button(row.live ? "Open" : "Resume", () => perform(() => openHistorySession(host, row)),
+      !hostOnline(host) || host.busy || Boolean(row.archived));
     node.append(description, open);
     return node;
   }));
@@ -800,20 +944,138 @@ function showHistory() {
     renderHistory();
   });
 }
-function showCreate(sourceHost = null, directory = "") {
+function promptGroupName(label, current = "") {
+  const answer = prompt(label, current);
+  if (answer === null) return null;
+  const name = answer.trim();
+  if (!name || name === ungrouped || new TextEncoder().encode(name).length > 128 || /[\p{Cc}\p{Cs}]/u.test(name)) {
+    throw new Error("Use a nonempty group name up to 128 UTF-8 bytes, without control characters. Ungrouped is reserved.");
+  }
+  return name;
+}
+async function organizeHost(host, change) {
+  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing sessions or groups.");
+  if (!host.hello.capabilities.includes("host.organize")) throw new Error("Session organization is not supported.");
+  await host.client.request("host.organize", { serviceEpoch: host.hello.serviceEpoch, ...change });
+}
+async function organizeGroups(change, onChanged) {
+  const targets = uniqueHosts().filter(hostOnline);
+  if (!targets.length) throw new Error("Connect to an execution host first.");
+  const source = change.action === "rename" ? change.from : change.action === "delete" ? change.group : null;
+  if (source && !targets.some(host => host.groups.includes(source))) throw new Error("No connected host has this group.");
+  const errors = await Promise.all(targets.map(async host => {
+    const hadSource = source && host.groups.includes(source);
+    try {
+      await organizeHost(host, change);
+      if (hadSource && onChanged) { onChanged(); onChanged = null; }
+    } catch (error) { return `${host.alias}: ${error.message}`; }
+  }));
+  if (errors.some(Boolean)) throw new Error(errors.filter(Boolean).join(" · "));
+}
+function renameGroupLayout(from, to, sections) {
+  groupLayout.groups = ordered(groupLayout.groups, sections.map(section => section.name).filter(name => name !== ungrouped))
+    .filter(name => name !== to).map(name => name === from ? to : name);
+  const orderFor = name => sessionOrderFor(name, sections.find(section => section.name === name)?.entries.map(entry => entry.key) ?? []);
+  groupLayout.sessions.set(to, ordered(orderFor(from), orderFor(to)));
+  groupLayout.sessions.delete(from);
+  if (groupLayout.collapsed.delete(from)) groupLayout.collapsed.add(to); else groupLayout.collapsed.delete(to);
+  saveGroupLayout();
+  renderOverview();
+}
+function moveGroup(name, delta) {
+  const target = neighboringGroup(name, delta);
+  if (!target) return;
+  const next = ordered(groupLayout.groups, groupNames());
+  const from = next.indexOf(name), to = next.indexOf(target);
+  [next[from], next[to]] = [next[to], next[from]];
+  groupLayout.groups = next;
+  saveGroupLayout();
+  renderOverview();
+}
+function neighboringGroup(name, delta) {
+  const sections = overviewSections(), source = sections.find(section => section.name === name);
+  if (!source || name === ungrouped) return;
+  // Empty groups stay after populated groups, regardless of local ordering.
+  const peers = sections.filter(section => section.name !== ungrouped && Boolean(section.entries.length) === Boolean(source.entries.length));
+  return peers[peers.indexOf(source) + delta]?.name;
+}
+function showGroupActions(name) {
+  groupActionsTarget = name;
+  const dialog = $("group-actions-dialog");
+  const online = uniqueHosts().filter(hostOnline);
+  const canOrganize = online.some(host => host.hello.capabilities.includes("host.organize"));
+  const editable = canOrganize && online.some(host => host.groups.includes(name));
+  const action = (label, run, disabled = false) => button(label, () => {
+    dialog.close();
+    void perform(run);
+  }, disabled);
+  const choices = [action("New session here", () => showCreate({ group: name }), !online.length)];
+  if (name !== ungrouped) {
+    choices.push(action("Rename", async () => {
+      const to = promptGroupName("Rename group on connected hosts", name);
+      if (!to || to === name) return;
+      if (groupNames().includes(to) && !confirm(`Merge "${name}" into "${to}" on connected hosts?`)) return;
+      const sections = overviewSections();
+      await organizeGroups({ action: "rename", from: name, to }, () => renameGroupLayout(name, to, sections));
+    }, !editable), action("Move up", () => moveGroup(name, -1), !neighboringGroup(name, -1)),
+    action("Move down", () => moveGroup(name, 1), !neighboringGroup(name, 1)));
+    const remove = action("Delete", async () => {
+      const count = uniqueHosts().filter(hostOnline).reduce((total, host) => total + host.sessions.filter(row => row.group === name).length, 0);
+      if (!confirm(`Delete "${name}" on connected hosts and move ${count} ${count === 1 ? "session" : "sessions"} to Ungrouped?`)) return;
+      await organizeGroups({ action: "delete", group: name });
+      if (overviewHosts().some(host => !hostOnline(host) && groupsFor(host).includes(name))) return;
+      groupLayout.groups = groupLayout.groups.filter(group => group !== name);
+      groupLayout.sessions.delete(name);
+      groupLayout.collapsed.delete(name);
+      saveGroupLayout();
+      renderOverview();
+    }, !editable);
+    remove.className = "danger";
+    choices.push(remove);
+  }
+  $("group-actions-name").textContent = name;
+  $("group-actions-status").textContent = name === ungrouped ? ""
+    : !canOrganize ? "Connect to a host that supports session organization to edit this group."
+    : !editable ? "No connected host has this group."
+    : overviewHosts().some(host => !hostOnline(host) && groupsFor(host).includes(name))
+      ? "Group changes apply only to connected hosts. Offline copies stay unchanged." : "";
+  $("group-actions-buttons").replaceChildren(...choices);
+  dialog.showModal();
+}
+function createHost() { return hosts.find(host => host.key === $("create-host").value); }
+function defaultDirectory(rows, group) {
+  let newest, matching;
+  const later = (row, previous) => {
+    if (!previous) return true;
+    const createdAt = row.createdAt ?? "", previousCreatedAt = previous.createdAt ?? "";
+    return createdAt > previousCreatedAt || (createdAt === previousCreatedAt && row.id < previous.id);
+  };
+  for (const row of rows) {
+    if (row.archived) continue;
+    if (later(row, newest)) newest = row;
+    if (groupOf(row) === group && later(row, matching)) matching = row;
+  }
+  return matching?.cwd ?? newest?.cwd ?? "";
+}
+function showCreate({ host = null, directory = "", group = ungrouped } = {}) {
   renderHostOptions();
-  const conversation = conversations.get(activeKey);
-  const host = sourceHost || (conversation ? uniqueHosts().find(host => host.connected && hostIdentity(host) === conversation.identity)
-    : uniqueHosts().find(host => host.connected));
-  if (!host?.connected || !registered(host) || navigator.onLine === false) { notice("Connect to an execution host first."); return; }
+  host ||= uniqueHosts().find(hostOnline);
+  if (!host || !hostOnline(host)) { notice("Connect to an execution host first."); return; }
   $("create-host").value = host.key;
-  $("cwd").value = directory;
+  fillGroupOptions($("create-group"), group);
+  directoryEdited = false;
+  $("cwd").value = directory || defaultDirectory(host.sessions, $("create-group").value || ungrouped);
   $("cwd").setCustomValidity("");
   $("create-dialog").showModal();
   refreshDirectories();
 }
+function refreshCreateDirectory() {
+  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.sessions ?? [], $("create-group").value || ungrouped);
+  $("cwd").setCustomValidity("");
+  refreshDirectories();
+}
 
-let directoryTimer, directoryGeneration = 0, directorySelection = -1;
+let directoryTimer, directoryGeneration = 0, directorySelection = -1, directoryEdited = false;
 function clearDirectories() {
   clearTimeout(directoryTimer);
   directoryGeneration++;
@@ -829,6 +1091,7 @@ function directoryStatus(message) {
   $("cwd-status").hidden = !message;
 }
 function selectDirectory(path) {
+  directoryEdited = true;
   $("cwd").value = path.endsWith("/") ? path : path + "/";
   $("cwd").setCustomValidity("");
   $("cwd").focus();
@@ -852,8 +1115,8 @@ function renderDirectories(paths) {
 function refreshDirectories() {
   clearDirectories();
   if (!$("create-dialog").open) return;
-  const host = hosts.find(host => host.key === $("create-host").value);
-  if (!host?.connected || navigator.onLine === false) { directoryStatus("Connect to this host while online for suggestions."); return; }
+  const host = createHost();
+  if (!host || !hostOnline(host)) { directoryStatus("Connect to this host while online for suggestions."); return; }
   const value = $("cwd").value.trim();
   if (!value) {
     // Host summaries are already ordered by most recent session activity.
@@ -1046,23 +1309,56 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
 });
 $("connection-form").addEventListener("submit", event => { event.preventDefault(); perform(connectAll); });
 $("new-session").addEventListener("click", () => showCreate());
+$("new-group").addEventListener("click", () => perform(async () => {
+  const group = promptGroupName("New group on connected hosts");
+  if (group) await organizeGroups({ action: "add", group });
+}));
+$("group-actions-close").addEventListener("click", () => $("group-actions-dialog").close());
+$("group-actions-dialog").addEventListener("close", () => {
+  const name = groupActionsTarget;
+  groupActionsTarget = null;
+  if (!$("create-dialog").open) (findGroupSection(name)?.querySelector(".group-menu") || $("overview")).focus({ preventScroll: true });
+});
 $("session-actions-close").addEventListener("click", () => $("session-actions-dialog").close());
 $("session-actions-dialog").addEventListener("close", () => {
   if (!sessionActionsTarget) return;
-  const key = sessionKey(sessionActionsTarget.host.hello.hostId, sessionActionsTarget.id);
+  const { key } = sessionActionsTarget;
   sessionActionsTarget = null;
   if (!$("create-dialog").open) {
-    ([...$("session-list").children].find(entry => entry.dataset.key === key)?.querySelector(".session-menu") || $("overview"))
+    (findSessionEntry(key)?.querySelector(".session-menu") || $("overview"))
       .focus({ preventScroll: true });
   }
 });
 $("session-actions-create").addEventListener("click", () => {
   if (!sessionActionsTarget) return;
   const { host, id } = sessionActionsTarget;
-  const project = host.sessions.find(row => row.id === id)?.live?.project;
-  if (!project || !registered(host) || !host.connected || navigator.onLine === false) return;
+  const row = host.sessions.find(row => row.id === id);
+  if (!row?.live?.project || !hostOnline(host)) return;
   $("session-actions-dialog").close();
-  showCreate(host, project);
+  showCreate({ host, directory: row.live.project, group: groupOf(row) });
+});
+function changeSessionOrganization(change) {
+  if (!sessionActionsTarget) return;
+  const { host, id } = sessionActionsTarget;
+  $("session-actions-dialog").close();
+  void perform(async () => {
+    if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this session.");
+    const row = host.sessions.find(row => row.id === id && !row.archived);
+    if (!row) throw new Error("Session unavailable.");
+    await change(host, row);
+  });
+}
+$("session-actions-pin").addEventListener("click", () => changeSessionOrganization((host, row) =>
+  organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
+$("session-actions-move").addEventListener("click", () => {
+  const selected = $("session-actions-group").value;
+  changeSessionOrganization(async (host, row) => {
+    const assign = group => organizeHost(host, { action: "assign", sessionId: row.id, group });
+    if (selected === newGroupOption) {
+      const group = promptGroupName("New group on connected hosts");
+      if (group) await Promise.all([organizeGroups({ action: "add", group }), assign(group)]);
+    } else if ((selected || null) !== (row.group ?? null)) await assign(selected || null);
+  });
 });
 $("session-actions-stop").addEventListener("click", () => {
   if (!sessionActionsTarget) return;
@@ -1077,15 +1373,13 @@ $("session-actions-stop").addEventListener("click", () => {
   void stop();
 });
 $("cancel-create").addEventListener("click", () => $("create-dialog").close());
-$("create-host").addEventListener("change", () => {
-  $("cwd").value = "";
-  $("cwd").setCustomValidity("");
-  refreshDirectories();
-});
+$("create-host").addEventListener("change", refreshCreateDirectory);
+$("create-group").addEventListener("change", refreshCreateDirectory);
 $("create-dialog").addEventListener("close", clearDirectories);
 $("create-form").addEventListener("submit", event => {
   event.preventDefault();
-  const host = hosts.find(host => host.key === $("create-host").value);
+  const host = createHost();
+  const group = $("create-group").value;
   const cwd = $("cwd").value.trim();
   if (!cwd.startsWith("/") && cwd !== "~" && !cwd.startsWith("~/")) {
     $("cwd").setCustomValidity("Use an absolute directory path or ~/ on the host.");
@@ -1097,12 +1391,12 @@ $("create-form").addEventListener("submit", event => {
   submit.disabled = true;
   perform(async () => {
     try {
-      if (!host?.connected || navigator.onLine === false) throw new Error("Connect to this host while online first.");
+      if (!host || !hostOnline(host)) throw new Error("Connect to this host while online first.");
       const connection = host.client, epoch = host.hello.serviceEpoch;
       const path = cwd.startsWith("~")
         ? (await connection.request("host.directories", { serviceEpoch: epoch, path: cwd })).path : cwd;
       if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the session again.");
-      const id = await hostCommand(host, "host.create", { cwd: path });
+      const id = await hostCommand(host, "host.create", { cwd: path, ...(group && { group }) });
       setSummaries(host, await host.client.request("sessions.subscribe"));
       $("create-dialog").close();
       navigate(sessionRoute(host, { id }));
@@ -1114,7 +1408,7 @@ $("create-form").addEventListener("submit", event => {
     } finally { submit.disabled = false; }
   });
 });
-$("cwd").addEventListener("input", () => { $("cwd").setCustomValidity(""); refreshDirectories(); });
+$("cwd").addEventListener("input", () => { directoryEdited = true; $("cwd").setCustomValidity(""); refreshDirectories(); });
 $("cwd").addEventListener("focus", refreshDirectories);
 $("cwd").addEventListener("blur", clearDirectories);
 $("cwd").addEventListener("keydown", event => {
@@ -2504,9 +2798,9 @@ function createConversation(host, row) {
   function projectDirectory() { return row.live?.project || owner?.workspace?.project; }
   $("new-project").addEventListener("click", () => {
     const project = projectDirectory();
-    if (project) showCreate(host, project);
+    if (project) showCreate({ host, directory: project, group: groupOf(row) });
   });
-  $("choose-directory").addEventListener("click", () => showCreate());
+  $("choose-directory").addEventListener("click", () => showCreate({ host, group: groupOf(row) }));
   $("back").addEventListener("click", () => backTo(""));
   $("options").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/options`));
   $("options-back").addEventListener("click", () => backTo(sessionRoute(host, row)));

@@ -17,6 +17,8 @@ export type CatalogSession = {
   createdAt: string;
   lastActivityAt?: string;
   name?: string;
+  group?: string;
+  pinned?: true;
   archived?: boolean;
   deleted?: boolean;
   /** Eager window allocation; cleared atomically when work is accepted. */
@@ -168,7 +170,9 @@ function queueBudget(data: { sessions: CatalogSession[] }): void {
 // owners reject it. Keep the original source bytes separately for offline recovery.
 type Activation = { schemaVersion: 2; database: "catalog.sqlite"; hostId: string; channel: Channel;
   phase: "initializing" | "ready"; sourceDigest?: string };
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
+const SUPPORTED_DATABASE_VERSIONS = [1, 2, DATABASE_VERSION];
+const CREATE_GROUPS_TABLE = "CREATE TABLE session_groups(name TEXT PRIMARY KEY NOT NULL);";
 
 async function optionalJson(path: string): Promise<unknown | undefined> {
   try { return await privateJson(path, CATALOG_BYTES); }
@@ -334,7 +338,7 @@ export async function catalogOwnerEpochs(root: string, channel: Channel): Promis
   try {
     const version = Number(inspection.prepare("PRAGMA user_version").get()!.user_version);
     if (version === 0 && value.phase === "initializing" && Number(inspection.prepare("SELECT count(*) AS n FROM sqlite_master").get()!.n) === 0) return [];
-    if (![1, DATABASE_VERSION].includes(version)) throw new Error("Unsupported SQLite catalog schema; leaving data unchanged");
+    if (!SUPPORTED_DATABASE_VERSIONS.includes(version)) throw new Error("Unsupported SQLite catalog schema; leaving data unchanged");
     const profile = inspection.prepare("SELECT host_id,channel FROM profile WHERE singleton=1").get();
     if (profile?.host_id !== value.hostId || profile.channel !== channel) throw new Error("SQLite profile identity mismatch");
     return inspection.prepare("SELECT DISTINCT owner_epoch FROM sessions WHERE owner_epoch IS NOT NULL").all().map((row) => String(row.owner_epoch));
@@ -390,9 +394,9 @@ export async function openStorage(root: string, channel: Channel, mutating: () =
   let version: number;
   try {
     version = Number(inspection.prepare("PRAGMA user_version").get()!.user_version);
-    if (version !== DATABASE_VERSION && version !== 1 && !(version === 0 && activation.phase === "initializing"
+    if (!SUPPORTED_DATABASE_VERSIONS.includes(version) && !(version === 0 && activation.phase === "initializing"
       && Number(inspection.prepare("SELECT count(*) AS n FROM sqlite_master").get()!.n) === 0)) throw new Error("Unsupported SQLite catalog schema; leaving data unchanged");
-    if (version === DATABASE_VERSION || version === 1) {
+    if (version !== 0) {
       const meta = inspection.prepare("SELECT host_id, channel FROM profile WHERE singleton=1").get();
       if (meta?.host_id !== activation.hostId || meta.channel !== channel) throw new Error("SQLite profile identity mismatch");
       const owned = inspection.prepare(version === 1
@@ -420,19 +424,23 @@ export async function openStorage(root: string, channel: Channel, mutating: () =
         CREATE INDEX commands_recent ON commands(session_id,seq DESC);
         CREATE INDEX commands_pending ON commands(status) WHERE status='accepted';
         CREATE TABLE recovery(command_seq INTEGER PRIMARY KEY REFERENCES commands(seq), payload TEXT NOT NULL);
-        PRAGMA user_version=2;`);
+        ${CREATE_GROUPS_TABLE}
+        PRAGMA user_version=${DATABASE_VERSION};`);
       db.prepare("INSERT INTO profile VALUES(1,?,?)").run(activation.hostId, channel);
       for (const session of source?.sessions ?? []) insertSession(db, migrateSession(session));
       for (const command of source?.commands ?? []) insertCommand(db, command);
       db.exec("COMMIT");
     }
-    if (version === 1) {
+    if (version === 1 || version === 2) {
       db.exec("BEGIN IMMEDIATE");
-      for (const row of db.prepare("SELECT id, metadata FROM sessions").all()) {
-        const session = migrateSession(JSON.parse(String(row.metadata)) as LegacySession);
-        db.prepare("UPDATE sessions SET metadata=? WHERE id=?").run(JSON.stringify(session), row.id);
+      if (version === 1) {
+        for (const row of db.prepare("SELECT id, metadata FROM sessions").all()) {
+          const session = migrateSession(JSON.parse(String(row.metadata)) as LegacySession);
+          db.prepare("UPDATE sessions SET metadata=? WHERE id=?").run(JSON.stringify(session), row.id);
+        }
+        db.exec("ALTER TABLE sessions DROP COLUMN state;");
       }
-      db.exec("ALTER TABLE sessions DROP COLUMN state; PRAGMA user_version=2; COMMIT;");
+      db.exec(`${CREATE_GROUPS_TABLE} PRAGMA user_version=${DATABASE_VERSION}; COMMIT;`);
     }
     if (activation.phase !== "ready") await activate(root, { ...activation, phase: "ready" });
     await syncDirectory(root);

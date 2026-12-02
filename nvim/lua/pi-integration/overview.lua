@@ -194,19 +194,20 @@ function M.open(config)
 		-- Compact empty groups at the bottom without changing their saved order.
 		local ordered_nodes, empty_groups = {}, {}
 		for _, node in ipairs(nodes) do
-			local destination = node.kind == "group" and node.id ~= "" and #node.entries == 0 and empty_groups or ordered_nodes
+			local destination = node.kind == "group" and node.id ~= "Ungrouped" and #node.entries == 0 and empty_groups or ordered_nodes
 			table.insert(destination, node)
 		end
 		nodes = vim.list_extend(ordered_nodes, empty_groups)
 		select_last_focused = false
 		rows = {}
 		local starts, highlights = {}, {}
-		local pinned_count = 0
+		local active, pinned_count = 0, 0
 		for _, entry in ipairs(entries) do
+			if session_list.active(entry) then active = active + 1 end
 			if entry.pinned then pinned_count = pinned_count + 1 end
 		end
 		local lines = {
-			" Pi sessions · " .. #instances .. " active · " .. pinned_count .. " pinned",
+			" Pi sessions · " .. active .. " active · " .. pinned_count .. " pinned",
 			query == "" and "" or (" Filter: " .. query),
 			"",
 		}
@@ -371,15 +372,15 @@ function M.open(config)
 	map("<leader>s", function() require("pi-integration.service-hosts").history_picker() end, "Pick session")
 	local function selected_group()
 		local node = selected()
-		return node and (node.kind == "group" and node.id or node.group_id) or nil
+		return node and (node.kind == "group" and node.id or node.group) or nil
 	end
 	map("<leader>gs", function()
-		local group_id = selected_group()
-		if group_id == nil then
+		local group = selected_group()
+		if not group then
 			require("pi-integration.logs").notify("Select a group or conversation first", vim.log.levels.WARN, { title = "Pi overview" })
 			return
 		end
-		require("pi-integration.service-hosts").history_picker(nil, { all_hosts = true, group_id = group_id })
+		require("pi-integration.service-hosts").history_picker(nil, { all_hosts = true, group = group })
 	end, "Search group sessions (including stopped)")
 	local function new_conversation()
 		require("pi-integration.service-hosts").new_conversation(selected_group())
@@ -388,7 +389,7 @@ function M.open(config)
 	vim.api.nvim_buf_create_user_command(list_buf, "PiNew", new_conversation, {})
 	map("<leader>pN", function()
 		local entry = require_selected()
-		if entry then report(require("pi-integration.service-hosts").new_in_project(entry, selected_group())) end
+		if entry then report(require("pi-integration.service-hosts").new_in_project(entry)) end
 	end, "New conversation in selected project")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Help", "", "## Keys", "" }

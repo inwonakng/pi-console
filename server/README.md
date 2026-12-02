@@ -572,10 +572,10 @@ reports capabilities, host/channel, service epoch, resolved application path, ru
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `sessions`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `sessions`, `sessions.subscribe`, `host.organize`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `session.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
-owns at most one subscription. `command` accepts the existing version-1 session
+owns at most one session attachment. `command` accepts the existing version-1 session
 command **without** `attachmentId`; the service stamps its own transport attachment
 and rejects caller-supplied attachment IDs or other targets. Tokens are returned only
 by `grant`, never in snapshots/receipts. `attach` returns a copied watermark snapshot
@@ -583,7 +583,31 @@ before strictly newer updates. Detach or slow-view eviction revokes that attachm
 not accepted work. UI snapshot replacement is a pure render coalesced after updates.
 `health` returns an empty `sessions` array for compatibility; use the `sessions` method to list sessions.
 
+`sessions.subscribe` takes `{}` and returns `{hostId,channel,serviceEpoch,groups,sessions}`.
+The owner pushes the same shape as `{type:"summaries",result}` when it changes.
+`groups` is the host's group-name list, including empty groups. Rows include all
+non-deleted sessions, including stopped, provisional, and archived sessions.
+Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
+`group`, `pinned: true`, `archived: true`, and `live` (current runtime summary).
+
+The `host.organize` capability and request are available locally and remotely.
+Each payload includes the current `serviceEpoch` and exactly the fields for its action:
+
+- `{action:"assign",sessionId,group}`: set the session's group, adding the name if needed; `null` ungroups it.
+- `{action:"pin",sessionId,pinned}`: set or clear the pin with a boolean.
+- `{action:"add",group}`: add a group if it does not exist.
+- `{action:"rename",from,to}`: rename a group and its sessions, merging into `to` if it exists.
+- `{action:"delete",group}`: remove a group and ungroup its sessions.
+
+Group names are case-sensitive, trimmed, nonempty, at most 128 UTF-8 bytes, and
+cannot contain control characters or be `Ungrouped`. Missing source groups in
+rename/delete are no-ops. Assign/pin reject unknown and deleted sessions; archiving
+keeps organization. Success returns `{}` without a command receipt.
+
 Host `host.create` / `host.resume` commands contain `{id,serviceEpoch,operation,payload}`.
+`host.create` accepts `{cwd,group?}` (and `provisional: true` for `window.open`).
+The optional group is validated and committed with the allocation, including for
+provisional sessions. It is part of the command fingerprint.
 Their receipt means allocation/scheduling, **not startup readiness or completed agent work**.
 Same ID/payload resolves disk state without launching twice; changed payload conflicts.
 Use status lookups for lost acknowledgments. New epochs never reauthorize old envelopes.
@@ -732,10 +756,10 @@ Fresh evidence and remaining platform gaps are in `docs/SERVER-MODE-CONTRACTS.md
 
 ### SQLite storage (B1)
 
-`catalog.sqlite` is the authoritative service ledger (SQLite `user_version=1`).
-Indexed tables hold profile identity, session metadata/ownership, ordered queue
-items, epoch-wide unique command IDs/fingerprints/outcomes and separate recovery
-payloads. A nullable command session reference permits future host-scoped receipts;
+`catalog.sqlite` is the authoritative service ledger (SQLite `user_version=3`).
+Indexed tables hold profile identity, session metadata/ownership, host group names,
+ordered queue items, epoch-wide unique command IDs/fingerprints/outcomes and separate
+recovery payloads. A nullable command session reference permits future host-scoped receipts;
 B3 host create/resume admission uses that nullable reference without a schema change. Queue-plus-admission and
 rename-plus-outcome are single `BEGIN IMMEDIATE` transactions. No transaction
 awaits Pi, filesystem work or a client. Pi JSONL remains Pi's history source.

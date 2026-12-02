@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
-import { hostCommand, hostFingerprint, type HostReceipt } from "./host-commands.js";
+import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt } from "./host-commands.js";
 import { inspectEpoch, SIDE_AGENT_LABEL } from "../../pi/scripts/managed-process.mjs";
 import { LINUX_SESSION_NETWORK_LABEL } from "../../pi/scripts/linux-session-network.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -21,7 +21,7 @@ import { SessionSubscription } from "./session-subscription.js";
 import { CommandError, SessionControl, commandFingerprint, sessionCommand, type CommandReceipt, type Controller,
   type ControlGrant, type SessionCommand, validPromptText } from "./session-commands.js";
 import { managementCommand, managementFingerprint, type ManagementCommand } from "./session-management.js";
-import { SessionCatalog, type CatalogSession, type Channel } from "./session-catalog.js";
+import { SessionCatalog, type CatalogSession, type CatalogSummary, type Channel } from "./session-catalog.js";
 import { QueueReservations, editableItem, STARTUP_OPERATIONS, validStartupSettings, type StartupSetting, type AcceptedQueueItem, type AcceptedQueueSnapshot } from "./session-queue.js";
 import { RENAME_COMMAND, RENAME_RESULT, renameResult, type RenameResult } from "./session-rename.js";
 import { prepareHostResources, type HostResources } from "./host-resources.js";
@@ -92,7 +92,8 @@ export type OwnedSessionSummary = Pick<OwnedSessionState, "phase" | "runtimeRevi
   accessMode?: string; integrationMode?: string; notificationsEnabled: boolean; cwd: string; project?: string;
 };
 export type HostSummaries = {
-  sessions: (Pick<CatalogSession, "id" | "cwd" | "name" | "lastFailure"> & { live?: OwnedSessionSummary })[];
+  sessions: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedSessionSummary })[];
+  groups: string[];
   hostId: string;
   channel: Channel;
   serviceEpoch: string;
@@ -183,10 +184,22 @@ export class HostOwner {
 
   /** Owner-local display projection only; never subscribes to workers or other hosts. */
   summaries(): HostSummaries {
-    return { sessions: this.catalog.listSummaries().map(({ id, cwd, name, lastFailure }) => {
-      const session = this.lookup(id);
-      return { id, cwd, name: session?.name || name, ...(lastFailure ? { lastFailure } : {}), ...(session ? { live: session.summary() } : {}) };
-    }), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+    return { sessions: this.catalog.listSummaries().map(({ archived, ...record }) => {
+      const session = this.lookup(record.id);
+      return { ...record, name: session?.name || record.name, ...(archived === true ? { archived: true as const } : {}),
+        ...(session ? { live: session.summary() } : {}) };
+    }), groups: this.catalog.listGroups(), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+  }
+
+  organize(input: unknown, admission: () => void): Promise<void> {
+    const command = hostOrganization(input);
+    if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh session organization");
+    this.assertOpen();
+    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    this.hostAdmitting++;
+    const task = this.hostAdmission.then(() => this.catalog.organize(command, () => { this.assertOpen(); admission(); }));
+    this.hostAdmission = task.then(() => undefined, () => undefined);
+    return task.finally(() => { this.hostAdmitting--; });
   }
 
   async directories(input: unknown, check: () => void): Promise<unknown> {
@@ -455,7 +468,8 @@ export class HostOwner {
       let sessionId: string;
       if (command.operation === "host.create") {
         this.catalog.assertLaunchAllowed();
-        const record = await this.catalog.create(command.payload.cwd, { fingerprint, receipt, provisional: command.payload.provisional }, command.payload.provisional ? undefined : admission);
+        const { cwd, provisional, group } = command.payload;
+        const record = await this.catalog.create(cwd, { fingerprint, receipt, provisional, group }, provisional ? undefined : admission);
         sessionId = record.id;
         // Subscribe in this turn, before startup or a close can run. The caller
         // immediately closes the subscription if allocation outlived its window.

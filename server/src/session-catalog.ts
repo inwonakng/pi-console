@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { HostReceipt } from "./host-commands.js";
+import type { HostOrganization, HostReceipt } from "./host-commands.js";
 import { lstat, open, realpath, statfs, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -13,6 +13,7 @@ import { validEffectiveTitle } from "./session-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
   readManagedMetadata, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
 export type { CatalogSession, Channel } from "./catalog-storage.js";
+export type CatalogSummary = Pick<CatalogSession, "id" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -115,8 +116,13 @@ export class SessionCatalog {
 
   list(): CatalogSession[] { return this.listSessions(true); }
 
-  listSummaries(): Pick<CatalogSession, "id" | "cwd" | "name" | "lastFailure">[] {
-    return this.listSessions(false).map(({ id, cwd, name, lastFailure }) => ({ id, cwd, name, lastFailure }));
+  listSummaries(): CatalogSummary[] {
+    return this.listSessions(false).map(({ id, cwd, name, lastFailure, createdAt, group, pinned, archived }) =>
+      ({ id, cwd, name, lastFailure, createdAt, group, pinned, archived }));
+  }
+
+  listGroups(): string[] {
+    return this.read(() => this.db.prepare("SELECT name FROM session_groups ORDER BY rowid").all().map((row) => String(row.name)));
   }
 
   private listSessions(loadQueue: boolean): CatalogSession[] {
@@ -133,10 +139,15 @@ export class SessionCatalog {
   }
 
   getMetadata(id: string): Omit<CatalogSession, "acceptedQueue"> {
+    const session = this.findMetadata(id);
+    if (!session) throw new Error("Unknown service session");
+    return session;
+  }
+
+  private findMetadata(id: string): Omit<CatalogSession, "acceptedQueue"> | undefined {
     return this.read(() => {
       const row = this.db.prepare("SELECT metadata FROM sessions WHERE id=?").get(id);
-      if (!row) throw new Error("Unknown service session");
-      return JSON.parse(String(row.metadata)) as Omit<CatalogSession, "acceptedQueue">;
+      return row ? JSON.parse(String(row.metadata)) as Omit<CatalogSession, "acceptedQueue"> : undefined;
     });
   }
 
@@ -191,7 +202,53 @@ export class SessionCatalog {
     });
   }
 
-  async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true }, admission?: () => void): Promise<CatalogSession> {
+  private addGroup(group: string): void {
+    this.db.prepare("INSERT INTO session_groups(name) VALUES(?) ON CONFLICT(name) DO NOTHING").run(group);
+  }
+
+  async organize(command: HostOrganization, admission: () => void): Promise<void> {
+    await this.serial(async () => {
+      let bytes = 4096;
+      if (command.action === "delete" || (command.action === "rename" && command.from !== command.to)) {
+        const from = command.action === "rename" ? command.from : command.group;
+        const row = this.db.prepare("SELECT count(*) AS count FROM sessions WHERE json_extract(metadata, '$.group')=?").get(from)!;
+        bytes += 4096 * Number(row.count);
+      }
+      await this.storageCapacity(bytes, false);
+      this.transaction(() => {
+        admission();
+        if (command.action === "assign" || command.action === "pin") {
+          const session = this.findMetadata(command.sessionId);
+          if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
+          if (command.action === "assign") {
+            if (command.group !== null) this.addGroup(command.group);
+            if (session.group === (command.group ?? undefined)) return;
+            if (command.group === null) delete session.group;
+            else session.group = command.group;
+          } else {
+            if ((session.pinned === true) === command.pinned) return;
+            if (command.pinned) session.pinned = true;
+            else delete session.pinned;
+          }
+          this.updateSession(session);
+          return;
+        }
+        if (command.action === "add") { this.addGroup(command.group); return; }
+        const from = command.action === "rename" ? command.from : command.group;
+        const to = command.action === "rename" ? command.to : undefined;
+        const exists = this.db.prepare("SELECT 1 FROM session_groups WHERE name=?");
+        if (from === to || !exists.get(from)) return;
+        if (to !== undefined && !exists.get(to)) this.db.prepare("UPDATE session_groups SET name=? WHERE name=?").run(to, from);
+        else this.db.prepare("DELETE FROM session_groups WHERE name=?").run(from);
+        const updated = to === undefined
+          ? this.db.prepare("UPDATE sessions SET metadata=json_remove(metadata, '$.group') WHERE json_extract(metadata, '$.group')=?").run(from)
+          : this.db.prepare("UPDATE sessions SET metadata=json_set(metadata, '$.group', ?) WHERE json_extract(metadata, '$.group')=?").run(to, from);
+        this.transactionBytes += 4096 * Number(updated.changes);
+      });
+    });
+  }
+
+  async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true; group?: string }, admission?: () => void): Promise<CatalogSession> {
     if (!isAbsolute(cwd)) throw new Error("Session cwd must be an absolute host directory");
     return this.serial(async () => {
       await this.storageCapacity(4096, false);
@@ -199,7 +256,7 @@ export class SessionCatalog {
       if (!(await lstat(directory)).isDirectory()) throw new Error("Session cwd must be a host directory");
       const id = randomUUID();
       const session: CatalogSession = { id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
-        ...(host?.provisional ? { provisional: true } : {}) };
+        group: host?.group, ...(host?.provisional ? { provisional: true } : {}) };
       const file = await open(join(this.root, "sessions", `${id}.jsonl`), "wx", 0o600);
       try {
         await file.writeFile(JSON.stringify({ type: "session", version: 3, id, timestamp: session.createdAt, cwd: directory }) + "\n");
@@ -209,6 +266,7 @@ export class SessionCatalog {
       // Failed registration can leave an unregistered empty file; never adopt/delete it.
       return this.transaction(() => {
         admission?.();
+        if (session.group !== undefined) this.addGroup(session.group);
         insertSession(this.db, session);
         if (host) this.insertHost(host.fingerprint, { ...host.receipt, status: "completed", result: { sessionId: id } });
         return session;

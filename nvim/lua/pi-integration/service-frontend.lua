@@ -91,7 +91,7 @@ local function publish_attachment(heartbeat_only)
 	tmux.publish({ version = 1, frontend_attachment = true, host_id = identity, session_id = session_id,
 		pid = vim.uv.os_getpid(), server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
 		updated = os.time(), cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
-		title = name, slug = slug, initial_group = state.initial_group,
+		title = name, slug = slug, intended_group = not session_id and state.new_session_group or nil,
 		status = status, last_focused_at = state.last_focused_at,
 		service_epoch = snapshot and snapshot.serviceEpoch, runtime_revision = snapshot and snapshot.runtimeRevision }, heartbeat_only)
 end
@@ -561,7 +561,7 @@ local function local_snapshot()
 	return { cwd = vim.fn.getcwd(), service_session = session_id, service_root = M.config.service_root,
 		service_remote = M.config.service_remote,
 		expected_host = M.config.expected_host, owner_states = owner_states,
-		selected_cwd = selected_cwd, pending_settings = pending_settings, feedback = feedback,
+		selected_cwd = selected_cwd, new_session_group = state.new_session_group, pending_settings = pending_settings, feedback = feedback,
 		role = M.config.role,
 		host = hello and hello.hostId, channel = hello and hello.channel, saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		input_lines = valid(state.input_buf) and vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false) or { "" },
@@ -1195,7 +1195,7 @@ ctx.ui.open_window = function()
 	if not vim.tbl_contains(hello.capabilities or {}, "window.open") or not vim.tbl_contains(hello.capabilities or {}, "window.submit") then
 		notify("This server needs an upgrade to start conversation windows eagerly.", vim.log.levels.WARN); return
 	end
-	host_operation("host.create", { cwd = selected_cwd, provisional = true })
+	host_operation("host.create", { cwd = selected_cwd, provisional = true, group = state.new_session_group })
 end
 recover_selection = function(allow_restore)
 	local captured = stamp()
@@ -1495,7 +1495,7 @@ local function detach_selection()
 	session_status, session_error = nil, nil
 	reset_refresh(false)
 end
-function M.select_owner(target, id, resume, cwd)
+function M.select_owner(target, id, resume, cwd, group)
 	assert(M.config.role == "conversation", "Only conversation frontends can select a host")
 	local host_changed = target.expected_host ~= M.config.expected_host or target.service_root ~= M.config.service_root
 		or target.service_remote ~= M.config.service_remote
@@ -1522,6 +1522,7 @@ function M.select_owner(target, id, resume, cwd)
 		unresolved, feedback = saved.unresolved or {}, saved.feedback or {}
 		pending_host, pending_host_select = saved.pending_host, false
 		session_id, resume_requested, selected_cwd, recovery_requested = id, resume, cwd, false
+		state.new_session_group = group
 		snapshot, pending_settings = nil, settings
 		if host_changed then hello = nil end
 		load_metrics = { started = vim.uv.hrtime() / 1e6, reusedBridge = not host_changed and job ~= nil }
@@ -1811,7 +1812,7 @@ function M.submit_prompt(original)
 	transcript.scroll_to_bottom_unless_focused(ctx)
 	vim.cmd("redraw")
 	if not backup() then fail_start("Startup was not sent because local recovery could not be saved."); return end
-	if not session_id then host_operation("host.create", { cwd = selected_cwd }) else advance_start() end
+	if not session_id then host_operation("host.create", { cwd = selected_cwd, group = state.new_session_group }) else advance_start() end
 end
 function M.show_host_request()
 	if not pending_host then notify("No unresolved host request."); return end
@@ -2082,8 +2083,31 @@ sync_new_session = function()
 	cancel_new_session()
 	pending.open(cwd)
 end
-local function with_new_session_cwd(open)
+local function session_row(rows)
+	for _, row in ipairs(rows or {}) do
+		if row.id == session_id then return row end
+	end
+end
+local function session_group(rows)
+	local row = session_row(rows)
+	if row then return row.group end
+	return state.new_session_group
+end
+local function with_new_session_cwd(open_in_group)
 	if pending_new_session then return end
+	local function open(cwd)
+		if not session_id then return open_in_group(cwd, state.new_session_group) end
+		if not hello or not job then
+			local host = require("pi-integration.service-hosts").find(M.config.expected_host)
+			return open_in_group(cwd, session_group(host and host.rows))
+		end
+		local captured = stamp()
+		request("sessions", {}, function(ok, result)
+			if not same_selection(captured) then return end
+			if ok then open_in_group(cwd, session_group(result.sessions))
+			else notify(result.message, vim.log.levels.WARN) end
+		end)
+	end
 	local cwd = new_session_cwd()
 	if cwd then open(cwd); return end
 	if not session_id then notify("Choose a directory with :PiCd first."); return end
@@ -2180,9 +2204,9 @@ function M.kill_session()
 end
 function M.new_session()
 	if M.config.role ~= "conversation" then return require("pi-integration.service-hosts").new_conversation() end
-	with_new_session_cwd(function(cwd)
+	with_new_session_cwd(function(cwd, group)
 		local captured = stamp()
-		local function open() M.select_owner(M.config, nil, false, cwd) end
+		local function open() M.select_owner(M.config, nil, false, cwd, group) end
 		-- Unused, eagerly allocated windows do not have a conversation to leave.
 		if not session_id or ctx.ui.window_id and not ctx.ui.window_submission then open(); return end
 		local choices = { "Detach and start new", "Cancel" }
@@ -2196,20 +2220,10 @@ function M.new_session()
 	end)
 end
 function M.assign_group()
-	local entry = { initial_group = state.initial_group }
-	local tmux = require("pi-integration.backends.tmux")
-	local frontend_id = tmux.available() and vim.json.encode({ vim.env.TMUX_PANE, vim.uv.os_getpid() }) or nil
-	if session_id and M.config.expected_host then
-		entry.host_id, entry.session_id = M.config.expected_host, session_id
-		entry.id = vim.json.encode({ entry.host_id, entry.session_id })
-		entry.frontend_keys = frontend_id and { "frontend:" .. frontend_id } or nil
-	elseif not session_id and frontend_id then
-		entry.frontend_id, entry.id = frontend_id, "frontend:" .. frontend_id
-	else
-		notify("Session identity is not available yet.", vim.log.levels.WARN)
-		return
-	end
-	require("pi-integration.session-list").assign_group(entry, function(ok, err)
+	if not session_id then return notify("Wait for the session to be created first", vim.log.levels.WARN) end
+	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
+	require("pi-integration.session-list").assign_group({ host_id = M.config.expected_host, session_id = session_id,
+		group = session_group(host and host.rows) }, function(ok, err)
 		if not ok then notify(err, vim.log.levels.ERROR) end
 	end)
 end
@@ -2222,15 +2236,15 @@ function M.change_cwd(path)
 		if pending_host then return pending_host.operation == "host.create" and pending_host.payload.provisional == true end
 		return not session_id or ctx.ui.window_id ~= nil
 	end
-	local captured, epoch, host = stamp(), hello.serviceEpoch, M.config.expected_host
+	local captured, epoch, host, connection = stamp(), hello.serviceEpoch, hello.hostId, job
 	-- Loading a new frontend changes its selection; that must not cancel the choice.
 	local function selection_current()
-		return hello and hello.serviceEpoch == epoch and M.config.expected_host == host
+		return job == connection and hello and hello.serviceEpoch == epoch and hello.hostId == host
 			and (unused_frontend() or same_selection(captured))
 	end
-	local function switch(cwd)
+	local function switch(cwd, group)
 		if not selection_current() then return end
-		local function open() M.select_owner(M.config, nil, false, cwd) end
+		local function open() M.select_owner(M.config, nil, false, cwd, group) end
 		if unused_frontend() then open(); return end
 		local choices = { "Detach and switch", "Open in a new tab", "Cancel" }
 		if can_kill_session() then table.insert(choices, 1, "Stop and switch") end
@@ -2240,25 +2254,30 @@ function M.change_cwd(path)
 				if backup() then kill_session(true, open) end
 			elseif choice == "Detach and switch" then open()
 			elseif choice == "Open in a new tab" then
-				local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd)
+				local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, nil, group)
 				if not opened then notify(err) end
 			end
 		end)
 	end
-	if path then
-		request("host.directories", { serviceEpoch = epoch, path = path, offset = 0 }, function(ok, page)
-			if not selection_current() then return end
-			if ok then switch(page.path)
-			else notify(page.message or "Directory unavailable", vim.log.levels.WARN) end
-		end)
-		return
-	end
-	require("pi-integration.directory-history").owner_input({ label = current_owner_label(),
-		key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. hello.hostId,
-		current = selection_current,
-		request = function(query, callback)
-			request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
-		end }, switch)
+	request("sessions", {}, function(ok, result)
+		if not selection_current() then return end
+		if not ok then return notify(result.message, vim.log.levels.WARN) end
+		local group = session_group(result.sessions)
+		if path then
+			request("host.directories", { serviceEpoch = epoch, path = path, offset = 0 }, function(valid, page)
+				if not selection_current() then return end
+				if valid then switch(page.path, group)
+				else notify(page.message or "Directory unavailable", vim.log.levels.WARN) end
+			end)
+			return
+		end
+		local directories = require("pi-integration.directory-history")
+		directories.owner_input({ label = current_owner_label(), key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. host,
+			current = selection_current, default = directories.default_cwd(result.sessions, group),
+			request = function(query, callback)
+				request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
+			end }, function(cwd) switch(cwd, group) end)
+	end)
 end
 function M.quit()
 	if not session_id then return M.detach_frontend() end
@@ -2276,8 +2295,8 @@ function M.quit()
 	end)
 end
 function M.new_session_window()
-	with_new_session_cwd(function(cwd)
-		local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd)
+	with_new_session_cwd(function(cwd, group)
+		local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, nil, group)
 		if not opened then notify(err) end
 	end)
 end
@@ -2761,14 +2780,15 @@ function M.retitle() command("title.generate", {}) end
 function M.toggle_pin()
 	local identity = M.config.expected_host
 	if not identity or not session_id then notify("Session has no host identity yet", vim.log.levels.WARN); return end
-	local host = require("pi-integration.service-hosts").find(identity)
-	local name = snapshot and snapshot.piState and snapshot.piState.sessionName
-	local cwd = state.session_cwd or selected_cwd
-	local result, err = require("pi-integration.service-pins").toggle({ id = vim.json.encode({ identity, session_id }),
-		host_id = identity, session_id = session_id, host_name = host and host.alias,
-		title = type(name) == "string" and name:match("%S") and name or "Untitled session", cwd = cwd, directory = cwd })
-	if result then notify(result == "pinned" and "Session pinned" or "Session unpinned")
-	else notify(err or "Could not toggle pin", vim.log.levels.WARN) end
+	local hosts = require("pi-integration.service-hosts")
+	local host = hosts.find(identity)
+	local row = session_row(host and host.rows)
+	if host and host.connected and not row then notify("Session is not in the host summary yet", vim.log.levels.WARN); return end
+	local pinned = not (row and row.pinned)
+	local ok, err = hosts.organize({ action = "pin", pinned = pinned }, { host_id = identity, session_id = session_id }, function()
+		notify(pinned and "Session pinned" or "Session unpinned")
+	end)
+	if not ok then notify(err, vim.log.levels.WARN) end
 end
 function M.pick_workspace()
 	local captured = stamp()
@@ -3123,7 +3143,8 @@ local function follow_resumed_selection()
 	end
 end
 function M.open(restore)
-	state.initial_group = vim.env.PI_CONSOLE_INITIAL_GROUP
+	if restore then state.new_session_group = restore.new_session_group
+	else state.new_session_group = vim.env.PI_CONSOLE_INITIAL_GROUP end
 	local initial_draft_file = vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE
 	vim.env.PI_CONSOLE_INITIAL_GROUP, vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil

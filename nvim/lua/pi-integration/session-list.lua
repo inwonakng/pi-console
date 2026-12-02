@@ -1,6 +1,6 @@
 -- Organization and interaction semantics shared by the overview and sidebar.
 local runtime = require("pi-integration.runtime")
-local pins = require("pi-integration.service-pins")
+local hosts = require("pi-integration.service-hosts")
 local organization = require("pi-integration.session-organization")
 local icons = require("pi-integration.status-icons")
 local message_utils = require("pi-integration.utils.message")
@@ -10,12 +10,18 @@ function M.text(value)
 	return type(value) == "string" and value:gsub("[%c]", " ") or ""
 end
 
+function M.active(entry)
+	return entry.is_new_session or entry.live
+end
+
 function M.same(left, right)
 	if not left or not right then return false end
 	if left.key == right.key then return true end
 	if left.kind == "session" and right.kind == "session" then
 		local a, b = left.entry, right.entry
-		if a.host_id or b.host_id then return a.host_id == b.host_id and a.session_id == b.session_id end
+		if a.session_id and b.session_id and (a.host_id or b.host_id) then
+			return a.host_id == b.host_id and a.session_id == b.session_id
+		end
 		return a.id == b.id or a.path ~= nil and a.path == b.path
 	end
 	return false
@@ -100,55 +106,71 @@ function M.subagent_label(node)
 	return "       " .. icons.subagent_icon .. " " .. table.concat(parts, " · ")
 end
 
+local function group_input(prompt, default, callback, report)
+	vim.ui.input({ prompt = prompt, default = default }, function(name)
+		if not name then return end
+		if name:find("%c") then return report(nil, "Group names cannot contain control characters") end
+		name = vim.trim(name)
+		if name == "" or #name > 128 or name == "Ungrouped" then
+			return report(nil, "Group name must be nonempty, at most 128 bytes, and not 'Ungrouped'")
+		end
+		callback(name)
+	end)
+end
+
+local function confirm(prompt, callback)
+	vim.ui.select({ "Yes", "No" }, { prompt = prompt, pi_select_layout = "compact" }, function(choice)
+		if choice == "Yes" then callback() end
+	end)
+end
+
 function M.assign_group(entry, report)
+	local function assign(group)
+		report(hosts.organize({ action = "assign", group = group }, entry))
+	end
 	local function create()
-		vim.ui.input({ prompt = "New group: " }, function(name)
-			if name then report(organization.create(name, entry)) end
-		end)
+		group_input("New group: ", nil, function(group)
+			if entry then
+				local host = hosts.find(entry.host_id)
+				if not host or not host.connected then return report(nil, "Host disconnected; session was not assigned") end
+			end
+			local ok, err = hosts.organize({ action = "add", group = group })
+			if not ok or not entry then report(ok, err) else assign(group) end
+		end, report)
 	end
 	if not entry then return create() end
-	local entries, err = pins.merge(runtime.list())
+	if not entry.session_id then return report(nil, "Wait for the session to be created first") end
+	local host = hosts.find(entry.host_id)
+	if not host or not host.connected then return report(nil, "Host disconnected; cached sessions cannot be changed") end
+	local entries, err = runtime.list()
 	if not entries then return report(nil, err) end
-	local found = false
-	for _, candidate in ipairs(entries) do
-		if candidate.id == entry.id then entry, found = candidate, true; break end
-	end
-	if not found then table.insert(entries, entry) end
-	-- Refresh membership as well as groups, including newly opened frontends.
-	local current
-	current, err = organization.sections(entries)
-	if not current then return report(nil, err) end
-	local choices = { { id = "", name = "Ungrouped" } }
-	local current_group
-	for _, section in ipairs(current) do
-		if section.id ~= "" then table.insert(choices, section) end
-		for _, member in ipairs(section.entries) do
-			if member.organization_key == entry.organization_key then current_group = section.id; break end
-		end
+	local sections
+	sections, err = organization.sections(entries, hosts.group_counts())
+	if not sections then return report(nil, err) end
+	local group = entry.group or "Ungrouped"
+	local choices = { { name = "Ungrouped" } }
+	for _, section in ipairs(sections) do
+		if section.name ~= "Ungrouped" then table.insert(choices, { name = section.name }) end
 	end
 	table.insert(choices, { name = "+ New group…", create = true })
 	vim.ui.select(choices, {
 		prompt = "Assign session to group",
-		format_item = function(choice)
-			return choice.name .. (choice.id == current_group and " (current)" or "")
-		end,
+		format_item = function(choice) return choice.name .. (not choice.create and choice.name == group and " (current)" or "") end,
 		pi_select_layout = "compact",
 	}, function(choice)
 		if not choice then return end
-		if choice.create then create() else report(organization.assign(entry, choice.id)) end
+		if choice.create then create() else assign(choice.name == "Ungrouped" and vim.NIL or choice.name) end
 	end)
 end
 
 function M.new()
 	local list = {}
 	local collapsed, expanded = {}, {}
-	local host_filter
+	local host_filter, sections
 
-	function list.build(instances, query, reveal)
-		local entries, err = pins.merge(instances)
-		if not entries then return nil, err end
-		local sections
-		sections, err = organization.sections(entries)
+	function list.build(entries, query, reveal)
+		local err
+		sections, err = organization.sections(entries, hosts.group_counts())
 		if not sections then return nil, err end
 		local nodes = {}
 		query = (query or ""):lower()
@@ -161,13 +183,13 @@ function M.new()
 				}, " "):lower()
 				if (not host_filter or host_filter == entry.host_id) and (query == "" or searchable:find(query, 1, true)) then table.insert(matching, entry) end
 				if reveal and (entry.id == reveal.id or reveal.path and entry.path == reveal.path) then
-					collapsed[section.id] = false
+					collapsed[section.name] = false
 				end
 			end
 			if query == "" or #matching > 0 then
 				local group = {
-					kind = "group", key = "group:" .. section.id, id = section.id, name = section.name,
-					entries = matching, count = section.count, collapsed = collapsed[section.id] == true,
+					kind = "group", key = "group:" .. section.name, id = section.name, name = section.name,
+					entries = matching, collapsed = collapsed[section.name] == true,
 				}
 				table.insert(nodes, group)
 				if not group.collapsed then
@@ -178,10 +200,10 @@ function M.new()
 							if type(run) == "table" then table.insert(running, run) end
 						end
 						local node = {
-							kind = "session", key = entry.organization_key, entry = entry,
-							group_id = section.id, neighbors = matching,
+							kind = "session", key = entry.id, entry = entry,
+							group = section.name, neighbors = matching,
 							running = math.max(#running, tonumber(entry.subagents) or 0),
-							expanded = #running > 0 and expanded[entry.organization_key] == true,
+							expanded = #running > 0 and expanded[entry.id] == true,
 						}
 						table.insert(nodes, node)
 						if node.expanded then
@@ -214,10 +236,10 @@ function M.new()
 			map("<leader>ph", function() require("pi-integration.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
 			map("H", function()
 				local choices, seen = { { name = "All hosts" } }, {}
-				local entries, err = pins.merge(runtime.list())
+				local entries, err = runtime.list()
 				if not entries then return report(nil, err) end
 				for _, entry in ipairs(entries) do
-					if not seen[entry.host_id] then
+					if entry.host_id and not seen[entry.host_id] then
 						seen[entry.host_id] = true
 						table.insert(choices, { id = entry.host_id, name = M.text(entry.host_name) ~= "" and M.text(entry.host_name) or "Host" })
 					end
@@ -243,12 +265,12 @@ function M.new()
 		end, "Focus/reopen session or toggle group")
 		map("p", function()
 			local entry = session()
-			if entry then report(pins.toggle(entry)) end
+			if entry then report(hosts.organize({ action = "pin", pinned = not entry.pinned }, entry)) end
 		end, "Toggle session pin")
 		for key, delta in pairs({ J = 1, K = -1 }) do
 			map(key, function()
 				local node = selected()
-				if node then report(organization.move(node, delta * vim.v.count1)) end
+				if node and sections then report(organization.move(node, sections, delta * vim.v.count1)) end
 			end, delta == 1 and "Move group/session down" or "Move group/session up")
 		end
 		map("<leader>ga", function()
@@ -256,14 +278,28 @@ function M.new()
 		end, "Assign session to group / create group")
 		map("<leader>gr", function()
 			local node = selected()
-			local group_id = node and (node.kind == "group" and node.id or node.group_id)
-			if group_id == nil then return end
-			if group_id == "" then return report(nil, "Ungrouped cannot be renamed") end
-			local group, err = organization.group_info(group_id)
-			if not group then return report(nil, err) end
-			vim.ui.input({ prompt = "Rename group: ", default = group.name }, function(name)
-				if name then report(organization.rename(group_id, name)) end
-			end)
+			local group = node and (node.kind == "group" and node.id or node.group)
+			if not group then return end
+			if group == "Ungrouped" then return report(nil, "Ungrouped cannot be renamed") end
+			group_input("Rename group: ", group, function(name)
+				if name == group then return end
+				local entries, err = runtime.list()
+				if not entries then return report(nil, err) end
+				local current
+				current, err = organization.sections(entries, hosts.group_counts())
+				if not current then return report(nil, err) end
+				local function rename()
+					local ok, failure = hosts.organize({ action = "rename", from = group, to = name }, nil, function()
+						if collapsed[group] ~= nil then collapsed[name] = collapsed[group] end
+						report(organization.rename(group, name, current))
+					end)
+					if not ok then report(nil, failure) end
+				end
+				for _, section in ipairs(current) do
+					if section.name == name then return confirm("Merge '" .. group .. "' into '" .. name .. "' on connected hosts?", rename) end
+				end
+				rename()
+			end, report)
 		end, "Rename selected group or session's group")
 		if config.role == "overview" then
 			map("<Esc><Esc>", function()
@@ -275,13 +311,10 @@ function M.new()
 			local node = selected()
 			if not node then return end
 			if node.kind == "group" then
-				if node.id == "" then return report(nil, "Ungrouped cannot be deleted") end
-				-- Include hidden closed sessions and changes from other viewers.
-				local group, err = organization.group_info(node.id)
-				if not group then return report(nil, err) end
-				if group.count == 0 then return report(organization.delete(node.id)) end
-				vim.ui.select({ "Yes", "No" }, { prompt = "Delete group '" .. group.name .. "' and move its " .. group.count .. " sessions to Ungrouped?", pi_select_layout = "compact" }, function(choice)
-					if choice == "Yes" then report(organization.delete(node.id, true)) end
+				if node.id == "Ungrouped" then return report(nil, "Ungrouped cannot be deleted") end
+				local count = hosts.group_counts()[node.id] or 0
+				confirm("Delete '" .. node.id .. "' on connected hosts and move " .. count .. " sessions to Ungrouped?", function()
+					report(hosts.organize({ action = "delete", group = node.id }))
 				end)
 				return
 			end

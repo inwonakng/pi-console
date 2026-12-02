@@ -120,33 +120,27 @@ local function save_identity(target, identity, replace)
 	end)
 end
 local function flush_cache(host)
-	if host.cache_dirty and (not host.cache_retry_at or vim.uv.hrtime() / 1e6 >= host.cache_retry_at) then
-		local ok, err = store.update("discovery", vim.empty_dict(), function(data)
-			local rows = {}
-			for index, row in ipairs(host.rows) do
-				-- Keep the live feed intact; discovery readers do not use its sequence.
-				if type(row.live) == "table" and row.live.sequence ~= nil then
-					row = vim.tbl_extend("force", {}, row)
-					row.live = vim.tbl_extend("force", {}, row.live)
-					row.live.sequence = nil
-				end
-				rows[index] = row
+	if not host.cache_dirty or host.cache_retry_at and vim.uv.now() < host.cache_retry_at then return end
+	local ok = store.update("discovery", vim.empty_dict(), function(data)
+		local rows = {}
+		for index, row in ipairs(host.rows) do
+			-- Discovery readers do not use the live sequence; a sequence-only update need not write to disk.
+			if type(row.live) == "table" and row.live.sequence ~= nil then
+				row = vim.tbl_extend("force", {}, row)
+				row.live = vim.tbl_extend("force", {}, row.live)
+				row.live.sequence = nil
 			end
-			data[host.host_id] = rows
-			return true
-		end)
-		host.cache_dirty, host.cache_error = not ok, not ok and err or nil
-		host.cache_retry_at = not ok and vim.uv.hrtime() / 1e6 + 1000 or nil
-	end
-	if host.pins_dirty and (not host.pins_retry_at or vim.uv.hrtime() / 1e6 >= host.pins_retry_at) then
-		local ok, err = require("pi-integration.service-pins").refresh(host.host_id, host.rows, host.alias)
-		host.pins_dirty, host.pins_error = not ok, not ok and err or nil
-		host.pins_retry_at = not ok and vim.uv.hrtime() / 1e6 + 1000 or nil
-	end
+			rows[index] = row
+		end
+		data[host.host_id] = { sessions = rows, groups = host.groups }
+		return true
+	end)
+	host.cache_dirty = not ok
+	host.cache_retry_at = not ok and vim.uv.now() + 1000 or nil
 end
-local function cache(host, rows)
-	host.rows, host.cache_dirty, host.pins_dirty = rows, true, true
-	for _, row in ipairs(rows) do
+local function cache(host, result)
+	host.rows, host.groups, host.cache_dirty = result.sessions, result.groups or {}, true
+	for _, row in ipairs(host.rows) do
 		require("pi-integration.logs").worker_failure(host.host_id, host.alias, row.id, row.lastFailure,
 			row.live and row.live.phase)
 	end
@@ -198,15 +192,16 @@ local function connect(host)
 				if host.connection ~= connection then return end
 				connection.request("sessions.subscribe", {}, function(ok, result)
 					if host.connection ~= connection then return end
-					if ok and result.hostId == host.host_id then
-						cache(host, result.sessions)
+					if ok and result.hostId == host.host_id and result.channel == channel and result.serviceEpoch == hello.serviceEpoch then
+						cache(host, result)
 						M.maybe_prompt_archive(host.host_id)
 					else host.error = result.message or "Invalid session summaries"; host.retry_at = vim.uv.now() + 30000; stop(host) end
 				end)
 			end
 			accept_hello()
 		elseif record.type == "summaries" then
-			if record.result.hostId == host.host_id and record.result.channel == channel then cache(host, record.result.sessions) end
+			if host.connected and record.result.hostId == host.host_id and record.result.channel == channel
+				and record.result.serviceEpoch == host.hello.serviceEpoch then cache(host, record.result) end
 		elseif record.type == "disconnected" then
 			require("pi-integration.logs").add(vim.log.levels.WARN, "Discovery disconnected: " .. tostring(record.message),
 				{ host = host_label(host), host_id = host.host_id, code = record.code,
@@ -258,7 +253,6 @@ function M.refresh()
 				or host.pending_identity and host.pending_identity == target.host_id
 			if host.root == target.root and host.remote == target.remote and same_identity and host.target.enabled == target.enabled then
 				host.alias, host.target = target.alias, vim.deepcopy(target)
-				host.pins_dirty = true
 			else
 				if target.enabled == false or host.root ~= target.root or host.remote ~= target.remote or host.host_id ~= target.host_id then
 					detach_frontend(host, "Host disabled or endpoint/identity configuration changed")
@@ -268,13 +262,17 @@ function M.refresh()
 		end
 		if not host then
 			host = vim.deepcopy(target); host.target = vim.deepcopy(target)
-			local loaded, rows = pcall(store.load, "discovery", vim.empty_dict())
-			host.rows = loaded and rows[target.host_id] or {}
+			local loaded, data = pcall(store.load, "discovery", vim.empty_dict())
+			local saved_host = loaded and type(data) == "table" and data[target.host_id]
+			if type(saved_host) ~= "table" then saved_host = {} end
+			-- Older discovery files stored only an array of rows for each host.
+			host.rows = type(saved_host.sessions) == "table" and saved_host.sessions or saved_host
+			host.groups = type(saved_host.groups) == "table" and saved_host.groups or {}
 			hosts[target.key] = host
 		end
 		retained[target.key] = true
 		if target.enabled ~= false then connect(host) else stop(host) end
-		if host.host_id then flush_cache(host) end
+		flush_cache(host)
 	end
 	for key, host in pairs(hosts) do
 		if not retained[key] then detach_frontend(host, "Host removed from configuration"); stop(host); hosts[key] = nil end
@@ -288,6 +286,7 @@ function M.start()
 	timer:start(1000, 1000, vim.schedule_wrap(M.refresh))
 end
 function M.find(identity)
+	if not identity then return end
 	local fallback
 	for _, host in pairs(hosts) do
 		if host.host_id == identity then
@@ -297,45 +296,87 @@ function M.find(identity)
 	end
 	return fallback
 end
+local function known_hosts(connected_only)
+	local owners = {}
+	local keys = vim.tbl_keys(hosts); table.sort(keys)
+	for _, key in ipairs(keys) do
+		local host = hosts[key]
+		if host.host_id and (not connected_only or host.connected) then
+			local previous = owners[host.host_id]
+			if not previous or host.connected and not previous.connected then owners[host.host_id] = host end
+		end
+	end
+	return owners
+end
+
+function M.group_counts()
+	local groups = {}
+	for _, host in pairs(known_hosts()) do
+		for _, name in ipairs(host.groups) do groups[name] = groups[name] or 0 end
+		if host.connected then
+			for _, row in ipairs(host.rows) do
+				if row.group then groups[row.group] = (groups[row.group] or 0) + 1 end
+			end
+		end
+	end
+	return groups
+end
+
+function M.organize(payload, entry, on_success)
+	local targets
+	if entry then
+		if not entry.session_id then return nil, "Wait for the session to be created first" end
+		local host = M.find(entry.host_id)
+		if not host or not host.connected then return nil, "Host disconnected; cached sessions cannot be changed" end
+		targets = { host }
+		payload = vim.tbl_extend("force", payload, { sessionId = entry.session_id })
+	else
+		targets = vim.tbl_values(known_hosts(true))
+		if #targets == 0 then return nil, "No connected hosts" end
+	end
+	for _, host in ipairs(targets) do
+		if not vim.tbl_contains(host.hello.capabilities or {}, "host.organize") then
+			notify(host_label(host) .. ": session organization is not supported")
+		else
+			local changes_layout = payload.action == "rename" and vim.tbl_contains(host.groups, payload.from)
+			host.connection.request("host.organize", vim.tbl_extend("force", payload, { serviceEpoch = host.hello.serviceEpoch }), function(ok, result)
+				if not ok then notify(host_label(host) .. ": " .. result.message)
+				elseif on_success and (entry or changes_layout) then local callback = on_success; on_success = nil; callback() end
+			end)
+		end
+	end
+	return true
+end
+
 local function list_entries(attachments)
 	attachments = attachments or {}
-	local owners, entries = {}, {}
-	local ordered = vim.tbl_keys(hosts); table.sort(ordered)
-	for _, key in ipairs(ordered) do
-		local host = hosts[key]
-		if host.host_id and (not owners[host.host_id] or host.connected and not owners[host.host_id].connected) then owners[host.host_id] = host end
-	end
+	local owners, entries = known_hosts(), {}
 	local identities = vim.tbl_keys(owners); table.sort(identities)
 	for _, identity in ipairs(identities) do
 		local host = owners[identity]
-		for _, row in ipairs(host.rows or {}) do
-			if row.live then
+		for _, row in ipairs(host.rows) do
+			if not row.archived and (row.live or row.pinned) then
 				local id = vim.json.encode({ identity, row.id })
-				local live = row.live or {}
-				local focused, initial_group
-				local frontend_keys = {}
+				local live, focused = host.connected and row.live or {}
 				for _, pane in ipairs(attachments) do
 					if pane.host_id == identity and pane.session_id == row.id then
-						table.insert(frontend_keys, "frontend:" .. vim.json.encode({ pane.id, pane.pid }))
 						focused = math.max(focused or 0, pane.last_focused_at or 0)
-						initial_group = initial_group or pane.initial_group
 					end
 				end
-				local status = live.status or "Idle"
 				local active_runs = {}
-				for _, run in ipairs(host.connected and live.subagentRuns or {}) do
+				for _, run in ipairs(live.subagentRuns or {}) do
 					if run.status == "running" then table.insert(active_runs, run) end
 				end
 				table.insert(entries, { id = id, host_id = identity, session_id = row.id, host_name = host.alias,
-					connected = host.connected == true, status = host.connected and status or "Unknown", frontend_keys = frontend_keys, initial_group = initial_group,
+					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
+					group = row.group, pinned = row.pinned, live = row.live ~= nil,
 					title = session_title(row), cwd = row.cwd, directory = row.cwd,
-					location = host.alias, controller = host.connected and live.controller or nil, activity = nil,
+					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
 					subagent_runs = active_runs, subagents = #active_runs,
-					running_commands = host.connected and tonumber(live.runningCommands) or 0,
-					unresolved_commands = host.connected and tonumber(live.unresolvedCommands) or 0,
-					access_mode = host.connected and live.accessMode or nil, integration_mode = host.connected and live.integrationMode or nil,
-					notification_status = host.connected and (live.notificationsEnabled and "notify on" or "notify off") or nil,
+					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
+					access_mode = live.accessMode, integration_mode = live.integrationMode,
+					notification_status = host.connected and row.live and (live.notificationsEnabled and "notify on" or "notify off") or nil,
 					channel = channel, service_epoch = host.hello and host.hello.serviceEpoch,
 					runtime_revision = row.live and row.live.runtimeRevision })
 			end
@@ -344,12 +385,10 @@ local function list_entries(attachments)
 	-- An empty frontend has a pane identity, never a fabricated owner session ID.
 	for _, pane in ipairs(attachments) do
 		if pane.frontend_attachment and not pane.session_id then
-			local host = owners[pane.host_id]
+			local host = M.find(pane.host_id)
 			local entry = vim.deepcopy(pane)
-			entry.frontend_id = vim.json.encode({ pane.id, pane.pid })
-			entry.id = "frontend:" .. entry.frontend_id
-			entry.frontend_pane, entry.frontend_host_id = pane.id, pane.host_id
-			entry.host_id, entry.session_id = nil, nil
+			entry.id = "pane:" .. pane.id
+			entry.frontend_pane, entry.group = pane.id, pane.intended_group
 			entry.host_name = host and host.alias or "Unconnected frontend"
 			entry.location = host and host.alias or pane.location
 			entry.directory, entry.is_new_session = pane.cwd, true
@@ -672,11 +711,7 @@ end
 function M.history_picker(identity, opts)
 	M.start()
 	opts = opts or {}
-	local matches_group, group_name
-	if opts.group_id ~= nil then
-		matches_group, group_name = require("pi-integration.session-organization").group_filter(opts.group_id)
-		if not matches_group then notify(group_name); return end
-	end
+	local group_name = opts.group
 	local function pick(targets, all)
 		if #targets == 0 then notify("No connected hosts; connect/retry in Hosts."); return end
 		local rows, owners, pending = {}, {}, #targets
@@ -774,7 +809,7 @@ function M.history_picker(identity, opts)
 				else
 					for _, row in ipairs(result.sessions) do
 						if not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.session_ids or opts.session_ids[row.id])
-							and (not matches_group or matches_group(host.host_id, row.id)) then
+							and (not group_name or (row.group or "Ungrouped") == group_name) then
 							table.insert(rows, row); owners[row] = owner
 						end
 					end
@@ -794,12 +829,7 @@ function M.history_picker(identity, opts)
 		if pending > 0 then vim.defer_fn(check_connections, 100) end
 	end
 	if opts.all_hosts then
-		local connected, seen = {}, {}
-		for _, host in pairs(hosts) do
-			if host.connected and not seen[host.host_id] then
-				seen[host.host_id] = true; table.insert(connected, host)
-			end
-		end
+		local connected = vim.tbl_values(known_hosts(true))
 		table.sort(connected, function(a, b) return a.host_id < b.host_id end)
 		pick(connected, true)
 	elseif identity then
@@ -872,29 +902,35 @@ local function sorted_hosts()
 	end)
 	return choices
 end
-function M.new_conversation(group_id)
+function M.new_conversation(group)
+	if group == "Ungrouped" then group = nil end
 	M.select_host(function(host)
 		local connection = host.connection
 		local epoch = host.hello.serviceEpoch
 		local function current() return host.connected and host.connection == connection and host.hello.serviceEpoch == epoch end
-		require("pi-integration.directory-history").owner_input({ label = host.alias, key = channel .. "/" .. host.host_id,
-			current = current, request = function(query, callback)
-				connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
-			end }, function(cwd)
+		connection.request("sessions", {}, function(ok, result)
 			if not current() then return end
-			local frontend = require("pi-integration.service-frontend")
-			local opened, err = require("pi-integration.backends.tmux").launch_service(frontend.config.launcher, M.target(host), nil, cwd, nil, group_id)
-			if not opened then notify(err) end
+			if not ok then return notify(result.message) end
+			local directories = require("pi-integration.directory-history")
+			directories.owner_input({ label = host.alias, key = channel .. "/" .. host.host_id, default = directories.default_cwd(result.sessions, group),
+				current = current, request = function(query, callback)
+					connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
+				end }, function(cwd)
+				if not current() then return end
+				local frontend = require("pi-integration.service-frontend")
+				local opened, err = tmux.launch_service(frontend.config.launcher, M.target(host), nil, cwd, nil, group)
+				if not opened then notify(err) end
+			end)
 		end)
 	end)
 end
-function M.new_in_project(entry, group_id)
-	local host = M.find(entry.host_id or entry.frontend_host_id)
+function M.new_in_project(entry)
+	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected" end
 	local cwd = entry.directory or entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
 	local opened, err = require("pi-integration.backends.tmux").launch_service(
-		require("pi-integration.service-frontend").config.launcher, M.target(host), nil, cwd, nil, group_id)
+		require("pi-integration.service-frontend").config.launcher, M.target(host), nil, cwd, nil, entry.group)
 	return opened, err
 end
 
