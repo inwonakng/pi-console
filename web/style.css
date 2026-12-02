@@ -150,6 +150,10 @@ label { font-size: 12px; color: var(--muted); }
 .message[data-role="assistant"] > .message-label { color: var(--assistant); background: var(--assistant-surface); }
 .message[data-role="error"], .message[data-role="error"] > .message-label { color: var(--danger); }
 .message-text { white-space: pre-wrap; }
+.diff-add { color: var(--status-done); }
+.diff-delete { color: var(--danger); }
+.diff-modified { color: var(--accent); }
+.diff-count { color: var(--tool); }
 .markdown { white-space: normal; }
 .markdown > * { margin: 0 0 12px; }
 .markdown > :last-child { margin-bottom: 0; }

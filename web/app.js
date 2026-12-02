@@ -14,6 +14,41 @@ const text = (tag, value, className) => {
   if (className) node.className = className;
   return node;
 };
+// Mirror nvim/lua/pi-integration/workspace-summary.lua highlighting.
+const workspaceStatusClasses = { A: "diff-add", M: "diff-modified", D: "diff-delete" };
+function workspaceSummaryNode(value) {
+  const node = text("div", "", "message-text");
+  value.split("\n").forEach((line, index) => {
+    if (index) node.append("\n");
+    const marks = [];
+    const summary = line.match(/^(\d+ files? changed), (\d+ insertions\(\+\)), (\d+ deletions\(-\))$/);
+    if (summary) {
+      const added = summary[1].length + 2;
+      marks.push([0, summary[1].length, "diff-count"], [added, added + summary[2].length, "diff-add"],
+        [line.length - summary[3].length, line.length, "diff-delete"]);
+    } else if (/^[AMDT?=] /.test(line)) {
+      if (workspaceStatusClasses[line[0]]) marks.push([0, 1, workspaceStatusClasses[line[0]]]);
+      // Match only the trailing counters, never numbers inside a filename.
+      let counts = line.match(/  (\+\d+)  (-\d+)$/), end = line.length;
+      if (!counts) {
+        const entry = line.replace(/ \[staged\]$/, "");
+        counts = entry.match(/ \((\+[\d?]+) (-[\d?]+)\)$/);
+        end = entry.length - 1;
+      }
+      if (counts) {
+        const deleted = end - counts[2].length, addedEnd = deleted - (counts[0].startsWith("  ") ? 2 : 1);
+        marks.push([addedEnd - counts[1].length, addedEnd, "diff-add"], [deleted, end, "diff-delete"]);
+      }
+    }
+    let position = 0;
+    for (const [start, stop, className] of marks.sort((a, b) => a[0] - b[0])) {
+      node.append(line.slice(position, start), text("span", line.slice(start, stop), className));
+      position = stop;
+    }
+    node.append(line.slice(position));
+  });
+  return node;
+}
 const button = (label, action, disabled = false) => {
   const node = text("button", label);
   node.type = "button";
@@ -2079,7 +2114,10 @@ function createConversation(host, row) {
             details.dataset.key = `output-${key}`;
             details.dataset.error = String(Boolean(message.isError));
             details.append(text("summary", `${message.toolName || "Tool"} / ${message.isError ? "error" : "output"}`), toolStartTime(startedAt));
-            details.append(...contentNodes(message.content ?? message.output ?? message.text ?? message, key, false));
+            const output = message.content ?? message.output ?? message.text ?? message;
+            details.append(...(message.toolName === "workspace" && !message.isError && Array.isArray(output)
+              ? output.map(block => block.type === "text" ? workspaceSummaryNode(block.text) : contentNodes([block], key, false)[0])
+              : contentNodes(output, key, false)));
             if (message.errorMessage) details.append(text("p", message.errorMessage));
             article.append(details);
           } else {
