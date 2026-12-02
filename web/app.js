@@ -1512,22 +1512,53 @@ function createConversation(host, row) {
   let historyCache, historyRead, historyLoading = false, historyError = "", historyOperation;
   let historyScope = "full", historyRows = [], historySelection;
   const historyButtons = new Map();
-  for (const [id, label, operation, choices] of [
-    ["model", "Model", "model.set", []],
-    ["thinking", "Thinking level", "thinking.set", []],
-    ["access", "Access mode", "access.set", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
-    ["integration", "Workspace integration", "integration.set", [["ask", "Ask"], ["allowed", "Allowed"]]],
-    ["notifications", "Host notifications", "notifications.set", [["true", "On"], ["false", "Off"]]],
+  for (const [id, label, operation, kind, choices] of [
+    ["model", "Model", "model.set", "select", []],
+    ["thinking", "Thinking level", "thinking.set", "segmented", []],
+    ["access", "Access mode", "access.set", "segmented", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
+    ["integration", "Workspace integration", "integration.set", "segmented", [["ask", "Ask"], ["allowed", "Allowed"]]],
+    ["notifications", "Host notifications", "notifications.set", "switch", [["true", "On"], ["false", "Off"]]],
   ]) {
-    const labelNode = text("label", label);
-    const select = document.createElement("select");
-    select.id = `${panelId}-${id}`;
-    labelNode.htmlFor = select.id;
-    labelNode.append(select);
-    $("settings-fields").append(labelNode);
-    settingFields.set(id, { select, operation, choices });
-    select.addEventListener("change", () => {
-      const value = select.value;
+    const fieldId = `${panelId}-${id}`;
+    const field = { kind, operation, choices };
+    if (kind === "select") {
+      const labelNode = text("label", label);
+      const select = field.control = document.createElement("select");
+      select.id = fieldId;
+      labelNode.htmlFor = select.id;
+      labelNode.append(select);
+      $("settings-fields").append(labelNode);
+      select.addEventListener("change", () => apply(select.value));
+    } else if (kind === "segmented") {
+      const group = field.control = document.createElement("fieldset");
+      group.className = "setting-segmented";
+      field.name = fieldId;
+      field.track = text("div", "", "segmented");
+      group.append(text("legend", label), field.track);
+      $("settings-fields").append(group);
+      field.track.addEventListener("change", event => {
+        syncSegmented(field.track);
+        apply(event.target.value);
+      });
+    } else {
+      const switchRow = text("div", "", "setting-switch");
+      const labelNode = text("span", label);
+      labelNode.id = `${fieldId}-label`;
+      const toggle = field.control = text("button", "", "switch");
+      toggle.type = "button";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-checked", "false");
+      toggle.setAttribute("aria-labelledby", labelNode.id);
+      switchRow.append(labelNode, toggle);
+      $("settings-fields").append(switchRow);
+      toggle.addEventListener("click", () => {
+        const next = toggle.getAttribute("aria-checked") !== "true";
+        toggle.setAttribute("aria-checked", String(next));
+        apply(String(next));
+      });
+    }
+    settingFields.set(id, field);
+    function apply(value) {
       const payload = id === "model" ? { provider: JSON.parse(value)[0], modelId: JSON.parse(value)[1] }
         : id === "thinking" ? { level: value } : id === "notifications" ? { enabled: value === "true" } : { mode: value };
       run(async () => {
@@ -1536,7 +1567,15 @@ function createConversation(host, row) {
         await terminalReceipt(captured.client, "command.status", { serviceEpoch: hello.serviceEpoch, commandId: receipt.id }, receipt);
         if (sameContext(captured)) applySnapshot(await captured.client.request("snapshot", snapshotQuery(snapshot, hello)));
       });
-    });
+    }
+  }
+  // Positions the sliding thumb under the checked segment.
+  function syncSegmented(track) {
+    const inputs = [...track.querySelectorAll("input")];
+    const index = inputs.findIndex(input => input.checked);
+    track.style.setProperty("--count", String(Math.max(inputs.length, 1)));
+    track.style.setProperty("--index", String(Math.max(index, 0)));
+    track.dataset.selected = String(index >= 0);
   }
   function notice(message = "") {
     renderNotice($("notice"), message);
@@ -2150,20 +2189,41 @@ function createConversation(host, row) {
         : id === "thinking" ? thinkingLevels.map(level => [level, level]) : field.choices;
       const value = values[id] ?? "";
       const options = choices.map(([value, label]) => [value, label, false]);
-      if (!choices.some(([choice]) => choice === value)) {
+      // Segmented controls show an unknown value as no selection rather than a placeholder segment.
+      if (!choices.some(([choice]) => choice === value) && (value || field.kind === "select")) {
         options.unshift([value, id === "model" && currentModel ? `${currentModel.provider} / ${currentModel.id}` : value || "Unavailable", true]);
       }
       const signature = JSON.stringify(options);
-      if (field.signature !== signature) {
-        field.select.replaceChildren(...options.map(([value, label, disabled]) => {
+      if (field.kind === "select" && field.signature !== signature) {
+        field.control.replaceChildren(...options.map(([value, label, disabled]) => {
           const option = new Option(label, value);
           option.disabled = disabled;
           return option;
         }));
         field.signature = signature;
+      } else if (field.kind === "segmented" && field.signature !== signature) {
+        field.track.replaceChildren(...options.map(([choice, label, disabled]) => {
+          const segment = document.createElement("label");
+          const input = document.createElement("input");
+          input.type = "radio";
+          input.name = field.name;
+          input.value = choice;
+          input.disabled = disabled;
+          segment.append(input, text("span", label));
+          return segment;
+        }));
+        field.signature = signature;
       }
-      field.select.value = value;
-      field.select.disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
+      let disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
+      if (field.kind === "select") field.control.value = value;
+      else if (field.kind === "segmented") {
+        for (const input of field.track.querySelectorAll("input")) input.checked = input.value === value;
+        syncSegmented(field.track);
+      } else {
+        field.control.setAttribute("aria-checked", String(value === "true"));
+        disabled ||= !value;
+      }
+      field.control.disabled = disabled;
     }
     $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("session.read");
     $("settings-hint").textContent = navigator.onLine === false ? "Offline. Current settings cannot be checked."

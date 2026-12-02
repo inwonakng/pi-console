@@ -96,8 +96,34 @@ label { font-size: 12px; color: var(--muted); }
 #settings-dialog .app-setting { padding: 18px 0; border-top: 1px solid var(--border); }
 #settings-dialog .app-setting:last-child { padding-bottom: 0; }
 .notification-control { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; font-size: 12px; }
-#notification-toggle { min-width: 64px; flex-shrink: 0; }
-#notification-toggle[aria-checked="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+/* On/off switch: the button is the track, ::before is the knob. */
+.switch { position: relative; flex-shrink: 0; width: 52px; min-width: 52px; height: 30px; min-height: 30px; padding: 0; border-radius: 15px; background: var(--border); border-color: var(--border); transition: background .18s ease, border-color .18s ease; }
+.switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--muted); transition: transform .18s ease, background .18s ease; }
+.switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"]::before { transform: translateX(22px); background: var(--bg); }
+@media (hover: hover) {
+  .switch:hover:not(:disabled) { background: var(--hover); }
+  .switch[aria-checked="true"]:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+}
+.switch:focus-visible { outline-offset: 2px; }
+/* Segmented slider: radios share a track; ::before is the sliding thumb. */
+.segmented { position: relative; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; margin-top: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.segmented::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / var(--count, 1)); border-radius: 6px; background: var(--accent); transform: translateX(calc(100% * var(--index, 0))); transition: transform .18s ease; }
+.segmented[data-selected="false"]::before { opacity: 0; }
+.segmented label { position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 38px; margin: 0; padding: 0 6px; border-radius: 6px; color: var(--text); cursor: pointer; transition: color .18s ease; }
+.segmented label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.segmented label:has(input:checked) { color: var(--bg); font-weight: 600; }
+.segmented input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0; opacity: 0; cursor: inherit; }
+.segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.segmented label:has(input:disabled) { cursor: default; }
+@media (hover: hover) {
+  .segmented label:not(:has(input:checked, input:disabled)):hover { background: var(--hover); }
+}
+fieldset:disabled .segmented { opacity: .45; }
+fieldset:disabled .segmented label { cursor: default; }
+@media (prefers-reduced-motion: reduce) {
+  .switch, .switch::before, .segmented::before, .segmented label { transition: none; }
+}
 .connection-diagnostics h3, .connection-diagnostics .session-actions { margin-bottom: 10px; }
 .connection-diagnostics p { font-size: 12px; }
 [data-id="diagnostics-status"]:not(:empty) { margin-top: 10px; }
@@ -240,9 +266,11 @@ pre { font: inherit; font-size: 12px; white-space: pre-wrap; overflow-wrap: anyw
 [data-id="session-directory"] { margin-bottom: 12px; }
 .control-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 16px; font-size: 12px; }
 [data-id="controller"] { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; }
-.settings-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; padding: 12px 0; }
-.settings-fields label:first-child { grid-column: 1 / -1; }
+.settings-fields { display: grid; gap: 14px; padding: 12px 0; }
 .settings-fields select { display: block; margin-top: 4px; }
+.setting-segmented { min-width: 0; margin: 0; padding: 0; border: 0; }
+.setting-segmented legend { padding: 0; font-size: 12px; color: var(--muted); }
+.setting-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 12px; color: var(--muted); }
 .settings-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); }
 [data-id="choose-directory"] { margin-bottom: 8px; max-width: 100%; }
 .session-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -321,7 +349,6 @@ dialog p { font-size: 12px; margin-top: 10px; }
   .composer { padding-left: 12px; padding-right: 12px; }
   .composer-row { gap: 6px; }
   .options-content { padding-left: 16px; padding-right: 16px; }
-  .settings-fields { grid-template-columns: minmax(0, 1fr); }
   .session-actions { flex-direction: column; }
   .session-actions button { text-align: left; }
   dialog { padding: 18px; width: calc(100% - 24px); max-height: calc(100dvh - 32px); }

@@ -19,7 +19,6 @@ export function setupNotifications(toggle, status) {
       ? "On iPhone (iOS 16.4+), add this app to your Home Screen and open it there to enable notifications. This browser does not support Web Push."
       : "";
   const render = message => {
-    toggle.textContent = enabled ? "On" : "Off";
     toggle.setAttribute("aria-checked", String(enabled));
     toggle.disabled = !!unsupported || busy || !registration || !enabled && Notification.permission === "denied";
     status.textContent = message || unsupported || (enabled
