@@ -279,7 +279,7 @@ local function open_question(picker, title)
 	opts.foldenable, opts.foldcolumn = false, "0"
 	opts.winbar, opts.statuscolumn = "", ""
 	opts.winhl = "Normal:PiInlinePickerPreview,NormalNC:PiInlinePickerPreview,EndOfBuffer:PiInlinePickerPreview"
-	opts.fillchars = "stl:─,stlnc:─,eob: "
+	opts.fillchars = "stl:─,stlnc:─,eob: ,vert: "
 	opts.statusline = "%#PiPaneBorder#%="
 	local function focus_answer()
 		if active == picker then M.focus(picker.ctx) end

@@ -4,9 +4,10 @@ local build_info = require("pi-integration.build-info")
 local M = {}
 
 local status_ns = vim.api.nvim_create_namespace("pi-console-status-bars")
--- Each bar has one buffer row and one native statusline row.
-local footer = { buf = "status_buf", win = "status_win", name = "pi://status", split = "below" }
-local header = { buf = "header_buf", win = "header_win", name = "pi://header", split = "above" }
+-- Each bar has one buffer row and one native statusline row. Text highlights
+-- leave the background unset so they stack on the bar's own highlight.
+local footer = { buf = "status_buf", win = "status_win", name = "pi://status", split = "below", hl = "PiStatusFooter" }
+local header = { buf = "header_buf", win = "header_win", name = "pi://header", split = "above", hl = "PiStatusHeader" }
 local service_bars = { header, footer }
 
 local icons = require("pi-integration.status-icons")
@@ -563,16 +564,17 @@ local function normalize_bar_window(state, bar)
 	end
 end
 
-local function apply_bar_window_options(win)
+local function apply_bar_window_options(win, bar)
 	vim.api.nvim_set_option_value("wrap", false, { win = win })
 	vim.api.nvim_set_option_value("winbar", "", { win = win })
 	vim.api.nvim_set_option_value("fillchars", "stl: ,stlnc: ,eob: ", { win = win })
 	vim.api.nvim_set_option_value("statusline", "", { win = win })
 	vim.api.nvim_set_option_value("winfixheight", true, { win = win })
 	vim.api.nvim_set_option_value("winfixbuf", true, { win = win })
+	local normal = bar.hl .. "Normal"
 	vim.api.nvim_set_option_value("winhl", table.concat({
-		"Normal:PiStatusFooterNormal", "NormalNC:PiStatusFooterNormal", "EndOfBuffer:PiStatusFooterNormal",
-		"StatusLine:PiStatusFooterNormal", "StatusLineNC:PiStatusFooterNormal",
+		"Normal:" .. normal, "NormalNC:" .. normal, "EndOfBuffer:" .. normal,
+		"StatusLine:" .. normal, "StatusLineNC:" .. normal,
 	}, ","), { win = win })
 end
 
@@ -594,7 +596,7 @@ local function ensure_bar_window(state, bar, buf)
 	if not opened then
 		return nil
 	end
-	apply_bar_window_options(win)
+	apply_bar_window_options(win, bar)
 	pcall(vim.api.nvim_win_set_height, win, 1)
 	state[bar.win] = win
 	return win
@@ -609,14 +611,14 @@ local function evaluate_statusline(format, win, width)
 	})
 end
 
-local function apply_evaluated_highlights(buf, row, evaluated)
+local function apply_evaluated_highlights(buf, row, evaluated, base)
 	for index, item in ipairs(evaluated.highlights or {}) do
 		local next_item = evaluated.highlights[index + 1]
 		local end_col = next_item and next_item.start or #evaluated.str
 		if item.start < end_col then
 			vim.api.nvim_buf_set_extmark(buf, status_ns, row, item.start, {
 				end_col = end_col,
-				hl_group = { item.group, "PiStatusFooter" },
+				hl_group = { item.group, base },
 				priority = 100,
 			})
 		end
@@ -669,12 +671,12 @@ local function header_formats(state, width)
 	return statusline_text(" " .. truncate_plain_to_width(title, math.max(0, width - 2)), "PiSessionTitle") .. "%*", details
 end
 
-local function write_bar_row(buf, evaluated)
+local function write_bar_row(bar, buf, evaluated)
 	vim.api.nvim_set_option_value("modifiable", true, { buf = buf })
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, { evaluated.str })
 	vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
 	vim.api.nvim_buf_clear_namespace(buf, status_ns, 0, -1)
-	apply_evaluated_highlights(buf, 0, evaluated)
+	apply_evaluated_highlights(buf, 0, evaluated, bar.hl)
 end
 
 function M.overview_footer(list_win, list_buf, hints)
@@ -691,7 +693,7 @@ function M.overview_footer(list_win, list_buf, hints)
 		if not win then return end
 		local width = vim.api.nvim_win_get_width(win)
 		if win ~= last_win or width ~= last_width then
-			write_bar_row(buf, evaluate_statusline(build_info.hints(width, hints), win, width))
+			write_bar_row(footer, buf, evaluate_statusline(build_info.hints(width, hints), win, width))
 		end
 		local format = render_activity(label, width)
 		if win ~= last_win or format ~= last_format then
@@ -715,7 +717,7 @@ local function render_bar(ctx, bar, buf, width)
 	local previous = rendered_bars[bar]
 	local changed = not previous or previous.buf ~= buf or not vim.deep_equal(previous.primary, primary)
 	if changed then
-		write_bar_row(buf, primary)
+		write_bar_row(bar, buf, primary)
 		rendered_bars[bar] = { buf = buf, primary = primary }
 	end
 	if vim.api.nvim_get_option_value("statusline", { win = ctx.state[bar.win] }) ~= secondary_format then

@@ -66,7 +66,7 @@ local function indicator_columns(entry)
 			table.insert(spans, {
 				start_col = byte_offset,
 				end_col = byte_offset + #icon,
-				highlight = indicator.highlight:gsub("^Pi", "PiOverview"),
+				highlight = indicator.highlight,
 			})
 		end
 		byte_offset = byte_offset + #cell
@@ -245,7 +245,7 @@ function M.open(config)
 				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.project + #"@"
 				local workspace_end = workspace_start + #values.workspace
 				highlight(row + 1, #metadata_prefix + #values.status, workspace_start, "PiOverviewMetadata")
-				highlight(row + 1, workspace_start, workspace_end, values.workspace == "local" and "PiOverviewWorkspaceLocal" or "PiOverviewWorkspaceActive")
+				highlight(row + 1, workspace_start, workspace_end, values.workspace == "local" and "PiWorkspaceLocal" or "PiWorkspaceActive")
 				highlight(row + 1, workspace_end, #metadata_text, "PiOverviewMetadata")
 				for _, span in ipairs(spans) do
 					highlight(row + 1, 5 + span.start_col, 5 + span.end_col, span.highlight)
