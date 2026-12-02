@@ -16,7 +16,7 @@ shared="${XDG_DATA_HOME:-$HOME/.local/share}/pi-console-shared/chrome-headless-s
 mkdir -p -- "$shared"
 staging=$(mktemp -d "$shared/.download.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
-curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/$version/$platform/$archive.zip" -o "$staging/chrome.zip"
+curl -fsSL --retry 3 --retry-all-errors "https://storage.googleapis.com/chrome-for-testing-public/$version/$platform/$archive.zip" -o "$staging/chrome.zip"
 unzip -q "$staging/chrome.zip" -d "$staging"
 [ -x "$staging/$archive/chrome-headless-shell" ]
 # Stable and dev can install concurrently. Publish atomically beside the staging dir.

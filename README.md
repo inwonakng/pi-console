@@ -66,10 +66,11 @@ access. A Nerd Font and true-color terminal are recommended.
 
 Neovim HTML previews require a terminal with Kitty graphics and Unicode image
 placeholders (such as Kitty or Ghostty). In tmux, enable passthrough with
-[`tmux/graphics.conf`](tmux/graphics.conf). Full installs download Chrome Headless
-Shell on supported platforms; a compatible Chrome or Chromium on `PATH` works if the
-bundle is absent. On Linux the browser needs its system libraries (including NSS,
-NSPR and ALSA) and a working Chromium sandbox. Otherwise HTML stays visible as code.
+[`tmux/graphics.conf`](tmux/graphics.conf). Full installs try to download Chrome
+Headless Shell on supported platforms. A compatible Chrome or Chromium on `PATH`
+works if the bundle is absent. On Linux the browser needs its system libraries
+(including NSS, NSPR and ALSA) and a working Chromium sandbox. Otherwise HTML
+stays visible as code.
 
 ## Install and launch
 

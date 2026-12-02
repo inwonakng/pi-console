@@ -323,7 +323,8 @@ install_progress 50 "Building $mode runtime"
 bash "$source_dir/scripts/build-runtime.sh"
 if [ "$mode" = full ] && [ -f "$source_dir/scripts/install-chrome.sh" ]; then
     install_progress 80 'Installing headless Chrome'
-    bash "$source_dir/scripts/install-chrome.sh"
+    bash "$source_dir/scripts/install-chrome.sh" ||
+        printf '\nWarning: Headless Chrome setup failed. Neovim HTML previews can use Chrome or Chromium on PATH. Rerun the installer to retry.\n' >&3
 fi
 rm -rf -- "$source_dir/.git"
 printf 'ref=%s\ncommit=%s\nsource=%s\nchannel=stable\nmode=%s\n' "$install_ref" "$commit" "$repository" "$mode" >"$source_dir/.pi-console-install"
@@ -346,7 +347,7 @@ mv -f -- "$staging/root-marker" "$install_root/.pi-console-install"
 [ ! -e "$install_root/versions/$release" ] && [ ! -L "$install_root/versions/$release" ] \
     || fail "Refusing to replace a runtime: $release"
 mv -- "$source_dir" "$install_root/versions/$release"
-# Activate only after downloads and dependency installation have succeeded.
+# Activate only after required downloads and dependency installation have succeeded.
 ln -s "versions/$release" "$staging/current"
 case "$(uname -s)" in
     Darwin) mv -fh -- "$staging/current" "$install_root/current" ;;
