@@ -1578,8 +1578,11 @@ function createConversation(host, row) {
   function syncSteps(field, fallback = "") {
     const inputs = [...field.track.querySelectorAll("input")];
     const index = inputs.findIndex(input => input.checked);
-    field.track.style.setProperty("--progress", String(index > 0 ? index / (inputs.length - 1) : 0));
-    inputs.forEach((input, i) => input.parentElement.classList.toggle("passed", index >= 0 && i <= index));
+    const last = Math.max(inputs.length - 1, 1);
+    field.track.style.setProperty("--last", String(last));
+    field.track.style.setProperty("--progress", String(Math.max(index, 0) / last));
+    field.track.dataset.selected = String(index >= 0);
+    inputs.forEach((input, i) => input.parentElement.style.setProperty("--i", String(i)));
     field.current.textContent = inputs[index]?.dataset.label ?? fallback;
   }
   function notice(message = "") {

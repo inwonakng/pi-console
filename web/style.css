@@ -106,23 +106,21 @@ label { font-size: 12px; color: var(--muted); }
   .switch[aria-checked="true"]:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
 }
 .switch:focus-visible { outline-offset: 2px; }
-/* Stepped slider: each radio is a circle stop; ::before is the line, ::after fills it up to the checked stop. */
+/* Stepped slider: radios are white dots on a bar; ::before is the bar, ::after the fill. */
 .setting-steps { min-width: 0; margin: 0; padding: 0; border: 0; }
 .setting-steps legend { float: left; width: 100%; display: flex; justify-content: space-between; gap: 12px; padding: 0; font-size: 12px; color: var(--muted); }
 .step-value { color: var(--text); font-weight: 600; text-align: right; }
-/* Stops have 44px hit areas; the negative margin lines the end circles up with the legend edges. */
-.steps { clear: both; position: relative; display: flex; justify-content: space-between; margin: 0 -13px; }
-.steps::before, .steps::after { content: ""; position: absolute; top: 50%; left: 22px; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--border); }
-.steps::before { right: 22px; }
-.steps::after { width: calc((100% - 44px) * var(--progress, 0)); background: var(--accent); transition: width .18s ease; }
-.steps label { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0; cursor: pointer; }
-.steps input { appearance: none; -webkit-appearance: none; width: 18px; min-width: 0; height: 18px; min-height: 0; margin: 0; padding: 0; border: 2px solid var(--border); border-radius: 50%; background: var(--bg); cursor: inherit; transition: background .18s ease, border-color .18s ease, transform .18s ease; }
-.steps .passed input { border-color: var(--accent); background: var(--accent); }
-.steps input:checked { transform: scale(1.25); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
-.steps input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-@media (hover: hover) {
-  .steps label:hover input:not(:checked, :disabled) { border-color: var(--accent); }
-}
+/* The bar is as tall as a stop; the fill grows from the left end to the checked stop. */
+.steps { --bar: 18px; clear: both; position: relative; height: 44px; margin-top: 4px; }
+.steps::before, .steps::after { content: ""; position: absolute; top: 50%; left: 0; height: var(--bar); margin-top: calc(var(--bar) / -2); border-radius: calc(var(--bar) / 2); }
+.steps::before { right: 0; background: var(--border); }
+.steps::after { width: calc(var(--bar) + (100% - var(--bar)) * var(--progress, 0)); background: var(--accent); transition: width .18s ease; }
+.steps[data-selected="false"]::after { opacity: 0; }
+/* Each stop is a 44px hit area centred on its mark; the radio is the small white dot. */
+.steps label { position: absolute; z-index: 1; top: 0; left: calc(var(--bar) / 2 + (100% - var(--bar)) * var(--i, 0) / var(--last, 1)); display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 0 0 -22px; cursor: pointer; }
+.steps input { appearance: none; -webkit-appearance: none; width: 6px; min-width: 0; height: 6px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 50%; background: #fff; cursor: inherit; transition: transform .18s ease; }
+.steps input:checked { transform: scale(2.6); box-shadow: 0 0 0 1px var(--accent); }
+.steps input:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
 fieldset:disabled .steps { opacity: .45; }
 fieldset:disabled .steps label { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
