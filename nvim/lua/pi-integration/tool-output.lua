@@ -831,7 +831,7 @@ function M.summary_highlight(state, output_id)
 	local pending = call and (call.execution_status == "running" or call.execution_status == "interrupted")
 	if spawn_interaction.is_interaction(output.name) then
 		if spawn_interaction.failed(output) or (call and call.execution_status == "interrupted") then return "DiagnosticError" end
-		if not pending and not spawn_interaction.inspection(output) then return "PiSubagentQuote" end
+		if not spawn_interaction.inspection(output) then return "PiSubagentQuote" end
 	elseif not output.is_error and not pending and is_todo_tool_name(output.name) then
 		return "PiTodoQuote"
 	end

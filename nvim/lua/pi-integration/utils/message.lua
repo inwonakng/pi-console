@@ -64,19 +64,21 @@ local function label_text(value)
 	return type(value) == "string" and value ~= "" and value:gsub("[%c]", " ") or nil
 end
 
+-- "type (slug)", falling back to the run id's tail when there is no slug.
 function M.subagent_label(run)
 	run = type(run) == "table" and run or {}
 	local id = label_text(run.runId) or label_text(run.id)
-	return label_text(run.slug) or ((label_text(run.agent) or label_text(run.role) or "subagent")
-		.. (id and (" · " .. id:sub(-4)) or ""))
+	local kind = label_text(run.agent) or label_text(run.role) or "subagent"
+	local name = label_text(run.slug) or (id and id:sub(-4))
+	return name and (kind .. " (" .. name .. ")") or kind
 end
 
 function M.subagent_title(run)
 	return type(run) == "table" and label_text(run.title) or M.subagent_label(run)
 end
 
-function M.agent_label(sender, run)
-	return sender.kind == "parent" and "Orchestrator" or M.subagent_label(run)
+function M.agent_label(sender)
+	return sender.kind == "parent" and "Orchestrator" or M.subagent_label({ runId = sender.id })
 end
 
 function M.agent_payload_text(payload)

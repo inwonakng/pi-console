@@ -3165,9 +3165,11 @@ function skillName(toolName, args) {
 
 const workerRunId = run => run.runId || run.id;
 const labelText = value => typeof value === "string" && value ? value.replace(/[\x00-\x1f\x7f]/g, " ") : "";
+// "type (slug)", falling back to the run id's tail when there is no slug.
 function workerLabel(run = {}) {
-  const id = labelText(workerRunId(run));
-  return labelText(run.slug) || `${labelText(run.agent) || labelText(run.role) || "subagent"}${id ? ` · ${id.slice(-4)}` : ""}`;
+  const kind = labelText(run.agent) || labelText(run.role) || "subagent";
+  const name = labelText(run.slug) || labelText(workerRunId(run)).slice(-4);
+  return name ? `${kind} (${name})` : kind;
 }
 const workerTitle = run => labelText(run.title) || workerLabel(run);
 function workerState(run) {
@@ -3234,13 +3236,14 @@ function spawnInteraction(message, tool, args) {
   return { action, args, runs, raw, failed, recorded, execution: tool?.state, waited: spawnDuration(details.waitedMs),
     inspection: spawnInspections.has(action) };
 }
-function spawnSummary({ action, runs, execution, waited, failed, recorded }, first) {
+function spawnSummary({ action, args, runs, execution, waited, failed, recorded }, first) {
   const run = runs[0] || {};
   const target = runs.length > 1 ? `${runs.length} subagents` : runs.length ? workerLabel(run) : "subagents";
   if (execution === "interrupted") return "Subagent interaction · interrupted";
   if (execution === "running") {
     if (action === "join" || action === "join_all") return `Waiting on ${target}…`;
-    if (action === "spawn") return `Starting ${target}…`;
+    // A foreground spawn blocks until the worker returns.
+    if (action === "spawn") return `${args.mode === "foreground" ? "Running" : "Starting"} ${target}…`;
     return "Subagent control · running";
   }
   if (action === "spawn") {
@@ -3248,7 +3251,7 @@ function spawnSummary({ action, runs, execution, waited, failed, recorded }, fir
     const summary = waited ? `ran ${waited} → ${outcome || (failed ? "failed" : "returned")}`
       : (run.outcome === "failed" && "failed to start") || (run.outcome !== "running" && outcome)
         || (failed ? "failed to start" : "started");
-    return `Subagent ${workerLabel(run)} · ${summary}`;
+    return `${target} · ${summary}`;
   }
   if (!recorded && failed && typeof action === "string") {
     const label = action === "join_all" ? "Join" : action === "followup" ? "Follow-up" : action.replace(/^./, c => c.toUpperCase());
@@ -3344,7 +3347,9 @@ function spawnDetail({ action, args, runs, raw, waited, failed, execution }, con
   addSpawnSection(sections, "Waited", waited);
   for (const run of runs) {
     if (runs.length > 1) sections.push([workerTitle(run), undefined, "h3"]);
-    addSpawnSection(sections, null, [workerLabel(run), run.agent && `Agent: ${run.agent}`, run.role && `Role: ${run.role}`].filter(Boolean).join(" · "));
+    // The label already names the agent, or the role when there is no agent.
+    const role = run.agent && run.role && run.role !== run.agent ? ` · Role: ${run.role}` : "";
+    addSpawnSection(sections, null, `${workerLabel(run)}${role}`);
     if (action === "spawn") {
       const model = run.model;
       addSpawnSection(sections, "Model", model?.provider && model.id ? `${model.provider}/${model.id}${model.confirmed ? "" : " (requested)"}` : args.model);

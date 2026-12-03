@@ -13,11 +13,10 @@ local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
 	if role == "custom" and message.customType == "pi-handoff" then return "Handoff" end
 	if role == "custom" and message.customType == "pi-handoff-request" then return "Handoff request" end
-	local details = type(message.details) == "table" and message.details or {}
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
 	local sender = context and context.sender
 	if role == "custom" and type(sender) == "table" and (sender.kind == "parent" or sender.kind == "worker") then
-		return message_utils.agent_label(sender, details)
+		return message_utils.agent_label(sender)
 	end
 	if role == "assistant" and state and state.subagent then
 		return message_utils.subagent_label(state.subagent)

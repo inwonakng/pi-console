@@ -57,19 +57,23 @@ function M.failed(output)
 	return false
 end
 
+-- Running calls have no recorded action yet; their arguments name it.
 function M.inspection(output)
-	return type(output.details) == "table" and inspections[output.details.action] ~= nil
+	local details = type(output.details) == "table" and output.details or {}
+	local args = type(output.args) == "table" and output.args or {}
+	return inspections[details.action or args.action] ~= nil
 end
 
 function M.summary(output, execution)
-	local action, runs, waited, _, recorded = snapshot(output, execution)
+	local action, runs, waited, args, recorded = snapshot(output, execution)
 	local run = runs[1] or {}
 	local target = #runs > 1 and (#runs .. " subagents") or (#runs == 1 and messages.subagent_label(run) or "subagents")
 	local failed = M.failed(output)
 	if execution == "interrupted" then return "Subagent interaction · interrupted" end
 	if execution == "running" then
 		if action == "join" or action == "join_all" then return "Waiting on " .. target .. "…" end
-		if action == "spawn" then return "Starting " .. target .. "…" end
+		-- A foreground spawn blocks until the worker returns.
+		if action == "spawn" then return (args.mode == "foreground" and "Running " or "Starting ") .. target .. "…" end
 		return "Subagent control · running"
 	end
 	if action == "spawn" then
@@ -77,7 +81,7 @@ function M.summary(output, execution)
 		local summary = waited and ("ran " .. waited .. " → " .. (result or (failed and "failed" or "returned")))
 			or (run.outcome == "failed" and "failed to start") or (run.outcome ~= "running" and result)
 			or (failed and "failed to start" or "started")
-		return "Subagent " .. messages.subagent_label(run) .. " · " .. summary
+		return target .. " · " .. summary
 	elseif not recorded and output.is_error and type(action) == "string" then
 		local label = ({ join_all = "Join", followup = "Follow-up" })[action] or action:gsub("^%l", string.upper)
 		return label .. (#runs > 0 and (" for " .. target) or "") .. " · failed"
@@ -186,11 +190,10 @@ local function detail(output, execution, action, runs, waited, args)
 	for _, run in ipairs(runs) do
 		local title, label = messages.subagent_title(run), messages.subagent_label(run)
 		if #runs > 1 then vim.list_extend(lines, { "## " .. title, "" }) end
-		local identity = { label }
-		for _, pair in ipairs({ { "Agent", run.agent }, { "Role", run.role } }) do
-			if type(pair[2]) == "string" and pair[2] ~= "" then table.insert(identity, pair[1] .. ": " .. pair[2]) end
-		end
-		add(lines, nil, table.concat(identity, " · "))
+		-- The label already names the agent, or the role when there is no agent.
+		local role = type(run.agent) == "string" and run.agent ~= "" and type(run.role) == "string"
+			and run.role ~= "" and run.role ~= run.agent and run.role
+		add(lines, nil, label .. (role and (" · Role: " .. role) or ""))
 		if action == "spawn" then
 			local model = type(run.model) == "table" and run.model or nil
 			local model_name = model and type(model.provider) == "string" and type(model.id) == "string"
