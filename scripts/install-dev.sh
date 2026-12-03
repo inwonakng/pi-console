@@ -115,8 +115,9 @@ install_progress 50 "Building $mode runtime"
 bash "$staging/source/scripts/build-runtime.sh"
 if [ "$mode" = full ]; then
     install_progress 80 'Installing headless Chrome'
-    bash "$staging/source/scripts/install-chrome.sh" ||
-        printf '\nWarning: Headless Chrome setup failed. Neovim HTML previews can use Chrome or Chromium on PATH. Rerun the installer to retry.\n' >&3
+    if ! chrome_output=$(bash "$staging/source/scripts/install-chrome.sh" 2>&1); then
+        printf '\nWarning: Headless Chrome setup failed: %s\nNeovim HTML previews can use Chrome or Chromium on PATH. Rerun the installer to retry.\n' "${chrome_output##*$'\n'}" >&3
+    fi
 fi
 printf 'channel=dev\nref=checkout\ncommit=%s\ndirty=%s\nmode=%s\ncheckout=%s\n' \
     "$commit" "$dirty" "$mode" "$project_root" >"$staging/source/.pi-console-install"

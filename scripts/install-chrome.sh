@@ -16,9 +16,19 @@ shared="${XDG_DATA_HOME:-$HOME/.local/share}/pi-console-shared/chrome-headless-s
 mkdir -p -- "$shared"
 staging=$(mktemp -d "$shared/.download.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
-curl -fsSL --retry 3 --retry-all-errors "https://storage.googleapis.com/chrome-for-testing-public/$version/$platform/$archive.zip" -o "$staging/chrome.zip"
+url="https://storage.googleapis.com/chrome-for-testing-public/$version/$platform/$archive.zip"
+# Connections can drop mid-transfer; resume the partial file instead of restarting.
+attempt=1
+until curl -fsSL -C - "$url" -o "$staging/chrome.zip"; do
+    [ "$attempt" -lt 5 ] || exit 1
+    attempt=$((attempt + 1))
+    sleep 2
+done
 unzip -q "$staging/chrome.zip" -d "$staging"
-[ -x "$staging/$archive/chrome-headless-shell" ]
+[ -x "$staging/$archive/chrome-headless-shell" ] || {
+    printf 'Archive does not contain %s/chrome-headless-shell\n' "$archive" >&2
+    exit 1
+}
 # Stable and dev can install concurrently. Publish atomically beside the staging dir.
 node - "$staging/$archive" "$shared/$archive" <<'NODE'
 const { accessSync, constants, renameSync } = require('node:fs');
