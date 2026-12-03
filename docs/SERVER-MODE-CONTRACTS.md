@@ -311,15 +311,16 @@ known managed jobs and stores exact retained claim bytes in immutable FULL SQLit
 recovery rows before catalog transition/claim retirement. Interrupted publication
 and catalog commit are idempotent. The lease alone does not prove worker death.
 
-Registry schema 2 stores epoch claim, stable management owner, Linux machine/boot
-identity and interruption evidence. Older execution registry formats are rejected,
-not migrated. The one-time upgrade requires a successful stop with the old runtime
+Registry schema 2 stores epoch claim, stable management owner, macOS or Linux
+machine/boot identity when available, and interruption evidence. Older execution
+registry formats are rejected, not migrated. The one-time upgrade requires a
+successful stop with the old runtime
 and removal of only the execution registry and its sidecars before installing and
 starting the new runtime. Catalog/session data remains intact. Missing-lock
 recovery discovers catalog ownership and durable service epochs instead of
 guessing a fresh owner. A failed replacement claim and
 an older catalog owner are reconciled together only after both identities validate.
-A different boot ID on the same recorded Linux machine accounts for interrupted
+A different boot ID on the same recorded machine accounts for interrupted
 local jobs. They become terminal `interrupted`, retain result bytes, and their
 original statuses and recovery basis are retained on the epoch. This is local
 cleanup evidence, not a successful command outcome. Same-boot unresolved work

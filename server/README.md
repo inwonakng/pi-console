@@ -110,16 +110,18 @@ If it was already removed, reconciliation can
 recover the installation/epoch identity retained in `processes.sqlite` and find
 orphaned session ownership in the catalog.
 
-New Linux epochs record machine and kernel boot IDs, and supervised epochs also
-record their systemd unit. Recovery can distinguish previous-boot jobs and work
-cleaned up by the same systemd service from potentially live unsupervised workers. It records those jobs as `interrupted`, preserves their
+New macOS and Linux epochs record machine and kernel boot IDs when available.
+Linux systemd epochs also record their unit. Recovery can distinguish previous-boot
+jobs and work cleaned up by the same systemd service from potentially live
+unsupervised workers. It records those jobs as `interrupted`, preserves their
 results and original statuses as recovery evidence, and releases sessions without
 claiming that commands succeeded. Same-boot live/unresolved work outside the
 supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of worker death.
 
 Recovery requires durable service identity. Unresolved jobs without usable boot
 or systemd-cleanup evidence refuse replacement; there is no manual override or
-identity reconstruction. Upgrading an old Linux service definition happens on
+identity reconstruction. Earlier macOS epochs that did not record boot IDs cannot
+use reboot-based recovery. Upgrading an old Linux service definition happens on
 its next managed start/enable; use a guarded restart to apply it to a live service. Possible unknown
 escaped or externally handed-off work is outside local cleanup guarantees.
 

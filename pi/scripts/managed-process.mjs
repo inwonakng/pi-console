@@ -16,13 +16,31 @@ export const SIDE_AGENT_LABEL = 'pi-console:side-agent';
 const contexts = new WeakMap();
 const terminal = "('done','cancelled','interrupted')";
 
-/** Linux boot evidence only. Unavailable evidence never implies a reboot. */
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const nilUuid = '00000000-0000-0000-0000-000000000000';
+
+/** Unavailable evidence never implies a reboot. */
 export function bootIdentity() {
+  if (process.platform === 'darwin') {
+    const options = { encoding: 'utf8', timeout: 1000, maxBuffer: 16 * 1024, stdio: ['ignore', 'pipe', 'ignore'] };
+    try {
+      const bootId = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], options).trim().toLowerCase();
+      if (!uuid.test(bootId) || bootId === nilUuid) return;
+      const platform = execFileSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice', '-k', 'IOPlatformUUID'], options);
+      const platformId = platform.match(/^ *"IOPlatformUUID" = "([^"]+)"$/m)?.[1]?.toLowerCase();
+      if (platformId && uuid.test(platformId) && platformId !== nilUuid) {
+        return { machineId: platformId.replaceAll('-', ''), bootId };
+      }
+    } catch {
+      // No platform/boot evidence if either system query fails.
+    }
+    return;
+  }
   if (process.platform !== 'linux') return;
   try {
     const machineId = readFileSync('/etc/machine-id', 'utf8').trim();
     const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-    if (/^[a-f0-9]{32}$/i.test(machineId) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(bootId)) return { machineId, bootId };
+    if (/^[a-f0-9]{32}$/i.test(machineId) && uuid.test(bootId)) return { machineId, bootId };
   } catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
   }
