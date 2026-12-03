@@ -151,7 +151,12 @@ label { font-size: 12px; color: var(--muted); }
 .session-row[aria-disabled="true"] { opacity: .55; }
 .row-heading { display: flex; align-items: baseline; gap: 16px; justify-content: space-between; min-width: 0; }
 .row-title { min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-directory { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.row-directory { min-width: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.session-meta { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.session-bookmark { flex: none; align-self: flex-start; margin-top: 2px; color: #737994; }
+.session-bookmark[data-pinned="true"] { color: var(--thinking); }
+.session-bookmark[data-pinned="true"] .bookmark-outline,
+.session-bookmark[data-pinned="false"] .bookmark-filled { display: none; }
 .subagent-runs { padding: 8px 24px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 11px; }
 .subagent-runs p { padding: 4px 12px; overflow-wrap: anywhere; }
 .status { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
@@ -169,6 +174,8 @@ label { font-size: 12px; color: var(--muted); }
 .screen-header { flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--border); }
 .screen-header > h2 { font-size: 16px; }
 .session-heading { flex: 1; min-width: 0; line-height: 1.4; }
+.session-heading .session-meta { align-items: center; }
+.session-heading .session-bookmark { align-self: center; margin-top: 0; }
 .session-heading h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .transcript-area { position: relative; flex: 1; min-height: 0; }
 .latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); white-space: nowrap; }

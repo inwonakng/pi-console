@@ -203,7 +203,7 @@ function renderSessionActions() {
     : !row || row.archived ? "Session unavailable."
     : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
   $("session-actions-name").textContent = row ? sessionName(row) : "Session unavailable";
-  $("session-actions-project").textContent = [host.alias, row?.live?.project || row?.cwd].filter(Boolean).join(" · ");
+  $("session-actions-project").textContent = sessionLocation(host, row?.live?.project || row?.cwd);
   $("session-actions-current-group").textContent = row ? groupOf(row) : "";
   $("session-actions-status").textContent = issue;
   $("session-actions-create").disabled = !hostOnline(host) || !row?.live?.project;
@@ -855,6 +855,23 @@ function renderOverview() {
 function findGroupSection(name) {
   return [...$("session-list").querySelectorAll(".session-group")].find(section => section.dataset.group === name);
 }
+function updateBookmark(icon, pinned) {
+  icon.dataset.pinned = String(Boolean(pinned));
+  icon.querySelector("title").textContent = pinned ? "Pinned" : "Unpinned";
+}
+function sessionBookmark(pinned) {
+  const icon = $("bookmark-icon").content.firstElementChild.cloneNode(true);
+  updateBookmark(icon, pinned);
+  return icon;
+}
+function sessionLocation(host, directory) {
+  return [host.alias, directory].filter(Boolean).join(" · ");
+}
+function sessionMetadata(row, location) {
+  const meta = text("div", "", "session-meta");
+  meta.append(sessionBookmark(row.pinned), text("span", location, "row-directory"));
+  return meta;
+}
 function renderSessionEntry({ host, row, key }, name, keys) {
   const online = hostOnline(host);
   const link = text("a", "", "session-row");
@@ -871,7 +888,7 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   const status = text("span", "", "status");
   setStatus(status, online ? sessionStatus(host, row) : "Offline", row.live);
   heading.append(text("span", sessionName(row), "row-title"), status);
-  link.append(heading, text("span", `${row.pinned ? "Pinned · " : ""}${host.alias} / ${row.live?.project || row.cwd}`, "row-directory"));
+  link.append(heading, sessionMetadata(row, sessionLocation(host, row.live?.project || row.cwd)));
   const entry = text("div", "", "session-entry");
   entry.dataset.key = key;
   const headingRow = text("div", "", "session-entry-heading");
@@ -936,7 +953,8 @@ function renderHistory() {
   $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
-    description.append(text("div", sessionName(row)), text("div", `${host.alias} / ${row.cwd} / ${sessionStatus(host, row)}${row.archived ? " / archived" : ""}`, "row-directory"));
+    const location = [sessionLocation(host, row.cwd), sessionStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
+    description.append(text("div", sessionName(row)), sessionMetadata(row, location));
     const open = button(row.live ? "Open" : "Resume", () => perform(() => openHistorySession(host, row)),
       !hostOnline(host) || host.busy || Boolean(row.archived));
     node.append(description, open);
@@ -1502,8 +1520,10 @@ function createConversation(host, row) {
   $("handoff-dialog").setAttribute("aria-labelledby", $("handoff-title").id);
   $("handoff-instructions").id = panelId + "-handoff-instructions";
   $("handoff-label").htmlFor = $("handoff-instructions").id;
+  const bookmark = sessionBookmark(row.pinned);
+  $("session-meta").prepend(bookmark);
   $("session-title").textContent = sessionName(row);
-  $("session-directory").textContent = host.alias + " / " + row.cwd;
+  $("session-directory").textContent = sessionLocation(host, row.cwd);
   const selectedId = row.id;
   const identity = host.hello.hostId;
   const key = sessionKey(identity, selectedId);
@@ -2247,7 +2267,7 @@ function createConversation(host, row) {
     const currentRow = host.sessions.find(item => item.id === selectedId) || row;
     $("session-title").textContent = snapshot.piState?.sessionName || sessionName(currentRow);
     $("options-title").textContent = $("session-title").textContent;
-    $("session-directory").textContent = `${host.alias} / ${owner?.interactions.runtime?.cwd || currentRow.cwd || ""}`;
+    $("session-directory").textContent = sessionLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
     renderTranscript();
     scheduleViewedResponse();
@@ -3070,6 +3090,7 @@ function createConversation(host, row) {
     },
     syncRow(value) {
       row = value || { ...row, live: undefined };
+      updateBookmark(bookmark, row.pinned);
       observeControlOwner();
       if (!row.live) {
         clearControlIntent();
