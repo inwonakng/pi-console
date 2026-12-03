@@ -323,10 +323,11 @@ an older catalog owner are reconciled together only after both identities valida
 A different boot ID on the same recorded machine accounts for interrupted
 local jobs. They become terminal `interrupted`, retain result bytes, and their
 original statuses and recovery basis are retained on the epoch. This is local
-cleanup evidence, not a successful command outcome. Same-boot unresolved work
-continues to block. Foreign-host evidence refuses local recovery. Missing durable
-service identity or unresolved work without usable boot evidence refuses recovery;
-there is no override or identity reconstruction.
+cleanup evidence, not a successful command outcome. Unresolved work blocks normal
+recovery. Explicit `server reconcile --force` records `forced_reconcile` after the
+normal cleanup wait; it does not establish worker termination. Late worker
+reports cannot undo a recorded recovery. A live owner, foreign ownership, or
+missing durable service identity still blocks recovery.
 Catalog schemas and recovery payloads are unchanged; reopen marks unfinished
 receipts uncertain and queue items failed, never replayed.
 

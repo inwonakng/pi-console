@@ -125,8 +125,9 @@ export function unreconciledEpochs(path) {
     const version = db.prepare('PRAGMA user_version').get().user_version;
     if (version === 0 && db.prepare('SELECT count(*) AS n FROM sqlite_master').get().n === 0) return [];
     if (version !== 2) throw new Error(`Unsupported execution registry schema ${version} at ${path}; expected 2. No migration is supported.`);
+    // A late supervisor can report job status but cannot undo recorded recovery.
     return db.prepare(`SELECT id FROM epochs WHERE claim IS NOT NULL AND
-      (state!='sealed' OR EXISTS(SELECT 1 FROM jobs WHERE epoch=epochs.id AND status NOT IN ${terminal}))`).all().map(row => row.id);
+      (state!='sealed' OR (recovery IS NULL AND EXISTS(SELECT 1 FROM jobs WHERE epoch=epochs.id AND status NOT IN ${terminal})))`).all().map(row => row.id);
   } finally { db.close(); }
 }
 
@@ -169,7 +170,7 @@ export function beginEpoch(path, epoch, ownership) {
   } finally { db.close(); }
 }
 
-/** Caller holds the owner lease and has established reboot or systemd cleanup. */
+/** Caller holds the owner lease and has cleanup evidence or explicit force authorization. */
 export function interruptEpoch(path, epoch, evidence) {
   const db = registry(path);
   try { transaction(db, () => {
@@ -178,8 +179,8 @@ export function interruptEpoch(path, epoch, evidence) {
     if (row.recovery) return; // Keep the original evidence across interrupted reconciliation.
     const jobs = db.prepare(`SELECT id,status FROM jobs WHERE epoch=? AND status NOT IN ${terminal}`).all(epoch);
     db.prepare('UPDATE epochs SET recovery=? WHERE id=?').run(JSON.stringify({ ...evidence, jobs }), epoch);
-    // Preserve result bytes and original statuses in recovery evidence. Interrupted
-    // means no surviving local work, not a successful command outcome.
+    // Preserve result bytes and original statuses. A forced interruption retires
+    // ownership without proving the workers are gone.
     db.prepare(`UPDATE jobs SET status='interrupted',launch_open=0 WHERE epoch=? AND status NOT IN ${terminal}`).run(epoch);
   }); } finally { db.close(); }
 }

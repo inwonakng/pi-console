@@ -118,10 +118,15 @@ results and original statuses as recovery evidence, and releases sessions withou
 claiming that commands succeeded. Same-boot live/unresolved work outside the
 supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of worker death.
 
-Recovery requires durable service identity. Unresolved jobs without usable boot
-or systemd-cleanup evidence refuse replacement; there is no manual override or
-identity reconstruction. Earlier macOS epochs that did not record boot IDs cannot
-use reboot-based recovery. Upgrading an old Linux service definition happens on
+If normal recovery cannot verify that old workers stopped, run
+`pi-console server reconcile --force` (or `pi-console-dev server reconcile --force`
+for dev), then start the server. The command gives managed cleanup its normal
+chance, then marks any remaining jobs interrupted without prompting. It still
+requires valid ownership and refuses a live server. Escaped workers may still be
+running; saved sessions are not resumed or replayed. This also works for older
+macOS epochs without recorded boot IDs.
+
+Upgrading an old Linux service definition happens on
 its next managed start/enable; use a guarded restart to apply it to a live service. Possible unknown
 escaped or externally handed-off work is outside local cleanup guarantees.
 
@@ -720,7 +725,8 @@ in `plans/server-mode.md` intentionally accepts unknown escaped descendants.
   lock. Both paths validate installation identities and seal old epochs.
   Previous-boot evidence or cleanup by the same systemd unit accounts for
   interrupted work without inventing successful results. Other live/unresolved
-  same-boot jobs refuse replacement.
+  jobs refuse replacement unless the CLI explicitly forces reconciliation. The
+  recorded override does not establish worker termination.
   PID files, closed pipes and empty groups are never recovery authority.
 - Registry schema 2 stores durable epoch claim/installation, boot and interruption
   evidence. Only this format is supported; there is no execution-registry migration.

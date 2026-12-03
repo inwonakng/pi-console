@@ -163,7 +163,8 @@ async function main(): Promise<void> {
   };
   const port = listenerPort(flags.get("--port"), channel);
   if (action === "reconcile") {
-    await reconcileService({ root, channel, appRoot: options.appRoot });
+    if (force) console.error("Forced reconciliation may leave old workers running.");
+    await reconcileService({ root, channel, appRoot: options.appRoot, force });
     console.log("Reconciled ownership. Start the service, then resume sessions as needed."); return;
   }
   if (action === "run") {

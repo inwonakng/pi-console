@@ -4,10 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { bootIdentity, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
 import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogSession, type Channel } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
-import { managementIdentity } from "./service-paths.js";
+import { managementIdentity, reconcileCommand } from "./service-paths.js";
 import { managementLock } from "./service-supervisor.js";
 
-export type RecoveryOptions = { root: string; channel: Channel; appRoot: string };
+export type RecoveryOptions = { root: string; channel: Channel; appRoot: string; force?: boolean };
 const terminal = new Set(["done", "cancelled", "interrupted"]);
 
 async function optionalJson(path: string): Promise<unknown> {
@@ -63,7 +63,7 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
         // Validate every identity before sealing anything, including when a failed
         // replacement left a different claim from the catalog's crashed owner.
         const targets = epochs.map((epoch) => {
-          const row = evidence.prepare("SELECT claim,owner,boot FROM epochs WHERE id=?").get(epoch);
+          const row = evidence.prepare("SELECT claim,owner,boot,recovery FROM epochs WHERE id=?").get(epoch);
           if (!row) throw new Error(`Execution epoch ${epoch} is missing; manual inspection required`);
           const onDisk = currentClaim?.epoch === epoch ? claimText : undefined;
           const archived = evidence.prepare("SELECT claim FROM recoveries WHERE epoch=?").get(epoch)?.claim;
@@ -75,12 +75,13 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
           if (typeof archived === "string" && archived !== text) throw new Error(`Conflicting recovery claim evidence for ${epoch}`);
           const boot = bootValue(typeof row.boot === "string" ? row.boot : null);
           if (boot && currentBoot && boot.machineId !== currentBoot.machineId) throw new Error(`Epoch ${epoch} belongs to another host; local reboot recovery is not evidence of its worker termination`);
-          return { epoch, text, boot, systemdUnit: identity.systemdUnit };
+          return { epoch, text, boot, systemdUnit: identity.systemdUnit, recovered: row.recovery !== null };
         });
         // Archive exact durable claim bytes before changing catalog ownership or
         // retiring the file. The registry is authoritative if owner.lock is missing.
         for (const target of targets) evidence.prepare("INSERT OR IGNORE INTO recoveries VALUES(?,?)").run(target.epoch, target.text);
-        for (const { epoch, boot, systemdUnit: previousUnit } of targets) {
+        for (const { epoch, boot, systemdUnit: previousUnit, recovered } of targets) {
+          if (recovered) continue; // Retry the catalog cleanup without reconsidering a recorded recovery.
           sealEpoch(processes, epoch);
           const deadline = performance.now() + 10000;
           for (;;) {
@@ -97,9 +98,14 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
               break;
             }
             if (pending.some((job) => job.status === "unresolved") || performance.now() >= deadline) {
+              if (options.force) {
+                interruptEpoch(processes, epoch, { basis: "forced_reconcile", time: new Date().toISOString() });
+                break;
+              }
               const hint = !boot || !currentBoot
                 ? " No usable boot evidence is available; worker termination cannot be established." : "";
-              throw new Error(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`);
+              throw new Error(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`
+                + `\nOld workers may still be running. To proceed anyway:\n  ${reconcileCommand(options.channel, root)} --force`);
             }
             await delay(50);
           }

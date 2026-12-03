@@ -20,7 +20,7 @@ export function bootIdentity(): BootIdentity | undefined;
 export function beginEpoch(path: string, epoch: string, ownership?: { claim: string; owner: string }): void;
 export function interruptEpoch(path: string, epoch: string, evidence: {
   basis: "previous_boot"; recordedBoot: BootIdentity; currentBoot: BootIdentity; time: string;
-} | { basis: "systemd_cleanup"; unit: string; time: string }): void;
+} | { basis: "systemd_cleanup"; unit: string; time: string } | { basis: "forced_reconcile"; time: string }): void;
 export function assertManagedLaunchAllowed(path: string, epoch: string): void;
 export function sealEpoch(path: string, epoch: string): void;
 export function inspectEpoch(path: string, epoch: string): ManagedJob[];
