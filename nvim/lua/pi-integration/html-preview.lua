@@ -1,7 +1,7 @@
 local M = {}
 local api = vim.api
 local uv = vim.uv
-local states, failed = {}, {}
+local states, failed, cursor_rows = {}, {}, {}
 local running, watching, fence_query
 local root = vim.fs.normalize(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/../..")
 local helper = root .. "/scripts/render-html-preview.mjs"
@@ -150,6 +150,32 @@ local function watch()
 	})
 	api.nvim_create_autocmd("OptionSet", {
 		group = group, pattern = "background", callback = function() vim.schedule(refresh) end,
+	})
+	-- Concealed source lines are still cursor targets; jump past them in the
+	-- direction of travel so the cursor never lands under the image.
+	api.nvim_create_autocmd("CursorMoved", {
+		group = group, callback = function(event)
+			local state = states[event.buf]
+			if not state then return end
+			local win = api.nvim_get_current_win()
+			local row = api.nvim_win_get_cursor(win)[1] - 1
+			local previous = cursor_rows[win]
+			cursor_rows[win] = row
+			for _, block in pairs(state.blocks) do
+				if block.handle and row > block.row and row <= block.last then
+					local target = block.row
+					if previous and previous < row and block.last + 1 < api.nvim_buf_line_count(event.buf) then
+						target = block.last + 1
+					end
+					cursor_rows[win] = target
+					api.nvim_win_set_cursor(win, { target + 1, 0 })
+					return
+				end
+			end
+		end,
+	})
+	api.nvim_create_autocmd("WinClosed", {
+		group = group, callback = function(event) cursor_rows[tonumber(event.match)] = nil end,
 	})
 	api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
 		group = group, callback = function(event)
