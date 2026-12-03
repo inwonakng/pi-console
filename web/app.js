@@ -1761,10 +1761,10 @@ function createConversation(host, row) {
     } catch (error) { if (sameContext(captured)) notice(error.message); }
     finally { refreshing = false; if (dirty) scheduleRefresh(); }
   }
-  function applySnapshot(value, fresh = false) {
+  function applySnapshot(value, baseline = snapshot) {
     if (value.sessionId !== selectedId || value.serviceEpoch !== hello.serviceEpoch) return;
-    if (!fresh && snapshot && value.serviceEpoch === snapshot.serviceEpoch && value.sequence < snapshot.sequence) return;
-    value = mergeSnapshot(fresh ? null : snapshot, value);
+    if (baseline?.serviceEpoch === value.serviceEpoch && value.sequence < baseline.sequence) return;
+    value = mergeSnapshot(baseline, value);
     snapshot = value;
     if (value.sequence >= authoritySequence) {
       authoritySequence = value.sequence;
@@ -1804,7 +1804,8 @@ function createConversation(host, row) {
     $("rename").disabled = !controlled || busy;
     const ready = owner?.phase === "ready";
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
-    $("prompt").disabled = !controlled || !ready;
+    // Draft edits are local; sending still requires the current grant.
+    $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
     renderSend(controlled, ready);
     $("composer-hint").textContent = navigator.onLine === false ? "Offline. Recovery resumes when online."
       : !row.live && host.connected ? "Session stopped. Resume it from History."
@@ -2993,7 +2994,10 @@ function createConversation(host, row) {
         if (!current() || next.closed || !row.live) { next.close(undefined, "session_disposed"); return; }
         if (controlIntent && (controlIntent.hostId !== nextHello.hostId || controlIntent.serviceEpoch !== nextHello.serviceEpoch)) clearControlIntent();
         hello = nextHello;
-        const value = await next.request("attach", { sessionId: selectedId, label: controllerLabel });
+        const baseline = nextHello.capabilities.includes("snapshot.resume") && snapshot?.serviceEpoch === nextHello.serviceEpoch
+          ? snapshot : null;
+        const query = snapshotQuery(baseline, nextHello);
+        const value = await next.request("attach", { sessionId: selectedId, label: controllerLabel, ...query });
         if (!current() || next.closed || !row.live) { next.close(undefined, "session_disposed"); return; }
         attachment = value.attachmentId;
         streamSequence = value.snapshot.sequence;
@@ -3004,7 +3008,7 @@ function createConversation(host, row) {
         optionsLoad = null;
         viewedResponse = null;
         connected = true;
-        applySnapshot(value.snapshot, true);
+        applySnapshot(value.snapshot, query.known ? baseline : null);
         recoverySucceeded(recovery, next);
       } catch (error) {
         next?.close(error.message, "session_attach_failed");
@@ -3063,9 +3067,11 @@ function createConversation(host, row) {
       if (snapshot) renderSession();
     },
     disconnect(message = "Host registration removed, disabled or changed.", cause = "host_registration_changed") {
-      clearControlIntent();
+      if (cause !== "pagehide") {
+        clearControlIntent();
+        recoveryAllowed = false;
+      }
       ++connectionAttempt;
-      if (cause !== "pagehide") recoveryAllowed = false;
       connected = false; grant = null; attachment = null;
       clearTimeout(refreshTimer); refreshTimer = null;
       client?.close(message, cause);
