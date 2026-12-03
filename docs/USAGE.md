@@ -406,8 +406,8 @@ Copy [the example configuration](../pi/pi-console-config.example.yaml) to
 in the same directory for dev, and change only the settings you need. Dev does not
 fall back to the stable file. Existing `~/.pi/agent/pi-console-config.yaml` files are no longer read;
 move your settings to the new location manually. Pi-owned settings remain in Pi's
-agent directory. Execution settings apply on the server machine, not the remote
-client. The main defaults are:
+agent directory. Access and integration settings apply on the execution host.
+The main defaults are:
 
 ```yaml
 notifications:
@@ -421,12 +421,14 @@ access-mode:
   macos-denial-monitor: false
 ```
 
-- Notifications accept `enabled` or `disabled`.
+- Desktop notifications accept `enabled` or `disabled`. In Neovim, `<leader>n`
+  overrides the local service's default for the selected session. WebUI device
+  and session opt-ins are separate.
 - Integration mode `ask` requests confirmation before integrating or discarding
   workspaces. `allowed` skips that confirmation. Choose with `<leader>I`.
 - Access mode controls file and shell permissions, as described below.
 
-Saved choices in a conversation take precedence over these defaults. Changing a
+Saved choices in a conversation take precedence over the execution defaults. Changing a
 default does not immediately change the active session. Read/write path changes
 apply to subsequent tool calls.
 
@@ -623,7 +625,7 @@ and into `webSearch.providers` in Pi's `settings.json`.
 
 | Feature | Additional setup |
 |---|---|
-| Desktop notifications | `alerter` (macOS) or `notify-send` (Linux), installed on the server host with access to its desktop notification service |
+| Desktop notifications | `alerter` (macOS) or `notify-send` (Linux), installed on the machine that displays alerts, with access to its desktop notification service |
 | Workspace diff review | `diffview.nvim` in your regular Neovim configuration |
 | Faster file completion | `fd` or `fdfind` |
 | Send deleted sessions to the OS trash | `trash` or `gio trash`; otherwise deletion is permanent |

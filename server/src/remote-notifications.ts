@@ -1,4 +1,4 @@
-import { deliverDesktopNotification, validDesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
+import { validDesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { LocalClient } from "./local-client.js";
 import { identifier } from "./host-commands.js";
@@ -24,7 +24,7 @@ export class RemoteNotifications {
   private registryError?: string;
 
   constructor(private readonly channel: Channel, private readonly hostId: string,
-    private readonly onNotification?: (event: OriginNotification) => void) {}
+    private readonly onNotification: (event: OriginNotification) => void) {}
 
   start(): void {
     if (this.timer) return;
@@ -114,16 +114,9 @@ export class RemoteNotifications {
         this.seen.add(key);
         if (this.seen.size > 2048) this.seen.delete(this.seen.values().next().value!);
         // Separate consumers only; never republish into the owner's origin feed.
-        this.onNotification?.({ id: event.id, kind: event.kind, title: event.title,
+        this.onNotification({ id: event.id, kind: event.kind, title: event.title,
           body: `${follower.target.alias}\n${event.body}`, hostId: identity.hostId,
           serviceEpoch: identity.serviceEpoch, sessionId });
-        const sent = deliverDesktopNotification({ kind: event.kind, title: event.title,
-          body: `${follower.target.alias}\n${event.body}`,
-          onError: (error) => this.report(follower.target.alias, error.message) });
-        if (!sent && follower.error !== "No local desktop notifier available") {
-          follower.error = "No local desktop notifier available";
-          this.report(follower.target.alias, follower.error);
-        }
       }, follower.abort.signal);
       if (!this.current(follower) || failed) { client.close(); return; }
       follower.client = client;

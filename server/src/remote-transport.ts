@@ -79,7 +79,7 @@ export class RemoteListener {
       && (origin === `http://${host}` || origin === `https://${host}`);
     this.server = createServer({ maxHeaderSize: 8192, requestTimeout: 10000,
       headersTimeout: 10000, connectionsCheckingInterval: 1000 }, (request, response) => {
-      if (web?.push && ["/v1/push", "/v1/push/status", "/v1/push/subscription"].includes(request.url ?? "")) {
+      if (web?.push && ["/v1/push", "/v1/push/status", "/v1/push/subscription", "/v1/push/session"].includes(request.url ?? "")) {
         const origin = sameOrigin(request.headers.origin, request.headers.host) ? request.headers.origin : undefined;
         void web.push.handle(request, response, origin).catch(() => {
           if (!response.headersSent) response.writeHead(503, { "Cache-Control": "no-store", Connection: "close" });

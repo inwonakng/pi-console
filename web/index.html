@@ -99,7 +99,10 @@
             <h3>Permissions</h3>
             <div data-id="permission-fields" class="settings-fields"></div>
           </section>
-          <section data-id="host-notification-fields" class="option-section" aria-label="Host notifications"></section>
+          <section class="option-section" aria-label="Notifications">
+            <div class="setting-switch"><span>Notify on this device</span><button data-id="session-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" disabled></button></div>
+            <p data-id="session-notification-status" class="muted notification-hint" role="status"></p>
+          </section>
           <details data-id="queue-panel" class="queue-panel" hidden><summary data-id="queue-summary">Queued prompts</summary><div data-id="queue"></div></details>
           <section data-id="workers-section" class="option-section" hidden><h3>Subagents</h3><div data-id="workers"></div></section>
           <details class="option-details">
@@ -204,6 +207,8 @@
     <p id="session-actions-project" class="muted"></p>
     <p id="session-actions-status" class="muted" role="status"></p>
     <div class="command-list">
+      <div class="setting-switch"><span>Notify on this device</span><button id="session-actions-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" aria-describedby="session-actions-notification-status" disabled></button></div>
+      <p id="session-actions-notification-status" class="muted notification-hint" role="status"></p>
       <button id="session-actions-pin" class="button" type="button">Pin session</button>
       <details class="move-to-group">
         <summary><span>Move to group</span><span id="session-actions-current-group" class="muted"></span></summary>

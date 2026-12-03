@@ -341,7 +341,7 @@ dialog p { font-size: 12px; margin-top: 10px; }
 #settings-dialog .app-setting { padding: 12px 0; border-top: 1px solid var(--border); }
 #settings-dialog .app-setting:last-child { padding-block: 0; }
 .notification-control { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 6px; font-size: 12px; }
-#notification-status:empty { display: none; }
+#notification-status:empty, .notification-hint:empty { display: none; }
 #connection-state { float: right; margin-left: 8px; color: var(--muted); font-size: 11px; font-weight: normal; }
 #connection-state.connected, .host-state .status[data-state="Connected"] { color: var(--status-done); }
 .connection-form { display: flex; justify-content: space-between; gap: 12px; align-items: center; font-size: 12px; }

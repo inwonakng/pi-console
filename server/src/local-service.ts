@@ -9,6 +9,7 @@ import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedSession
 import { CONVERSATION_SECTIONS } from "./pi-conversation.js";
 import { SnapshotPages } from "./snapshot-pages.js";
 import { RemoteNotifications } from "./remote-notifications.js";
+import { DesktopNotifications } from "./desktop-notifications.js";
 import { WebPushNotifications } from "./web-push.js";
 import type { SessionSubscription } from "./session-subscription.js";
 import { CommandError } from "./session-commands.js";
@@ -49,14 +50,19 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const path = endpoint(options.root);
   if (Buffer.byteLength(path) > 100) throw new Error("Unix endpoint path is too long; select a shorter private --root");
   const port = listenerPort(options.port, options.channel);
-  const webSettings = readExtensionSettings(options.channel).server?.webui;
+  const settings = readExtensionSettings(options.channel);
+  const webSettings = settings.server?.webui;
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
   const owner = await HostOwner.open(options);
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   let webPush: WebPushNotifications | undefined;
-  const pushNotification = (event: OriginNotification) => webPush?.publish(event);
-  const remoteNotifications = new RemoteNotifications(options.channel, owner.hostId, pushNotification);
+  let desktop: DesktopNotifications;
+  const deliverNotification = (event: OriginNotification) => {
+    desktop.publish(event);
+    webPush?.publish(event);
+  };
+  const remoteNotifications = new RemoteNotifications(options.channel, owner.hostId, deliverNotification);
   const clients = new Map<Socket, ConnectionDiagnostics>();
   const summaryStops = new Set<() => void>();
   let remote: RemoteListener | undefined;
@@ -98,7 +104,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       serviceDiagnostic("shutdown_started");
       remoteNotifications.stop();
       webPush?.close();
-      owner.notifications.off("notification", pushNotification);
+      owner.notifications.off("notification", deliverNotification);
       for (const stop of summaryStops) stop();
     }
     try { await task; serviceDiagnostic("shutdown_complete"); }
@@ -173,11 +179,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       const completed = pages.prepare(value);
       return writer.send(value, options).then(() => completed).catch((error: Error) => { disconnect(error, "output_error"); throw error; });
     };
+    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]> } => ({
+      ...owner.summaries(), ...(!isRemote && { desktopNotifications: desktop.preferences() }),
+    });
     async function pumpSummaries(feed: NonNullable<typeof summaryFeed>, initial?: HostSummaries): Promise<void> {
       if (summaryFeed !== feed) return;
       if (socket.destroyed || owner.shutdownStarted) { stopSummaries(); return; }
       try {
-        const result = initial ?? owner.summaries();
+        const result = initial ?? discoverySummaries();
         const serialized = JSON.stringify(result);
         if (serialized !== feed.previous) {
           await send({ type: "summaries", result });
@@ -222,7 +231,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             handshaken = true;
             writer.chunks = p.responseChunks === true;
             clearTimeout(handshakeDeadline);
-            result = { version: PROTOCOL, capabilities: isRemote ? CAPABILITIES.filter((c) => c !== "service.stop") : CAPABILITIES,
+            result = { version: PROTOCOL, capabilities: isRemote ? CAPABILITIES.filter((c) => c !== "service.stop" && c !== "notifications.desktop.toggle") : CAPABILITIES,
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), ...(!isRemote ? { endpoint: path } : {}) };
@@ -238,7 +247,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "sessions.subscribe": {
             exact(p, []);
             if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
-            const summaries = owner.summaries();
+            const summaries = discoverySummaries();
             const initial = !summaryFeed;
             const feed = summaryFeed ??= { previous: JSON.stringify(summaries) };
             summaryStops.add(stopSummaries);
@@ -246,6 +255,12 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (initial) void pumpSummaries(feed, summaries);
             return;
           }
+          case "notifications.desktop.toggle":
+            exact(p, ["hostId", "sessionId"]);
+            if (!identifier(p.hostId) || !identifier(p.sessionId)) throw new CommandError("invalid_command", "Invalid notification session");
+            if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
+            result = { enabled: await desktop.toggle(p.hostId, p.sessionId) };
+            break;
           case "notifications.subscribe": {
             exact(p, []);
             if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
@@ -497,7 +512,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     serviceDiagnostic("finish");
     remoteNotifications.stop();
     webPush?.close();
-    owner.notifications.off("notification", pushNotification);
+    owner.notifications.off("notification", deliverNotification);
     for (const stop of summaryStops) stop();
     remote?.close();
     server.close();
@@ -506,6 +521,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   }
   // Only the successfully claimed catalog owner may remove a leftover endpoint.
   try {
+    desktop = await DesktopNotifications.open(options.root, settings.notifications?.default !== "disabled");
     try {
       const stat = await lstat(path);
       if (!stat.isSocket() || stat.uid !== process.getuid?.()) throw new Error("Refusing to replace a non-owned Unix endpoint");
@@ -516,10 +532,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       server.listen(path, () => { server.off("error", reject); resolve(); });
     });
     await chmod(path, 0o600);
-    if (webRoot) {
-      webPush = await WebPushNotifications.open(options.root, owner.hostId);
-      owner.notifications.on("notification", pushNotification);
-    }
+    if (webRoot) webPush = await WebPushNotifications.open(options.root, owner.hostId);
+    owner.notifications.on("notification", deliverNotification);
     remote = new RemoteListener(port, (stream, onDetach, connectionId, diagnostics) => connection(stream, true, onDetach, connectionId, diagnostics),
       webRoot ? { root: webRoot, serviceRoot: options.root, channel: options.channel, hostId: owner.hostId, push: webPush } : undefined);
     await remote.listen();
@@ -531,7 +545,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   } catch (error) {
     serviceDiagnostic("startup_failed", { code: diagnosticCode(error) });
     startFailed(error); remoteNotifications.stop(); webPush?.close();
-    owner.notifications.off("notification", pushNotification);
+    owner.notifications.off("notification", deliverNotification);
     remote?.close(); server.close();
     for (const [socket, diagnostics] of clients) { diagnostics.action("destroy", "service_shutdown"); socket.destroy(); }
     await owner.close(); throw error;

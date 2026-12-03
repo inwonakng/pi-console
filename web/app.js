@@ -181,6 +181,11 @@ const overviewRows = host => (hostOnline(host) ? host : cachedHost(host))?.sessi
 const keyOf = (host, row) => sessionKey(host.hostId || cachedHost(host)?.hostId, row.id);
 const findSessionEntry = key => [...$("session-list").querySelectorAll(".session-entry")].find(entry => entry.dataset.key === key);
 let sessionDrag, revealedSession, sessionActionsTarget, groupActionsTarget;
+const quickNotifications = notifications.bindSession($("session-actions-notifications"), $("session-actions-notification-status"), () => {
+  const { host, id } = sessionActionsTarget || {};
+  const hostId = host && (host.hostId || cachedHost(host)?.hostId);
+  return hostId ? { hostId, sessionId: id } : null;
+});
 const pendingStops = new Map();
 function canStopSession(host, row) {
   return !pageLeaving && hostOnline(host) && host.hello.capabilities.includes("session.manage")
@@ -191,6 +196,7 @@ function canRequestSessionStop(host, row) {
 }
 function renderSessionActions() {
   if (!$("session-actions-dialog").open || !sessionActionsTarget) return;
+  quickNotifications.render();
   const { host, id } = sessionActionsTarget;
   const row = overviewRows(host).find(row => row.id === id);
   const issue = !hostOnline(host) ? "Host offline. Reconnect before changing this session."
@@ -210,6 +216,7 @@ function showSessionActions(host, row) {
   sessionActionsTarget = { host, id: row.id, key: keyOf(host, row) };
   $("session-actions-dialog").querySelector(".move-to-group").open = false;
   $("session-actions-dialog").showModal();
+  void notifications.refresh();
   renderSessionActions();
   $("session-actions-group").value = row.group ?? "";
 }
@@ -1489,6 +1496,8 @@ function createConversation(host, row) {
   const $ = id => element.querySelector('[data-id="' + id + '"]');
   $("prompt").id = panelId + "-prompt";
   $("prompt-label").htmlFor = $("prompt").id;
+  $("session-notification-status").id = panelId + "-notification-status";
+  $("session-notifications").setAttribute("aria-describedby", $("session-notification-status").id);
   $("handoff-title").id = panelId + "-handoff-title";
   $("handoff-dialog").setAttribute("aria-labelledby", $("handoff-title").id);
   $("handoff-instructions").id = panelId + "-handoff-instructions";
@@ -1514,6 +1523,8 @@ function createConversation(host, row) {
   const transcriptEntries = new Map(), assistantGroups = new Map(), activityGroups = new Map();
   let currentActivity;
   const answerDrafts = new Map(), submittedAnswers = new Set();
+  const sessionNotifications = notifications.bindSession($("session-notifications"), $("session-notification-status"),
+    () => ({ hostId: identity, sessionId: selectedId }));
   const settingFields = new Map();
   let models = [], thinkingLevels = [], optionsKey = "", optionsLoad = null, optionsError = "";
   let screen = "conversation";
@@ -1525,11 +1536,9 @@ function createConversation(host, row) {
     ["thinking", "Thinking level", "thinking.set", "steps", []],
     ["access", "Agent access mode", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
     ["integration", "Workspace integration", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allowed"]]],
-    ["notifications", "Host notifications", "notifications.set", "switch", [["true", "On"], ["false", "Off"]]],
   ]) {
     const fieldId = `${panelId}-${id}`;
-    const section = $(id === "access" || id === "integration" ? "permission-fields"
-      : id === "notifications" ? "host-notification-fields" : "settings-fields");
+    const section = $(id === "access" || id === "integration" ? "permission-fields" : "settings-fields");
     const field = { kind, operation, choices };
     if (kind === "select") {
       const labelNode = text("label", label);
@@ -1539,7 +1548,7 @@ function createConversation(host, row) {
       labelNode.append(select);
       section.append(labelNode);
       select.addEventListener("change", () => apply(select.value));
-    } else if (kind === "steps") {
+    } else {
       const group = field.control = document.createElement("fieldset");
       group.className = "setting-steps";
       field.name = fieldId;
@@ -1555,27 +1564,11 @@ function createConversation(host, row) {
         syncSteps(field);
         apply(event.target.value);
       });
-    } else {
-      const switchRow = text("div", "", "setting-switch");
-      const labelNode = text("span", label);
-      labelNode.id = `${fieldId}-label`;
-      const toggle = field.control = text("button", "", "switch");
-      toggle.type = "button";
-      toggle.setAttribute("role", "switch");
-      toggle.setAttribute("aria-checked", "false");
-      toggle.setAttribute("aria-labelledby", labelNode.id);
-      switchRow.append(labelNode, toggle);
-      section.append(switchRow);
-      toggle.addEventListener("click", () => {
-        const next = toggle.getAttribute("aria-checked") !== "true";
-        toggle.setAttribute("aria-checked", String(next));
-        apply(String(next));
-      });
     }
     settingFields.set(id, field);
     function apply(value) {
       const payload = id === "model" ? { provider: JSON.parse(value)[0], modelId: JSON.parse(value)[1] }
-        : id === "thinking" ? { level: value } : id === "notifications" ? { enabled: value === "true" } : { mode: value };
+        : id === "thinking" ? { level: value } : { mode: value };
       run(async () => {
         const captured = context();
         const receipt = await command(operation, payload);
@@ -2198,7 +2191,6 @@ function createConversation(host, row) {
       model: modelValue, thinking: state?.thinkingLevel,
       access: statuses["pi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
       integration: statuses["pi-integration-mode"]?.match(/^Integration: (\w+)$/)?.[1],
-      notifications: statuses["pi-notifications"] === "notify on" ? "true" : statuses["pi-notifications"] === "notify off" ? "false" : "",
     };
     const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready" && !busy;
     for (const [id, field] of settingFields) {
@@ -2231,16 +2223,12 @@ function createConversation(host, row) {
         }));
         field.signature = signature;
       }
-      let disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
       if (field.kind === "select") field.control.value = value;
-      else if (field.kind === "steps") {
+      else {
         for (const input of field.track.querySelectorAll("input")) input.checked = input.value === value;
         syncSteps(field, value || "Unknown");
-      } else {
-        field.control.setAttribute("aria-checked", String(value === "true"));
-        disabled ||= !value;
       }
-      field.control.disabled = disabled;
+      field.control.disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
     }
     $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("session.read");
     $("settings-hint").textContent = navigator.onLine === false ? "Offline. Current settings cannot be checked."
@@ -3109,6 +3097,7 @@ function createConversation(host, row) {
       element.hidden = !visible;
       chat.hidden = screen !== "conversation";
       $("options-screen").hidden = screen !== "options";
+      if (visible && screen === "options") void notifications.refresh();
       $("history-screen").hidden = screen !== "history";
       if (!wasChat && showChat) {
         $("transcript").scrollTop = savedScrollTop;
@@ -3125,6 +3114,7 @@ function createConversation(host, row) {
     dispose(cause = "session_disposed") {
       clearControlIntent();
       disposed = true;
+      sessionNotifications.dispose();
       ++connectionAttempt;
       recoveryAllowed = false;
       connected = false; grant = null; attachment = null;

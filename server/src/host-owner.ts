@@ -89,7 +89,7 @@ export type OwnedSessionSummary = Pick<OwnedSessionState, "phase" | "runtimeRevi
   sequence: number;
   piState?: Pick<RpcSessionState, "isStreaming" | "isCompacting" | "pendingMessageCount">;
   pendingInteractions: number;
-  accessMode?: string; integrationMode?: string; notificationsEnabled: boolean; cwd: string; project?: string;
+  accessMode?: string; integrationMode?: string; cwd: string; project?: string;
 };
 export type HostSummaries = {
   sessions: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedSessionSummary })[];
@@ -782,7 +782,7 @@ export class OwnedSession {
     return { ...this.activity(pendingInteractions > 0), sequence: this.sequence, phase: this.phase, runtimeRevision: this.runtimeRevision, controller: this.control.snapshot(), pendingInteractions,
       accessMode: this.conversation.status("pi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
       integrationMode: this.conversation.status("pi-integration-mode")?.match(/^Integration: (\w+)$/)?.[1],
-      notificationsEnabled: this.conversation.status("pi-notifications") === "notify on", cwd: this.workspace?.cwd ?? this.record.cwd,
+      cwd: this.workspace?.cwd ?? this.record.cwd,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,
       ...(state ? { piState: { isStreaming: state.isStreaming, isCompacting: state.isCompacting, pendingMessageCount: state.pendingMessageCount } } : {}) };
   }
@@ -1302,6 +1302,7 @@ export class OwnedSession {
       // Settings were authorized with the accepted prompt. They must complete
       // without depending on the creator keeping its control grant or window.
       for (const operation of STARTUP_OPERATIONS) {
+        if (operation === "notifications.set") continue; // No longer a session setting.
         const payload = item.startup![operation];
         if (!payload) continue;
         const setting = { operation, payload } as StartupSetting;
@@ -1561,9 +1562,6 @@ export class OwnedSession {
           } else if (flight.operation === "title.generate") {
             if (typeof result.data?.title !== "string") throw new Error("Missing generated title");
             outcome.result = { title: result.data.title };
-          } else if (flight.operation === "notifications.set") {
-            if (typeof result.data?.enabled !== "boolean") throw new Error("Missing notification setting");
-            outcome.result = { enabled: result.data.enabled };
           } else if (flight.operation.startsWith("workspace.")) {
             if (typeof result.data?.changed !== "boolean") throw new Error("Missing workspace completion");
             outcome.result = result.data;

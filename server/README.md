@@ -226,9 +226,14 @@ Supervised processes run without a shell under `env -i`: HOME, PATH and availabl
 USER/LOGNAME/LANG/LC_ALL/TMPDIR/PI_CODING_AGENT_DIR are captured at enable time.
 Desktop session variables (including DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR),
 ALERTER and PI_NOTIFICATION_*/PI_COMPLETION_*/PI_PERMISSION_* notification settings
-are also captured. Desktop notifications run on the execution host without requiring
-an open frontend or overview; Linux requires `notify-send` and access to the user's
-notification service, and macOS requires `alerter`.
+are also captured. The running service delivers desktop alerts for its own and
+registered remote sessions, even when Neovim is closed. Neovim's notification
+toggle saves an override on the local service for that host and session. Sessions
+without an override use the local `notifications.default` (enabled by default).
+Previously saved host-side session toggles don't carry over. Update and restart
+both ends of remote connections when switching to these preferences. Linux
+requires `notify-send` and access to the user's notification service; macOS
+requires `alerter`.
 `--path` overrides PATH and must include Node (for Pi's shebang) and required tool
 executables. Pi is discovered from the invoking PATH and its resolved path is saved
 for startup. New registrations launch `node` through the captured PATH, following

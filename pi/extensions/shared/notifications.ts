@@ -80,7 +80,7 @@ export function notificationBody(ctx: ExtensionContext): string {
 	return `${ctx.sessionManager.getSessionName() || basename(ctx.cwd)}\n${readableCwd(ctx.cwd)}`;
 }
 
-export function sendDesktopNotification(
+function sendNotification(
 	ctx: ExtensionContext,
 	options: Omit<DesktopDelivery, "body">,
 ): boolean {
@@ -88,21 +88,21 @@ export function sendDesktopNotification(
 		return false;
 	}
 	const notification = { id: randomUUID(), title: options.title, kind: options.kind, body: notificationBody(ctx).slice(0, 8192) };
-	const published = serviceManaged(ctx);
-	if (published) {
+	if (serviceManaged(ctx)) {
 		// Private live signal: the owner consumes it before conversation reduction.
 		// Publish even when this execution host has no desktop notifier installed.
 		ctx.ui.setStatus(DESKTOP_NOTIFICATION_STATUS, JSON.stringify(notification));
+		return true;
 	}
-	return deliverDesktopNotification({ ...notification, onError: options.onError }) || published;
+	return deliverDesktopNotification({ ...notification, onError: options.onError });
 }
 
 export function notifyPiNeedsInput(ctx: ExtensionContext, title = "Pi needs input", allowNotification = true): boolean {
-	if (!allowNotification || !notificationsEnabled()) {
+	if (!allowNotification || (!serviceManaged(ctx) && !notificationsEnabled())) {
 		return false;
 	}
 
-	return sendDesktopNotification(ctx, {
+	return sendNotification(ctx, {
 		title,
 		kind: "input",
 		onError: (error) => {
@@ -128,11 +128,11 @@ export function notifyPiError(ctx: ExtensionContext): boolean {
 }
 
 export function notifyPiOutcome(ctx: ExtensionContext, title: string, kind: "completion" | "error", force = false): boolean {
-	if (!notificationsEnabled() && !force) {
+	if (!force && !serviceManaged(ctx) && !notificationsEnabled()) {
 		return false;
 	}
 
-	return sendDesktopNotification(ctx, {
+	return sendNotification(ctx, {
 		title,
 		kind,
 		onError: (error) => {

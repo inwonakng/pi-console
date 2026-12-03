@@ -7,11 +7,14 @@ import { validBundled, type BundledOperation } from "./session-bundled.js";
 
 export const STARTUP_OPERATIONS = ["access.set", "integration.set", "notifications.set", "model.set", "thinking.set"] as const;
 export type StartupSetting = Extract<NativeOperation | BundledOperation, { operation: typeof STARTUP_OPERATIONS[number] }>;
-export type StartupSettings = { [K in StartupSetting["operation"]]?: Extract<StartupSetting, { operation: K }>["payload"] };
+export type StartupSettings = { [K in StartupSetting["operation"]]?: Extract<StartupSetting, { operation: K }>["payload"] }
+  & { "notifications.set"?: { enabled: boolean } };
 export function validStartupSettings(value: unknown): value is StartupSettings {
   return object(value) && Object.entries(value).every(([operation, payload]) =>
     (STARTUP_OPERATIONS as readonly string[]).includes(operation) && object(payload)
-      && (validNative(operation, payload) || validBundled(operation, payload)));
+      && (operation === "notifications.set" // Legacy window receipts include this slot in their fingerprint.
+        ? Object.keys(payload).length === 1 && typeof payload.enabled === "boolean"
+        : validNative(operation, payload) || validBundled(operation, payload)));
 }
 
 export type AcceptedQueueItem = {

@@ -122,15 +122,15 @@ is not enough. No Apple Developer account or native app is required.
 
 The switch is off by default and applies only to this device/browser installation.
 It persists across page and server restarts. Turning it off unregisters this
-subscription without changing desktop delivery or other devices. The existing
-per-session **Host notifications** option still controls which events Pi emits;
-it must also be on. Needs-input alerts (including approvals/integration), finished,
-and error alerts use the same live events as desktop, including enabled registered
-remote hosts. The backend sends them even when the phone app is closed. Clicking
+subscription and its session selections without changing desktop delivery or
+other devices. Turn on **Notify on this device** in Session settings or the
+session's quick menu. Sessions start off, including for existing subscriptions.
+Needs-input, finished, and error alerts are available for local sessions and
+sessions on enabled registered remote hosts. The backend sends them even when the phone app is closed. Clicking
 an alert opens the corresponding session, preserving drafts in an already-open
 app. Stopped sessions still require an explicit resume in History.
 
-The service stores signing keys and subscriptions in its private `web-push.json`
+The service stores signing keys, subscriptions, and session selections in its private `web-push.json`
 (mode 0600). Keep this file across upgrades; losing it requires enabling
 notifications again. Up to 32 device subscriptions are supported. The server
 requires outbound HTTPS access to the browser push provider (Apple's

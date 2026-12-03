@@ -4,11 +4,11 @@ import { object } from "./pi-records.js";
 import { validBundled, type BundledOperation } from "./session-bundled.js";
 import { CommandError, commandFingerprint } from "./session-commands.js";
 
-export type ManagementOperation = Extract<BundledOperation, { operation: "access.set" | "access.cycle" | "integration.set" | "integration.cycle" | "notifications.set" }>
+export type ManagementOperation = Extract<BundledOperation, { operation: "access.set" | "access.cycle" | "integration.set" | "integration.cycle" }>
   | { operation: "session.kill"; payload: { confirmed: true } }
   | { operation: "turn.abort"; payload: Record<string, never> };
 export type ManagementCommand = { version: 1; id: string; sessionId: string; serviceEpoch: string; runtimeRevision: number } & ManagementOperation;
-const settings = new Set(["access.set", "access.cycle", "integration.set", "integration.cycle", "notifications.set"]);
+const settings = new Set(["access.set", "access.cycle", "integration.set", "integration.cycle"]);
 
 /** Authenticated session management, settings and interruption without control transfer. */
 export function managementCommand(value: unknown): ManagementCommand {

@@ -22,7 +22,6 @@ export function validPublicBundled(operation, p) {
     case "workspace.undo": case "workspace.revert": return exact(p, ["id", "reason"]) && entry(p.id)
       && typeof p.reason === "string" && !!p.reason.trim() && !p.reason.includes("\0") && Buffer.byteLength(p.reason) <= 8192;
     case "history.prune": case "title.generate": case "side.open": return exact(p, []);
-    case "notifications.set": return exact(p, ["enabled"]) && typeof p.enabled === "boolean";
     case "side.reset": return exact(p, ["fromId", "abort"]) && entry(p.fromId) && typeof p.abort === "boolean";
     case "side.select": return exact(p, ["id", "fromId", "abort"]) && entry(p.id) && entry(p.fromId) && typeof p.abort === "boolean";
     case "side.delete": case "side.abort": return exact(p, ["id"]) && entry(p.id);

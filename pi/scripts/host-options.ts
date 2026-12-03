@@ -37,7 +37,6 @@ export default function hostOptions(pi: ExtensionAPI): void {
         defaults: {
           accessMode: settings["access-mode"]?.default ?? "ask",
           integrationMode: settings["integration-mode"]?.default ?? "ask",
-          notificationsEnabled: settings.notifications?.default !== "disabled",
           ...(model && !modelStatus ? { model: { provider: model.provider, id: model.id },
             thinkingLevel: pi.getThinkingLevel(), contextWindow: model.contextWindow } : { modelStatus }),
         },

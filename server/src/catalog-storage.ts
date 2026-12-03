@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { object } from "./pi-records.js";
@@ -94,6 +94,22 @@ export async function privateJson(path: string, limit: number): Promise<unknown>
     try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
     catch { throw new Error(`Invalid service JSON: ${path}`); }
   } finally { await file.close(); }
+}
+
+export async function replacePrivateJson(path: string, value: unknown, limit: number): Promise<void> {
+  const json = JSON.stringify(value) + "\n";
+  if (Buffer.byteLength(json) > limit) throw new Error("Notification preferences exceed the storage limit");
+  const temporary = join(dirname(path), `.notification-${randomUUID()}.tmp`);
+  try {
+    const file = await open(temporary, "wx", 0o600);
+    try { await file.writeFile(json); await file.sync(); }
+    finally { await file.close(); }
+    await rename(temporary, path);
+    await syncDirectory(dirname(path));
+  } finally {
+    try { await unlink(temporary); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
 }
 
 /** Schema-1 import validation only; these historical ceilings do not limit SQLite. */

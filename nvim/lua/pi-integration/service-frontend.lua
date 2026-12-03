@@ -629,11 +629,14 @@ local function session_pinned()
 	end
 	return false
 end
-function M.host_rows_changed(identity)
-	if identity ~= M.config.expected_host then return end
-	local pinned = session_pinned()
-	if pinned == state.pinned then return end
-	state.pinned = pinned
+local function notification_status()
+	return require("pi-integration.service-hosts").notification_status(M.config.expected_host, session_id)
+end
+function M.host_rows_changed(identity, desktop_changed)
+	if identity ~= M.config.expected_host and not desktop_changed then return end
+	local pinned, notifications = session_pinned(), notification_status()
+	if pinned == state.pinned and notifications == state.notification_status then return end
+	state.pinned, state.notification_status = pinned, notifications
 	if state.frontend_visible then statusline.update(ctx) end
 end
 local function update_status_state()
@@ -667,10 +670,7 @@ local function update_status_state()
 	require("pi-integration.keymaps").update_kill({ state = state, actions = M, buffer = ctx.buffer })
 	state.access_mode = (statuses["pi-access-mode"] or ""):match("^Mode: (%w+)$") or defaults.accessMode
 	state.integration_mode = (statuses["pi-integration-mode"] or ""):match("^Integration: (%w+)$") or defaults.integrationMode
-	state.notification_status = statuses["pi-notifications"]
-	if not state.notification_status and defaults.notificationsEnabled ~= nil then
-		state.notification_status = defaults.notificationsEnabled and "notify on" or "notify off"
-	end
+	state.notification_status = notification_status()
 	state.workspace = owner and owner.workspace or (not session_id and { localCheckout = true, cwd = selected_cwd } or nil)
 	local stats_key = state.workspace and state.workspace.id and table.concat({ tostring(session_id), tostring(current_revision()), state.workspace.id }, "/")
 	if stats_key ~= workspace_stats.key then
@@ -686,7 +686,6 @@ local function update_status_state()
 	local context_window = defaults.contextWindow
 	if pending_settings["access.set"] then state.access_mode = pending_settings["access.set"].mode end
 	if pending_settings["integration.set"] then state.integration_mode = pending_settings["integration.set"].mode end
-	if pending_settings["notifications.set"] then state.notification_status = pending_settings["notifications.set"].enabled and "notify on" or "notify off" end
 	if pending_settings["model.set"] then
 		local pending = pending_settings["model.set"]
 		if pending.provider ~= state.provider or pending.modelId ~= state.model_id then state.thinking_level = nil end
@@ -712,7 +711,6 @@ local function update_status_state()
 	if initial then
 		if statuses["pi-access-mode"] then initial.accessMode = nil end
 		if statuses["pi-integration-mode"] then initial.integrationMode = nil end
-		if statuses["pi-notifications"] then initial.notificationsEnabled = nil end
 		if pi_state.model then initial.model, initial.modelStatus = nil, nil end
 		if statuses["pi-console-model-readiness"] == "unavailable" then initial.model, initial.modelStatus = nil, nil end
 		if pi_state.thinkingLevel then initial.thinkingLevel = nil end
@@ -1700,7 +1698,7 @@ advance_start = function()
 	end
 	if start.busy or snapshot.phase ~= "ready" then return end
 	start.context = stamp()
-	for _, operation in ipairs({ "access.set", "integration.set", "notifications.set", "model.set", "thinking.set" }) do
+	for _, operation in ipairs({ "access.set", "integration.set", "model.set", "thinking.set" }) do
 		local payload = pending_settings[operation]
 		if payload then
 			start.busy = true
@@ -1829,7 +1827,6 @@ function M.submit_prompt(original)
 	if not session_id then
 		-- Preserve the displayed selection across allocation and partial snapshots.
 		startup_status = { accessMode = state.access_mode, integrationMode = state.integration_mode,
-			notificationsEnabled = state.notification_status and state.notification_status == "notify on",
 			model = state.model_id and { provider = state.provider, id = state.model_id },
 			modelStatus = state.model_status, thinkingLevel = state.thinking_level, sessionStats = state.session_stats }
 	end
@@ -2796,7 +2793,8 @@ function M.pick_spawn(run_id)
 		preview_text = function(run) return table.concat(describe_run(run), "\n") end, preview_filetype = "markdown" }, pick_actions)
 end
 function M.toggle_notifications()
-	setting("notifications.set", { enabled = state.notification_status ~= "notify on" })
+	local ok, err = require("pi-integration.service-hosts").toggle_notifications(M.config.expected_host, session_id)
+	if not ok then notify(err, vim.log.levels.WARN) end
 end
 function M.retitle() command("title.generate", {}) end
 function M.toggle_pin()
@@ -3359,11 +3357,11 @@ for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart"
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "toggle_side", "new_side", "pick_side", "abort_side",
 	"pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
-	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode", "toggle_notifications" }) do
+	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode" }) do
 	local fn = M[name]
 	M[name] = function(...)
 		if M.config.role ~= "conversation" then return fn(...) end
-		if (not session_id or ctx.ui.window_id) and (name:find("access_mode", 1, true) or name:find("integration_mode", 1, true) or name == "toggle_notifications") then
+		if (not session_id or ctx.ui.window_id) and (name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)) then
 			return fn(...)
 		end
 		local args = { ... }

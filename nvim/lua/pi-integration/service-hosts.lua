@@ -137,6 +137,9 @@ local function flush_cache(host)
 	host.cache_retry_at = not ok and vim.uv.now() + 1000 or nil
 end
 local function cache(host, result)
+	local desktop = not host.remote and result.desktopNotifications or nil
+	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
+	host.desktop_notifications = desktop
 	host.rows, host.groups, host.cache_dirty = result.sessions, result.groups or {}, true
 	for _, row in ipairs(host.rows) do
 		require("pi-integration.logs").worker_failure(host.host_id, host.alias, row.id, row.lastFailure,
@@ -144,7 +147,7 @@ local function cache(host, result)
 	end
 	flush_cache(host)
 	local frontend = package.loaded["pi-integration.service-frontend"]
-	if frontend and frontend.host_rows_changed then frontend.host_rows_changed(host.host_id) end
+	if frontend and frontend.host_rows_changed then frontend.host_rows_changed(host.host_id, desktop_changed) end
 end
 local function stop(host)
 	if host.connection then host.connection.close() end
@@ -296,6 +299,33 @@ function M.find(identity)
 	end
 	return fallback
 end
+local function notification_service(identity)
+	local host = M.find(identity)
+	return host and not host.remote and host or hosts["local"]
+end
+function M.notification_status(identity, session_id)
+	if not identity or not session_id then return nil end
+	local service = notification_service(identity)
+	local prefs = service and service.connected and service.desktop_notifications
+	if not prefs then return nil end
+	local enabled = prefs.overrides[identity .. ":" .. session_id]
+	if enabled == nil then enabled = prefs.defaultEnabled end
+	return enabled and "notify on" or "notify off"
+end
+function M.toggle_notifications(identity, session_id)
+	if not identity or not session_id then return nil, "No session to notify about" end
+	M.start()
+	local service = notification_service(identity)
+	if not service or not service.connected then return nil, "Local notification service disconnected" end
+	if not vim.tbl_contains(service.hello.capabilities or {}, "notifications.desktop.toggle") then
+		return nil, "Update and restart the local notification service"
+	end
+	service.connection.request("notifications.desktop.toggle", { hostId = identity, sessionId = session_id }, function(ok, result)
+		if ok then notify(result.enabled and "Desktop notifications on" or "Desktop notifications off")
+		else notify(result.message or "Could not change desktop notifications") end
+	end)
+	return true
+end
 local function known_hosts(connected_only)
 	local owners = {}
 	local keys = vim.tbl_keys(hosts); table.sort(keys)
@@ -376,7 +406,6 @@ local function list_entries(attachments)
 					subagent_runs = active_runs, subagents = #active_runs,
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
 					access_mode = live.accessMode, integration_mode = live.integrationMode,
-					notification_status = host.connected and row.live and (live.notificationsEnabled and "notify on" or "notify off") or nil,
 					channel = channel, service_epoch = host.hello and host.hello.serviceEpoch,
 					runtime_revision = row.live and row.live.runtimeRevision })
 			end
@@ -909,6 +938,7 @@ function M.management_operations()
 	end)
 end
 function M.manage(entry, action, argument)
+	if action == "toggle_notifications" then return M.toggle_notifications(entry.host_id, entry.session_id) end
 	if not entry.session_id then
 		if action ~= "kill" or not entry.frontend_pane then return nil, "Frontend has no session yet" end
 		vim.ui.select({ "Close frontend", "Cancel" }, { prompt = "Close this unstarted frontend? Local drafts are preserved." }, function(choice)
@@ -924,7 +954,7 @@ function M.manage(entry, action, argument)
 	if not vim.tbl_contains(host.hello.capabilities or {}, "session.manage") then return nil, "Server does not support session management" end
 	local operations = { cycle_access_mode = "access.cycle", set_access_mode = "access.set",
 		cycle_integration_mode = "integration.cycle", set_integration_mode = "integration.set",
-		toggle_notifications = "notifications.set", kill = "session.kill", interrupt = "turn.abort" }
+		kill = "session.kill", interrupt = "turn.abort" }
 	local operation = operations[action]
 	if not operation then return nil, "Unsupported management action" end
 	local frontend = require("pi-integration.service-frontend")
@@ -937,7 +967,6 @@ function M.manage(entry, action, argument)
 		if action == "cycle_access_mode" then payload = { modes = frontend.config.access_modes }
 		elseif action == "cycle_integration_mode" then payload = { modes = frontend.config.integration_modes }
 		elseif action == "set_access_mode" or action == "set_integration_mode" then payload = { mode = argument }
-		elseif action == "toggle_notifications" then payload = { enabled = entry.notification_status ~= "notify on" }
 		elseif action == "interrupt" then payload = {}
 		else payload = { confirmed = true } end
 		local envelope = { version = 1, id = uid(), sessionId = entry.session_id, serviceEpoch = entry.service_epoch,

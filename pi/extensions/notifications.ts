@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerServiceOperation } from "./shared/service-operation";
+import { serviceManaged } from "./shared/service-ui";
 import {
 	notificationsEnabled,
 	notifyPiError,
@@ -21,6 +21,7 @@ function setStatus(ctx: ExtensionContext): void {
 }
 
 function restoreNotifications(ctx: ExtensionContext): void {
+	if (serviceManaged(ctx)) return;
 	const stored = loadSessionSetting(ctx, NOTIFICATIONS_SETTING);
 	setNotificationsEnabled(typeof stored === "boolean"
 		? stored
@@ -97,14 +98,6 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 		notifyPiFinished(ctx);
 	});
 
-	registerServiceOperation(pi, "notifications.set", async ({ enabled }, ctx) => {
-		const changed = enabled !== notificationsEnabled();
-		setNotificationsEnabled(enabled);
-		if (changed) saveSessionSetting(pi, NOTIFICATIONS_SETTING, enabled);
-		setStatus(ctx);
-		return { enabled: notificationsEnabled() };
-	});
-
 	pi.registerCommand("pi-notify", {
 		description: "Toggle desktop notifications for Pi completion, errors and requests for user input: /pi-notify [on|off|toggle|test]",
 		handler: async (args, ctx) => {
@@ -115,6 +108,10 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 				return;
 			}
 
+			if (serviceManaged(ctx)) {
+				ctx.ui.notify("Change notifications in the frontend on the device that should receive them.", "info");
+				return;
+			}
 			const mode = parseNotificationMode(args);
 			if (mode === undefined) {
 				ctx.ui.notify("Usage: /pi-notify [on|off|toggle|test]", "warning");
