@@ -234,6 +234,8 @@ function M.open(config)
 				local badge = build_info.is_dev(entry) and "DEV " or ""
 				local suffix = (node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or "") .. session_list.command_suffix(entry)
 				table.insert(lines, prefix .. badge .. text(entry.title) .. suffix)
+				local pin_icon, pin_hl = icons.pin(entry.pinned)
+				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				if badge ~= "" then highlight(row, #prefix, #prefix + 3, "PiBuildDev") end
 				highlight(row, #prefix + #badge, #lines[row] - #suffix, entry.is_new_session and "PiOverviewNewSession" or "PiOverviewTitle")
 				if suffix ~= "" then highlight(row, #lines[row] - #suffix, #lines[row], "PiSubagent") end

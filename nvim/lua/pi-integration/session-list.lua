@@ -51,7 +51,7 @@ function M.group_label(node, compact)
 end
 
 function M.session_prefix(node)
-	local pin = node.entry.pinned and " " or "  "
+	local pin = icons.pin(node.entry.pinned) .. " "
 	local arrow = node.running > 0 and (node.expanded and "▾ " or "▸ ") or "  "
 	return pin .. arrow
 end

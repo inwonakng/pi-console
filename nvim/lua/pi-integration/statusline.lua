@@ -633,9 +633,15 @@ local function header_formats(state, width)
 		right_plain = truncate_plain_to_width(right_plain, right_width)
 		right = statusline_text(right_plain, "PiUsageStats")
 	end
-	local cwd_width = math.max(0, width - vim.fn.strdisplaywidth(right_plain) - 4)
+	local pin = ""
+	if state.pinned ~= nil then
+		local icon, hl = icons.pin(state.pinned)
+		pin = statusline_text(" " .. icon, hl)
+	end
+	local pin_width = pin ~= "" and 2 or 0
+	local cwd_width = math.max(0, width - vim.fn.strdisplaywidth(right_plain) - 4 - pin_width)
 	local cwd = truncate_plain_to_width(single_line(project_name(state)), cwd_width)
-	local details = statusline_text(" " .. cwd, "PiUsageStats")
+	local details = statusline_text(" " .. cwd, "PiUsageStats") .. pin
 		.. "%=" .. right .. "%#PiUsageStats# %*"
 	return statusline_text(" " .. truncate_plain_to_width(title, math.max(0, width - 2)), "PiSessionTitle") .. "%*", details
 end

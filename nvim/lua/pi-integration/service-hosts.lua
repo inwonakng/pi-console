@@ -143,6 +143,8 @@ local function cache(host, result)
 			row.live and row.live.phase)
 	end
 	flush_cache(host)
+	local frontend = package.loaded["pi-integration.service-frontend"]
+	if frontend and frontend.host_rows_changed then frontend.host_rows_changed(host.host_id) end
 end
 local function stop(host)
 	if host.connection then host.connection.close() end

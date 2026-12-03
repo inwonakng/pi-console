@@ -1,6 +1,12 @@
 -- Shared by the compact overview and managed tmux window titles.
 -- Colors use Catppuccin Frappe with a dedicated new-session accent.
 local M = { animation_interval_ms = 500, subagent_icon = "󰇥" }
+-- Material bookmark pair: same grid, so toggling a pin keeps the column width.
+M.pinned_icon, M.unpinned_icon = "\u{F00C0}", "\u{F00C3}"
+function M.pin(pinned)
+	if pinned then return M.pinned_icon, "PiPinned" end
+	return M.unpinned_icon, "PiUnpinned"
+end
 -- The conversation footer uses these same frames at its faster local cadence.
 M.working_frames = { "⠖", "⠲", "⢒", "⢰", "⣰", "⣠", "⣄", "⣆" }
 local loading_frames = { "󰞌", "󰔟", "󰚭" }

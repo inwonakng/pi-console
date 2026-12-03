@@ -620,6 +620,22 @@ ctx.transcript.refresh_ui = function()
 	end
 	if sync_pending then vim.schedule(sync_pending) end
 end
+-- Pins live in host summaries, not the conversation snapshot.
+local function session_pinned()
+	if not session_id then return nil end
+	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
+	for _, row in ipairs(host and host.rows or {}) do
+		if row.id == session_id then return row.pinned == true end
+	end
+	return false
+end
+function M.host_rows_changed(identity)
+	if identity ~= M.config.expected_host then return end
+	local pinned = session_pinned()
+	if pinned == state.pinned then return end
+	state.pinned = pinned
+	if state.frontend_visible then statusline.update(ctx) end
+end
 local function update_status_state()
 	if state.history_operation and snapshot and snapshot.conversation.statuses["pi-history-revert"] == "pending" then
 		state.history_operation.reverting = true
@@ -635,6 +651,7 @@ local function update_status_state()
 	state.session_id = session_id
 	state.session_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
 	state.host_name = current_owner_label()
+	state.pinned = session_pinned()
 	state.connection_status = job and (hello and "connected" or "connecting") or "disconnected"
 	local status_error = owner and owner.error or not attachment and session_error or nil
 	if status_error and state.status_error ~= status_error then notify(status_error, vim.log.levels.ERROR) end
