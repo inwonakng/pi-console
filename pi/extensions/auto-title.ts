@@ -6,7 +6,11 @@ import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./share
 
 const TITLE_MAX_TOKENS = 800;
 const TITLE_TIMEOUT_MS = 60_000;
+const TITLE_EXCHANGES = 3;
+const TITLE_MESSAGE_LIMIT = 500;
+const TITLE_PROMPT_LIMIT = 3600;
 const LABEL_ENTRY = "pi-session-label";
+const HANDOFF_ENTRY = "pi-handoff";
 type SessionLabel = { title: string; slug?: string };
 const TITLE_SYSTEM_PROMPT = [
 	'You generate conversation labels. Output ONLY a JSON object: {"title":"...","slug":"..."}.',
@@ -134,7 +138,7 @@ function savedLabel(ctx: ExtensionContext, title: string | undefined): SessionLa
 }
 
 function titleUserPrompt(text: string) {
-	return `Generate a title and short slug for this conversation:\n${text.slice(0, 1200)}`;
+	return `Generate a title and short slug for this conversation:\n${text.slice(0, TITLE_PROMPT_LIMIT)}`;
 }
 
 function previewText(value: unknown, limit = 160) {
@@ -178,6 +182,33 @@ function branchUserMessages(ctx: ExtensionContext) {
 		.getBranch()
 		.flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [messageText(entry.message)] : [])
 		.filter((text) => text.trim() !== "");
+}
+
+// An exchange is a user message (or handoff briefing) and the turn's final assistant text.
+type Exchange = { label: "User" | "Handoff briefing"; request: string; reply?: string };
+
+function branchExchanges(ctx: ExtensionContext) {
+	const exchanges: Exchange[] = [];
+	for (const entry of ctx.sessionManager.getBranch()) {
+		if (entry.type === "custom_message" && entry.customType === HANDOFF_ENTRY) {
+			const text = messageText(entry);
+			if (text.trim()) exchanges.push({ label: "Handoff briefing", request: text });
+		} else if (entry.type === "message" && entry.message.role === "user") {
+			const text = messageText(entry.message);
+			if (text.trim()) exchanges.push({ label: "User", request: text });
+		} else if (entry.type === "message" && entry.message.role === "assistant" && exchanges.length) {
+			const text = messageText(entry.message);
+			if (text.trim()) exchanges[exchanges.length - 1].reply = text;
+		}
+	}
+	return exchanges;
+}
+
+function conversationPrompt(exchanges: Exchange[]) {
+	return exchanges.slice(-TITLE_EXCHANGES).flatMap((exchange) => [
+		`${exchange.label}: ${previewText(exchange.request, TITLE_MESSAGE_LIMIT)}`,
+		...(exchange.reply ? [`Assistant: ${previewText(exchange.reply, TITLE_MESSAGE_LIMIT)}`] : []),
+	]).join("\n\n");
 }
 
 function branchUserMessagesWithEvent(ctx: ExtensionContext, message: unknown) {
@@ -291,10 +322,13 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		titleGenerationInFlightForSession = sessionKey;
 
 		const prompt = userMessages[0];
+		const exchanges = branchExchanges(ctx);
+		const last = exchanges[exchanges.length - 1];
+		if (last?.label !== "User" || last.request !== prompt) exchanges.push({ label: "User", request: prompt });
 		ctx.ui.setStatus("pi-session-title", "Generating title…");
 
 		const signal = sessionController.signal;
-		void modelTitle(prompt, ctx, signal)
+		void modelTitle(conversationPrompt(exchanges), ctx, signal)
 			.then((label) => {
 				if (signal.aborted || currentSessionKey() !== sessionKey || pi.getSessionName()) {
 					return;
@@ -375,17 +409,18 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 	});
 
 	const retitle = async (ctx: ExtensionContext, catchWriteError = false): Promise<{ title: string } | undefined> => {
-		const prompt = branchUserMessages(ctx).slice(0, 3).join("\n\n");
-		if (!prompt) {
-			ctx.ui.notify("No user messages to title.", "warning");
+		const exchanges = branchExchanges(ctx);
+		if (!exchanges.length) {
+			ctx.ui.notify("No messages to title.", "warning");
 			return;
 		}
+		const prompt = exchanges[exchanges.length - 1].request;
 
 		const signal = sessionController.signal;
 		const originalTitle = pi.getSessionName();
 		let label: Awaited<ReturnType<typeof modelTitle>> | undefined;
 		try {
-			label = await modelTitle(prompt, ctx, signal);
+			label = await modelTitle(conversationPrompt(exchanges), ctx, signal);
 			if (signal.aborted || pi.getSessionName() !== originalTitle) return;
 			setTitle(pi, ctx, label.title, label.slug);
 		} catch (error) {
@@ -405,7 +440,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 	};
 	registerServiceOperation(pi, "title.generate", (_payload, ctx) => retitle(ctx));
 	pi.registerCommand("pi-retitle", {
-		description: "Regenerate the current session title and short tab slug using the title model",
+		description: "Regenerate the current session title and short tab slug from the latest exchanges",
 		handler: async (_args, ctx) => { await retitle(ctx, true); },
 	});
 
