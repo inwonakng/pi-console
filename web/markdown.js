@@ -21,6 +21,7 @@ function linkTarget(href) {
 function codeBlock(value) {
   const button = element("button", "Copy");
   button.type = "button";
+  button.className = "button";
   button.setAttribute("aria-label", "Copy code");
   button.setAttribute("aria-live", "polite");
   let resetTimer;

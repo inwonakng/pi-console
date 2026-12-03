@@ -49,8 +49,8 @@ function workspaceSummaryNode(value) {
   });
   return node;
 }
-const button = (label, action, disabled = false) => {
-  const node = text("button", label);
+const button = (label, action, disabled = false, className = "button") => {
+  const node = text("button", label, className);
   node.type = "button";
   node.disabled = disabled;
   node.addEventListener("click", action);
@@ -813,9 +813,8 @@ function renderOverview() {
       if (rows.hidden) groupLayout.collapsed.delete(name); else groupLayout.collapsed.add(name);
       saveGroupLayout();
       renderOverview();
-    });
+    }, false, "group-toggle");
     rows.hidden = groupLayout.collapsed.has(name);
-    toggle.className = "group-toggle";
     toggle.setAttribute("aria-controls", rows.id);
     toggle.setAttribute("aria-expanded", String(!rows.hidden));
     const label = text("span", name, "group-name");
@@ -823,8 +822,8 @@ function renderOverview() {
     const arrow = text("span", rows.hidden ? "▸" : "▾", "group-chevron");
     arrow.setAttribute("aria-hidden", "true");
     toggle.append(arrow, label, size);
-    const menu = button("...", () => showGroupActions(name));
-    menu.className = "group-menu";
+    const menu = button("", () => showGroupActions(name), false, "button icon-button group-menu");
+    menu.append($("menu-icon").content.cloneNode(true));
     menu.setAttribute("aria-label", `Actions for ${name}`);
     menu.setAttribute("aria-haspopup", "dialog");
     menu.setAttribute("aria-controls", "group-actions-dialog");
@@ -863,15 +862,14 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   const headingRow = text("div", "", "session-entry-heading");
   const canStop = canRequestSessionStop(host, row);
   bindSessionReorder(link, key, sessionName(row), name, keys, canStop);
-  const actions = button("...", () => showSessionActions(host, row));
-  actions.className = "session-menu";
+  const actions = button("", () => showSessionActions(host, row), false, "button icon-button session-menu");
+  actions.append($("menu-icon").content.cloneNode(true));
   actions.setAttribute("aria-label", `Actions for ${sessionName(row)}`);
   actions.setAttribute("aria-haspopup", "dialog");
   actions.setAttribute("aria-controls", "session-actions-dialog");
   headingRow.append(link, actions);
   const swipe = text("div", "", "session-swipe");
-  const stop = button("Stop", () => queueSessionStop(host, row), !canStop);
-  stop.className = "session-stop";
+  const stop = button("Stop", () => queueSessionStop(host, row), !canStop, "session-stop");
   stop.setAttribute("aria-label", `Stop ${sessionName(row)}; history is kept`);
   swipe.append(stop, headingRow);
   entry.append(swipe);
@@ -1030,7 +1028,7 @@ function showGroupActions(name) {
       saveGroupLayout();
       renderOverview();
     }, !editable);
-    remove.className = "danger";
+    remove.classList.add("danger");
     choices.push(remove);
   }
   $("group-actions-name").textContent = name;
@@ -1443,6 +1441,8 @@ function returnToPage() {
   refreshViewedStatus();
   scheduleRecovery(true);
 }
+// Enable :active feedback on iOS even for controls outside the swipe rows.
+document.addEventListener("touchstart", () => {}, { passive: true });
 window.addEventListener("focus", returnToPage);
 document.addEventListener("visibilitychange", returnToPage);
 window.addEventListener("online", returnToPage);
@@ -1891,8 +1891,7 @@ function createConversation(host, row) {
     const list = $("history-list"), fragment = document.createDocumentFragment();
     for (const row of historyRows) {
       const node = row.node;
-      const item = row.button = button("", () => selectHistoryRow(row));
-      item.className = "history-turn";
+      const item = row.button = button("", () => selectHistoryRow(row), false, "history-turn");
       item.dataset.kind = node.kind;
       item.setAttribute("aria-pressed", "false");
       item.classList.toggle("history-context", row.context);
@@ -2668,7 +2667,8 @@ function createConversation(host, row) {
       });
       const respond = response => answer(response);
       if (request.method === "confirm") {
-        answers.append(button("Approve", () => respond({ confirmed: true })), button("Deny", () => respond({ confirmed: false })));
+        answers.append(button("Approve", () => respond({ confirmed: true }), false, "button soft"),
+          button("Deny", () => respond({ confirmed: false })));
       } else if (request.method === "select") {
         for (const option of request.options) answers.append(button(option, () => respond({ value: option })));
       } else {
@@ -2680,12 +2680,12 @@ function createConversation(host, row) {
         const label = text("label", "Answer");
         label.htmlFor = input.id;
         fieldset.append(label, input);
-        const submit = text("button", "Send answer");
+        const submit = text("button", "Send answer", "button soft");
         submit.type = "submit";
         answers.append(submit);
         form.addEventListener("submit", event => { event.preventDefault(); respond({ value: input.value }); });
       }
-      answers.append(button("Cancel question", () => answer(null)));
+      answers.append(button("Cancel question", () => answer(null), false, "button quiet"));
       fieldset.append(answers);
       form.append(fieldset);
       return form;
@@ -3410,7 +3410,7 @@ function spawnInteractionNode(interaction, key) {
     const id = workerRunId(run);
     if (typeof id !== "string" || !id) continue;
     const label = workerLabel(run);
-    const open = text("button", runs.length > 1 ? `Open subagent: ${label}` : "Open subagent");
+    const open = text("button", runs.length > 1 ? `Open subagent: ${label}` : "Open subagent", "button soft");
     open.type = "button";
     open.dataset.openSubagent = id;
     open.dataset.label = label;

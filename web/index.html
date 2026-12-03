@@ -19,7 +19,15 @@
   <div id="stop-notices" aria-label="Scheduled session stops"></div>
   <main id="panels">
     <section id="overview" aria-label="Session overview" tabindex="-1">
-      <div class="overview-heading"><h1><button id="refresh-app" class="brand" type="button" aria-label="pi-console: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">pi-console</button></h1><div class="actions"><button id="settings" type="button" aria-haspopup="dialog">Settings</button><button id="history">History</button><button id="new-group" type="button" disabled>New group</button><button id="new-session" disabled>New session</button></div></div>
+      <div class="overview-heading">
+        <h1><button id="refresh-app" class="brand" type="button" aria-label="pi-console: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">pi-console</button></h1>
+        <div class="actions">
+          <button id="settings" class="button" type="button" aria-haspopup="dialog">Settings</button>
+          <button id="history" class="button">History</button>
+          <button id="new-group" class="button" type="button" disabled>New group</button>
+          <button id="new-session" class="button primary" disabled>New session</button>
+        </div>
+      </div>
       <div class="filters">
         <label for="search">Filter sessions<input id="search" type="search" placeholder="Title, directory or host" autocomplete="off"></label>
         <label for="host-filter">Host<select id="host-filter"><option value="">All hosts</option></select></label>
@@ -29,15 +37,23 @@
       <nav id="session-list" aria-label="Live and pinned sessions"><p class="empty">Connect to see sessions across registered hosts.</p></nav>
     </section>
   </main>
+  <template id="menu-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg></template>
   <template id="conversation-template">
     <section class="conversation" aria-label="Session" hidden>
       <div data-id="notice" class="notice" role="alert" hidden></div>
       <section data-id="chat-screen" class="chat-screen" aria-label="Conversation" tabindex="-1">
         <header class="screen-header">
-          <button data-id="back" type="button" aria-label="Back to overview">Back</button>
+          <button data-id="back" class="button icon-button" type="button" aria-label="Back to overview">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
+          </button>
           <div class="session-heading"><h2 data-id="session-title"></h2><span data-id="session-status" class="status" role="status"></span></div>
-          <button data-id="history" type="button">History</button>
-          <button data-id="options" type="button">Options</button>
+          <button data-id="history" class="button" type="button">History</button>
+          <button data-id="options" class="button icon-button" type="button" aria-label="Options" title="Options">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"/>
+              <circle cx="7.5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="16.5" cy="12" r="1.25"/>
+            </svg>
+          </button>
         </header>
         <div class="transcript-area">
           <div data-id="transcript" class="transcript" tabindex="0" aria-label="Conversation transcript">
@@ -47,41 +63,46 @@
               <div data-id="interaction-list"></div>
             </section>
           </div>
-          <button data-id="latest" class="latest" hidden>Jump to latest</button>
-          <button data-id="activity-return" class="activity-return" aria-label="Collapse activities" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 14V2M3 7l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Collapse activities</button>
+          <button data-id="latest" class="button latest" hidden>Jump to latest</button>
+          <button data-id="activity-return" class="button activity-return" aria-label="Collapse activities" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 14V2M3 7l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Collapse activities</button>
         </div>
         <form data-id="composer" class="composer">
           <label data-id="prompt-label" class="sr-only">Prompt</label>
           <div class="composer-row">
             <textarea data-id="prompt" rows="1" placeholder="Write a prompt..." disabled></textarea>
-            <button data-id="abort" type="button" disabled hidden>Stop</button>
-            <button data-id="send" type="submit" disabled>Send</button>
+            <button data-id="abort" class="button danger" type="button" disabled hidden>Stop</button>
+            <button data-id="send" class="button primary" type="submit" disabled>Send</button>
           </div>
           <div data-id="composer-hint" class="composer-hint" role="status">Take control in Options to send a prompt.</div>
         </form>
       </section>
       <section data-id="options-screen" class="options-screen" aria-label="Session options" tabindex="-1" hidden>
-        <header class="screen-header"><button data-id="options-back" type="button" aria-label="Back to conversation">Back</button><h2>Session options</h2></header>
+        <header class="screen-header">
+          <button data-id="options-back" class="button icon-button" type="button" aria-label="Back to conversation">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
+          </button>
+          <h2>Session options</h2>
+        </header>
         <div class="options-content">
           <section class="option-section">
             <h3>Session</h3><p data-id="options-title"></p>
-            <div class="control-bar"><span data-id="controller" role="status">Read only</span><button data-id="control" disabled>Take control</button><button data-id="reconnect" hidden>Reconnect</button></div>
+            <div class="control-bar"><span data-id="controller" role="status">Read only</span><button data-id="control" class="button soft" disabled>Take control</button><button data-id="reconnect" class="button" hidden>Reconnect</button></div>
           </section>
           <section class="option-section">
             <h3>Model and settings</h3><p data-id="settings-model" class="muted"></p>
             <div data-id="settings-fields" class="settings-fields"></div>
-            <div class="settings-footer"><span data-id="settings-hint" role="status">Take control to change settings.</span><button data-id="refresh-settings" type="button">Refresh options</button></div>
+            <div class="settings-footer"><span data-id="settings-hint" role="status">Take control to change settings.</span><button data-id="refresh-settings" class="button" type="button">Refresh options</button></div>
           </section>
           <section class="option-section">
             <h3>Directory</h3>
-            <p data-id="session-directory" class="muted"></p><button data-id="choose-directory" type="button">New session in another directory</button><p class="muted">Changing directory starts a new session.</p>
+            <p data-id="session-directory" class="muted"></p><button data-id="choose-directory" class="button" type="button">New session in another directory</button><p class="muted">Changing directory starts a new session.</p>
           </section>
           <details data-id="queue-panel" class="queue-panel" hidden><summary data-id="queue-summary">Queued prompts</summary><div data-id="queue"></div></details>
           <section data-id="workers-section" class="option-section" hidden><h3>Subagents</h3><div data-id="workers"></div></section>
-          <section class="option-section"><h3>Session actions</h3><div class="session-actions"><button data-id="new-project">New session in this project</button><button data-id="rename" disabled>Rename session</button><button data-id="handoff" type="button" aria-haspopup="dialog" disabled>Handoff</button><button data-id="detach">Disconnect from session</button><button data-id="stop" class="danger" disabled>Stop session</button></div></section>
+          <section class="option-section"><h3>Session actions</h3><div class="session-actions"><button data-id="new-project" class="button">New session in this project</button><button data-id="rename" class="button" disabled>Rename session</button><button data-id="handoff" class="button" type="button" aria-haspopup="dialog" disabled>Handoff</button><button data-id="detach" class="button">Disconnect from session</button><button data-id="stop" class="button danger" disabled>Stop session</button></div></section>
           <section data-id="connection-diagnostics" class="option-section connection-diagnostics">
             <h3>Diagnostics</h3>
-            <div class="session-actions"><button data-id="export-diagnostics" type="button">Export diagnostics</button><button data-id="clear-diagnostics" type="button">Clear diagnostics</button><button data-id="layout-diagnostics" type="button">Toggle layout diagnostics</button></div>
+            <div class="session-actions"><button data-id="export-diagnostics" class="button" type="button">Export diagnostics</button><button data-id="clear-diagnostics" class="button" type="button">Clear diagnostics</button><button data-id="layout-diagnostics" class="button" type="button">Toggle layout diagnostics</button></div>
             <p class="muted">Last 300 connection and page events, kept in this tab across reloads until cleared or the tab closes when browser storage is available; otherwise memory only. No messages, names, URLs or credentials. Export saves or shares a local JSON file; nothing is uploaded automatically.</p>
             <p data-id="diagnostics-status" role="status"></p>
           </section>
@@ -93,27 +114,29 @@
         <form data-id="handoff-form">
           <label data-id="handoff-label">Instructions (optional)</label>
           <textarea data-id="handoff-instructions" rows="4" maxlength="65536" autofocus></textarea>
-          <div class="dialog-actions"><button data-id="handoff-cancel" type="button">Cancel</button><button type="submit">Start handoff</button></div>
+          <div class="dialog-actions"><button data-id="handoff-cancel" class="button quiet" type="button">Cancel</button><button class="button primary" type="submit">Start handoff</button></div>
         </form>
       </dialog>
       <section data-id="history-screen" class="history-screen" aria-label="Conversation history" tabindex="-1" hidden>
         <header class="screen-header">
-          <button data-id="history-back" type="button" aria-label="Back to conversation">Back</button>
+          <button data-id="history-back" class="button icon-button" type="button" aria-label="Back to conversation">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
+          </button>
           <h2>Conversation history</h2>
-          <button data-id="history-refresh" type="button">Refresh</button>
+          <button data-id="history-refresh" class="button" type="button">Refresh</button>
         </header>
         <div class="history-content">
           <div class="history-controls">
             <div class="actions" role="group" aria-label="History scope">
-              <button data-id="history-full" type="button" aria-pressed="true">Full tree</button>
-              <button data-id="history-branch" type="button" aria-pressed="false">Current branch</button>
+              <button data-id="history-full" class="button" type="button" aria-pressed="true">Full tree</button>
+              <button data-id="history-branch" class="button" type="button" aria-pressed="false">Current branch</button>
             </div>
             <label>Show<select data-id="history-filter"><option value="default">Default</option><option value="user-only">User only</option><option value="all">All</option></select></label>
             <label>Search turns<input data-id="history-query" type="search" placeholder="User or assistant text" autocomplete="off"></label>
             <div class="history-match-nav actions">
               <span data-id="history-match-count" class="muted" role="status"></span>
-              <button data-id="history-previous" type="button" disabled>Previous</button>
-              <button data-id="history-next" type="button" disabled>Next</button>
+              <button data-id="history-previous" class="button" type="button" disabled>Previous</button>
+              <button data-id="history-next" class="button" type="button" disabled>Next</button>
             </div>
           </div>
           <p data-id="history-status" class="muted" role="status"></p>
@@ -125,12 +148,12 @@
               <div class="history-actions">
                 <p data-id="history-action-hint" class="muted" role="status"></p>
                 <div class="actions">
-                  <button data-id="history-jump" type="button" disabled>Jump</button>
-                  <button data-id="history-summarize" type="button" disabled>Jump with summary</button>
-                  <button data-id="history-fork" type="button" disabled>Fork</button>
-                  <button data-id="history-clone" type="button" disabled>Clone</button>
-                  <button data-id="history-delete" type="button" class="danger" disabled>Delete subtree</button>
-                  <button data-id="history-prune" type="button" class="danger" disabled>Keep active branch only</button>
+                  <button data-id="history-jump" class="button" type="button" disabled>Jump</button>
+                  <button data-id="history-summarize" class="button" type="button" disabled>Jump with summary</button>
+                  <button data-id="history-fork" class="button" type="button" disabled>Fork</button>
+                  <button data-id="history-clone" class="button" type="button" disabled>Clone</button>
+                  <button data-id="history-delete" class="button danger" type="button" disabled>Delete subtree</button>
+                  <button data-id="history-prune" class="button danger" type="button" disabled>Keep active branch only</button>
                 </div>
               </div>
               <pre data-id="history-preview-text" class="history-preview-text" hidden></pre>
@@ -141,7 +164,7 @@
     </section>
   </template>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
-    <header class="dialog-heading"><h2 id="settings-title">Settings</h2><button id="settings-close" type="button">Close</button></header>
+    <header class="dialog-heading"><h2 id="settings-title">Settings</h2><button id="settings-close" class="button quiet" type="button">Close</button></header>
     <div class="settings-content">
       <section class="app-setting" aria-labelledby="notifications-title">
         <h3 id="notifications-title">Notifications</h3>
@@ -151,28 +174,28 @@
       </section>
       <section class="app-setting" aria-labelledby="hosts-title">
         <h3 id="hosts-title">Hosts <span id="connection-state" role="status">Disconnected</span></h3>
-        <form id="connection-form" class="connection-form"><span id="channel" aria-label="Server channel"></span><button id="connect" type="submit">Connect</button></form>
+        <form id="connection-form" class="connection-form"><span id="channel" aria-label="Server channel"></span><button id="connect" class="button soft" type="submit">Connect</button></form>
         <div id="hosts" aria-label="Registered hosts"></div>
       </section>
       <section id="overview-diagnostics" class="app-setting connection-diagnostics" aria-label="Connection diagnostics">
         <h3>Diagnostics</h3>
-        <div class="session-actions"><button data-id="export-diagnostics" type="button">Export diagnostics</button><button data-id="clear-diagnostics" type="button">Clear diagnostics</button></div>
+        <div class="session-actions"><button data-id="export-diagnostics" class="button" type="button">Export diagnostics</button><button data-id="clear-diagnostics" class="button" type="button">Clear diagnostics</button></div>
         <p class="muted">Last 300 connection and page events, kept in this tab across reloads until cleared or the tab closes when browser storage is available; otherwise memory only. No messages, names, URLs or credentials. Export saves or shares a local JSON file; nothing is uploaded automatically.</p>
         <p data-id="diagnostics-status" role="status"></p>
       </section>
     </div>
   </dialog>
   <dialog id="session-actions-dialog" aria-labelledby="session-actions-title">
-    <header class="dialog-heading"><h2 id="session-actions-title">Session actions</h2><button id="session-actions-close" type="button">Close</button></header>
+    <header class="dialog-heading"><h2 id="session-actions-title">Session actions</h2><button id="session-actions-close" class="button quiet" type="button">Close</button></header>
     <p id="session-actions-name"></p>
     <p id="session-actions-project" class="muted"></p>
     <p id="session-actions-status" class="muted" role="status"></p>
-    <div class="session-actions"><button id="session-actions-pin" type="button">Pin</button><button id="session-actions-create" type="button">New session in this project</button><button id="session-actions-stop" type="button" class="danger" disabled>Stop session</button></div>
+    <div class="session-actions"><button id="session-actions-pin" class="button" type="button">Pin</button><button id="session-actions-create" class="button" type="button">New session in this project</button><button id="session-actions-stop" class="button danger" type="button" disabled>Stop session</button></div>
     <label for="session-actions-group">Move to group</label>
-    <div class="move-to-group"><select id="session-actions-group"></select><button id="session-actions-move" type="button">Move</button></div>
+    <div class="move-to-group"><select id="session-actions-group"></select><button id="session-actions-move" class="button" type="button">Move</button></div>
   </dialog>
   <dialog id="group-actions-dialog" aria-labelledby="group-actions-title">
-    <header class="dialog-heading"><h2 id="group-actions-title">Group actions</h2><button id="group-actions-close" type="button">Close</button></header>
+    <header class="dialog-heading"><h2 id="group-actions-title">Group actions</h2><button id="group-actions-close" class="button quiet" type="button">Close</button></header>
     <p id="group-actions-name"></p>
     <p id="group-actions-status" class="muted"></p>
     <div id="group-actions-buttons" class="session-actions"></div>
@@ -187,11 +210,11 @@
       <div id="cwd-suggestions" role="listbox" aria-label="Directory suggestions" hidden></div>
       <p id="cwd-status" class="muted" role="status" hidden></p>
       <p id="cwd-help" class="muted">Use the execution host's path, not this device's. ~ expands to its home directory.</p>
-      <div class="dialog-actions"><button id="cancel-create" type="button">Cancel</button><button type="submit">Create session</button></div>
+      <div class="dialog-actions"><button id="cancel-create" class="button quiet" type="button">Cancel</button><button class="button primary" type="submit">Create session</button></div>
     </form>
   </dialog>
   <dialog id="history-dialog">
-    <header class="dialog-heading"><h2>Session history</h2><button id="close-history">Close</button></header>
+    <header class="dialog-heading"><h2>Session history</h2><button id="close-history" class="button quiet">Close</button></header>
     <div class="filters"><label for="history-search">Filter history<input id="history-search" type="search" autocomplete="off"></label><label for="history-host">Host<select id="history-host"><option value="">All hosts</option></select></label></div>
     <p class="muted">Stopped sessions stay here until you explicitly resume them.</p>
     <div id="history-list"></div>
