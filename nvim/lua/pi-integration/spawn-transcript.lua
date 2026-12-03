@@ -291,11 +291,11 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		end))
 	end
 	vim.keymap.set("n", "<CR>", function()
-		if require("pi-integration.html-preview").toggle() then return end
+		if activity.toggle_html_source() then return end
 		if not require("pi-integration.utils.markdown-links").follow((owner.workspace or {}).cwd, ctx.resources) then
 			open_item(ctx, state, win)
 		end
-	end, { buffer = buf, silent = true, desc = "Toggle preview, follow link, or open nested item" })
+	end, { buffer = buf, silent = true, desc = "Toggle html source, follow link, or open nested item" })
 end
 
 return M

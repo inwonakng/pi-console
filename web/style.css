@@ -225,7 +225,7 @@ label { font-size: 12px; color: var(--muted); }
 .markdown pre { margin: 0; padding: 12px; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
 .markdown pre code { font-size: inherit; background: none; border-radius: 0; padding: 0; }
 .markdown .html-preview { margin-inline: 0; }
-.html-preview iframe { display: block; width: 100%; border: 0; pointer-events: none; }
+.html-preview iframe { display: block; width: 100%; max-width: 800px; margin-inline: auto; border: 0; pointer-events: none; }
 .markdown blockquote { margin-left: 0; margin-right: 0; padding: 10px 14px; background: var(--surface); color: var(--muted); }
 .markdown blockquote > :last-child { margin-bottom: 0; }
 .markdown input[type="checkbox"] { width: 14px; min-height: 0; margin: 0 6px 0 0; accent-color: var(--accent); }

@@ -81,7 +81,7 @@ function htmlPreview(source) {
     // The web UI only supports the dark theme (see index.html's color-scheme).
     target.postMessage({ type: "html-preview", html: source, theme: "dark" }, "*");
   });
-  const details = element("details", element("summary", "Source"));
+  const details = element("details", element("summary", "html source"));
   details.append(codeBlock(source));
   const figure = element("figure", frame);
   figure.className = "html-preview";

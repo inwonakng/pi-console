@@ -4,7 +4,6 @@
 local message_utils = require("pi-integration.utils.message")
 local tool_output = require("pi-integration.tool-output")
 local spawn_interaction = require("pi-integration.spawn-interaction")
-local html_preview = require("pi-integration.html-preview")
 
 local M = {}
 
@@ -168,15 +167,19 @@ function M.apply_folds(state, win)
 	end
 	local buf = vim.api.nvim_win_get_buf(win)
 	local previous = vim.w[win].pi_transcript_folds
-	-- Native z commands change window folds, not activity_expanded. Read those
-	-- choices before rebuilding so transcript updates do not undo them.
+	local expanded_sources = {}
+	-- Read native fold changes so transcript updates do not undo them.
 	if previous and previous.buf == buf and vim.wo[win].foldmethod == "manual" then
 		state.activity_expanded = state.activity_expanded or {}
 		vim.api.nvim_win_call(win, function()
 			for _, fold in ipairs(previous.folds) do
-				if fold[4] and vim.fn.foldlevel(fold[1]) > 0 then
+				if vim.fn.foldlevel(fold[1]) > 0 then
 					fold[3] = vim.fn.foldclosed(fold[1]) == -1
-					state.activity_expanded[fold[4]] = fold[3]
+					if fold[4] then
+						state.activity_expanded[fold[4]] = fold[3]
+					elseif fold[3] then
+						expanded_sources[fold[1]] = fold[2]
+					end
 				end
 			end
 		end)
@@ -197,10 +200,9 @@ function M.apply_folds(state, win)
 			end
 		end
 	end
-	-- HTML preview source stays folded while its image is shown. A fold, unlike
-	-- conceal_lines, is skipped by cursor motions and render-markdown's range.
-	for _, fold in ipairs(html_preview.folds(buf)) do
-		table.insert(folds, { fold[1], fold[2], false })
+	for _, block in ipairs(state.transcript_html_previews or {}) do
+		local first, last = block.row + 2, block.last + 1
+		table.insert(folds, { first, last, expanded_sources[first] == last })
 	end
 	local tick = vim.api.nvim_buf_get_changedtick(buf)
 	if previous and previous.buf == buf and previous.tick == tick and vim.deep_equal(previous.folds, folds)
@@ -229,6 +231,19 @@ function M.apply_folds(state, win)
 		vim.fn.winrestview(view)
 	end)
 	vim.w[win].pi_transcript_folds = { buf = buf, tick = tick, folds = folds }
+end
+
+function M.toggle_html_source()
+	local saved = vim.w.pi_transcript_folds
+	if not saved or saved.buf ~= vim.api.nvim_get_current_buf() then return false end
+	local line = vim.fn.line(".")
+	for _, fold in ipairs(saved.folds) do
+		if not fold[4] and fold[1] == line and vim.fn.foldlevel(line) > 0 then
+			vim.cmd("normal! za")
+			return true
+		end
+	end
+	return false
 end
 
 function M.toggle(ctx, activity)

@@ -4,11 +4,13 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const [browser, output, theme, widthArg] = process.argv.slice(2);
+const [browser, output, theme, widthArg, scaleArg] = process.argv.slice(2);
 const width = Number(widthArg);
+const deviceScaleFactor = Number(scaleArg);
 const input = readFileSync(0);
 if (!browser || !output || !['light', 'dark'].includes(theme) ||
-    !Number.isSafeInteger(width) || width < 1 || width > 800 || input.length > 65536) {
+    !Number.isSafeInteger(width) || width < 1 || width > 800 ||
+    !Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0 || input.length > 65536) {
   throw new Error('Invalid HTML preview input');
 }
 const html = input.toString('utf8');
@@ -73,7 +75,7 @@ async function render() {
   await page('Page.enable');
   await page('Emulation.setScriptExecutionDisabled', { value: true });
   await page('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
-  await page('Emulation.setDeviceMetricsOverride', { width, height: 1, deviceScaleFactor: 2, mobile: false });
+  await page('Emulation.setDeviceMetricsOverride', { width, height: 1, deviceScaleFactor, mobile: false });
   await page('Emulation.setScrollbarsHidden', { hidden: true });
   // No preview URL is fetched. Only the synthetic top-level response is allowed;
   // the response CSP also applies before a full document can supply any markup.

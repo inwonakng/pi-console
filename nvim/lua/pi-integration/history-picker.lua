@@ -73,7 +73,7 @@ local function render(row, contents, more, limited)
 	end
 	local state = require("pi-integration.state").new()
 	local lines, items = messages.collect_message_lines({ state = state, notices = { empty_session = "No messages yet." },
-		transcript = { metadata_lines = function() return {} end } }, visible)
+		transcript = { metadata_lines = function() return {} end, html_previews = false } }, visible)
 	lines, items = activity.preview_lines(lines, items)
 	state.transcript_items = items
 	if more then

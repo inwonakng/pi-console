@@ -230,7 +230,9 @@ local function append_assistant_blocks(ctx, lines, items, previews, message, has
 		ensure_assistant_message()
 		ensure_inline_gap("message")
 		local text_lines = vim.split(text, "\n", { plain = true })
-		if not message.syntheticSummary then html_preview.collect(text, text_lines, #lines, previews) end
+		if ctx.transcript.html_previews ~= false and not message.syntheticSummary then
+			text_lines = html_preview.collect(text, text_lines, #lines, previews)
+		end
 		vim.list_extend(lines, text_lines)
 		appended = true
 		last_rendered_kind = "message"

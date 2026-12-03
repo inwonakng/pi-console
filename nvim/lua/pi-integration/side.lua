@@ -183,7 +183,7 @@ function M.open(transcript_buf, input_buf, resources, state)
 					"- `<C-CR>` or `<C-s>` sends from the input (normal or insert mode).",
 					"- `<C-h/j/k/l>` or `<C-w>h/j/k/l` moves between windows normally.",
 					"- `<leader>wr` enters resize mode; `h/l` resize width, `j/k` resize height.",
-					"- `<CR>` in the transcript toggles a preview or activity, follows a link, or opens output.",
+					"- `<CR>` in the transcript toggles `html source` or an activity, follows a link, or opens output.",
 					"- `q` / `<leader>ps` / `:q` hides both windows, preserving the draft and conversation.",
 					"- `<leader>s` / `:PiSides` picks a side chat; Ctrl-x in the picker deletes it.",
 					"- `<leader>pn` / `:PiSideNew` starts a new side chat, keeping this chat (normal mode).",

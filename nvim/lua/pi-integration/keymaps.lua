@@ -47,7 +47,7 @@ M.specs = {
 		{
 			lhs = "<CR>",
 			action = "open_transcript_item",
-			desc = "Toggle preview or activity, follow link, or open output",
+			desc = "Toggle html source or activity, follow link, or open output",
 		},
 	},
 }
@@ -144,7 +144,7 @@ function M.help_key_lines()
 		table.insert(lines, "- `" .. spec.lhs .. "` " .. spec.desc .. ".")
 	end
 	vim.list_extend(lines, {
-		"- `<CR>` toggle an HTML preview, follow a Markdown link, expand/collapse an activity, or open a tool/thinking/skill/compaction output.",
+		"- `<CR>` toggle `html source`, follow a Markdown link, expand/collapse an activity, or open a tool/thinking/skill/compaction output.",
 		"- Relative transcript links resolve against the active workspace cwd.",
 		"- `<Esc><Esc>` abort Pi.",
 		"- `q` or `<Esc>` close this help.",
