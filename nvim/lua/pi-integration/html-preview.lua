@@ -1,7 +1,7 @@
 local M = {}
 local api = vim.api
 local uv = vim.uv
-local states, failed, cursor_rows = {}, {}, {}
+local states, failed = {}, {}
 local running, watching, fence_query
 local root = vim.fs.normalize(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/../..")
 local helper = root .. "/scripts/render-html-preview.mjs"
@@ -96,10 +96,10 @@ local function show(state)
 		end
 		if block.path and not block.expanded and not block.handle and not failed[block.path] then
 			if uv.fs_stat(block.path) then
-				vim.wo[win].conceallevel = 2
+				-- Above the closing fence: the opening fence and source rows are
+				-- folded, and a closed fold hides virtual lines anchored inside it.
 				block.handle = image.place(buf, {
-					path = block.path, anchor_row = block.row, scale = 0.5, max_width = columns,
-					conceal = { start_row = block.row + 1, end_row = block.last },
+					path = block.path, anchor_row = block.last, above = true, scale = 0.5, max_width = columns,
 				})
 			else
 				pending = pending or block
@@ -109,10 +109,31 @@ local function show(state)
 	return pending
 end
 
+-- Rows (1-based, inclusive) to fold under shown images: the opening fence
+-- through the last source row, so the fold line displays the opening fence.
+function M.folds(buf)
+	local state, folds = states[buf], {}
+	if not state or api.nvim_buf_get_changedtick(buf) ~= state.tick then return folds end
+	for _, block in pairs(state.blocks) do
+		if block.handle and not block.expanded then folds[#folds + 1] = { block.row + 1, block.last } end
+	end
+	table.sort(folds, function(a, b) return a[1] < b[1] end)
+	return folds
+end
+
+local function sync_folds(state)
+	local folds = M.folds(state.buf)
+	if state.on_folds and not vim.deep_equal(folds, state.folds) then
+		state.folds = folds
+		state.on_folds()
+	end
+end
+
 local function refresh()
 	local next_job
 	for _, state in pairs(states) do
 		local pending = show(state)
+		sync_folds(state)
 		next_job = next_job or pending
 	end
 	if not next_job or running then return end
@@ -151,32 +172,6 @@ local function watch()
 	api.nvim_create_autocmd("OptionSet", {
 		group = group, pattern = "background", callback = function() vim.schedule(refresh) end,
 	})
-	-- Concealed source lines are still cursor targets; jump past them in the
-	-- direction of travel so the cursor never lands under the image.
-	api.nvim_create_autocmd("CursorMoved", {
-		group = group, callback = function(event)
-			local state = states[event.buf]
-			if not state then return end
-			local win = api.nvim_get_current_win()
-			local row = api.nvim_win_get_cursor(win)[1] - 1
-			local previous = cursor_rows[win]
-			cursor_rows[win] = row
-			for _, block in pairs(state.blocks) do
-				if block.handle and row > block.row and row <= block.last then
-					local target = block.row
-					if previous and previous < row and block.last + 1 < api.nvim_buf_line_count(event.buf) then
-						target = block.last + 1
-					end
-					cursor_rows[win] = target
-					api.nvim_win_set_cursor(win, { target + 1, 0 })
-					return
-				end
-			end
-		end,
-	})
-	api.nvim_create_autocmd("WinClosed", {
-		group = group, callback = function(event) cursor_rows[tonumber(event.match)] = nil end,
-	})
 	api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
 		group = group, callback = function(event)
 			local state = states[event.buf]
@@ -187,7 +182,8 @@ local function watch()
 	})
 end
 
-function M.render(buf, win, blocks)
+-- on_folds runs when M.folds(buf) changes; the caller owns the window folds.
+function M.render(buf, win, blocks, on_folds)
 	local old = states[buf]
 	if not old and not (blocks and #blocks > 0) then return end
 	image = image or require("terminal_image")
@@ -203,7 +199,8 @@ function M.render(buf, win, blocks)
 	for row, previous in pairs(old and old.blocks or {}) do
 		if previous ~= current[row] then image.clear(previous.handle) end
 	end
-	states[buf] = next(current) and { buf = buf, win = win, blocks = current, tick = api.nvim_buf_get_changedtick(buf) } or nil
+	states[buf] = next(current) and { buf = buf, win = win, blocks = current, on_folds = on_folds,
+		tick = api.nvim_buf_get_changedtick(buf) } or nil
 	watch()
 	refresh()
 end
@@ -218,6 +215,7 @@ function M.toggle()
 	if block.expanded then
 		image.clear(block.handle)
 		block.handle = nil
+		sync_folds(state)
 	else
 		refresh()
 	end

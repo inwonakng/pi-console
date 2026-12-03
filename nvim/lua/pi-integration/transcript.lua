@@ -336,14 +336,18 @@ function M.render(ctx)
 				state.pending_transcript_scroll = nil
 				pending = nil
 			end
-			M.preserve_view(ctx, function()
+			local function apply_folds()
+				if state.transcript_buf ~= buf then return end
 				for _, win in ipairs(vim.api.nvim_list_wins()) do
 					if buffer.window_matches(win, buf) then
 						activity.apply_folds(state, win)
 					end
 				end
+			end
+			M.preserve_view(ctx, function()
+				apply_folds()
 				markdown_render.render(buf, state.transcript_win, { latex = true, event = "PiNvim",
-					html_previews = state.transcript_html_previews })
+					html_previews = state.transcript_html_previews, on_html_preview_folds = apply_folds })
 				M.apply_quote_highlights(ctx)
 			end)
 			if pending and state.pending_transcript_scroll == pending then

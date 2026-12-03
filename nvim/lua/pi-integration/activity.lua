@@ -4,6 +4,7 @@
 local message_utils = require("pi-integration.utils.message")
 local tool_output = require("pi-integration.tool-output")
 local spawn_interaction = require("pi-integration.spawn-interaction")
+local html_preview = require("pi-integration.html-preview")
 
 local M = {}
 
@@ -173,7 +174,7 @@ function M.apply_folds(state, win)
 		state.activity_expanded = state.activity_expanded or {}
 		vim.api.nvim_win_call(win, function()
 			for _, fold in ipairs(previous.folds) do
-				if vim.fn.foldlevel(fold[1]) > 0 then
+				if fold[4] and vim.fn.foldlevel(fold[1]) > 0 then
 					fold[3] = vim.fn.foldclosed(fold[1]) == -1
 					state.activity_expanded[fold[4]] = fold[3]
 				end
@@ -195,6 +196,11 @@ function M.apply_folds(state, win)
 				table.insert(folds, { activity.start_line, last, activity.expanded, activity.key })
 			end
 		end
+	end
+	-- HTML preview source stays folded while its image is shown. A fold, unlike
+	-- conceal_lines, is skipped by cursor motions and render-markdown's range.
+	for _, fold in ipairs(html_preview.folds(buf)) do
+		table.insert(folds, { fold[1], fold[2], false })
 	end
 	local tick = vim.api.nvim_buf_get_changedtick(buf)
 	if previous and previous.buf == buf and previous.tick == tick and vim.deep_equal(previous.folds, folds)
