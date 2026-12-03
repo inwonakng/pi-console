@@ -191,13 +191,20 @@ function M.open(config)
 			require("pi-integration.logs").notify("Could not refresh sessions: " .. text(entries or err), vim.log.levels.WARN, { key = "overview-refresh", title = "Pi overview" })
 			return
 		end
-		-- Compact empty groups at the bottom without changing their saved order.
+		-- Compact empty named groups above the trailing Ungrouped section.
 		local ordered_nodes, empty_groups = {}, {}
-		for _, node in ipairs(nodes) do
-			local destination = node.kind == "group" and node.id ~= "Ungrouped" and #node.entries == 0 and empty_groups or ordered_nodes
+		local ungrouped_start
+		for index, node in ipairs(nodes) do
+			if node.kind == "group" and node.id == "Ungrouped" then
+				ungrouped_start = index
+				break
+			end
+			local destination = node.kind == "group" and #node.entries == 0 and empty_groups or ordered_nodes
 			table.insert(destination, node)
 		end
-		nodes = vim.list_extend(ordered_nodes, empty_groups)
+		vim.list_extend(ordered_nodes, empty_groups)
+		if ungrouped_start then vim.list_extend(ordered_nodes, nodes, ungrouped_start) end
+		nodes = ordered_nodes
 		select_last_focused = false
 		rows = {}
 		local starts, highlights = {}, {}
