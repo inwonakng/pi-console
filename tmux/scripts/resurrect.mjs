@@ -52,8 +52,7 @@ function restoreCommand(state) {
     }
     const args = ["bash", launcherFor(state.launcher)];
     if (state.role !== "conversation") args.push(`--${state.role}`);
-    else if (state.session_id) args.push("--attach", state.session_id);
-    // No --resume/--reopen: restoring a terminal must not start stopped work.
+    else if (state.session_id) args.push("--resume", state.session_id);
     for (const [key, flag] of [["service_remote", "--remote"], ["service_root", "--root"],
         ["expected_host", "--expected-host"], ["cwd", "--cwd"]]) {
         if (state[key]) args.push(flag, state[key]);
@@ -61,7 +60,8 @@ function restoreCommand(state) {
     if (args.some((value) => typeof value !== "string" || /[\r\n\t\0]/.test(value))) {
         throw new Error("Pi-console restore arguments cannot contain tabs, newlines or NUL");
     }
-    return args.map(quote).join(" ");
+    // Resurrect types this into a shell; replace it so quitting closes the pane.
+    return `exec ${args.map(quote).join(" ")}`;
 }
 function save(file) {
     const fallback = option(fallbackOption);

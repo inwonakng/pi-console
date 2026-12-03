@@ -5,9 +5,7 @@ local M = {}
 local hosts, started, timer = {}, false, nil
 local forgotten_explicit = {}
 local reminder_checked = {}
-local saved_request
 local pending_deletions = {}
-local opening = {}
 local initial = { version = 1, hosts = {} }
 local channel = vim.env.PI_CONSOLE_CHANNEL or "stable"
 local function notify(message) require("pi-integration.logs").notify(tostring(message), vim.log.levels.WARN, { title = "Pi hosts" }) end
@@ -437,81 +435,31 @@ function M.open(entry, in_place)
 			if row.live then resume = false end
 		end
 	end
-	local connection = host.connection
-	local key = host.host_id .. "/" .. entry.session_id
-	local intent = opening[key]
-	if intent and intent.connection ~= connection then opening[key], intent = nil, nil end
-	if intent and not intent.completed then return true end
-	local function select(reopen)
-		if not host.connected or host.connection ~= connection then notify("Host connection changed; select the session again"); return end
-		local frontend = require("pi-integration.service-frontend")
-		if in_place == nil then in_place = frontend.config.role == "conversation" end
-		if in_place then frontend.select_owner(M.target(host), entry.session_id, resume); return end
-		local tmux = require("pi-integration.backends.tmux")
-		if not tmux.available() then notify("Opening a conversation from this view requires tmux"); return end
-		local panes, err = tmux.list()
-		if not panes then notify(err); return end
-		for _, pane in ipairs(panes) do
-			if pane.host_id == entry.host_id and pane.session_id == entry.session_id then
-				if reopen then
-					local reopened, reopen_error = tmux.reopen_frontend(pane)
-					if not reopened then notify("Session resumed, but frontend reopening failed: " .. tostring(reopen_error)); return end
-				end
-				local ok, focus_error = tmux.focus(pane.id)
-				if not ok then notify(focus_error) end
-				return
-			end
-		end
-		local opened, failure = tmux.launch_service(frontend.config.launcher, M.target(host), entry.session_id, nil, reopen and "reopen" or false)
-		if not opened then notify(failure) end
-	end
-	local function resume_session()
-		intent = { connection = connection }
-		opening[key] = intent
-		-- Durable ID/outcome handling stays on the overview connection. Its receipt
-		-- confirms registration, not readiness: editor startup overlaps hydration.
-		saved_request(host, { id = uid(), serviceEpoch = host.hello.serviceEpoch,
-			operation = "host.resume", payload = { sessionId = entry.session_id } }, function(receipt)
-			if receipt.status ~= "completed" then
-				if opening[key] == intent then opening[key] = nil end
-				return -- Unknown/failed work is inspected, never replayed by a new editor.
-			end
-			intent.completed = true
-			select(true)
-		end)
-	end
 	local frontend = require("pi-integration.service-frontend")
-	local local_selection = in_place == true or in_place == nil and frontend.config.role == "conversation"
-	if intent and intent.completed and not local_selection and entry.status == "Stopped" then
-		if not require("pi-integration.backends.tmux").available() then return nil, "Opening a conversation from this view requires tmux" end
-		if intent.checking then return true end
-		intent.checking = true
-		local epoch = host.hello.serviceEpoch
-		-- Discovery can miss a worker's entire lifetime. A read issued after its
-		-- registration receipt distinguishes a stopped worker from a stale row.
-		connection.request("sessions", {}, function(ok, result)
-			if opening[key] ~= intent or not host.connected or host.connection ~= connection
-				or host.hello.serviceEpoch ~= epoch then return end
-			intent.checking = nil
-			if not ok then notify(result.message or "Session state unavailable"); return end
-			if result.serviceEpoch ~= epoch then return end
-			for _, row in ipairs(result.sessions or {}) do
-				if row.id == entry.session_id then
-					if row.archived or row.deleted then notify("Session is archived or deleted"); return end
-					if row.live then select(true)
-					else opening[key] = nil; resume_session() end
-					return
+	if in_place == nil then in_place = frontend.config.role == "conversation" end
+	if in_place then
+		frontend.select_owner(M.target(host), entry.session_id, resume)
+		return true
+	end
+	if not tmux.available() then return nil, "Opening a conversation from this view requires tmux" end
+	local panes, err = tmux.list()
+	if not panes then return nil, err end
+	for _, pane in ipairs(panes) do
+		if pane.host_id == entry.host_id and pane.session_id == entry.session_id then
+			-- A reserved pane is already launching with --resume.
+			if not pane.is_starting then
+				local requested, failure, code = tmux.resume_frontend(pane)
+				if not requested then
+					if code == "busy" then return nil, failure end
+					notify(failure)
 				end
 			end
-			notify("Session no longer exists")
-		end)
-	elseif resume and not local_selection and not intent then
-		if not require("pi-integration.backends.tmux").available() then return nil, "Opening a conversation from this view requires tmux" end
-		resume_session()
-	else select(intent and intent.completed or false) end
-	return true
+			return tmux.focus(pane.id)
+		end
+	end
+	return tmux.launch_service(frontend.config.launcher, M.target(host), entry.session_id)
 end
-saved_request = function(host, envelope, callback)
+local function saved_request(host, envelope, callback)
 	local key = host.host_id .. "/" .. envelope.id
 	-- Persist intent before delivery. Recovery only looks up this exact ID.
 	local ok, err = store.update("saved-requests", vim.empty_dict(), function(data)
@@ -918,7 +866,7 @@ function M.new_conversation(group)
 				end }, function(cwd)
 				if not current() then return end
 				local frontend = require("pi-integration.service-frontend")
-				local opened, err = tmux.launch_service(frontend.config.launcher, M.target(host), nil, cwd, nil, group)
+				local opened, err = tmux.launch_service(frontend.config.launcher, M.target(host), nil, cwd, group)
 				if not opened then notify(err) end
 			end)
 		end)
@@ -930,7 +878,7 @@ function M.new_in_project(entry)
 	local cwd = entry.directory or entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
 	local opened, err = require("pi-integration.backends.tmux").launch_service(
-		require("pi-integration.service-frontend").config.launcher, M.target(host), nil, cwd, nil, entry.group)
+		require("pi-integration.service-frontend").config.launcher, M.target(host), nil, cwd, entry.group)
 	return opened, err
 end
 

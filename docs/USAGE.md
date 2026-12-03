@@ -19,8 +19,8 @@ releases, see [Maintaining pi-console](../MAINTAINING.md).
 `pi-console` ensures the local service and selects the invocation directory.
 The first prompt creates a session; an unused frontend creates none.
 `--overview` and `--sidebar` show discovery without creating a conversation.
-`--attach ID` selects a live service conversation; `--resume ID` explicitly resumes
-saved history. Neither starts a replacement owner when the target is unavailable.
+`--resume ID` attaches to a live service conversation or restarts a stopped one.
+It does not start a replacement owner when the target is unavailable.
 Legacy file-based history remains available through `pi-stable`/`pi-dev --session PATH`.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
@@ -134,7 +134,7 @@ terminal, retaining the selection, drafts and unresolved request IDs. Execution
 continues independently. Attach/reconnect automatically acquires control if unclaimed;
 otherwise it stays view-only. Mutations are never replayed.
 This requires launching through `pi-console`. To use a newly installed frontend,
-close and relaunch with `--attach ID`; the restart command keeps the old release.
+close and relaunch with `--resume ID`; the restart command keeps the old release.
 
 To explicitly restart the selected Pi session, use `<leader>pr` or `:PiRestart`.
 To change the running service release, use `pi-console server restart`; active

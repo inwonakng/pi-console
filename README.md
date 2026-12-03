@@ -102,8 +102,8 @@ For browser access, set `server.webui.enabled: true` in the channel
 `http://HOST:8444/` (`8443` for dev). The web UI is disabled by default and uses the same
 trusted-network access policy without authentication.
 
-`pi-console --overview` and `--sidebar` create no conversation. Use `--attach ID`
-for a live conversation or `--resume ID` for a saved service conversation.
+`pi-console --overview` and `--sidebar` create no conversation. Use `--resume ID`
+to attach to a live conversation or restart a stopped one.
 
 The installer also adds `pi-stable`, which runs Pi's terminal UI directly with the
 same bundled extensions. Your regular `pi` command is unchanged.
@@ -125,7 +125,7 @@ pi-console server start
 Server-only mode needs no Neovim, tmux, fzf, Cargo or Tree-sitter tooling. It includes
 the service, bridge and bundled extensions; `pi-stable` remains a direct Pi TUI.
 Updates without a mode flag preserve the selected mode; use `--full` to switch back.
-A full client can attach with `pi-console --attach ID`. See
+A full client can open a service conversation with `pi-console --resume ID`. See
 [service usage](server/README.md) for private profiles and remote setup.
 
 ### Service management

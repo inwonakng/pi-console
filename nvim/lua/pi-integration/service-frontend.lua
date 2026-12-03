@@ -18,13 +18,13 @@ local feedback = {}
 state.show_nested_tools = false
 local session_id, attachment, snapshot, hello, grant, job
 local authority
-local session_status, session_error, recovery_requested
+local session_status, session_error, selection_intent
 local control_loss_generation = 0
 local callbacks, unresolved, offers, drafts = {}, {}, {}, {}
 local outcomes = {}
 local kill_pending
 local pending_new_session, sync_new_session
-local pending_host, pending_host_select, resume_requested
+local pending_host, pending_host_select, after_host_settled
 local generation, counter, refresh_scheduled, refreshing, dirty = 0, 0, false, false, false
 local refresh_timer, refresh_due, refresh_urgent, refresh_ticket
 local refresh_callbacks = {}
@@ -40,7 +40,7 @@ local approval_context, pending_context
 local pending_seen, pending_replies = {}, {}
 local ctx, sync_pending
 local recovery_id, backup_scheduled, restarting_frontend, restart_confirming, frontend_leaving
-local render, refresh, connect, attach, acquire_control, recover_selection, tree_ctx, advance_start, host_options, backup
+local render, refresh, connect, attach, acquire_control, tree_ctx, advance_start, host_options, backup
 local side_buf, side_input_buf, side_context, side_id
 local queue_editor
 local side_draft_saved, side_draft_pending, side_after_draft, restored_side_draft, side_prompt_pending
@@ -604,8 +604,7 @@ end
 -- `control_acquisition` is the stamp of the in-flight acquire_control.
 ctx.ui.control_acquiring = function()
 	local acquisition = ctx.ui.control_acquisition
-	return auto_control_selection ~= nil or ctx.ui.reopen ~= nil
-		or acquisition ~= nil and same_selection(acquisition)
+	return auto_control_selection ~= nil or acquisition ~= nil and same_selection(acquisition)
 end
 ctx.transcript.win_valid = function()
 	state.transcript_win = buffer.find_window(state.transcript_buf, state.transcript_win)
@@ -909,22 +908,19 @@ local function apply_snapshot(value)
 	end
 	if auto_control_selection then
 		local runtime = snapshot.interactions.runtime
-		local explicit = auto_control_selection.explicit
 		-- The restart acknowledgment can arrive before the old runtime's last snapshot.
 		local restarting = auto_control_selection.restart_revision == snapshot.runtimeRevision
-		if not same_selection(auto_control_selection) or snapshot.error
-			or explicit and (snapshot.phase == "stopped" or snapshot.phase == "failed" or snapshot.phase == "stopping") then
+		if not same_selection(auto_control_selection) or snapshot.error then
 			auto_control_selection = nil
-		elseif not restarting and not explicit and current_controller() then
+		elseif not restarting and current_controller() then
 			auto_control_selection = nil
 		elseif not restarting and (snapshot.phase == "initializing" or snapshot.phase == "ready") and snapshot.runtimeRevision == current_revision() and runtime and runtime.active
 			and snapshot.piState and snapshot.piState.sessionId == runtime.sessionId
 			and snapshot.piState.sessionFile == runtime.sessionFile then
 			-- Fresh runtime control also answers initialization dialogs. Submission
 			-- waits for hydration/readiness; preview supplies no authority.
-			-- Explicit reopen retains takeover confirmation and consumes its intent once.
 			auto_control_selection = nil
-			if explicit then ctx.ui.take_control() else acquire_control(false, stamp()) end
+			acquire_control(false, stamp())
 		end
 		-- The snapshot was rendered while acquisition was still pending.
 		if not auto_control_selection then render(true) end
@@ -1012,7 +1008,7 @@ local function disconnected(reason, details, intentional)
 	job, attachment, grant, authority, hello, startup_options, startup_status = nil, nil, nil, nil, nil, nil, nil
 	startup_options_context, startup_options_pending = nil, nil
 	workspace_stats.pending, workspace_stats.key, workspace_stats.due, state.workspace_diff = nil, nil, 0, nil
-	session_status, session_error = "unattached", nil
+	session_status, session_error, selection_intent, after_host_settled = "unattached", nil, nil, nil
 	-- The server discards an unused window once its last viewer detaches.
 	if ctx.ui.window_id and session_id and not ctx.ui.window_submission and not pending_host then
 		session_id, reopen_window = nil, true
@@ -1020,7 +1016,6 @@ local function disconnected(reason, details, intentional)
 	feedback_ui.interrupt(feedback)
 	callbacks, outcomes, auto_control_selection, starting, resume_check = {}, {}, nil, waiting_start, nil
 	ctx.ui.window_id, ctx.ui.window_submission = nil, nil
-	ctx.ui.reopen = nil
 	if waiting_start then waiting_start.entry.status = "Waiting for connection" end
 	kill_pending = nil
 	-- Keep the rendered transcript; reattaching resumes from it instead of redrawing everything.
@@ -1063,7 +1058,6 @@ attach = function(id, initial)
 	local function attached(ok, value)
 		if gen ~= generation or selected ~= selection then return end
 		if not ok then
-			ctx.ui.reopen = nil
 			fail_start("Startup attachment failed; submitted text remains in :PiDrafts.")
 			session_status, session_error = "unavailable", value.message .. " Use :PiReconnect to retry or :PiSessions to explicitly reopen."
 			render()
@@ -1087,10 +1081,7 @@ attach = function(id, initial)
 			end
 			vim.uv.fs_unlink(initial_draft.path)
 		end
-		local explicit = ctx.ui.reopen ~= nil
-		ctx.ui.reopen = nil
 		auto_control_selection = stamp()
-		auto_control_selection.explicit = explicit
 		apply_snapshot(value.snapshot)
 		local lookups, seen = {}, {}
 		for command_id, envelope in pairs(unresolved) do
@@ -1132,6 +1123,37 @@ attach = function(id, initial)
 	if initial then attached(true, initial)
 	else request("attach", { sessionId = id, label = "neovim@" .. vim.fn.hostname(), known = known }, attached) end
 end
+do
+local check_selection
+local function settle_host(envelope, receipt, captured, recovery)
+	if pending_host ~= envelope or receipt and receipt.status ~= "completed" and receipt.status ~= "failed" then return false end
+	local select_result, continuation = pending_host_select, after_host_settled
+	pending_host, pending_host_select, after_host_settled = nil, nil, nil
+	if continuation then continuation(); return true end
+	if not receipt then
+		if session_id and not attachment then check_selection()
+		else session_status, session_error = nil, nil; render() end
+		return true
+	end
+	if not select_result or not same_selection(captured) then return true end
+	if receipt.result then
+		session_id = receipt.result.sessionId
+		if envelope.operation == "host.create" and startup_status then startup_status.session_id = session_id end
+		feedback_ui.bind(feedback, envelope.id, session_id)
+		if recovery then
+			check_selection(recovery)
+		else
+			backup()
+			attach(session_id, receipt.attachmentId and receipt or nil)
+		end
+	else
+		fail_start("Startup failed; submitted text remains in :PiDrafts.")
+		local message = receipt.error and receipt.error.message or "Host request failed."
+		session_status, session_error = "unavailable", message .. " Use :PiReconnect to retry or :PiSessions to explicitly reopen."
+		render()
+	end
+	return true
+end
 local function host_operation(operation, payload)
 	if not hello or not job then notify("Connect to the service first; no host request was sent."); return end
 	if pending_host then notify("Host request is unresolved. Inspect :PiHostRequest."); return end
@@ -1153,35 +1175,13 @@ local function host_operation(operation, payload)
 	local method = operation == "host.create" and payload.provisional and "window.open" or "host.command"
 	if method == "window.open" then ctx.ui.window_id = envelope.id end
 	request(method, envelope, function(ok, receipt)
-		record_command(ok and receipt or { id = envelope.id, status = receipt.delivery == "not_sent" and "failed" or "unknown", error = receipt }, envelope, true)
-		if not ok and pending_host == envelope then
+		local outcome = ok and receipt or { id = envelope.id, status = receipt.delivery == "not_sent" and "failed" or "unknown", error = receipt }
+		record_command(outcome, envelope, true)
+		if settle_host(envelope, outcome, captured) then return end
+		if pending_host == envelope and same_selection(captured) then
 			fail_start("Startup did not complete; submitted text remains in :PiDrafts. Inspect :PiHostRequest before retrying.")
-			if receipt.delivery == "not_sent" then pending_host, pending_host_select = nil, nil end
-			if same_selection(captured) then
-				session_status = "unavailable"
-				session_error = receipt.delivery == "not_sent" and "Host request was not sent. Submit again to retry."
-					or "Host request outcome unresolved. Inspect :PiHostRequest before retrying."
-				render()
-			end
-			return
-		end
-		if ok and pending_host == envelope then
-			pending_host, pending_host_select = nil, nil
-			if receipt.result then
-				if same_selection(captured) then
-					session_id = receipt.result.sessionId
-					if operation == "host.create" and startup_status then startup_status.session_id = session_id end
-					feedback_ui.bind(feedback, envelope.id, session_id)
-					backup()
-					attach(session_id, receipt.attachmentId and receipt or nil)
-				else notify("Host request completed; select the session in :PiSessions. Current view was not changed.") end
-			elseif receipt.error then
-				fail_start("Startup failed; submitted text remains in :PiDrafts.")
-				if same_selection(captured) then
-					session_status, session_error = "unavailable", receipt.error.message .. " Use :PiReconnect to retry or :PiSessions to explicitly reopen."
-					render()
-				end
-			end
+			session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :PiHostRequest."
+			render()
 		end
 	end)
 end
@@ -1192,69 +1192,88 @@ ctx.ui.open_window = function()
 	end
 	host_operation("host.create", { cwd = selected_cwd, provisional = true, group = state.new_session_group })
 end
-recover_selection = function(allow_restore)
-	local captured = stamp()
+check_selection = function(intent)
+	local captured, continuation = stamp(), after_host_settled
 	session_status, session_error = "checking", nil
 	render()
-	request("sessions", {}, function(ok, value)
-		if not same_selection(captured) then return end
+	return request("sessions", {}, function(ok, value)
+		-- Settlement may already have started a fresh check for this selection.
+		if not same_selection(captured) or session_status ~= "checking" or continuation ~= after_host_settled then return end
 		if not ok then
 			session_status, session_error = "unavailable", value.message .. " Use :PiReconnect to retry."
 		else
 			local row
 			for _, entry in ipairs(value.sessions or {}) do if entry.id == session_id then row = entry; break end end
 			if row and not row.archived and not row.deleted then
-				if row.live then attach(session_id); return end
-				if row.stopReason == "service_shutdown" and allow_restore and vim.tbl_contains(hello.capabilities, "host.recover") then
-					host_operation("host.recover", { sessionId = session_id }); return
+				if row.live then
+					-- An active attachment keeps its grant across startup phases. A stopped
+					-- owner can be replaced before the next worker advances the revision.
+					local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
+					if not attachment or not owner or owner.serviceEpoch ~= hello.serviceEpoch
+						or current_revision() ~= row.live.runtimeRevision or owner.phase == "stopped" or owner.phase == "failed" then
+						attach(session_id); return
+					end
+					session_status = nil
+					render()
+					refresh(true)
+					return
+				end
+				if pending_host then
+					session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :PiHostRequest."
+					render()
+					return
+				else
+					if intent == "resume" then host_operation("host.resume", { sessionId = session_id }); return end
+					if intent == "recover" and row.stopReason == "service_shutdown" and vim.tbl_contains(hello.capabilities, "host.recover") then
+						host_operation("host.recover", { sessionId = session_id }); return
+					end
 				end
 			end
 			session_status = not row and "unavailable" or row.archived and "archived" or row.deleted and "deleted" or "Stopped"
 			session_error = "Session " .. session_status .. ". Use :PiSessions to inspect or explicitly reopen it."
 		end
-		ctx.ui.reopen = nil
 		render()
 	end)
 end
-local function recover_host(allow_restore)
+local function recover_host(intent)
 	if not pending_host then return false end
 	local envelope, captured = pending_host, stamp()
+	if not pending_host_select then
+		-- A receipt can settle via lookup or its original delivery. Only continue B's current view.
+		after_host_settled = function()
+			if not same_selection(captured) then return end
+			if session_id then check_selection(intent)
+			else session_status, session_error = nil, nil; render() end
+		end
+	end
 	session_status, session_error = "checking", nil
 	render()
 	request("host.status", { serviceEpoch = envelope.serviceEpoch, commandId = envelope.id }, function(ok, receipt)
-		if pending_host ~= envelope then
-			-- The original delivery callback can resolve A while this lookup is
-			-- checking the user's newer selection B. Continue B's attachment check.
-			if not pending_host and same_selection(captured) and not attachment and session_id then
-				recover_selection(false)
-			end
-			return
+		if pending_host ~= envelope then return end
+		if ok then
+			record_command(receipt, envelope)
+			if settle_host(envelope, receipt, captured, intent == "recover" and "recover" or "attach") then return end
 		end
-		if ok then record_command(receipt, envelope) end
-		local select_result = pending_host_select == true
-		if ok and receipt.result then
-			pending_host, pending_host_select = nil, nil
-			if select_result and same_selection(captured) then
-				session_id = receipt.result.sessionId
-				feedback_ui.bind(feedback, envelope.id, session_id)
-				recover_selection(allow_restore)
-			elseif same_selection(captured) then
-				session_status, session_error = nil, nil
-			end
-		else
+		if not same_selection(captured) then return end
+		if not ok or receipt.status ~= "accepted" then
 			fail_start("Session creation could not be confirmed; submitted text remains in :PiDrafts. Inspect :PiHostRequest before retrying.")
 			notify("Host request outcome unresolved. Inspect :PiHostRequest before creating or resuming.", vim.log.levels.WARN)
-			if same_selection(captured) then
-				session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :PiHostRequest."
-				render()
-			end
 		end
-		-- Recovery can resolve an ID after another selection, never revive its
-		-- original right to select. Reattach the user's selected view instead.
-		if not select_result and same_selection(captured) and not attachment and session_id then
-			recover_selection(allow_restore and pending_host == nil)
+		if not pending_host_select and session_id then
+			check_selection() -- An unresolved host request only blocks mutations.
+		else
+			session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :PiHostRequest."
+			render()
 		end
 	end)
+	return true
+end
+local function open_selection()
+	local intent = selection_intent
+	selection_intent = nil
+	if recover_host(intent) then return true end
+	if not session_id then return false end
+	check_selection(intent)
 	return true
 end
 connect = function(automatic)
@@ -1270,7 +1289,7 @@ connect = function(automatic)
 	reconnect_enabled, reconnect_ticket = true, nil
 	if automatic then
 		-- Reconnect can acquire unclaimed control but never replays prompts or restores sessions.
-		recovery_requested, resume_requested = false, false
+		selection_intent = nil
 		fail_start("Connection lost during startup; submitted text remains in :PiDrafts. Submit it explicitly after reconnecting.")
 	end
 	generation = generation + 1
@@ -1308,13 +1327,8 @@ connect = function(automatic)
 			if load_metrics then load_metrics.connectionMs = vim.uv.hrtime() / 1e6 - load_metrics.started end
 			M.config.expected_host = result.hostId
 			render()
-			local restore = recovery_requested; recovery_requested = false
 			local reopen = reopen_window; reopen_window = false
-			if recover_host(restore) then return end
-			if session_id then
-				if resume_requested then resume_requested = false; host_operation("host.resume", { sessionId = session_id })
-				else recover_selection(restore) end
-			elseif not automatic or reopen then ctx.ui.open_window() end
+			if not open_selection() and (not automatic or reopen) then ctx.ui.open_window() end
 		elseif value.type == "response" then
 			local pending = callbacks[value.id]; callbacks[value.id] = nil
 			if load_metrics and pending and (pending.method == "attach" or pending.method == "snapshot") then
@@ -1443,6 +1457,7 @@ connect = function(automatic)
 	})
 	if started <= 0 then disconnected("Could not start Node bridge", { jobstart_result = started }); return end
 	job = started
+	return true
 end
 
 close_bridge = function(reason, intentional)
@@ -1459,7 +1474,7 @@ end
 function M.reconnect()
 	action_connection.cancel()
 	close_bridge(nil, true)
-	recovery_requested = true
+	selection_intent = "recover"
 	connect()
 end
 function M.host_disabled(identity, target, reason)
@@ -1469,7 +1484,6 @@ function M.host_disabled(identity, target, reason)
 		M.detach(job and reason or nil)
 	end
 end
-do
 local function detach_selection()
 	-- Keep delivery callbacks alive; only their original selection may act.
 	cancel_new_session()
@@ -1482,12 +1496,12 @@ local function detach_selection()
 	offers, outcomes = {}, {}
 	resources.invalidate()
 	attachment, grant, authority, auto_control_selection = nil, nil, nil, nil
-	ctx.ui.window_id, ctx.ui.window_submission, ctx.ui.reopen = nil, nil, nil
+	ctx.ui.window_id, ctx.ui.window_submission = nil, nil
 	pending_context, pending_seen, pending_replies, queue_editor = nil, {}, {}, nil
 	startup_options, startup_status, startup_options_context, startup_options_pending = nil, nil, nil, nil
 	workspace_stats.pending, workspace_stats.key, workspace_stats.due, state.workspace_diff = nil, nil, 0, nil
 	kill_pending, resume_check = nil, nil
-	session_status, session_error = nil, nil
+	session_status, session_error, after_host_settled = nil, nil, nil
 	reset_refresh(false)
 end
 function M.select_owner(target, id, resume, cwd, group)
@@ -1496,7 +1510,6 @@ function M.select_owner(target, id, resume, cwd, group)
 		or target.service_remote ~= M.config.service_remote
 	local settings = not host_changed and (not session_id or ctx.ui.window_id) and not id and pending_settings or {}
 	local switching = host_changed or id ~= session_id or cwd ~= nil or resume
-		or target.service_root ~= M.config.service_root or target.service_remote ~= M.config.service_remote
 	if switching then
 		if not backup() then return end
 		side_view.hide()
@@ -1516,7 +1529,7 @@ function M.select_owner(target, id, resume, cwd, group)
 		local saved = owner_states[owner_key()] or {}
 		unresolved, feedback = saved.unresolved or {}, saved.feedback or {}
 		pending_host, pending_host_select = saved.pending_host, false
-		session_id, resume_requested, selected_cwd, recovery_requested = id, resume, cwd, false
+		session_id, selected_cwd, selection_intent = id, cwd, resume and "resume" or nil
 		state.new_session_group = group
 		snapshot, pending_settings = nil, settings
 		if host_changed then hello = nil end
@@ -1537,38 +1550,45 @@ function M.select_owner(target, id, resume, cwd, group)
 		end
 	end
 	if not job then connect()
-	elseif hello and not attachment then
-		if recover_host(false) then return end
-		if id then
-			if resume_requested then resume_requested = false; host_operation("host.resume", { sessionId = id })
-			else recover_selection(false) end
-		else ctx.ui.open_window() end
-	end
+	elseif hello and not attachment and session_status ~= "checking" and session_status ~= "attaching"
+		and not open_selection() then ctx.ui.open_window() end
 end
-end
--- The overview already authorized host.resume; this only reattaches the UI.
-function M.reopen_selected(expected_pid, expected_host, expected_session)
-	local function matches()
-		return M.config.role == "conversation" and vim.uv.os_getpid() == expected_pid
-			and type(expected_host) == "string" and M.config.expected_host == expected_host
-			and type(expected_session) == "string" and session_id == expected_session
+-- Resume into the existing view without clearing its drafts or changing selection.
+function M.resume_selected(expected_pid, expected_host, expected_session)
+	if M.config.role ~= "conversation" or vim.uv.os_getpid() ~= expected_pid
+		or type(expected_host) ~= "string" or M.config.expected_host ~= expected_host
+		or type(expected_session) ~= "string" or session_id ~= expected_session then
+		return nil, "Frontend changed; select the session again"
 	end
-	if not matches() then return nil, "Frontend changed; select the session again" end
+	if (job and not hello) or resume_check or session_status == "checking" or session_status == "attaching"
+		or session_status == "restoring" then
+		return nil, "Frontend is busy; try again", "busy"
+	end
 	if pending_host then return nil, "Frontend has an unresolved host request; inspect :PiHostRequest first" end
-	local intent = {}
-	ctx.ui.reopen, auto_control_selection = intent, nil
-	-- The overview has already resumed this target; never send another host mutation.
-	recovery_requested, resume_requested = false, false
-	vim.schedule(function()
-		if ctx.ui.reopen ~= intent then return end
-		if not matches() then ctx.ui.reopen = nil; return end
-		if control_current() and snapshot.phase == "ready" then ctx.ui.reopen = nil; return end
-		if not job then connect()
-		elseif hello and session_status ~= "checking" and session_status ~= "attaching" then
-			attach(expected_session)
-		end -- An in-flight handshake/check/attachment consumes the same intent.
+	if job then
+		if check_selection("resume") then return true end
+		return nil, "Could not check the session; try again"
+	end
+	selection_intent = "resume"
+	if connect() then return true end
+	selection_intent = nil
+	return nil, "Could not connect to the session; try again"
+end
+function M.show_host_request()
+	if not pending_host then notify("No unresolved host request."); return end
+	local envelope, captured = pending_host, stamp()
+	request("host.status", { serviceEpoch = envelope.serviceEpoch, commandId = envelope.id }, function(ok, receipt)
+		if pending_host ~= envelope then return end
+		draft_buffer(scratch_name("host-request"), operation_summary(envelope, receipt))
+		if ok then
+			record_command(receipt, envelope)
+			if settle_host(envelope, receipt, captured, "attach") then return end
+		end
+		vim.ui.select({ "Allow a new host request", "Keep protected" }, { prompt = "Existing request may already have created/resumed a session; review its outcome first." }, function(choice)
+			if choice == "Allow a new host request" and captured.generation == generation then settle_host(envelope) end
+		end)
 	end)
-	return true
+end
 end
 function M.pick_hosts()
 	local hosts = require("pi-integration.service-hosts")
@@ -1808,16 +1828,6 @@ function M.submit_prompt(original)
 	vim.cmd("redraw")
 	if not backup() then fail_start("Startup was not sent because local recovery could not be saved."); return end
 	if not session_id then host_operation("host.create", { cwd = selected_cwd, group = state.new_session_group }) else advance_start() end
-end
-function M.show_host_request()
-	if not pending_host then notify("No unresolved host request."); return end
-	local envelope = pending_host
-	request("host.status", { serviceEpoch = envelope.serviceEpoch, commandId = envelope.id }, function(ok, receipt)
-		draft_buffer(scratch_name("host-request"), operation_summary(envelope, receipt))
-		vim.ui.select({ "Allow a new host request", "Keep protected" }, { prompt = "Existing request may already have created/resumed a session; review its outcome first." }, function(choice)
-			if choice == "Allow a new host request" and pending_host == envelope then pending_host, pending_host_select = nil, nil end
-		end)
-	end)
 end
 function M.abort() command("turn.abort", {}) end
 function M.rename_session()
@@ -2249,7 +2259,7 @@ function M.change_cwd(path)
 				if backup() then kill_session(true, open) end
 			elseif choice == "Detach and switch" then open()
 			elseif choice == "Open in a new tab" then
-				local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, nil, group)
+				local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, group)
 				if not opened then notify(err) end
 			end
 		end)
@@ -2291,7 +2301,7 @@ function M.quit()
 end
 function M.new_session_window()
 	with_new_session_cwd(function(cwd, group)
-		local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, nil, group)
+		local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, group)
 		if not opened then notify(err) end
 	end)
 end
@@ -2905,14 +2915,14 @@ tree_ctx.tree = {
 				end
 			end
 			local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config,
-				result.sessionId, nil, true, nil, { initial_draft_file = path, on_error = failed })
+				result.sessionId, nil, nil, { initial_draft_file = path, on_error = failed })
 			if not opened then failed(err) end
 		end)
 	end,
 	clone = function(id, captured)
 		history_command("history.clone", { entryId = id }, captured, function(result)
 			if not result.sessionId then return end
-			local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, result.sessionId, nil, true)
+			local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, result.sessionId)
 			if not opened then notify((err or "Could not open clone") .. "\nClone saved; select it in :PiSessions.", vim.log.levels.ERROR) end
 		end)
 	end,
@@ -3128,7 +3138,7 @@ local function follow_resumed_selection()
 		resume_check = captured
 		request("sessions", {}, function(ok, result)
 			if resume_check == captured then resume_check = nil end
-			if not ok or not same_selection(captured) then return end
+			if not ok or pending_host or session_status == "checking" or not same_selection(captured) then return end
 			for _, row in ipairs(result.sessions or {}) do
 				if row.id == session_id and row.live and not row.archived and not row.deleted then
 					attach(session_id); return
@@ -3160,7 +3170,7 @@ function M.open(restore)
 			"Restart target differs from explicit attachment; refusing to restore execution identities")
 		if restore.expected_host then M.config.service_remote = restore.service_remote end
 		session_id, pending_host = restore.service_session, restore.pending_host
-		recovery_requested = true
+		selection_intent = "recover"
 		pending_host_select = restore.pending_host_select == true
 		unresolved = restore.unresolved or {}
 		selected_cwd, pending_settings = restore.selected_cwd, restore.pending_settings or {}
@@ -3172,8 +3182,8 @@ function M.open(restore)
 		M.config.expected_host = restore.expected_host
 		owner_states = restore.owner_states or {}
 	else
-		session_id, resume_requested = vim.env.PI_CONSOLE_SERVICE_SESSION, vim.env.PI_CONSOLE_SERVICE_RESUME == "1"
-		if vim.env.PI_CONSOLE_SERVICE_REOPEN == "1" then ctx.ui.reopen = {} end
+		session_id = vim.env.PI_CONSOLE_SERVICE_SESSION
+		selection_intent = session_id and "resume" or nil
 	end
 	ctx.session.setup_keymaps = function()
 		local actions = setmetatable({ open_transcript_item = M.open_transcript_item }, { __index = M })
@@ -3227,7 +3237,7 @@ function M.open(restore)
 	-- Resolve saved owner metadata before the layout's first render.
 	require("pi-integration.service-hosts").start()
 	if not restore and not session_id then selected_cwd = vim.env.PI_CONSOLE_SERVICE_CWD or selected_cwd end
-	vim.env.PI_CONSOLE_SERVICE_NEW, vim.env.PI_CONSOLE_SERVICE_CWD = nil, nil
+	vim.env.PI_CONSOLE_SERVICE_CWD = nil
 	connect()
 	layout.open(ctx)
 	if restore then
@@ -3302,7 +3312,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 	notify = notify,
 	disconnect = close_bridge,
 	reconnect = function()
-		recovery_requested = true
+		selection_intent = "recover"
 		connect()
 	end,
 	ready = function()

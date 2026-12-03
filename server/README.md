@@ -64,11 +64,10 @@ bin/pi-console server start
 bin/pi-console server status
 bin/pi-console server list
 bin/pi-console server create --cwd /absolute/project --id explicit-request-id
-# Full client: new in this directory, discovery only, attach live, or resume saved.
+# Full client: new in this directory, discovery only, or resume a conversation.
 bin/pi-console
 bin/pi-console --overview
 bin/pi-console --sidebar
-bin/pi-console --attach SERVICE_SESSION_ID
 bin/pi-console --resume SERVICE_SESSION_ID
 ```
 
@@ -286,7 +285,7 @@ hostname resolution and firewall access are external.
 ```sh
 bin/pi-console server start
 # On another machine, using the matching launcher channel:
-bin/pi-console --remote http://host.example:8443 --attach SESSION_ID
+bin/pi-console --remote http://host.example:8443 --resume SESSION_ID
 ```
 
 `:PiHosts` adds an HTTP origin and optional alias, confirms the service identity and

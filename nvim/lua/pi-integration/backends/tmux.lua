@@ -173,7 +173,7 @@ function M.focus(id)
 	return command({ "select-window", "-t", session .. ":" .. window, ";", "select-pane", "-t", id })
 end
 
-function M.reopen_frontend(entry)
+function M.resume_frontend(entry)
 	local instances, err = M.list()
 	if not instances then return nil, err end
 	local target
@@ -182,14 +182,18 @@ function M.reopen_frontend(entry)
 			and instance.session_id == entry.session_id then target = instance; break end
 	end
 	if not target then return nil, "Frontend changed; select the session again" end
-	if type(target.server) ~= "string" or target.server == "" then return nil, "Frontend is still starting; try again after restarting it" end
+	if type(target.server) ~= "string" or target.server == "" then return nil, "Frontend is busy; try again", "busy" end
 	local connected, channel = pcall(vim.fn.sockconnect, "pipe", target.server, { rpc = true })
 	if not connected or channel == 0 then return nil, "Could not connect to the frontend" end
-	local ok, result = pcall(vim.fn.rpcrequest, channel, "nvim_exec_lua",
-		"return { require('pi-integration.service-frontend').reopen_selected(...) }", { target.pid, target.host_id, target.session_id })
+	local ok, result = pcall(vim.fn.rpcrequest, channel, "nvim_exec_lua", [[
+		local resume = require('pi-integration.service-frontend').resume_selected
+		if not resume then return { false, 'Restart this frontend to resume it from the overview' } end
+		local started, err, code = resume(...)
+		return { started == true, err, code }
+	]], { target.pid, target.host_id, target.session_id })
 	vim.fn.chanclose(channel)
-	if not ok then return nil, tostring(result) end
-	if result[1] ~= true then return nil, result[2] end
+	if not ok then return nil, "Could not resume this frontend from the overview" end
+	if result[1] ~= true then return nil, result[2], result[3] end
 	return true
 end
 
@@ -251,7 +255,7 @@ local function launch_window(shell_command, cwd, entry, callback)
 	end)
 end
 
-function M.launch_service(launcher, target, session_id, cwd, resume, group, options)
+function M.launch_service(launcher, target, session_id, cwd, group, options)
 	if not M.available() then return nil, "Opening a conversation window requires tmux" end
 	local args = { "bash", launcher }
 	if options and options.initial_draft_file then
@@ -261,7 +265,7 @@ function M.launch_service(launcher, target, session_id, cwd, resume, group, opti
 	elseif not session_id and group then
 		args = { "env", "PI_CONSOLE_INITIAL_GROUP=" .. group, "bash", launcher }
 	end
-	if session_id then vim.list_extend(args, { resume == "reopen" and "--reopen" or resume and "--resume" or "--attach", session_id })
+	if session_id then vim.list_extend(args, { "--resume", session_id })
 	else
 		if not cwd or cwd == "" then return nil, "New conversation requires a directory on the selected host" end
 		vim.list_extend(args, { "--new", "--cwd", cwd })
