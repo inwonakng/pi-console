@@ -197,16 +197,18 @@ function renderSessionActions() {
     : !row || row.archived ? "Session unavailable."
     : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
   $("session-actions-name").textContent = row ? sessionName(row) : "Session unavailable";
-  $("session-actions-project").textContent = row?.live?.project || row?.cwd || "";
+  $("session-actions-project").textContent = [host.alias, row?.live?.project || row?.cwd].filter(Boolean).join(" · ");
+  $("session-actions-current-group").textContent = row ? groupOf(row) : "";
   $("session-actions-status").textContent = issue;
   $("session-actions-create").disabled = !hostOnline(host) || !row?.live?.project;
   $("session-actions-stop").disabled = !canRequestSessionStop(host, row);
-  $("session-actions-pin").textContent = row?.pinned ? "Unpin" : "Pin";
+  $("session-actions-pin").textContent = row?.pinned ? "Unpin session" : "Pin session";
   $("session-actions-pin").disabled = $("session-actions-group").disabled = $("session-actions-move").disabled = Boolean(issue);
   fillGroupOptions($("session-actions-group"), $("session-actions-group").value, true);
 }
 function showSessionActions(host, row) {
   sessionActionsTarget = { host, id: row.id, key: keyOf(host, row) };
+  $("session-actions-dialog").querySelector(".move-to-group").open = false;
   $("session-actions-dialog").showModal();
   renderSessionActions();
   $("session-actions-group").value = row.group ?? "";
@@ -783,12 +785,18 @@ function renderOverview() {
     const node = text("div", "", "host-state");
     const state = host.enabled === false ? "Disabled" : navigator.onLine === false ? "Offline"
       : host.connected ? "Connected" : host.connecting ? "Connecting" : host.recovery.blocked ? "Needs review" : "Reconnecting";
-    node.append(text("span", `${host.alias} / ${state}`));
-    if (!host.connected && !host.connecting && host.enabled !== false) node.append(button("Reconnect", () => perform(() => connectHost(host)), navigator.onLine === false));
+    const heading = text("div", "", "host-heading");
+    const status = text("span", state, "status");
+    status.dataset.state = state;
+    heading.append(text("span", host.alias, "host-name"), status);
+    node.append(heading);
+    const actions = text("div", "", "host-actions");
+    if (!host.connected && !host.connecting && host.enabled !== false) actions.append(button("Reconnect", () => perform(() => connectHost(host)), navigator.onLine === false, "button quiet"));
     if (host.hello?.capabilities.includes("service.restart")) {
-      node.append(button(host.restarting ? "Restarting..." : "Restart server", () => perform(() => restartHost(host)), !host.connected || host.restarting || navigator.onLine === false));
-      node.append(button("Last restart", () => perform(() => lastRestart(host)), !host.connected || navigator.onLine === false));
+      actions.append(button(host.restarting ? "Restarting..." : "Restart server", () => perform(() => restartHost(host)), !host.connected || host.restarting || navigator.onLine === false, "button quiet"));
+      actions.append(button("Last restart", () => perform(() => lastRestart(host)), !host.connected || navigator.onLine === false, "button quiet"));
     }
+    if (actions.childElementCount) node.append(actions);
     if (host.restartMessage) node.append(text("p", host.restartMessage, "host-message"));
     if (host.error) node.append(text("p", host.error, "host-error"));
     return node;
@@ -1009,7 +1017,7 @@ function showGroupActions(name) {
   }, disabled);
   const choices = [action("New session here", () => showCreate({ group: name }), !online.length)];
   if (name !== ungrouped) {
-    choices.push(action("Rename", async () => {
+    choices.push(action("Rename group", async () => {
       const to = promptGroupName("Rename group on connected hosts", name);
       if (!to || to === name) return;
       if (groupNames().includes(to) && !confirm(`Merge "${name}" into "${to}" on connected hosts?`)) return;
@@ -1017,7 +1025,7 @@ function showGroupActions(name) {
       await organizeGroups({ action: "rename", from: name, to }, () => renameGroupLayout(name, to, sections));
     }, !editable), action("Move up", () => moveGroup(name, -1), !neighboringGroup(name, -1)),
     action("Move down", () => moveGroup(name, 1), !neighboringGroup(name, 1)));
-    const remove = action("Delete", async () => {
+    const remove = action("Delete group", async () => {
       const count = uniqueHosts().filter(hostOnline).reduce((total, host) => total + host.sessions.filter(row => row.group === name).length, 0);
       if (!confirm(`Delete "${name}" on connected hosts and move ${count} ${count === 1 ? "session" : "sessions"} to Ungrouped?`)) return;
       await organizeGroups({ action: "delete", group: name });
@@ -1515,11 +1523,13 @@ function createConversation(host, row) {
   for (const [id, label, operation, kind, choices] of [
     ["model", "Model", "model.set", "select", []],
     ["thinking", "Thinking level", "thinking.set", "steps", []],
-    ["access", "Access mode", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
+    ["access", "Agent access mode", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
     ["integration", "Workspace integration", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allowed"]]],
     ["notifications", "Host notifications", "notifications.set", "switch", [["true", "On"], ["false", "Off"]]],
   ]) {
     const fieldId = `${panelId}-${id}`;
+    const section = $(id === "access" || id === "integration" ? "permission-fields"
+      : id === "notifications" ? "host-notification-fields" : "settings-fields");
     const field = { kind, operation, choices };
     if (kind === "select") {
       const labelNode = text("label", label);
@@ -1527,7 +1537,7 @@ function createConversation(host, row) {
       select.id = fieldId;
       labelNode.htmlFor = select.id;
       labelNode.append(select);
-      $("settings-fields").append(labelNode);
+      section.append(labelNode);
       select.addEventListener("change", () => apply(select.value));
     } else if (kind === "steps") {
       const group = field.control = document.createElement("fieldset");
@@ -1540,7 +1550,7 @@ function createConversation(host, row) {
       legend.append(text("span", label), field.current);
       field.track = text("div", "", "steps");
       group.append(legend, field.track);
-      $("settings-fields").append(group);
+      section.append(group);
       field.track.addEventListener("change", event => {
         syncSteps(field);
         apply(event.target.value);
@@ -1555,7 +1565,7 @@ function createConversation(host, row) {
       toggle.setAttribute("aria-checked", "false");
       toggle.setAttribute("aria-labelledby", labelNode.id);
       switchRow.append(labelNode, toggle);
-      $("settings-fields").append(switchRow);
+      section.append(switchRow);
       toggle.addEventListener("click", () => {
         const next = toggle.getAttribute("aria-checked") !== "true";
         toggle.setAttribute("aria-checked", String(next));
@@ -1782,9 +1792,9 @@ function createConversation(host, row) {
     $("stop").disabled = !available || busy;
     $("control").textContent = controlled ? "Detach" : "Take control";
     $("control").disabled = !available || busy;
-    $("controller").textContent = !host.connected || navigator.onLine === false ? "Unknown / read only" : !row.live ? "Stopped / read only"
-      : !connected ? "Unknown / read only" : controlled ? "You control this session"
-      : owner?.controller ? `Controlled by ${owner.controller.label}` : "Read only / no controller";
+    $("controller").textContent = !host.connected || navigator.onLine === false ? "Host unavailable" : !row.live ? "Session stopped"
+      : !connected ? "Disconnected" : controlled ? "You control this session"
+      : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";
     const running = executionActive();
     const active = running || Boolean(owner?.handoffId);
     $("abort").hidden = !active;
@@ -1802,7 +1812,7 @@ function createConversation(host, row) {
         ? "Disconnected. Review the host registration or reconnect explicitly."
         : "Disconnected. Reconnecting..."
       : revertingHistory() ? "Wait for history to finish undoing work before sending."
-      : !controlled ? "Take control in Options to send a prompt." : !ready ? "Waiting for session setup."
+      : !controlled ? "Take control in Session settings to send a prompt." : !ready ? "Waiting for session setup."
       : handoffPending() ? "Wait for the handoff to finish before sending."
       : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
     renderHistoryControls();
@@ -2179,7 +2189,6 @@ function createConversation(host, row) {
     const key = settingsKey();
     const currentModel = state?.model;
     const modelValue = currentModel ? JSON.stringify([currentModel.provider, currentModel.id]) : "";
-    $("settings-model").textContent = currentModel ? `${currentModel.provider} / ${currentModel.id}` : "";
     if (optionsKey !== key) {
       models = []; thinkingLevels = []; optionsError = "";
       if (!element.hidden && !$("options-screen").hidden) void loadSettings();

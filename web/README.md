@@ -78,7 +78,7 @@ Archived entries are read-only in this picker.
 Opening a conversation creates a tab, or focuses its existing tab. Each tab retains
 its attachment, control grant, prompt/answer drafts, expanded output and scroll
 position when switching views. Closing a tab detaches without stopping the session;
-Stop session in Session options terminates immediately when the WebUI has control.
+Stop session under Session settings > Session actions terminates immediately when the WebUI has control.
 Otherwise it asks for confirmation to take control and stop. History is preserved.
 Tabs and drafts are not restored after page reload. The UI has no fixed tab limit;
 service connection budgets still apply.
@@ -97,7 +97,7 @@ controls; registrations for the same host share a single display entry.
 
 The UI supports creation, attachment, control acquisition/takeover/release,
 prompts, abort, rename, handoff, questions, approvals, and queue inspection.
-**Handoff** in Options creates a new session with a briefing and accepts optional
+**Handoff** under Session settings > Session actions creates a new session with a briefing and accepts optional
 instructions. The briefing runs in the source session; use **Stop** to cancel.
 Conversation content is rendered as text with expandable thinking/tool content. Structured
 approval titles expose their scope and preview before answering.
