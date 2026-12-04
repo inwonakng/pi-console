@@ -799,7 +799,7 @@ function overviewSections() {
     return { name, entries: sessionOrderFor(name, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
   });
   const named = sections.slice(0, -1);
-  return [...named.filter(section => section.entries.length), sections.at(-1), ...named.filter(section => !section.entries.length)];
+  return [...named.filter(section => section.entries.length), ...named.filter(section => !section.entries.length), sections.at(-1)];
 }
 function renderOverview() {
   const knownGroups = ordered(groupLayout.groups, groupNames());
@@ -865,13 +865,10 @@ function renderOverview() {
     toggle.setAttribute("aria-expanded", String(!rows.hidden));
     const label = text("span", name, "group-name");
     setGroupColor(group, name);
-    const dot = text("span", "", "group-dot");
-    dot.setAttribute("aria-hidden", "true");
-    dot.hidden = !groupColor(name);
     const size = text("span", String(matching.length), "group-count");
     const arrow = text("span", rows.hidden ? "▸" : "▾", "group-chevron");
     arrow.setAttribute("aria-hidden", "true");
-    toggle.append(arrow, dot, label, size);
+    toggle.append(arrow, label, size);
     const menu = button("", () => showGroupActions(name), false, "button icon-button group-menu");
     menu.append($("menu-icon").content.cloneNode(true));
     menu.setAttribute("aria-label", `Actions for ${name}`);
