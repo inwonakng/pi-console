@@ -1,3 +1,4 @@
+local bash_job_output = require("pi-integration.bash-job-output")
 local floats = require("pi-integration.floats")
 local json = require("pi-integration.utils.json")
 local message_utils = require("pi-integration.utils.message")
@@ -319,6 +320,10 @@ local function command_preview(command)
 	return truncated and (preview .. " ...") or preview
 end
 
+local function command_label(command)
+	return markdown_code_span(command_preview(command))
+end
+
 local function path_for_display(state, path)
 	if type(path) ~= "string" or path == "" then
 		return path
@@ -508,6 +513,8 @@ local function rendered_output(output)
 	if output.name == "question" then
 		return question_output(output)
 	end
+	local job = bash_job_output.render(output)
+	if job then return job.text, "text", job end
 	if output.is_error then
 		return output.text or "", "text"
 	end
@@ -812,13 +819,19 @@ function M.summary_icon(name)
 	return summary_icons[name] or ""
 end
 
+function M.failed(output)
+	local failed = bash_job_output.failed(output)
+	if failed ~= nil then return failed end
+	return output.is_error == true
+end
+
 -- Group headers and children share the same presentation policy.
 function M.summary_highlight(state, output_id)
 	local output = state.tool_outputs[output_id]
 	if not output then
 		return "PiToolQuote"
 	end
-	if output.name == "bash" then
+	if output.name == "bash" or output.name == "bash_control" then
 		return "PiToolBashQuote"
 	elseif output.name == "edit" or output.name == "write" then
 		return "PiToolEditQuote"
@@ -847,6 +860,10 @@ function M.summary_text(state, output_id)
 	local execution = call and call.execution_status
 	if spawn_interaction.is_interaction(output.name) then return spawn_interaction.summary(output, execution) end
 	local pending = execution == "running" or execution == "interrupted"
+	if not pending then
+		local job_summary = bash_job_output.summary(output, command_label, line_count_text)
+		if job_summary then return job_summary end
+	end
 	local rendered_text = pending and output.text or rendered_output(output)
 	local lines = line_count_text(rendered_text)
 	local line_label = lines == 1 and "1 line" or (tostring(lines) .. " lines")
@@ -854,7 +871,7 @@ function M.summary_text(state, output_id)
 	local label = exchange_title or ("Tool: " .. tostring(output.name or "tool"))
 	if pending then
 		if output.display and output.display.kind == "bash" and output.display.command then
-			label = "Bash: " .. markdown_code_span(command_preview(output.display.command))
+			label = "Bash: " .. command_label(output.display.command)
 		elseif output.display and output.display.kind == "file" and output.display.path then
 			label = label .. ": " .. markdown_code_span(output.display.path)
 		end
@@ -866,7 +883,7 @@ function M.summary_text(state, output_id)
 		local status = type(state.todo_status) == "string" and state.todo_status ~= "" and state.todo_status or nil
 		return "Todo: " .. (status or line_label)
 	elseif output.display and output.display.kind == "bash" and output.display.command then
-		label = "Bash: " .. markdown_code_span(command_preview(output.display.command))
+		label = "Bash: " .. command_label(output.display.command)
 		local details = type(output.details) == "table" and output.details or {}
 		if not output.is_error and details.status == "running" then
 			local running_label = lines > 0 and ("running · " .. line_label) or "running"
@@ -992,17 +1009,17 @@ function M.open_float(ctx, output_id, resolved)
 	vim.api.nvim_set_option_value("buftype", "nofile", { buf = buf })
 	vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = buf })
 	vim.api.nvim_set_option_value("swapfile", false, { buf = buf })
-	local rendered_text, rendered_filetype = rendered_output(output)
+	local rendered_text, rendered_filetype, job = rendered_output(output)
 	if output.owner_full_text then rendered_text = output.owner_full_text end
 	if pending and output.name ~= "question" and not agent_exchange_title(output) then
-		rendered_text, rendered_filetype = output.text, "text"
+		rendered_text, rendered_filetype, job = output.text, "text", nil
 	end
 	local full_output_note
 	if output.name == "codemode" then
 		rendered_text, full_output_note = codemode_output(output)
 		rendered_filetype = "text"
 	end
-	local bash = output.display and output.display.kind == "bash" and output.display.command
+	local bash = (job and job.command) or (output.display and output.display.kind == "bash" and output.display.command)
 	local workspace_review = not pending and historical_workspace_review(output) or nil
 	vim.api.nvim_set_option_value("filetype", rendered_filetype or output.filetype or "text", { buf = buf })
 	local content_lines = vim.split(rendered_text or "", "\n", { plain = true })
@@ -1034,14 +1051,16 @@ function M.open_float(ctx, output_id, resolved)
 		content_lines = rendered
 	elseif bash then
 		local command_lines = vim.split(bash, "\n", { plain = true })
-		local rendered = {}
+		local rendered = job and job.heading or {}
+		if #rendered > 0 then table.insert(rendered, "") end
 		if #command_lines == 1 then
 			table.insert(rendered, "$ " .. command_lines[1])
-			command_start, command_end, command_column = 1, 1, 3
+			command_start, command_end, command_column = #rendered, #rendered, 3
 		else
 			table.insert(rendered, "$ <<'COMMAND'")
+			command_start, command_column = #rendered + 1, 1
 			vim.list_extend(rendered, command_lines)
-			command_start, command_end, command_column = 2, #rendered, 1
+			command_end = #rendered
 			table.insert(rendered, "COMMAND")
 		end
 		table.insert(rendered, "")

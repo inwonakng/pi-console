@@ -5,6 +5,7 @@ local parsers = {
 	"markdown_inline",
 	"latex",
 	"yaml",
+	"json",
 }
 
 -- This is a no-op for parsers that are already installed.
