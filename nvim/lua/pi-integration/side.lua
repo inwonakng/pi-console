@@ -12,9 +12,9 @@ local function render_context()
 		notices = { empty_session = "Send a message to begin." },
 		transcript = { metadata_lines = function() return {} end } }
 end
-local transcript_win, input_win, return_win, sizes
+local transcript_win, input_win, return_win, layout_state
 local transcript_view, input_view, displayed_buf, displayed_input_buf, picker_height
-local right_sizes, bottom_sizes = {}, {}
+local input_height = 5
 local help_state = {}
 local window_group = vim.api.nvim_create_augroup("PiSideWindows", { clear = true })
 local winhl = table.concat({
@@ -28,10 +28,22 @@ local function in_current_tab(win)
 	return valid(win) and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()
 end
 
-function M.visible() return in_current_tab(transcript_win) and in_current_tab(input_win) end
 function M.input_window() return valid(input_win) and input_win or nil end
 function M.transcript_window() return valid(transcript_win) and transcript_win or nil end
 function M.contains_window(win) return win ~= nil and (win == transcript_win or win == input_win) end
+
+function M.focus()
+	if not valid(transcript_win) or not valid(input_win) then return false end
+	vim.api.nvim_set_current_win(input_win)
+	return true
+end
+
+local function has_other_split()
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		if not M.contains_window(win) and vim.api.nvim_win_get_config(win).relative == "" then return true end
+	end
+	return false
+end
 
 function M.set_title(title)
 	if not valid(transcript_win) then return end
@@ -69,9 +81,15 @@ end
 local function close_pair(closing_win)
 	local focus_return = M.contains_window(vim.api.nvim_get_current_win()) and in_current_tab(return_win)
 	local windows = { input_win, transcript_win }
+	local last_tab = #vim.api.nvim_list_tabpages() == 1 and not has_other_split()
 	vim.api.nvim_clear_autocmds({ group = window_group, event = "WinClosed" })
-	input_win, transcript_win, picker_height = nil, nil, nil
+	input_win, transcript_win, picker_height, layout_state = nil, nil, nil, nil
 	local function close_windows()
+		if last_tab and (valid(windows[1]) or valid(windows[2])) then
+			-- The dedicated side tab can become the last tab after :tabonly.
+			vim.cmd("topleft new")
+			vim.wo.winhl = ""
+		end
 		for index = 1, 2 do
 			local win = windows[index]
 			floats.close_descendants(win)
@@ -89,18 +107,10 @@ end
 
 function M.hide(force, closing_win)
 	if not force and picker_owns_input() then return false end
-	if valid(input_win) then
-		sizes.input = picker_height or vim.api.nvim_win_get_height(input_win)
-		if vim.api.nvim_win_get_buf(input_win) == displayed_input_buf then
-			input_view = vim.api.nvim_win_call(input_win, vim.fn.winsaveview)
-		end
+	if valid(input_win) and vim.api.nvim_win_get_buf(input_win) == displayed_input_buf then
+		input_view = vim.api.nvim_win_call(input_win, vim.fn.winsaveview)
 	end
 	if valid(transcript_win) then
-		if sizes == right_sizes then sizes.width = vim.api.nvim_win_get_width(transcript_win)
-		elseif valid(input_win) then
-			-- Keep the full pair's size, excluding any temporary picker expansion.
-			sizes.height = vim.api.nvim_win_get_height(transcript_win) + vim.api.nvim_win_get_height(input_win)
-		end
 		transcript_view = vim.api.nvim_win_call(transcript_win, vim.fn.winsaveview)
 	end
 	close_pair(closing_win)
@@ -113,46 +123,112 @@ vim.api.nvim_create_autocmd("QuitPre", { group = window_group, callback = functi
 	end
 end })
 
-local function open_pair(transcript_buf, input_buf, state)
-	local input_height = sizes.input or 5
-	local config = { style = "minimal" }
-	if sizes == right_sizes then
-		config.split, config.win = "right", -1
-		config.width = math.min(sizes.width or math.max(60, math.floor(vim.o.columns * 0.4)), vim.o.columns - 2)
+local function edge_config(direction)
+	if direction == "H" or direction == "L" then
+		local width = math.min(math.max(60, math.floor(vim.o.columns * 0.4)), vim.o.columns - 2)
+		return { split = direction == "H" and "left" or "right", win = -1, width = width }
+	end
+	local height = math.max(input_height + 3, math.floor(vim.o.lines * 0.4)) + 1
+	local bar = layout_state and layout_state[direction == "K" and "header_win" or "status_win"]
+	local split = direction == "K" and "above" or "below"
+	if in_current_tab(bar) then
+		return { split = direction == "K" and "below" or "above", win = bar, height = height }
+	end
+	return { split = split, win = -1, height = height }
+end
+
+local function main_input_height()
+	local win = layout_state and layout_state.input_win
+	return in_current_tab(win) and vim.api.nvim_win_get_height(win)
+end
+
+local function restore_bars()
+	if layout_state then require("pi-integration.statusline").restore_bars(layout_state) end
+end
+
+local function move_to_tab()
+	local anchor
+	if not has_other_split() then
+		-- Neovim cannot move the last split out of a tab.
+		anchor = vim.api.nvim_open_win(displayed_buf, false, { split = "above", win = transcript_win })
+	end
+	-- Borrow a split of the existing buffer instead of creating an empty buffer.
+	vim.cmd("tab split")
+	local target = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_config(transcript_win, { split = "above", win = target })
+	vim.api.nvim_win_set_config(input_win, { split = "below", win = transcript_win })
+	vim.api.nvim_win_close(target, true)
+	if anchor then vim.api.nvim_win_close(anchor, true) end
+	return_win = nil
+end
+
+local function size_pair(config, main_height)
+	-- Reapply dimensions after the bars and both panes are in place.
+	vim.api.nvim_win_set_height(input_win, input_height)
+	if config and config.width then
+		vim.api.nvim_win_set_width(transcript_win, config.width)
+	elseif config and config.height then
+		vim.api.nvim_win_set_height(transcript_win, config.height - input_height - 1)
+	end
+	if not main_height then return end
+	local win = layout_state.input_win
+	local offset = vim.api.nvim_win_get_height(win) - main_height
+	if offset == 0 then return end
+	local above = vim.api.nvim_win_call(win, function() return vim.fn.win_getid(vim.fn.winnr("k")) end)
+	if above == layout_state.transcript_win then
+		-- Restore the main input from its transcript, not from the side chat below it.
+		vim.fn.win_move_statusline(above, offset)
 	else
-		local footer = state and state.status_win
-		config.split, config.win = "below", -1
-		if in_current_tab(footer) then config.split, config.win = "above", footer end
-		-- The split between transcript and input consumes one row.
-		config.height = (sizes.height or math.max(input_height + 3, math.floor(vim.o.lines * 0.4))) + 1
+		vim.api.nvim_win_set_height(win, main_height)
 	end
-	local main_input = state and state.input_win
-	local main_height = in_current_tab(main_input) and vim.api.nvim_win_get_height(main_input)
+end
+
+function M.move(direction)
+	local focused = vim.api.nvim_get_current_win()
+	if not M.contains_window(focused) or not valid(transcript_win) or not valid(input_win) or picker_owns_input() then return end
+	local top = vim.api.nvim_win_call(transcript_win, vim.fn.winsaveview)
+	local bottom = vim.api.nvim_win_call(input_win, vim.fn.winsaveview)
+	local config, main_height
+	if direction == "T" then
+		move_to_tab()
+	elseif has_other_split() then
+		main_height = main_input_height()
+		config = edge_config(direction)
+		vim.api.nvim_win_set_config(transcript_win, config)
+		vim.api.nvim_win_set_config(input_win, { split = "below", win = transcript_win, height = input_height })
+		restore_bars()
+	end
+	size_pair(config, main_height)
+	vim.api.nvim_set_current_win(focused)
+	vim.api.nvim_win_call(transcript_win, function() vim.fn.winrestview(top) end)
+	vim.api.nvim_win_call(input_win, function() vim.fn.winrestview(bottom) end)
+end
+
+local function open_pair(transcript_buf, input_buf)
+	local main_height = main_input_height()
+	local config = edge_config(vim.o.columns >= 110 and "L" or "J")
+	config.style = "minimal"
 	transcript_win = vim.api.nvim_open_win(transcript_buf, false, config)
-	if state then require("pi-integration.statusline").restore_bars(state) end
-	if main_height and vim.api.nvim_win_get_height(main_input) ~= main_height then
-		vim.api.nvim_win_set_height(main_input, main_height)
-	end
+	restore_bars()
 	M.set_title()
 	local available = vim.api.nvim_win_get_height(transcript_win)
 	local height = math.max(1, math.min(input_height, available - math.max(1, vim.o.winminheight) - 1))
 	input_win = vim.api.nvim_open_win(input_buf, true, { split = "below", win = transcript_win, height = height, style = "minimal" })
+	vim.wo[input_win].winbar = ""
+	vim.wo[input_win].winfixheight = true
+	size_pair(config, main_height)
 end
 
 function M.open(transcript_buf, input_buf, resources, state)
-	if M.visible() and displayed_buf == transcript_buf then
-		vim.api.nvim_set_current_win(input_win)
-		return true
-	end
+	if displayed_buf == transcript_buf and M.focus() then return true end
 	if (valid(transcript_win) or valid(input_win)) and not M.hide() then return false end
 	return_win = vim.api.nvim_get_current_win()
 	if displayed_buf ~= transcript_buf then
 		input_view, transcript_view = nil, nil
 		render_state, render_cache = { show_nested_tools = false }, {}
 	end
-	displayed_buf, displayed_input_buf = transcript_buf, input_buf
-	sizes = vim.o.columns >= 110 and right_sizes or bottom_sizes
-	local ok, err = pcall(open_pair, transcript_buf, input_buf, state)
+	displayed_buf, displayed_input_buf, layout_state = transcript_buf, input_buf, state
+	local ok, err = pcall(open_pair, transcript_buf, input_buf)
 	if not ok then
 		close_pair()
 		require("pi-integration.logs").notify("Could not open side chat: " .. tostring(err), vim.log.levels.WARN)
@@ -162,8 +238,6 @@ function M.open(transcript_buf, input_buf, resources, state)
 	vim.keymap.set("n", "<CR>", function()
 		transcript.open_item_under_cursor(render_context(), resources)
 	end, { buffer = transcript_buf, desc = "Toggle preview or activity, follow link, or open output" })
-	vim.wo[input_win].winbar = ""
-	vim.wo[input_win].winfixheight = true
 	for _, win in ipairs({ transcript_win, input_win }) do
 		vim.wo[win].wrap, vim.wo[win].linebreak, vim.wo[win].conceallevel = true, true, 2
 		vim.wo[win].winhl = winhl
@@ -182,6 +256,7 @@ function M.open(transcript_buf, input_buf, resources, state)
 					"# Side conversation keys", "",
 					"- `<C-CR>` or `<C-s>` sends from the input (normal or insert mode).",
 					"- `<C-h/j/k/l>` or `<C-w>h/j/k/l` moves between windows normally.",
+					"- `<leader>w{H,J,K,L}` moves both panes to an edge; `<leader>wT` moves them to a new tab.",
 					"- `<leader>wr` enters resize mode; `h/l` resize width, `j/k` resize height.",
 					"- `<CR>` in the transcript toggles `html source` or an activity, follows a link, or opens output.",
 					"- `q` / `<leader>ps` / `:q` hides both windows, preserving the draft and conversation.",
@@ -194,6 +269,12 @@ function M.open(transcript_buf, input_buf, resources, state)
 				},
 			})
 		end, { buffer = buf, desc = "Side conversation help" })
+		for _, direction in ipairs({ "H", "J", "K", "L", "T" }) do
+			vim.keymap.set("n", "<leader>w" .. direction, function() M.move(direction) end,
+				{ buffer = buf, desc = "Move side conversation" })
+		end
+		vim.keymap.set("n", "<leader><tab><cr>", function() M.move("T") end,
+			{ buffer = buf, desc = "Move side conversation to a new tab" })
 		vim.keymap.set("n", "<leader>ps", M.hide, { buffer = buf, desc = "Hide side conversation" })
 		vim.keymap.set("n", "q", M.hide, { buffer = buf, silent = true, desc = "Hide side conversation" })
 	end

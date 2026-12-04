@@ -115,6 +115,11 @@ function M.enter_resize()
 end
 
 local function move_window(direction)
+	local side = require("pi-integration.side")
+	if side.contains_window(vim.api.nvim_get_current_win()) then
+		side.move(direction)
+		return
+	end
 	vim.cmd("wincmd " .. direction)
 	require("pi-integration").restore_status_footer()
 end

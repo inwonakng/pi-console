@@ -2613,7 +2613,11 @@ function M.side_prompt()
 	ctx.session.open_side()
 end
 function M.toggle_side()
-	if side_view.visible() then side_view.hide() else M.side_prompt() end
+	if side_view.contains_window(vim.api.nvim_get_current_win()) then
+		side_view.hide()
+	elseif not side_view.focus() then
+		M.side_prompt()
+	end
 end
 function side_actions.confirm(prompt, choice, done)
 	vim.ui.select({ choice, "Cancel" }, { prompt = prompt, pi_select_layout = "compact" }, function(selected)
@@ -3367,7 +3371,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 -- Recovery, refresh, and completion paths never replay work.
 for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
 	"rename_session", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
-	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "toggle_side", "new_side", "pick_side", "abort_side",
+	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
 	"pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
 	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode" }) do
