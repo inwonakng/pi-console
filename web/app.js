@@ -212,7 +212,7 @@ function renderSessionActions() {
   $("session-actions-project").textContent = sessionLocation(host, row?.live?.project || row?.cwd);
   $("session-actions-current-group").textContent = row ? groupOf(row) : "";
   $("session-actions-status").textContent = issue;
-  $("session-actions-create").disabled = !hostOnline(host) || !row?.live?.project;
+  $("session-actions-create").disabled = !hostOnline(host) || !row;
   $("session-actions-stop").disabled = !canRequestSessionStop(host, row);
   $("session-actions-pin").textContent = row?.pinned ? "Unpin session" : "Pin session";
   $("session-actions-pin").disabled = $("session-actions-group").disabled = $("session-actions-move").disabled = Boolean(issue);
@@ -1402,6 +1402,23 @@ $("new-group").addEventListener("click", () => perform(async () => {
   const group = promptGroupName("New group on connected hosts");
   if (group) await organizeGroups({ action: "add", group });
 }));
+// A tap on a modal's backdrop targets the dialog itself, as does a tap in its padding; compare
+// against its bounds. Both pointerdown and click must be outside so a drag out of it doesn't close it.
+function closeOnBackdrop(dialog) {
+  const outside = event => {
+    const rect = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom);
+  };
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+  dialog.addEventListener("click", event => {
+    if (pressedOutside && outside(event)) dialog.close();
+    pressedOutside = false;
+  });
+}
+closeOnBackdrop($("group-actions-dialog"));
+closeOnBackdrop($("session-actions-dialog"));
 $("group-actions-close").addEventListener("click", () => $("group-actions-dialog").close());
 $("group-actions-dialog").addEventListener("close", () => {
   const name = groupActionsTarget;
@@ -1422,9 +1439,9 @@ $("session-actions-create").addEventListener("click", () => {
   if (!sessionActionsTarget) return;
   const { host, id } = sessionActionsTarget;
   const row = host.sessions.find(row => row.id === id);
-  if (!row?.live?.project || !hostOnline(host)) return;
+  if (!row || !hostOnline(host)) return;
   $("session-actions-dialog").close();
-  showCreate({ host, directory: row.live.project, group: groupOf(row) });
+  showCreate({ host, directory: row.live?.project || row.cwd, group: groupOf(row) });
 });
 function changeSessionOrganization(change) {
   if (!sessionActionsTarget) return;
