@@ -10,6 +10,13 @@ import { managementLock } from "./service-supervisor.js";
 export type RecoveryOptions = { root: string; channel: Channel; appRoot: string; force?: boolean };
 const terminal = new Set(["done", "cancelled", "interrupted"]);
 
+/** Recovery cannot establish that old workers ended; only a forced reconcile proceeds. */
+export class LiveWorkersBlockRecovery extends Error {
+  constructor(readonly reason: string, forceCommand: string) {
+    super(`${reason}\nOld workers may still be running. To proceed anyway:\n  ${forceCommand}`);
+  }
+}
+
 async function optionalJson(path: string): Promise<unknown> {
   try { return await privateJson(path, 64 * 1024); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -104,8 +111,8 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
               }
               const hint = !boot || !currentBoot
                 ? " No usable boot evidence is available; worker termination cannot be established." : "";
-              throw new Error(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`
-                + `\nOld workers may still be running. To proceed anyway:\n  ${reconcileCommand(options.channel, root)} --force`);
+              throw new LiveWorkersBlockRecovery(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`,
+                `${reconcileCommand(options.channel, root)} --force`);
             }
             await delay(50);
           }

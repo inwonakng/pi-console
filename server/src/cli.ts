@@ -11,7 +11,7 @@ import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
 import { applicationRoot, defaultRoot, managementIdentity, reconcileCommand, requireNode, serviceBuild } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
-import { reconcileService } from "./service-recovery.js";
+import { LiveWorkersBlockRecovery, reconcileService } from "./service-recovery.js";
 import type { Channel } from "./session-catalog.js";
 
 process.umask(0o077);
@@ -198,14 +198,21 @@ async function main(): Promise<void> {
         || !process.stdin.isTTY || !process.stderr.isTTY) throw error;
       console.error(terminalText(error.reason, "33", process.stderr));
       console.error("Live or unresolved workers still block startup.");
-      const prompt = createInterface({ input: process.stdin, output: process.stderr });
-      let answer: string;
-      try { answer = await prompt.question("Reconcile interrupted ownership and start the server? [y/N] "); }
-      finally { prompt.close(); }
-      if (!/^(y|yes)$/i.test(answer.trim())) throw error;
+      const confirm = async (question: string): Promise<boolean> => {
+        const prompt = createInterface({ input: process.stdin, output: process.stderr });
+        try { return /^(y|yes)$/i.test((await prompt.question(question)).trim()); }
+        finally { prompt.close(); }
+      };
+      if (!await confirm("Reconcile interrupted ownership and start the server? [y/N] ")) throw error;
       // Management has released its lock. Recovery acquires its own locks and
       // rechecks ownership; the retry then performs normal startup checks again.
-      await reconcileService({ root, channel, appRoot: options.appRoot });
+      try { await reconcileService({ root, channel, appRoot: options.appRoot }); }
+      catch (blocked) {
+        if (!(blocked instanceof LiveWorkersBlockRecovery)) throw blocked;
+        console.error(terminalText(blocked.reason, "33", process.stderr));
+        if (!await confirm("Force reconciliation? Old workers may keep running. [y/N] ")) throw blocked;
+        await reconcileService({ root, channel, appRoot: options.appRoot, force: true });
+      }
       console.error("Reconciled ownership. Starting the server.");
       result = await manage();
     }
@@ -247,7 +254,9 @@ async function main(): Promise<void> {
   } finally { client.close(); }
 }
 void main().catch((error) => {
-  console.error(error);
+  // Management refusals are expected outcomes; stacks are for the owner or debugging.
+  console.error(process.argv[2] === "run" || process.env.PI_CONSOLE_DEBUG === "1" || !(error instanceof Error)
+    ? error : `Error: ${error.message}`);
   // A failed owner cleanup must terminate, not leave a fenced-but-listening
   // process alive. Claims/SQLite remain; supervisors observe owner death.
   if (process.argv[2] === "run") process.exit(1);
