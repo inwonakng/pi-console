@@ -7,7 +7,7 @@ import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./share
 const TITLE_MAX_TOKENS = 800;
 const TITLE_TIMEOUT_MS = 60_000;
 const TITLE_EXCHANGES = 3;
-const TITLE_MESSAGE_LIMIT = 500;
+const TITLE_MESSAGE_LIMIT = 600;
 const TITLE_PROMPT_LIMIT = 3600;
 const LABEL_ENTRY = "pi-session-label";
 const HANDOFF_ENTRY = "pi-handoff";
@@ -149,7 +149,10 @@ function previewText(value: unknown, limit = 160) {
 	if (!normalized) {
 		return undefined;
 	}
-	return normalized.length > limit ? `${normalized.slice(0, limit - 3).trimEnd()}...` : normalized;
+	if (normalized.length <= limit) return normalized;
+	// Keep both ends: questions often follow a long paste.
+	const half = Math.floor(limit / 2);
+	return `${normalized.slice(0, half).trimEnd()} … ${normalized.slice(-half).trimStart()}`;
 }
 
 function messageText(message: unknown) {
