@@ -125,6 +125,8 @@ require("catppuccin").setup({
 			PiNotifyOff = { fg = colors.overlay0 },
 			PiPinned = { fg = colors.yellow },
 			PiUnpinned = { fg = colors.overlay0 },
+			PiUngrouped = { fg = colors.overlay0 },
+			PiUngroupedTitle = { fg = colors.overlay0, bold = true },
 			PiThinkingOff = { fg = colors.overlay0 },
 			PiThinkingMinimal = { fg = colors.sky, bold = true },
 			PiThinkingLow = { fg = colors.green, bold = true },

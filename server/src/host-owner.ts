@@ -94,6 +94,7 @@ export type OwnedSessionSummary = Pick<OwnedSessionState, "phase" | "runtimeRevi
 export type HostSummaries = {
   sessions: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedSessionSummary })[];
   groups: string[];
+  groupColors: Record<string, string>;
   hostId: string;
   channel: Channel;
   serviceEpoch: string;
@@ -188,7 +189,13 @@ export class HostOwner {
       const session = this.lookup(record.id);
       return { ...record, name: session?.name || record.name, ...(archived === true ? { archived: true as const } : {}),
         ...(session ? { live: session.summary() } : {}) };
-    }), groups: this.catalog.listGroups(), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+    }), ...this.groupSummaries(), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+  }
+
+  private groupSummaries(): Pick<HostSummaries, "groups" | "groupColors"> {
+    const groups = this.catalog.listGroups();
+    return { groups: groups.map(({ name }) => name),
+      groupColors: Object.fromEntries(groups.flatMap(({ name, color }) => color === undefined ? [] : [[name, color]])) };
   }
 
   organize(input: unknown, admission: () => void): Promise<void> {

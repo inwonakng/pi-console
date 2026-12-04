@@ -6,6 +6,7 @@ local icons = require("pi-integration.status-icons")
 local statusline = require("pi-integration.statusline")
 local local_activity = require("pi-integration.local-activity")
 local build_info = require("pi-integration.build-info")
+local group_colors = require("pi-integration.group-colors")
 local session_navigation = require("pi-integration.session-navigation")
 local M = {}
 local ns = vim.api.nvim_create_namespace("pi-overview")
@@ -207,7 +208,7 @@ function M.open(config)
 		nodes = ordered_nodes
 		select_last_focused = false
 		rows = {}
-		local starts, highlights = {}, {}
+		local starts, highlights, stripes = {}, {}, {}
 		local active, pinned_count = 0, 0
 		for _, entry in ipairs(entries) do
 			if session_list.active(entry) then active = active + 1 end
@@ -231,10 +232,11 @@ function M.open(config)
 			local row = #lines + 1
 			if node.kind == "group" then
 				table.insert(lines, session_list.group_label(node))
-				highlight(row, 0, #lines[row], "Title")
+				highlight(row, 0, #lines[row], group_colors.highlight(node.id, nil, true) or "Title")
 			elseif node.kind == "subagent" then
 				table.insert(lines, session_list.subagent_label(node))
 				highlight(row, 0, #lines[row], "PiSubagent")
+				table.insert(stripes, { row = row - 1, group = node.group })
 			else
 				local entry = node.entry
 				local prefix = " " .. session_list.session_prefix(node)
@@ -251,6 +253,8 @@ function M.open(config)
 				local metadata_prefix = "     " .. indicators .. "  "
 				local metadata_text = metadata_prefix .. metadata_line(values)
 				table.insert(lines, metadata_text)
+				table.insert(stripes, { row = row - 1, group = node.group })
+				table.insert(stripes, { row = row, group = node.group })
 				highlight(row + 1, #metadata_prefix, #metadata_prefix + #values.status, icons.highlight(entry.status))
 				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.project + #"@"
 				local workspace_end = workspace_start + #values.workspace
@@ -281,6 +285,7 @@ function M.open(config)
 		for _, hl in ipairs(highlights) do
 			vim.api.nvim_buf_set_extmark(list_buf, ns, hl.row, hl.first, { end_col = hl.last, hl_group = hl.group })
 		end
+		for _, stripe in ipairs(stripes) do group_colors.stripe(list_buf, ns, stripe.row, stripe.group) end
 		-- Preserve ordinary scrolling; only reveal selection if its row moved.
 		local height = vim.api.nvim_win_get_height(list_win)
 		if cursor < view.topline then

@@ -207,7 +207,7 @@ function M.new()
 						}
 						table.insert(nodes, node)
 						if node.expanded then
-							for _, run in ipairs(running) do table.insert(nodes, { kind = "subagent", run = run }) end
+							for _, run in ipairs(running) do table.insert(nodes, { kind = "subagent", run = run, group = section.name }) end
 						end
 					end
 				end
@@ -276,6 +276,10 @@ function M.new()
 		map("<leader>ga", function()
 			M.assign_group(session(), report)
 		end, "Assign session to group / create group")
+		map("<leader>gc", function()
+			local node = selected()
+			require("pi-integration.group-colors").pick(node and (node.kind == "group" and node.id or node.group), report)
+		end, "Change group color")
 		map("<leader>gr", function()
 			local node = selected()
 			local group = node and (node.kind == "group" and node.id or node.group)

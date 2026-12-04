@@ -130,7 +130,7 @@ local function flush_cache(host)
 			end
 			rows[index] = row
 		end
-		data[host.host_id] = { sessions = rows, groups = host.groups }
+		data[host.host_id] = { sessions = rows, groups = host.groups, group_colors = host.group_colors }
 		return true
 	end)
 	host.cache_dirty = not ok
@@ -141,6 +141,7 @@ local function cache(host, result)
 	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
 	host.desktop_notifications = desktop
 	host.rows, host.groups, host.cache_dirty = result.sessions, result.groups or {}, true
+	host.group_colors = type(result.groupColors) == "table" and result.groupColors or vim.empty_dict()
 	for _, row in ipairs(host.rows) do
 		require("pi-integration.logs").worker_failure(host.host_id, host.alias, row.id, row.lastFailure,
 			row.live and row.live.phase)
@@ -271,6 +272,7 @@ function M.refresh()
 			-- Older discovery files stored only an array of rows for each host.
 			host.rows = type(saved_host.sessions) == "table" and saved_host.sessions or saved_host
 			host.groups = type(saved_host.groups) == "table" and saved_host.groups or {}
+			host.group_colors = type(saved_host.group_colors) == "table" and saved_host.group_colors or vim.empty_dict()
 			hosts[target.key] = host
 		end
 		retained[target.key] = true
@@ -350,6 +352,36 @@ function M.group_counts()
 		end
 	end
 	return groups
+end
+
+-- Hosts may disagree after offline changes; the first host by key decides.
+function M.group_color(name)
+	local owners = known_hosts()
+	local ordered = vim.tbl_values(owners)
+	table.sort(ordered, function(a, b) return a.key < b.key end)
+	for _, host in ipairs(ordered) do
+		local color = host.group_colors and host.group_colors[name]
+		if type(color) == "string" then return color end
+	end
+end
+
+function M.set_group_color(name, color)
+	local targets = {}
+	for _, host in pairs(known_hosts(true)) do
+		if vim.tbl_contains(host.groups, name) then table.insert(targets, host) end
+	end
+	if #targets == 0 then return nil, "No connected host has this group" end
+	for _, host in ipairs(targets) do
+		if not vim.tbl_contains(host.hello.capabilities or {}, "host.organize.color") then
+			notify(host_label(host) .. ": update this host to change group colors")
+		else
+			host.connection.request("host.organize", { action = "color", group = name, color = color,
+				serviceEpoch = host.hello.serviceEpoch }, function(ok, result)
+				if not ok then notify(host_label(host) .. ": " .. result.message) end
+			end)
+		end
+	end
+	return true
 end
 
 function M.organize(payload, entry, on_success)

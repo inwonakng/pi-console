@@ -629,14 +629,26 @@ local function session_pinned()
 	end
 	return false
 end
+-- Group name plus its host color; the statusline redraws when either changes.
+local function session_group_display()
+	if not session_id then return nil end
+	local hosts = require("pi-integration.service-hosts")
+	local host = hosts.find(M.config.expected_host)
+	for _, row in ipairs(host and host.rows or {}) do
+		if row.id == session_id then
+			if not row.group then return { name = "Ungrouped" } end
+			return { name = row.group, color = hosts.group_color(row.group) }
+		end
+	end
+end
 local function notification_status()
 	return require("pi-integration.service-hosts").notification_status(M.config.expected_host, session_id)
 end
 function M.host_rows_changed(identity, desktop_changed)
 	if identity ~= M.config.expected_host and not desktop_changed then return end
-	local pinned, notifications = session_pinned(), notification_status()
-	if pinned == state.pinned and notifications == state.notification_status then return end
-	state.pinned, state.notification_status = pinned, notifications
+	local pinned, notifications, group = session_pinned(), notification_status(), session_group_display()
+	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(group, state.group) then return end
+	state.pinned, state.notification_status, state.group = pinned, notifications, group
 	if state.frontend_visible then statusline.update(ctx) end
 end
 local function update_status_state()
@@ -655,6 +667,7 @@ local function update_status_state()
 	state.session_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
 	state.host_name = current_owner_label()
 	state.pinned = session_pinned()
+	state.group = session_group_display()
 	state.connection_status = job and (hello and "connected" or "connecting") or "disconnected"
 	local status_error = owner and owner.error or not attachment and session_error or nil
 	if status_error and state.status_error ~= status_error then notify(status_error, vim.log.levels.ERROR) end

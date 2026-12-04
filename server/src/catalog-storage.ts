@@ -186,9 +186,32 @@ function queueBudget(data: { sessions: CatalogSession[] }): void {
 // owners reject it. Keep the original source bytes separately for offline recovery.
 type Activation = { schemaVersion: 2; database: "catalog.sqlite"; hostId: string; channel: Channel;
   phase: "initializing" | "ready"; sourceDigest?: string };
-const DATABASE_VERSION = 3;
-const SUPPORTED_DATABASE_VERSIONS = [1, 2, DATABASE_VERSION];
-const CREATE_GROUPS_TABLE = "CREATE TABLE session_groups(name TEXT PRIMARY KEY NOT NULL);";
+const DATABASE_VERSION = 4;
+const SUPPORTED_DATABASE_VERSIONS = [1, 2, 3, DATABASE_VERSION];
+const CREATE_GROUPS_TABLE = "CREATE TABLE session_groups(name TEXT PRIMARY KEY NOT NULL, color TEXT);";
+
+// Catppuccin Frappé accents without red, which already means error.
+export const GROUP_PALETTE = ["#f2d5cf", "#eebebe", "#f4b8e4", "#ca9ee6", "#ea999c", "#ef9f76", "#e5c890",
+  "#a6d189", "#81c8be", "#99d1db", "#85c1dc", "#8caaee", "#babbf1"];
+
+/** A random palette color among those used by the fewest groups. */
+export function leastUsedGroupColor(db: DatabaseSync): string {
+  const counts = new Map(GROUP_PALETTE.map((color) => [color, 0]));
+  for (const row of db.prepare("SELECT color FROM session_groups WHERE color IS NOT NULL").all()) {
+    const color = String(row.color);
+    if (counts.has(color)) counts.set(color, counts.get(color)! + 1);
+  }
+  const fewest = Math.min(...counts.values());
+  const choices = GROUP_PALETTE.filter((color) => counts.get(color) === fewest);
+  return choices[Math.floor(Math.random() * choices.length)]!;
+}
+
+function colorUncoloredGroups(db: DatabaseSync): void {
+  const update = db.prepare("UPDATE session_groups SET color=? WHERE name=?");
+  for (const row of db.prepare("SELECT name FROM session_groups WHERE color IS NULL ORDER BY rowid").all()) {
+    update.run(leastUsedGroupColor(db), String(row.name));
+  }
+}
 
 async function optionalJson(path: string): Promise<unknown | undefined> {
   try { return await privateJson(path, CATALOG_BYTES); }
@@ -447,7 +470,7 @@ export async function openStorage(root: string, channel: Channel, mutating: () =
       for (const command of source?.commands ?? []) insertCommand(db, command);
       db.exec("COMMIT");
     }
-    if (version === 1 || version === 2) {
+    if (version === 1 || version === 2 || version === 3) {
       db.exec("BEGIN IMMEDIATE");
       if (version === 1) {
         for (const row of db.prepare("SELECT id, metadata FROM sessions").all()) {
@@ -456,7 +479,9 @@ export async function openStorage(root: string, channel: Channel, mutating: () =
         }
         db.exec("ALTER TABLE sessions DROP COLUMN state;");
       }
-      db.exec(`${CREATE_GROUPS_TABLE} PRAGMA user_version=${DATABASE_VERSION}; COMMIT;`);
+      db.exec(version === 3 ? "ALTER TABLE session_groups ADD COLUMN color TEXT;" : CREATE_GROUPS_TABLE);
+      colorUncoloredGroups(db);
+      db.exec(`PRAGMA user_version=${DATABASE_VERSION}; COMMIT;`);
     }
     if (activation.phase !== "ready") await activate(root, { ...activation, phase: "ready" });
     await syncDirectory(root);

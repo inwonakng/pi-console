@@ -141,6 +141,12 @@ function writeLocal(key, value) {
 }
 const savedLayout = readLocal(layoutKey);
 const strings = value => Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
+const hexColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
+const colorMap = value => Object.fromEntries(Object.entries(value && typeof value === "object" ? value : {}).filter(([, color]) => hexColor(color)));
+// Matches the host palette (server/src/catalog-storage.ts).
+const groupPalette = [["Rosewater", "#f2d5cf"], ["Flamingo", "#eebebe"], ["Pink", "#f4b8e4"], ["Mauve", "#ca9ee6"],
+  ["Maroon", "#ea999c"], ["Peach", "#ef9f76"], ["Yellow", "#e5c890"], ["Green", "#a6d189"], ["Teal", "#81c8be"],
+  ["Sky", "#99d1db"], ["Sapphire", "#85c1dc"], ["Blue", "#8caaee"], ["Lavender", "#babbf1"]];
 const groupLayout = {
   groups: strings(savedLayout?.groups),
   sessions: new Map(Object.entries(savedLayout?.sessions || {}).map(([name, order]) => [name, strings(order)])),
@@ -156,7 +162,7 @@ for (const saved of Array.isArray(savedDiscovery) ? savedDiscovery : []) {
   if (saved?.hostId && Array.isArray(saved.groups) && Array.isArray(saved.sessions)) cachedHosts.set(saved.hostId, saved);
 }
 function cacheSummaries(host) {
-  const entry = { hostId: host.hostId, key: host.key, alias: host.alias, groups: host.groups,
+  const entry = { hostId: host.hostId, key: host.key, alias: host.alias, groups: host.groups, groupColors: host.groupColors,
     sessions: host.sessions.filter(row => row.pinned && !row.archived)
       .map(({ id, name, cwd, createdAt, group, pinned }) => ({ id, name, cwd, createdAt, group, pinned }))
       .sort((a, b) => a.id.localeCompare(b.id)) };
@@ -530,6 +536,7 @@ function setSummaries(host, value) {
   }
   host.sessions = value.sessions;
   host.groups = strings(value.groups);
+  host.groupColors = colorMap(value.groupColors);
   cacheSummaries(host);
   for (const conversation of conversations.values()) {
     if (conversation.identity === host.hello.hostId && (!conversation.host.connected || !hosts.includes(conversation.host))) conversation.rebind(host);
@@ -741,6 +748,30 @@ function renderHostOptions() {
 }
 const matchesSession = (host, row, query) => `${sessionName(row)} ${row.cwd} ${host.alias}`.toLowerCase().includes(query);
 const groupsFor = host => (hostOnline(host) ? host : cachedHost(host))?.groups ?? [];
+// Hosts may disagree after offline changes; the first host decides. Ungrouped is gray.
+function groupColor(name) {
+  if (name === ungrouped) return "var(--ungrouped)";
+  for (const host of overviewHosts()) {
+    const color = colorMap((hostOnline(host) ? host : cachedHost(host))?.groupColors)[name];
+    if (color) return color;
+  }
+  return null;
+}
+function setGroupColor(element, name) {
+  const color = groupColor(name);
+  if (color) element.style.setProperty("--group-color", color); else element.style.removeProperty("--group-color");
+}
+async function colorGroup(name, color) {
+  const targets = uniqueHosts().filter(host => hostOnline(host) && host.groups.includes(name));
+  if (!targets.length) throw new Error("No connected host has this group.");
+  const errors = await Promise.all(targets.map(async host => {
+    try {
+      if (!host.hello.capabilities.includes("host.organize.color")) throw new Error("Update this host to change group colors.");
+      await organizeHost(host, { action: "color", group: name, color });
+    } catch (error) { return `${host.alias}: ${error.message}`; }
+  }));
+  if (errors.some(Boolean)) throw new Error(errors.filter(Boolean).join(" · "));
+}
 function groupNames() {
   const current = new Set(overviewHosts().flatMap(groupsFor));
   return ordered(groupLayout.groups, [...current].sort()).filter(name => current.has(name));
@@ -833,10 +864,14 @@ function renderOverview() {
     toggle.setAttribute("aria-controls", rows.id);
     toggle.setAttribute("aria-expanded", String(!rows.hidden));
     const label = text("span", name, "group-name");
+    setGroupColor(group, name);
+    const dot = text("span", "", "group-dot");
+    dot.setAttribute("aria-hidden", "true");
+    dot.hidden = !groupColor(name);
     const size = text("span", String(matching.length), "group-count");
     const arrow = text("span", rows.hidden ? "▸" : "▾", "group-chevron");
     arrow.setAttribute("aria-hidden", "true");
-    toggle.append(arrow, label, size);
+    toggle.append(arrow, dot, label, size);
     const menu = button("", () => showGroupActions(name), false, "button icon-button group-menu");
     menu.append($("menu-icon").content.cloneNode(true));
     menu.setAttribute("aria-label", `Actions for ${name}`);
@@ -863,6 +898,10 @@ function sessionBookmark(pinned) {
   const icon = $("bookmark-icon").content.firstElementChild.cloneNode(true);
   updateBookmark(icon, pinned);
   return icon;
+}
+function updateGroupLabel(label, row) {
+  label.textContent = groupOf(row);
+  setGroupColor(label, groupOf(row));
 }
 function sessionLocation(host, directory) {
   return [host.alias, directory].filter(Boolean).join(" · ");
@@ -891,6 +930,7 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   link.append(heading, sessionMetadata(row, sessionLocation(host, row.live?.project || row.cwd)));
   const entry = text("div", "", "session-entry");
   entry.dataset.key = key;
+  setGroupColor(entry, name);
   const headingRow = text("div", "", "session-entry-heading");
   const canStop = canRequestSessionStop(host, row);
   bindSessionReorder(link, key, sessionName(row), name, keys, canStop);
@@ -1064,6 +1104,27 @@ function showGroupActions(name) {
     remove.classList.add("danger");
     choices.push(remove);
   }
+  const current = groupColor(name);
+  const colorable = online.some(host => host.groups.includes(name) && host.hello.capabilities.includes("host.organize.color"));
+  const pickColor = color => { dialog.close(); void perform(() => colorGroup(name, color)); };
+  const swatches = groupPalette.map(([label, color]) => {
+    const swatch = button("", () => pickColor(color), !colorable, "group-swatch");
+    swatch.style.setProperty("--swatch", color);
+    swatch.setAttribute("aria-label", label);
+    swatch.title = `${label} ${color}`;
+    swatch.setAttribute("aria-pressed", String(color === current));
+    return swatch;
+  });
+  const custom = document.createElement("input");
+  custom.type = "color";
+  custom.className = "group-custom-color";
+  custom.value = hexColor(current) ? current : "#8caaee";
+  custom.disabled = !colorable;
+  custom.title = "Custom color";
+  custom.setAttribute("aria-label", "Custom color");
+  custom.addEventListener("change", () => pickColor(custom.value.toLowerCase()));
+  $("group-actions-colors").replaceChildren(...swatches, custom);
+  $("group-actions-colors").hidden = name === ungrouped;
   $("group-actions-name").textContent = name;
   $("group-actions-status").textContent = name === ungrouped ? ""
     : !canOrganize ? "Connect to a host that supports session organization to edit this group."
@@ -1522,6 +1583,7 @@ function createConversation(host, row) {
   $("handoff-label").htmlFor = $("handoff-instructions").id;
   const bookmark = sessionBookmark(row.pinned);
   $("session-meta").prepend(bookmark);
+  updateGroupLabel($("session-group"), row);
   $("session-title").textContent = sessionName(row);
   $("session-directory").textContent = sessionLocation(host, row.cwd);
   const selectedId = row.id;
@@ -2268,6 +2330,7 @@ function createConversation(host, row) {
     $("session-title").textContent = snapshot.piState?.sessionName || sessionName(currentRow);
     $("options-title").textContent = $("session-title").textContent;
     $("session-directory").textContent = sessionLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
+    updateGroupLabel($("session-group"), currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
     renderTranscript();
     scheduleViewedResponse();
@@ -3091,6 +3154,7 @@ function createConversation(host, row) {
     syncRow(value) {
       row = value || { ...row, live: undefined };
       updateBookmark(bookmark, row.pinned);
+      updateGroupLabel($("session-group"), row);
       observeControlOwner();
       if (!row.live) {
         clearControlIntent();

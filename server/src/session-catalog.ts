@@ -10,7 +10,7 @@ import { managementIdentity, reconcileCommand } from "./service-paths.js";
 import { CommandError, type CommandReceipt, type StoredCommand } from "./session-commands.js";
 import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
 import { validEffectiveTitle } from "./session-rename.js";
-import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
+import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, leastUsedGroupColor, openStorage, privateDirectory, privateJson,
   readManagedMetadata, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
 export type { CatalogSession, Channel } from "./catalog-storage.js";
 export type CatalogSummary = Pick<CatalogSession, "id" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived">;
@@ -121,8 +121,9 @@ export class SessionCatalog {
       ({ id, cwd, name, lastFailure, createdAt, group, pinned, archived }));
   }
 
-  listGroups(): string[] {
-    return this.read(() => this.db.prepare("SELECT name FROM session_groups ORDER BY rowid").all().map((row) => String(row.name)));
+  listGroups(): { name: string; color?: string }[] {
+    return this.read(() => this.db.prepare("SELECT name, color FROM session_groups ORDER BY rowid").all()
+      .map((row) => ({ name: String(row.name), ...(row.color === null ? {} : { color: String(row.color) }) })));
   }
 
   private listSessions(loadQueue: boolean): CatalogSession[] {
@@ -203,7 +204,8 @@ export class SessionCatalog {
   }
 
   private addGroup(group: string): void {
-    this.db.prepare("INSERT INTO session_groups(name) VALUES(?) ON CONFLICT(name) DO NOTHING").run(group);
+    if (this.db.prepare("SELECT 1 FROM session_groups WHERE name=?").get(group)) return;
+    this.db.prepare("INSERT INTO session_groups(name, color) VALUES(?,?)").run(group, leastUsedGroupColor(this.db));
   }
 
   async organize(command: HostOrganization, admission: () => void): Promise<void> {
@@ -234,6 +236,10 @@ export class SessionCatalog {
           return;
         }
         if (command.action === "add") { this.addGroup(command.group); return; }
+        if (command.action === "color") {
+          this.db.prepare("UPDATE session_groups SET color=? WHERE name=?").run(command.color, command.group);
+          return;
+        }
         const from = command.action === "rename" ? command.from : command.group;
         const to = command.action === "rename" ? command.to : undefined;
         const exists = this.db.prepare("SELECT 1 FROM session_groups WHERE name=?");

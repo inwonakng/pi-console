@@ -24,7 +24,9 @@ export type HostOrganization = { serviceEpoch: string } & (
   | { action: "pin"; sessionId: string; pinned: boolean }
   | { action: "add" | "delete"; group: string }
   | { action: "rename"; from: string; to: string }
+  | { action: "color"; group: string; color: string }
 );
+const validColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
 export function hostOrganization(value: unknown): HostOrganization {
   if (!object(value) || !identifier(value.serviceEpoch)) throw new CommandError("invalid_command", "Invalid host organization request");
   const keys = Object.keys(value).length; // Each branch requires every key, so the count also rejects extras.
@@ -32,6 +34,7 @@ export function hostOrganization(value: unknown): HostOrganization {
     : value.action === "pin" ? keys !== 4 || !identifier(value.sessionId) || typeof value.pinned !== "boolean"
     : value.action === "add" || value.action === "delete" ? keys !== 3 || !validGroupName(value.group)
     : value.action === "rename" ? keys !== 4 || !validGroupName(value.from) || !validGroupName(value.to)
+    : value.action === "color" ? keys !== 4 || !validGroupName(value.group) || !validColor(value.color)
     : true) throw new CommandError("invalid_command", "Invalid host organization action or group name");
   return value as HostOrganization;
 }

@@ -4,6 +4,7 @@ local build_info = require("pi-integration.build-info")
 local session_list = require("pi-integration.session-list")
 local list_cursor = require("pi-integration.list-cursor")
 local icons = require("pi-integration.status-icons")
+local group_colors = require("pi-integration.group-colors")
 local session_navigation = require("pi-integration.session-navigation")
 local M = {}
 
@@ -112,13 +113,14 @@ function M.open(config)
 			highlight(1, #prefix, #lines[1], icons.highlight("Waiting"))
 		end
 		rows, starts, status_icons = {}, {}, {}
+		local stripes = {}
 		local cursor, focused_row
 		for _, node in ipairs(nodes) do
 			if node.kind == "group" and #starts > 0 then table.insert(lines, "") end
 			local row = #lines + 1
 			if node.kind == "group" then
 				table.insert(lines, truncate(session_list.group_label(node, true), width))
-				highlight(row, 0, #lines[row], "Title")
+				highlight(row, 0, #lines[row], group_colors.highlight(node.id, nil, true) or "Title")
 				if node.collapsed and #node.entries > 0 then
 					local summary = "   "
 					for _, part in ipairs(session_list.group_summary(node)) do
@@ -136,6 +138,7 @@ function M.open(config)
 			elseif node.kind == "subagent" then
 				table.insert(lines, truncate(session_list.subagent_label(node), width))
 				highlight(row, 0, #lines[row], "PiSubagent")
+				table.insert(stripes, { row = row - 1, group = node.group })
 			else
 				local entry = node.entry
 				local icon = icons.get(entry.status).icon
@@ -158,6 +161,8 @@ function M.open(config)
 				-- Reserve space for the running count even when activity is long.
 				table.insert(lines, "     " .. truncate(detail, width - 5 - vim.fn.strdisplaywidth(suffix)) .. suffix)
 				highlight(row + 1, 0, #lines[row + 1] - #suffix, "Comment")
+				table.insert(stripes, { row = row - 1, group = node.group })
+				table.insert(stripes, { row = row, group = node.group })
 				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "PiSubagent") end
 				if reveal and entry.id == reveal.id then focused_row = row end
 			end
@@ -187,6 +192,7 @@ function M.open(config)
 		for _, hl in ipairs(highlights) do
 			vim.api.nvim_buf_set_extmark(buf, ns, hl.row, hl.start, { end_col = hl.finish, hl_group = hl.group })
 		end
+		for _, stripe in ipairs(stripes) do group_colors.stripe(buf, ns, stripe.row, stripe.group) end
 		-- Keep the viewport stable unless the selected session moves out of view.
 		local height = vim.api.nvim_win_get_height(win)
 		if cursor < view.topline then

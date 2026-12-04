@@ -11,6 +11,7 @@ local header = { buf = "header_buf", win = "header_win", name = "pi://header", s
 local service_bars = { header, footer }
 
 local icons = require("pi-integration.status-icons")
+local group_colors = require("pi-integration.group-colors")
 local local_activity = require("pi-integration.local-activity")
 local activity_spinner_frames = icons.working_frames
 
@@ -633,16 +634,22 @@ local function header_formats(state, width)
 		right_plain = truncate_plain_to_width(right_plain, right_width)
 		right = statusline_text(right_plain, "PiUsageStats")
 	end
-	local pin = ""
+	local pin, pin_width = "", 0
 	if state.pinned ~= nil then
 		local icon, hl = icons.pin(state.pinned)
-		pin = statusline_text(" " .. icon, hl)
+		pin, pin_width = statusline_text(" " .. icon, hl), 1 + vim.fn.strdisplaywidth(icon)
 	end
-	local pin_width = pin ~= "" and 2 or 0
-	local cwd_width = math.max(0, width - vim.fn.strdisplaywidth(right_plain) - 4 - pin_width)
-	local cwd = truncate_plain_to_width(single_line(project_name(state)), cwd_width)
-	local details = statusline_text(" " .. cwd, "PiUsageStats") .. pin
-		.. "%=" .. right .. "%#PiUsageStats# %*"
+	local left_width = math.max(0, width - vim.fn.strdisplaywidth(right_plain) - 4 - pin_width)
+	local project = truncate_plain_to_width(single_line(project_name(state)), left_width)
+	local details = pin .. statusline_text(" " .. project, "PiUsageStats")
+	-- The group gives way before the project name.
+	local group_width = left_width - vim.fn.strdisplaywidth(project) - 3
+	if state.group and group_width > 0 then
+		local group_hl = group_colors.highlight(state.group.name, state.group.color) or "PiUsageStats"
+		details = details .. "%#PiStatusSeparator# · "
+			.. statusline_text(truncate_plain_to_width(single_line(state.group.name), group_width), group_hl)
+	end
+	details = details .. "%=" .. right .. "%#PiUsageStats# %*"
 	return statusline_text(" " .. truncate_plain_to_width(title, math.max(0, width - 2)), "PiSessionTitle") .. "%*", details
 end
 

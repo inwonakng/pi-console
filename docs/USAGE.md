@@ -168,6 +168,7 @@ Both lists use the same controls:
 | `J` / `K` | Move a session within its group, or reorder a selected group |
 | `<leader>ga` | Assign a session to an existing/new group; on a header, create an empty group |
 | `<leader>gr` | Rename the selected group or the selected session's group (except Ungrouped) |
+| `<leader>gc` | Change the selected group's color from the palette or a custom `#rrggbb` (except Ungrouped) |
 | `p` | Toggle a session's pin |
 | `dd` | Kill/close a session, or delete a group without killing its sessions |
 | `<leader>?` | Show the list's keys |
@@ -177,6 +178,8 @@ including closed sessions, to Ungrouped. Pins are preserved.
 Ungrouped cannot be deleted or reordered and stays last;
 it hides when empty. Explicit groups remain even when empty. Closing an unpinned
 session hides its row but preserves its group and position for reopening.
+Hosts give each new group the least-used palette color. The color shows on group
+headers, as a side bar on session rows, and after the project in the session header.
 
 Collapsed groups show session-status icon counts. Collapsed sessions show their
 running-subagent count; expanded sessions show one display-only row per running
