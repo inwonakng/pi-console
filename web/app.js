@@ -1881,6 +1881,8 @@ function createConversation(host, row) {
     $("stop").disabled = !available || busy;
     $("control").textContent = controlled ? "Detach" : "Take control";
     $("control").disabled = !available || busy;
+    $("take-control").hidden = controlled || !available;
+    $("take-control").disabled = busy;
     $("controller").textContent = !host.connected || navigator.onLine === false ? "Host unavailable" : !row.live ? "Session stopped"
       : !connected ? "Disconnected" : controlled ? "You control this session"
       : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";
@@ -1902,7 +1904,7 @@ function createConversation(host, row) {
         ? "Disconnected. Review the host registration or reconnect explicitly."
         : "Disconnected. Reconnecting..."
       : revertingHistory() ? "Wait for history to finish undoing work before sending."
-      : !controlled ? "Take control in Session settings to send a prompt." : !ready ? "Waiting for session setup."
+      : !controlled ? owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only" : !ready ? "Waiting for session setup."
       : handoffPending() ? "Wait for the handoff to finish before sending."
       : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
     renderHistoryControls();
@@ -2876,6 +2878,12 @@ function createConversation(host, row) {
     })();
     return restoringControl;
   }
+  async function takeControl() {
+    const takeover = Boolean(owner?.controller);
+    if (takeover && !confirm(`Take control from ${owner.controller.label}?`)) return;
+    await acquireControl(takeover);
+  }
+  $("take-control").addEventListener("click", () => run(takeControl));
   $("control").addEventListener("click", () => run(async () => {
     if (controlsCurrent()) {
       clearControlIntent();
@@ -2884,9 +2892,7 @@ function createConversation(host, row) {
       finally { if (sameContext(captured)) grant = null; }
       return;
     }
-    const takeover = Boolean(owner?.controller);
-    if (takeover && !confirm(`Take control from ${owner.controller.label}?`)) return;
-    await acquireControl(takeover);
+    await takeControl();
   }));
   bindDiagnostics($("connection-diagnostics"));
   $("layout-diagnostics").addEventListener("click", toggleViewportDiagnostics);

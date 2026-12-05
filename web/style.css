@@ -188,6 +188,7 @@ label { font-size: 12px; color: var(--muted); }
 .latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); white-space: nowrap; }
 .activity-return { position: absolute; right: 16px; bottom: 56px; display: flex; align-items: center; gap: 8px; min-height: 44px; max-width: calc(100% - 32px); }
 .activity-return svg { flex-shrink: 0; }
+.take-control.button { position: absolute; right: 16px; bottom: 12px; --button-fill: var(--user-surface); --button-border: var(--accent); --button-text: var(--accent); white-space: nowrap; }
 .composer { flex-shrink: 0; padding: 10px max(16px, calc((100% - 860px) / 2)) max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--bg); }
 .keyboard-open .composer { padding-bottom: 2px; }
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
