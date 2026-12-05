@@ -167,7 +167,8 @@ export class ServiceClient {
     if (this.probing) return this.probing;
     this.probing = (async () => {
       try {
-        const value = await this.request("health", {}, 4000);
+        // Runs when the page regains focus or visibility; a socket that died in the background should fail fast.
+        const value = await this.request("health", {}, 2000);
         if (value.channel !== this.hello.channel) {
           this.recoveryBlocked = true;
           throw new Error("Host channel changed. Refresh its registration explicitly.");

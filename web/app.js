@@ -87,7 +87,8 @@ const hostOnline = host => registered(host) && host.connected && navigator.onLin
 function recoveryFailed(state, client) {
   state.blocked = client?.recoveryBlocked === true;
   state.attempt = Math.min(10, state.attempt + 1);
-  const delay = state.blocked ? 0 : Math.min(30000, 1000 * 2 ** Math.min(5, state.attempt - 1));
+  // Retry a dropped connection at once (e.g. after the OS suspended the page), then back off.
+  const delay = state.blocked || state.attempt === 1 ? 0 : Math.min(30000, 1000 * 2 ** Math.min(5, state.attempt - 2));
   state.due = Date.now() + delay;
   if (client) recordDiagnostic("recovery", { ...client.diagnostics, outcome: state.blocked ? "blocked" : "retry", attempt: state.attempt, delay });
 }
@@ -95,12 +96,12 @@ function recoverySucceeded(state, client) {
   if (state.attempt) recordDiagnostic("recovery", { ...client.diagnostics, outcome: "recovered", attempt: state.attempt, delay: 0 });
   state.attempt = 0; state.due = 0; state.blocked = false;
 }
-function scheduleRecovery(check = false) {
+function scheduleRecovery(check = false, delay = check ? 100 : 1000) {
   recoveryCheck ||= check;
   clearTimeout(recoveryTimer);
   recoveryTimer = null;
   if (!canRecover()) return;
-  recoveryTimer = setTimeout(recoverConnections, check ? 100 : 1000);
+  recoveryTimer = setTimeout(recoverConnections, delay);
 }
 function recoverConnections() {
   recoveryTimer = null;
@@ -569,7 +570,7 @@ function connectHost(host, automatic = false) {
       renderOverview();
       renderScreens();
       if ($("history-dialog").open) renderHistory();
-      scheduleRecovery();
+      scheduleRecovery(false, 100);
     } else if (record.type === "summaries" && host.hello) setSummaries(host, record.result);
   }, connectionDiagnostics(host, "host"));
   host.client = next;
@@ -599,7 +600,8 @@ function connectHost(host, automatic = false) {
       if (host.attempt === attempt) host.connecting = false;
       host.connectPromise = null;
       renderOverview();
-      scheduleRecovery();
+      // Attach this host's sessions as soon as it is back.
+      scheduleRecovery(false, host.connected ? 100 : 1000);
     }
   })();
   return host.connectPromise;
@@ -1663,13 +1665,19 @@ function createConversation(host, row) {
     }
     settingFields.set(id, field);
     function apply(value) {
+      // Another command is running: put the control back instead of queueing this change.
+      if (busy) { renderSettings(); return; }
       const payload = id === "model" ? { provider: JSON.parse(value)[0], modelId: JSON.parse(value)[1] }
         : id === "thinking" ? { level: value } : { mode: value };
+      // Show the chosen value until the command settles, so renders in between don't snap it back.
+      field.pending = value;
       run(async () => {
-        const captured = context();
-        const receipt = await command(operation, payload);
-        await terminalReceipt(captured.client, "command.status", { serviceEpoch: hello.serviceEpoch, commandId: receipt.id }, receipt);
-        if (sameContext(captured)) applySnapshot(await captured.client.request("snapshot", snapshotQuery(snapshot, hello)));
+        try {
+          const captured = context();
+          const receipt = await command(operation, payload);
+          await terminalReceipt(captured.client, "command.status", { serviceEpoch: hello.serviceEpoch, commandId: receipt.id }, receipt);
+          if (sameContext(captured)) applySnapshot(await captured.client.request("snapshot", snapshotQuery(snapshot, hello)));
+        } finally { field.pending = undefined; }
       });
     }
   }
@@ -1791,7 +1799,7 @@ function createConversation(host, row) {
       refreshTimer = null;
       if (wasConnected && recoveryAllowed && registered(host) && !pageLeaving) recoveryFailed(recovery, client);
       // Mutation callers report uncertain delivery; recovery leaves their warnings intact.
-      scheduleRecovery();
+      scheduleRecovery(false, 100);
       if (snapshot) renderSession();
       else renderControls();
       renderOverview();
@@ -2290,11 +2298,12 @@ function createConversation(host, row) {
       access: statuses["pi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
       integration: statuses["pi-integration-mode"]?.match(/^Integration: (\w+)$/)?.[1],
     };
-    const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready" && !busy;
+    // Not disabled while busy: dimming every control for each command round trip flickers.
+    const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready";
     for (const [id, field] of settingFields) {
       const choices = id === "model" ? models.map(model => [JSON.stringify([model.provider, model.id]), `${model.provider} / ${model.id}`])
         : id === "thinking" ? thinkingLevels.map(level => [level, level]) : field.choices;
-      const value = values[id] ?? "";
+      const value = field.pending ?? values[id] ?? "";
       const options = choices.map(([value, label]) => [value, label, false]);
       if (field.kind === "select" && !choices.some(([choice]) => choice === value)) {
         options.unshift([value, id === "model" && currentModel ? `${currentModel.provider} / ${currentModel.id}` : value || "Unavailable", true]);
