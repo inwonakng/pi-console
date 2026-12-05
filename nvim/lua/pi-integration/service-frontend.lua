@@ -69,7 +69,10 @@ local function publish_attachment(heartbeat_only)
 	if frontend_leaving then return end
 	local tmux = require("pi-integration.backends.tmux")
 	if not tmux.available() then return end
-	tmux.publish_restore(M.config, session_id, selected_cwd)
+	-- The server discards an unused window's session once this frontend exits,
+	-- so restore opens a fresh window in the same directory instead.
+	local unused_window = ctx.ui.window_id and not ctx.ui.window_submission
+	tmux.publish_restore(M.config, not unused_window and session_id or nil, selected_cwd)
 	if M.config.role ~= "conversation" then return end
 	local pi_state = snapshot and snapshot.piState or {}
 	local name = pi_state.sessionName ~= "" and pi_state.sessionName or "New Session"
