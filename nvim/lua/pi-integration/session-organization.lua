@@ -27,6 +27,13 @@ function M.sections(entries, groups)
 	table.sort(names)
 	local sections = {}
 	local function append(name, entries)
+		-- Hosts send rows by activity; unmoved sessions use creation order, newest last.
+		-- Sessions still being created have no timestamp and sort last.
+		table.sort(entries, function(a, b)
+			local left, right = a.created_at or "~", b.created_at or "~"
+			if left ~= right then return left < right end
+			return a.id < b.id
+		end)
 		local ids, by_id = {}, {}
 		for _, entry in ipairs(entries) do
 			by_id[entry.id] = entry

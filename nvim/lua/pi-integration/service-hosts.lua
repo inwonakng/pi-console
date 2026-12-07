@@ -431,7 +431,7 @@ local function list_entries(attachments)
 				end
 				table.insert(entries, { id = id, host_id = identity, session_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
-					group = row.group, pinned = row.pinned, live = row.live ~= nil,
+					group = row.group, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
 					title = session_title(row), cwd = row.cwd, directory = row.cwd,
 					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
