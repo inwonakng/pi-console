@@ -1166,7 +1166,8 @@ function refreshCreateDirectory() {
   refreshDirectories();
 }
 
-let directoryTimer, directoryGeneration = 0, directorySelection = -1, directoryEdited = false;
+// Touch taps can blur the input before the option's click fires; keep the list until the press resolves.
+let directoryTimer, directoryGeneration = 0, directorySelection = -1, directoryEdited = false, pressingDirectory = false;
 function clearDirectories() {
   clearTimeout(directoryTimer);
   directoryGeneration++;
@@ -1197,7 +1198,7 @@ function renderDirectories(paths) {
     option.setAttribute("role", "option");
     option.setAttribute("aria-selected", "false");
     option.addEventListener("pointerdown", event => event.preventDefault());
-    option.addEventListener("click", () => selectDirectory(path));
+    option.addEventListener("click", () => { pressingDirectory = false; selectDirectory(path); });
     return option;
   }));
   $("cwd-suggestions").hidden = !paths.length;
@@ -1517,8 +1518,10 @@ $("create-form").addEventListener("submit", event => {
   });
 });
 $("cwd").addEventListener("input", () => { directoryEdited = true; $("cwd").setCustomValidity(""); refreshDirectories(); });
-$("cwd").addEventListener("focus", refreshDirectories);
-$("cwd").addEventListener("blur", clearDirectories);
+$("cwd").addEventListener("focus", () => { pressingDirectory = false; refreshDirectories(); });
+$("cwd").addEventListener("blur", () => { if (!pressingDirectory) clearDirectories(); });
+$("cwd-suggestions").addEventListener("pointerdown", () => { pressingDirectory = true; });
+$("cwd-suggestions").addEventListener("pointercancel", () => { pressingDirectory = false; });
 $("cwd").addEventListener("keydown", event => {
   if (event.isComposing) return;
   const options = [...$("cwd-suggestions").children];
