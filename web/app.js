@@ -1899,7 +1899,7 @@ function createConversation(host, row) {
       : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";
     const running = executionActive();
     const active = running || Boolean(owner?.handoffId);
-    $("abort").hidden = !active;
+    $("abort").hidden = !controlled || !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
     $("new-project").disabled = !host.connected || navigator.onLine === false || !projectDirectory();

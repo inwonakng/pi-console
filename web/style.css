@@ -191,9 +191,15 @@ label { font-size: 12px; color: var(--muted); }
 .take-control.button { position: absolute; right: 16px; bottom: 12px; --button-fill: var(--user-surface); --button-border: var(--accent); --button-text: var(--accent); white-space: nowrap; }
 .composer { flex-shrink: 0; padding: 10px max(16px, calc((100% - 860px) / 2)) max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--bg); }
 .keyboard-open .composer { padding-bottom: 2px; }
-.composer-row { display: flex; align-items: flex-end; gap: 8px; }
-.composer-row .icon-button { align-self: flex-end; width: 44px; min-height: 44px; }
-.composer textarea { flex: 1; resize: none; height: 46px; max-height: min(160px, 28dvh); line-height: 1.4; background: var(--surface); }
+.stop-response.button { position: absolute; right: 16px; bottom: 12px; --button-fill: var(--danger-surface); --button-border: var(--danger); white-space: nowrap; }
+/* The bordered row is the visible input; the textarea and send button sit inside it. */
+.composer-row { display: flex; align-items: flex-end; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.composer-row:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.composer textarea { flex: 1; resize: none; height: 44px; max-height: min(160px, 28dvh); line-height: 1.4; border-color: transparent; background: transparent; padding-right: 4px; }
+.composer textarea:focus-visible { outline: none; }
+/* 44px hit target with a 36x25 pill face. */
+.composer-send.button { flex-shrink: 0; width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin-right: 2px; padding: 0; border-radius: 13px; }
+.composer-send.button::before { inset: 9.5px 4px; }
 .composer-hint { color: var(--muted); font-size: 11px; padding-top: 4px; }
 .composer-hint:empty { display: none; }
 
@@ -446,7 +452,6 @@ dialog p { font-size: 12px; margin-top: 10px; }
   .session-heading h2 { font-size: 14px; }
   .transcript { padding-left: 16px; padding-right: 16px; }
   .composer { padding-left: 12px; padding-right: 12px; }
-  .composer-row { gap: 6px; }
   .options-content { padding-left: 16px; padding-right: 16px; }
   .session-actions { flex-direction: column; }
   .session-actions button { text-align: left; }
