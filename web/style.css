@@ -27,6 +27,14 @@
   --status-done: #a6d189;
   --status-error: #e78284;
   --ungrouped: #737994;
+  /* Catppuccin Frappé accents for setting values, as in nvim's PiMode*, PiIntegration* and PiThinking* groups. */
+  --red: #e78284;
+  --peach: #ef9f76;
+  --yellow: #e5c890;
+  --green: #a6d189;
+  --blue: #8caaee;
+  --sky: #99d1db;
+  --overlay0: #737994;
 }
 
 /* Base */
@@ -172,7 +180,8 @@ label { font-size: 12px; color: var(--muted); }
 /* Conversation */
 .conversation, .chat-screen, .options-screen, .history-screen { height: 100%; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .chat-screen, .options-screen, .history-screen { flex: 1; }
-.screen-header { flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--border); }
+.chat-screen { position: relative; }
+.screen-header { position: relative; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--border); }
 .screen-header > h2 { font-size: 16px; }
 .session-heading { flex: 1; min-width: 0; line-height: 1.4; }
 .session-heading .session-meta { align-items: center; }
@@ -314,20 +323,56 @@ label { font-size: 12px; color: var(--muted); }
 /* Stepped slider: radios are white dots on a bar; ::before is the bar, ::after the fill. */
 .setting-steps { min-width: 0; margin: 0; padding: 0; border: 0; }
 .setting-steps legend { float: left; width: 100%; display: flex; justify-content: space-between; gap: 12px; padding: 0; font-size: 12px; color: var(--muted); }
-.step-value { color: var(--text); font-weight: 600; text-align: right; }
+.step-value { color: var(--setting-color, var(--text)); font-weight: 600; text-align: right; }
 /* The bar is as tall as a stop; the fill grows from the left end to the checked stop. */
 .steps { --bar: 18px; clear: both; position: relative; height: 44px; margin-top: 4px; }
 .steps::before, .steps::after { content: ""; position: absolute; top: 50%; left: 0; height: var(--bar); margin-top: calc(var(--bar) / -2); border-radius: calc(var(--bar) / 2); }
 .steps::before { right: 0; background: var(--border); }
-.steps::after { width: calc(var(--bar) + (100% - var(--bar)) * var(--progress, 0)); background: var(--accent); transition: width .18s ease; }
+.steps::after { width: calc(var(--bar) + (100% - var(--bar)) * var(--progress, 0)); background: var(--setting-color, var(--accent)); transition: width .18s ease; }
 .steps[data-selected="false"]::after { opacity: 0; }
 /* Each stop is a 44px hit area centred on its mark; the radio is the small white dot. */
 .steps label { position: absolute; z-index: 1; top: 0; left: calc(var(--bar) / 2 + (100% - var(--bar)) * var(--i, 0) / var(--last, 1)); display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 0 0 -22px; cursor: pointer; }
 .steps input { appearance: none; -webkit-appearance: none; width: 6px; min-width: 0; height: 6px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 50%; background: #fff; cursor: inherit; transition: transform .18s ease; }
-.steps input:checked { transform: scale(2.6); box-shadow: 0 0 0 1px var(--accent); }
+.steps input:checked { transform: scale(2.6); box-shadow: 0 0 0 1px var(--setting-color, var(--accent)); }
 .steps input:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
 fieldset:disabled .steps { opacity: .45; }
 fieldset:disabled .steps label { cursor: default; }
+
+/* Setting value colours, shared by the sliders and the header badge. */
+[data-setting="access"][data-value="readonly"] { --setting-color: var(--red); }
+[data-setting="access"][data-value="ask"] { --setting-color: var(--peach); }
+[data-setting="access"][data-value="edit"] { --setting-color: var(--blue); }
+[data-setting="access"][data-value="full"] { --setting-color: var(--green); }
+[data-setting="integration"][data-value="ask"] { --setting-color: var(--yellow); }
+[data-setting="integration"][data-value="allowed"] { --setting-color: var(--green); }
+[data-setting="thinking"][data-value="off"] { --setting-color: var(--overlay0); }
+[data-setting="thinking"][data-value="minimal"] { --setting-color: var(--sky); }
+[data-setting="thinking"][data-value="low"] { --setting-color: var(--green); }
+[data-setting="thinking"][data-value="medium"] { --setting-color: var(--yellow); }
+[data-setting="thinking"][data-value="high"] { --setting-color: var(--peach); }
+[data-setting="thinking"][data-value="xhigh"] { --setting-color: var(--red); }
+
+/* Header quick controls: the badge opens a compact panel over a scrim. The group label gives way first, then the model. */
+.session-heading .session-group-label { flex-shrink: 100; }
+.quick-badge { position: relative; z-index: 21; flex: 0 1 auto; display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+.quick-badge[aria-expanded="true"] { border-color: var(--muted); }
+.quick-badge [data-setting] { flex: none; color: var(--setting-color, var(--muted)); }
+.quick-badge .quick-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
+.quick-sep { flex: none; color: var(--overlay0); font-weight: 400; }
+.quick-scrim { position: absolute; z-index: 20; inset: 0; background: #0009; }
+.quick-panel { position: absolute; z-index: 21; top: calc(100% + 4px); left: 8px; width: min(420px, calc(100% - 16px)); padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px #000b; }
+.quick-steps { min-width: 0; margin: 0; padding: 0; border: 0; }
+.quick-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 64px; align-items: center; gap: 12px; min-height: 34px; font-size: 11px; color: var(--muted); }
+label.quick-row { grid-template-columns: 48px minmax(0, 1fr); }
+.quick-row select { min-height: 30px; padding: 2px 8px; color: var(--text); }
+.quick-row .step-value { font-size: 12px; }
+.quick-steps .steps { --bar: 12px; height: 32px; margin: 0; }
+.quick-steps .steps label { top: calc(50% - 22px); }
+.quick-steps .steps input { width: 4px; height: 4px; }
+.quick-steps .steps input:checked { transform: scale(3); }
+.quick-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+.quick-footer:has(> :empty + [hidden]) { display: none; }
+.quick-footer span:not(:empty) { padding: 4px 0; }
 
 /* Dialogs */
 dialog { color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 24px; width: min(540px, calc(100% - 32px)); max-height: 85dvh; overflow: auto; }
@@ -450,6 +495,7 @@ dialog p { font-size: 12px; margin-top: 10px; }
   .session-row { gap: 4px; padding: 16px 12px; }
   .screen-header { padding: 4px 8px; gap: 8px; }
   .session-heading h2 { font-size: 14px; }
+  .quick-badge .quick-model { display: none; }
   .transcript { padding-left: 16px; padding-right: 16px; }
   .composer { padding-left: 12px; padding-right: 12px; }
   .options-content { padding-left: 16px; padding-right: 16px; }

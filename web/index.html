@@ -57,7 +57,11 @@
           </button>
           <div class="session-heading">
             <h2 data-id="session-title"></h2>
-            <div data-id="session-meta" class="session-meta"><span data-id="session-group" class="session-group-label"></span><span data-id="session-status" class="status" role="status"></span></div>
+            <div data-id="session-meta" class="session-meta"><span data-id="session-group" class="session-group-label"></span><span data-id="session-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Session controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
+          </div>
+          <div data-id="quick-panel" class="quick-panel" role="group" aria-label="Session controls" hidden>
+            <div data-id="quick-fields"></div>
+            <div class="quick-footer"><span data-id="quick-hint" class="muted" role="status"></span><button data-id="quick-control" class="button soft" type="button" hidden>Take control</button></div>
           </div>
           <button data-id="history" class="button icon-button" type="button" aria-label="Conversation history" title="Conversation history"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/></svg></button>
           <button data-id="options" class="button icon-button" type="button" aria-label="Session settings" title="Session settings">
@@ -67,6 +71,7 @@
             </svg>
           </button>
         </header>
+        <div data-id="quick-scrim" class="quick-scrim" hidden></div>
         <div class="transcript-area">
           <div data-id="transcript" class="transcript" tabindex="0" aria-label="Conversation transcript">
             <div data-id="messages"></div>

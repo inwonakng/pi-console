@@ -1654,43 +1654,58 @@ function createConversation(host, row) {
   renderOrganization();
   const settingFields = new Map();
   let models = [], thinkingLevels = [], optionsKey = "", optionsLoad = null, optionsError = "";
-  let screen = "conversation";
+  let screen = "conversation", quickOpen = false;
   let historyCache, historyRead, historyLoading = false, historyError = "", historyOperation;
   let historyScope = "full", historyRows = [], historySelection;
   const historyButtons = new Map();
-  for (const [id, label, operation, kind, choices] of [
-    ["model", "Model", "model.set", "select", []],
-    ["thinking", "Thinking level", "thinking.set", "steps", []],
-    ["access", "Agent access mode", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
-    ["integration", "Workspace integration", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allowed"]]],
+  // Each setting renders twice: full size in Session settings and compact in the header's quick panel.
+  for (const [id, label, shortLabel, operation, kind, choices] of [
+    ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
+    ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allowed"]]],
+    ["model", "Model", "Model", "model.set", "select", []],
+    ["thinking", "Thinking level", "Think", "thinking.set", "steps", []],
   ]) {
-    const fieldId = `${panelId}-${id}`;
+    const field = { kind, operation, choices, views: [] };
     const section = $(id === "access" || id === "integration" ? "permission-fields" : "settings-fields");
-    const field = { kind, operation, choices };
-    if (kind === "select") {
-      const labelNode = text("label", label);
-      const select = field.control = document.createElement("select");
-      select.id = fieldId;
-      labelNode.htmlFor = select.id;
-      labelNode.append(select);
-      section.append(labelNode);
-      select.addEventListener("change", () => apply(select.value));
-    } else {
-      const group = field.control = document.createElement("fieldset");
-      group.className = "setting-steps";
-      field.name = fieldId;
-      // The checked radio already announces the value, so the visible copy is hidden from assistive tech.
-      field.current = text("span", "", "step-value");
-      field.current.setAttribute("aria-hidden", "true");
-      const legend = text("legend", "");
-      legend.append(text("span", label), field.current);
-      field.track = text("div", "", "steps");
-      group.append(legend, field.track);
-      section.append(group);
-      field.track.addEventListener("change", event => {
-        syncSteps(field);
-        apply(event.target.value);
-      });
+    for (const compact of [false, true]) {
+      const fieldId = `${panelId}-${id}${compact ? "-quick" : ""}`;
+      const view = { compact };
+      if (kind === "select") {
+        const select = view.control = document.createElement("select");
+        select.id = fieldId;
+        const labelNode = text("label", compact ? shortLabel : label, compact ? "quick-row" : undefined);
+        labelNode.htmlFor = select.id;
+        if (compact) select.setAttribute("aria-label", label);
+        labelNode.append(select);
+        (compact ? $("quick-fields") : section).append(labelNode);
+        select.addEventListener("change", () => apply(select.value));
+      } else {
+        const group = view.control = document.createElement("fieldset");
+        group.className = compact ? "quick-steps" : "setting-steps";
+        group.dataset.setting = id;
+        view.name = fieldId;
+        // The checked radio already announces the value, so the visible copy is hidden from assistive tech.
+        view.current = text("span", "", "step-value");
+        view.current.setAttribute("aria-hidden", "true");
+        view.track = text("div", "", "steps");
+        if (compact) {
+          const row = text("div", "", "quick-row");
+          const name = text("span", shortLabel);
+          name.setAttribute("aria-hidden", "true");
+          row.append(name, view.track, view.current);
+          group.append(text("legend", label, "sr-only"), row);
+        } else {
+          const legend = text("legend", "");
+          legend.append(text("span", label), view.current);
+          group.append(legend, view.track);
+        }
+        (compact ? $("quick-fields") : section).append(group);
+        view.track.addEventListener("change", event => {
+          syncSteps(view);
+          apply(event.target.value);
+        });
+      }
+      field.views.push(view);
     }
     settingFields.set(id, field);
     function apply(value) {
@@ -1710,16 +1725,18 @@ function createConversation(host, row) {
       });
     }
   }
-  // Fills the line up to the checked stop and shows its label above.
-  function syncSteps(field, fallback = "") {
-    const inputs = [...field.track.querySelectorAll("input")];
+  // Fills the line up to the checked stop, shows its label, and sets data-value for the colour.
+  function syncSteps(view, fallback = "") {
+    const inputs = [...view.track.querySelectorAll("input")];
     const index = inputs.findIndex(input => input.checked);
     const last = Math.max(inputs.length - 1, 1);
-    field.track.style.setProperty("--last", String(last));
-    field.track.style.setProperty("--progress", String(Math.max(index, 0) / last));
-    field.track.dataset.selected = String(index >= 0);
+    view.track.style.setProperty("--last", String(last));
+    view.track.style.setProperty("--progress", String(Math.max(index, 0) / last));
+    view.track.dataset.selected = String(index >= 0);
     inputs.forEach((input, i) => input.parentElement.style.setProperty("--i", String(i)));
-    field.current.textContent = inputs[index]?.dataset.label ?? fallback;
+    const checked = inputs[index];
+    view.control.dataset.value = checked?.value ?? "";
+    view.current.textContent = checked ? view.compact ? checked.value : checked.dataset.label : fallback;
   }
   function notice(message = "") {
     renderNotice($("notice"), message);
@@ -1920,6 +1937,8 @@ function createConversation(host, row) {
     $("control").disabled = !available || busy;
     $("take-control").hidden = controlled || !available;
     $("take-control").disabled = busy;
+    $("quick-control").hidden = controlled || !available;
+    $("quick-control").disabled = busy;
     $("controller").textContent = !host.connected || navigator.onLine === false ? "Host unavailable" : !row.live ? "Session stopped"
       : !connected ? "Disconnected" : controlled ? "You control this session"
       : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";
@@ -2320,7 +2339,7 @@ function createConversation(host, row) {
     const modelValue = currentModel ? JSON.stringify([currentModel.provider, currentModel.id]) : "";
     if (optionsKey !== key) {
       models = []; thinkingLevels = []; optionsError = "";
-      if (!element.hidden && !$("options-screen").hidden) void loadSettings();
+      if (!element.hidden && (!$("options-screen").hidden || quickOpen)) void loadSettings();
     }
     const values = {
       model: modelValue, thinking: state?.thinkingLevel,
@@ -2338,41 +2357,66 @@ function createConversation(host, row) {
         options.unshift([value, id === "model" && currentModel ? `${currentModel.provider} / ${currentModel.id}` : value || "Unavailable", true]);
       }
       const signature = JSON.stringify(options);
-      if (field.kind === "select" && field.signature !== signature) {
-        field.control.replaceChildren(...options.map(([value, label, disabled]) => {
-          const option = new Option(label, value);
-          option.disabled = disabled;
-          return option;
-        }));
-        field.signature = signature;
-      } else if (field.kind === "steps" && field.signature !== signature) {
-        field.track.replaceChildren(...options.map(([choice, label]) => {
-          const stop = document.createElement("label");
-          stop.title = label;
-          const input = document.createElement("input");
-          input.type = "radio";
-          input.name = field.name;
-          input.value = choice;
-          input.dataset.label = label;
-          stop.append(input, text("span", label, "sr-only"));
-          return stop;
-        }));
-        field.signature = signature;
+      const rebuild = field.signature !== signature;
+      field.signature = signature;
+      const disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
+      for (const view of field.views) {
+        if (field.kind === "select" && rebuild) {
+          view.control.replaceChildren(...options.map(([value, label, disabled]) => {
+            const option = new Option(label, value);
+            option.disabled = disabled;
+            return option;
+          }));
+        } else if (field.kind === "steps" && rebuild) {
+          view.track.replaceChildren(...options.map(([choice, label]) => {
+            const stop = document.createElement("label");
+            stop.title = label;
+            const input = document.createElement("input");
+            input.type = "radio";
+            input.name = view.name;
+            input.value = choice;
+            input.dataset.label = label;
+            stop.append(input, text("span", label, "sr-only"));
+            return stop;
+          }));
+        }
+        if (field.kind === "select") view.control.value = value;
+        else {
+          for (const input of view.track.querySelectorAll("input")) input.checked = input.value === value;
+          syncSteps(view, value || "Unknown");
+        }
+        view.control.disabled = disabled;
       }
-      if (field.kind === "select") field.control.value = value;
-      else {
-        for (const input of field.track.querySelectorAll("input")) input.checked = input.value === value;
-        syncSteps(field, value || "Unknown");
-      }
-      field.control.disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
+      const part = $("quick-badge").querySelector(`[data-setting="${id}"]`);
+      part.dataset.value = value;
+      part.textContent = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : value || "--";
     }
+    $("quick-badge").hidden = !snapshot;
     $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("session.read");
     $("settings-hint").textContent = navigator.onLine === false ? "Offline. Current settings cannot be checked."
       : !host.connected ? "Host unavailable. Current settings are unknown." : !row.live ? "Session stopped. Resume it from History."
       : optionsLoad ? "Loading model options..." : optionsError ? `${optionsError} Tap Refresh options to retry.`
       : !connected ? "Reconnect to read current settings." : owner?.phase !== "ready" ? "Waiting for session setup."
       : !controlsCurrent() ? "Take control to change settings." : "Changes apply to this session on the execution host.";
+    $("quick-hint").textContent = enabled && !optionsLoad && !optionsError ? "" : $("settings-hint").textContent;
   }
+  // Header quick panel: the scrim covers the rest of the chat screen, so a tap outside only closes it.
+  function setQuickOpen(open) {
+    quickOpen = open;
+    $("quick-panel").hidden = $("quick-scrim").hidden = !open;
+    $("quick-badge").setAttribute("aria-expanded", String(open));
+    if (open) renderSettings();
+    if (open && optionsKey !== settingsKey()) void loadSettings();
+  }
+  $("quick-badge").addEventListener("click", () => setQuickOpen(!quickOpen));
+  $("quick-scrim").addEventListener("click", () => setQuickOpen(false));
+  $("quick-control").addEventListener("click", () => run(takeControl));
+  $("chat-screen").addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !quickOpen) return;
+    event.stopPropagation();
+    setQuickOpen(false);
+    $("quick-badge").focus();
+  });
   function displayStatus() {
     if (!host.connected || navigator.onLine === false) return "Unknown";
     if (!row.live) return "Stopped";
@@ -3237,6 +3281,7 @@ function createConversation(host, row) {
       const wasChat = !element.hidden && !chat.hidden;
       const showChat = visible && nextScreen === "conversation";
       if (wasChat && !showChat) savedScrollTop = $("transcript").scrollTop;
+      if (!showChat && quickOpen) setQuickOpen(false);
       if (visible) screen = nextScreen;
       element.hidden = !visible;
       chat.hidden = screen !== "conversation";
