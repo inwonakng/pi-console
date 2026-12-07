@@ -438,6 +438,7 @@ local function list_entries(attachments)
 					subagent_runs = active_runs, subagents = #active_runs,
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
 					access_mode = live.accessMode, integration_mode = live.integrationMode,
+					notification_status = M.notification_status(identity, row.id),
 					channel = channel, service_epoch = host.hello and host.hello.serviceEpoch,
 					runtime_revision = row.live and row.live.runtimeRevision })
 			end

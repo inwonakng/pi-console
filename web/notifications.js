@@ -14,8 +14,9 @@ function applicationKey(value) {
 
 export function setupNotifications(toggle, status) {
   let registration, enabled = false, busy = false, endpoint;
-  let sessions = new Set(), deviceMessage = "", sessionError;
+  let sessions = new Set(), deviceMessage = "", sessionError, sessionSignature = "";
   const changes = new EventTarget();
+  const keyOf = session => session && session.hostId + ":" + session.sessionId;
   const unsupported = !window.isSecureContext ? "Open this app over HTTPS to enable notifications."
     : !("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)
       ? "On iPhone (iOS 16.4+), add this app to your Home Screen and open it there to enable notifications. This browser does not support Web Push."
@@ -29,6 +30,8 @@ export function setupNotifications(toggle, status) {
       : Notification.permission === "denied" ? "Notifications are blocked. Allow them in your device's notification settings, then reopen this app."
         : "Off for this device. Enable this switch before choosing sessions.");
     changes.dispatchEvent(new Event("change"));
+    const signature = endpoint ? [endpoint, ...sessions].join("\n") : "";
+    if (signature !== sessionSignature) { sessionSignature = signature; changes.dispatchEvent(new Event("sessions")); }
   };
   function applyStatus(current, result) {
     enabled = result.enabled === true;
@@ -104,7 +107,6 @@ export function setupNotifications(toggle, status) {
   function bindSession(control, hint, target) {
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
-    const keyOf = session => session && session.hostId + ":" + session.sessionId;
     const renderSession = () => {
       const key = keyOf(target());
       control.setAttribute("aria-checked", String(!!endpoint && sessions.has(key)));
@@ -131,5 +133,7 @@ export function setupNotifications(toggle, status) {
   }
   render(unsupported || "Checking notification settings...");
   void refresh();
-  return { refresh, bindSession };
+  const enabledFor = session => !!endpoint && sessions.has(keyOf(session));
+  const onSessionsChange = listener => changes.addEventListener("sessions", listener);
+  return { refresh, bindSession, enabledFor, onSessionsChange };
 }

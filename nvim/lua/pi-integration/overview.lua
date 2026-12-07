@@ -48,14 +48,17 @@ local function workspace_label(entry)
 	return hash or "local"
 end
 
-local indicator_widths = { 1, 2, 1 }
+-- Access and integration modes; notifications sit under the bookmark instead.
+local indicator_widths = { 1, 2 }
 
 local function indicator_columns(entry)
 	local cells = {}
 	local spans = {}
 	local byte_offset = 0
 	local visible = entry.connected ~= false and entry.status ~= "Stopped"
-	for index, indicator in ipairs(statusline.status_indicators(entry)) do
+	local indicators = statusline.status_indicators(entry)
+	for index = 1, #indicator_widths do
+		local indicator = indicators[index]
 		if index > 1 then
 			table.insert(cells, " ")
 			byte_offset = byte_offset + 1
@@ -250,7 +253,8 @@ function M.open(config)
 				if suffix ~= "" then highlight(row, #lines[row] - #suffix, #lines[row], "PiSubagent") end
 				local values = metadata(entry)
 				local indicators, spans = indicator_columns(entry)
-				local metadata_prefix = "     " .. indicators .. "  "
+				local lead, bell_hl, bell_bytes = icons.notification_lead(entry)
+				local metadata_prefix = lead .. indicators .. "  "
 				local metadata_text = metadata_prefix .. metadata_line(values)
 				table.insert(lines, metadata_text)
 				table.insert(stripes, { row = row - 1, group = node.group })
@@ -262,8 +266,9 @@ function M.open(config)
 				highlight(row + 1, workspace_start, workspace_end, values.workspace == "local" and "PiWorkspaceLocal" or "PiWorkspaceActive")
 				highlight(row + 1, workspace_end, #metadata_text, "PiOverviewMetadata")
 				for _, span in ipairs(spans) do
-					highlight(row + 1, 5 + span.start_col, 5 + span.end_col, span.highlight)
+					highlight(row + 1, #lead + span.start_col, #lead + span.end_col, span.highlight)
 				end
+				if bell_hl then highlight(row + 1, 1, 1 + bell_bytes, bell_hl) end
 				rows[row + 1] = node
 				if focus_target and entry.id == focus_target.id then focused_row = row end
 			end

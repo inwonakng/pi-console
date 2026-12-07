@@ -159,8 +159,10 @@ function M.open(config)
 				if text(entry.activity) ~= "" then detail = detail .. " · " .. text(entry.activity) end
 				local suffix = session_list.session_suffix(node)
 				-- Reserve space for the running count even when activity is long.
-				table.insert(lines, "     " .. truncate(detail, width - 5 - vim.fn.strdisplaywidth(suffix)) .. suffix)
-				highlight(row + 1, 0, #lines[row + 1] - #suffix, "Comment")
+				local lead, bell_hl, bell_bytes = icons.notification_lead(entry)
+				table.insert(lines, lead .. truncate(detail, width - 5 - vim.fn.strdisplaywidth(suffix)) .. suffix)
+				highlight(row + 1, #lead, #lines[row + 1] - #suffix, "Comment")
+				if bell_hl then highlight(row + 1, 1, 1 + bell_bytes, bell_hl) end
 				table.insert(stripes, { row = row - 1, group = node.group })
 				table.insert(stripes, { row = row, group = node.group })
 				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "PiSubagent") end

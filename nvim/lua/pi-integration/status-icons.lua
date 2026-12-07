@@ -7,6 +7,17 @@ function M.pin(pinned)
 	if pinned then return M.pinned_icon, "PiPinned" end
 	return M.unpinned_icon, "PiUnpinned"
 end
+-- Material bell pair shown under the bookmark; anything but on reads as off.
+function M.notification(status)
+	if status == "notify on" then return "\u{F009E}", "PiNotifyOn" end
+	return "\u{F009B}", "PiNotifyOff"
+end
+-- Leading cell of a session's second line: the bell sits under the bookmark.
+function M.notification_lead(entry)
+	if not entry.session_id then return "     ", nil end
+	local icon, hl = M.notification(entry.notification_status)
+	return " " .. icon .. "   ", hl, #icon
+end
 -- The conversation footer uses these same frames at its faster local cadence.
 M.working_frames = { "⠖", "⠲", "⢒", "⢰", "⣰", "⣠", "⣄", "⣆" }
 local loading_frames = { "󰞌", "󰔟", "󰚭" }

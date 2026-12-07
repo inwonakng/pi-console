@@ -74,6 +74,7 @@ function bindDiagnostics(panel) {
 }
 bindDiagnostics($("overview-diagnostics"));
 const notifications = setupNotifications($("notification-toggle"), $("notification-status"));
+notifications.onSessionsChange(() => renderOverview());
 const sessionName = row => row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled session";
 const sessionKey = (hostId, sessionId) => `${hostId}/${sessionId}`;
 const sessionRoute = (host, row) => `#sessions/${host.hostId}/${row.id}`;
@@ -896,6 +897,12 @@ function sessionBookmark(pinned) {
   updateBookmark(icon, pinned);
   return icon;
 }
+function sessionBell(enabled) {
+  const icon = $("bell-icon").content.firstElementChild.cloneNode(true);
+  icon.dataset.enabled = String(enabled);
+  icon.querySelector("title").textContent = enabled ? "Notifications on" : "Notifications off";
+  return icon;
+}
 function updateGroupLabel(label, row) {
   label.textContent = groupOf(row);
   setGroupColor(label, groupOf(row));
@@ -924,7 +931,10 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   const status = text("span", "", "status");
   setStatus(status, online ? sessionStatus(host, row) : "Offline", row.live);
   heading.append(text("span", sessionName(row), "row-title"), status);
-  link.append(heading, sessionMetadata(row, sessionLocation(host, row.live?.project || row.cwd)));
+  // Bookmark beside the title, notification bell beneath it beside the directory.
+  const hostId = host.hostId || cachedHost(host)?.hostId;
+  link.append(sessionBookmark(row.pinned), heading, sessionBell(notifications.enabledFor({ hostId, sessionId: row.id })),
+    text("span", sessionLocation(host, row.live?.project || row.cwd), "row-directory"));
   const entry = text("div", "", "session-entry");
   entry.dataset.key = key;
   setGroupColor(entry, name);
