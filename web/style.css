@@ -130,6 +130,7 @@ label { font-size: 12px; color: var(--muted); }
 .filters label:last-child { max-width: 280px; }
 .filters label :is(input, select) { display: block; margin-top: 6px; }
 .filters.overview-filters { flex-direction: row; align-items: center; gap: 8px; }
+.overview-filters :is(input, select) { height: 48px; }
 .overview-filters input { flex: 1; }
 .overview-filters select { width: clamp(132px, 28%, 220px); text-overflow: ellipsis; padding-inline: 6px; }
 #session-list { border-top: 1px solid var(--border); }
