@@ -114,6 +114,13 @@
             <div class="setting-switch"><span>Notify on this device</span><button data-id="session-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" disabled></button></div>
             <p data-id="session-notification-status" class="muted notification-hint" role="status"></p>
           </section>
+          <section class="option-section" aria-label="Organization">
+            <div class="settings-fields">
+              <div class="setting-switch"><span>Pinned</span><button data-id="session-pin" class="switch" type="button" role="switch" aria-checked="false" aria-label="Pin session" disabled></button></div>
+              <label>Group<select data-id="session-group-select" disabled></select></label>
+            </div>
+            <p data-id="organization-status" class="muted notification-hint" role="status"></p>
+          </section>
           <details data-id="queue-panel" class="queue-panel" hidden><summary data-id="queue-summary">Queued prompts</summary><div data-id="queue"></div></details>
           <section data-id="workers-section" class="option-section" hidden><h3>Subagents</h3><div data-id="workers"></div></section>
           <details class="option-details">

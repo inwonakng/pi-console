@@ -206,9 +206,7 @@ function renderSessionActions() {
   quickNotifications.render();
   const { host, id } = sessionActionsTarget;
   const row = overviewRows(host).find(row => row.id === id);
-  const issue = !hostOnline(host) ? "Host offline. Reconnect before changing this session."
-    : !row || row.archived ? "Session unavailable."
-    : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
+  const issue = sessionOrganizationIssue(host, row);
   $("session-actions-name").textContent = row ? sessionName(row) : "Session unavailable";
   $("session-actions-project").textContent = sessionLocation(host, row?.live?.project || row?.cwd);
   $("session-actions-current-group").textContent = row ? groupOf(row) : "";
@@ -1446,28 +1444,35 @@ $("session-actions-create").addEventListener("click", () => {
   $("session-actions-dialog").close();
   showCreate({ host, directory: row.live?.project || row.cwd, group: groupOf(row) });
 });
+function sessionOrganizationIssue(host, row) {
+  return !hostOnline(host) ? "Host offline. Reconnect before changing this session."
+    : !row || row.archived ? "Session unavailable."
+    : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
+}
+async function organizeSession(host, id, change) {
+  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this session.");
+  const row = host.sessions.find(row => row.id === id && !row.archived);
+  if (!row) throw new Error("Session unavailable.");
+  await change(host, row);
+}
+async function assignSessionGroup(host, row, selected) {
+  const assign = group => organizeHost(host, { action: "assign", sessionId: row.id, group });
+  if (selected === newGroupOption) {
+    const group = promptGroupName("New group on connected hosts");
+    if (group) await Promise.all([organizeGroups({ action: "add", group }), assign(group)]);
+  } else if ((selected || null) !== (row.group ?? null)) await assign(selected || null);
+}
 function changeSessionOrganization(change) {
   if (!sessionActionsTarget) return;
   const { host, id } = sessionActionsTarget;
   $("session-actions-dialog").close();
-  void perform(async () => {
-    if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this session.");
-    const row = host.sessions.find(row => row.id === id && !row.archived);
-    if (!row) throw new Error("Session unavailable.");
-    await change(host, row);
-  });
+  void perform(() => organizeSession(host, id, change));
 }
 $("session-actions-pin").addEventListener("click", () => changeSessionOrganization((host, row) =>
   organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
 $("session-actions-move").addEventListener("click", () => {
   const selected = $("session-actions-group").value;
-  changeSessionOrganization(async (host, row) => {
-    const assign = group => organizeHost(host, { action: "assign", sessionId: row.id, group });
-    if (selected === newGroupOption) {
-      const group = promptGroupName("New group on connected hosts");
-      if (group) await Promise.all([organizeGroups({ action: "add", group }), assign(group)]);
-    } else if ((selected || null) !== (row.group ?? null)) await assign(selected || null);
-  });
+  changeSessionOrganization((host, row) => assignSessionGroup(host, row, selected));
 });
 $("session-actions-stop").addEventListener("click", () => {
   if (!sessionActionsTarget) return;
@@ -1626,6 +1631,27 @@ function createConversation(host, row) {
   const answerDrafts = new Map(), submittedAnswers = new Set();
   const sessionNotifications = notifications.bindSession($("session-notifications"), $("session-notification-status"),
     () => ({ hostId: identity, sessionId: selectedId }));
+  function renderOrganization() {
+    const issue = sessionOrganizationIssue(host, row);
+    $("session-pin").setAttribute("aria-checked", String(Boolean(row.pinned)));
+    $("session-pin").disabled = $("session-group-select").disabled = Boolean(issue);
+    fillGroupOptions($("session-group-select"), row.group ?? "", true);
+    $("organization-status").textContent = issue;
+  }
+  function changeOrganization(change) {
+    notice();
+    // Host summaries re-render on success; restore the controls only after a failure or a cancelled new-group prompt.
+    void organizeSession(host, selectedId, change).then(() => {
+      if ($("session-group-select").value === newGroupOption) renderOrganization();
+    }, error => { notice(error.message); renderOrganization(); });
+  }
+  $("session-pin").addEventListener("click", () => changeOrganization((host, row) =>
+    organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
+  $("session-group-select").addEventListener("change", event => {
+    const selected = event.target.value;
+    changeOrganization((host, row) => assignSessionGroup(host, row, selected));
+  });
+  renderOrganization();
   const settingFields = new Map();
   let models = [], thinkingLevels = [], optionsKey = "", optionsLoad = null, optionsError = "";
   let screen = "conversation";
@@ -3187,6 +3213,7 @@ function createConversation(host, row) {
       row = value || { ...row, live: undefined };
       updateBookmark(bookmark, row.pinned);
       updateGroupLabel($("session-group"), row);
+      renderOrganization();
       observeControlOwner();
       if (!row.live) {
         clearControlIntent();
