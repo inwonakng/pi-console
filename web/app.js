@@ -2390,9 +2390,12 @@ function createConversation(host, row) {
       }
       const part = $("quick-badge").querySelector(`[data-setting="${id}"]`);
       part.dataset.value = value;
-      part.textContent = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : value || "--";
+      part.dataset.long = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : value || "--";
+      part.dataset.short = id === "integration" ? { ask: "⇄?", allowed: "⇄✓" }[value] ?? part.dataset.long
+        : { readonly: "read", minimal: "min", medium: "med" }[value] ?? part.dataset.long;
     }
     $("quick-badge").hidden = !snapshot;
+    fitQuickBadge();
     $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("session.read");
     $("settings-hint").textContent = navigator.onLine === false ? "Offline. Current settings cannot be checked."
       : !host.connected ? "Host unavailable. Current settings are unknown." : !row.live ? "Session stopped. Resume it from History."
@@ -2409,6 +2412,21 @@ function createConversation(host, row) {
     if (open) renderSettings();
     if (open && optionsKey !== settingsKey()) void loadSettings();
   }
+  // The badge never shrinks, so its last value is never cut off. Show the model only when the whole
+  // group label fits; then drop the model, then the group label (rather than leave a sliver of it),
+  // then shorten the values. Each step is kept only if the status line no longer overflows.
+  function fitQuickBadge() {
+    const badge = $("quick-badge"), meta = $("session-meta"), group = $("session-group");
+    if (badge.hidden) { delete meta.dataset.fit; return; }
+    if (!meta.clientWidth) return;
+    for (const fit of ["full", "no-model", "no-group", "short"]) {
+      meta.dataset.fit = fit;
+      for (const part of badge.querySelectorAll("[data-setting]")) part.textContent = part.dataset[fit === "short" ? "short" : "long"] ?? "";
+      const groupFits = fit === "full" ? group.scrollWidth <= group.clientWidth : fit !== "no-model" || !group.textContent || group.clientWidth >= 32;
+      if (meta.scrollWidth <= meta.clientWidth && groupFits) return;
+    }
+  }
+  new ResizeObserver(fitQuickBadge).observe($("session-meta"));
   $("quick-badge").addEventListener("click", () => setQuickOpen(!quickOpen));
   $("quick-scrim").addEventListener("click", () => setQuickOpen(false));
   $("quick-control").addEventListener("click", () => run(takeControl));

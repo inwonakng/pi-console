@@ -352,12 +352,17 @@ fieldset:disabled .steps label { cursor: default; }
 [data-setting="thinking"][data-value="high"] { --setting-color: var(--peach); }
 [data-setting="thinking"][data-value="xhigh"] { --setting-color: var(--red); }
 
-/* Header quick controls: the badge opens a compact panel over a scrim. The group label gives way first, then the model. */
-.session-heading .session-group-label { flex-shrink: 100; }
-.quick-badge { position: relative; z-index: 21; flex: 0 1 auto; display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+/* Header quick controls: the badge opens a compact panel over a scrim. It keeps its width; the group label
+   gives way, and fitQuickBadge drops the model, then the group label, then shortens values. */
+.session-heading .session-meta { overflow: hidden; }
+.quick-badge { position: relative; z-index: 21; flex: none; display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; }
 .quick-badge[aria-expanded="true"] { border-color: var(--muted); }
 .quick-badge [data-setting] { flex: none; color: var(--setting-color, var(--muted)); }
-.quick-badge .quick-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
+.quick-badge .quick-model { color: var(--muted); font-weight: 400; }
+.session-meta:not([data-fit="full"]) .quick-model,
+.session-meta:is([data-fit="no-group"], [data-fit="short"]) .session-group-label,
+.session-meta[data-fit="short"] .quick-sep { display: none; }
+.session-meta[data-fit="short"] .quick-badge { gap: 6px; padding: 0 6px; }
 .quick-sep { flex: none; color: var(--overlay0); font-weight: 400; }
 .quick-scrim { position: absolute; z-index: 20; inset: 0; background: #0009; }
 .quick-panel { position: absolute; z-index: 21; top: calc(100% + 4px); left: 8px; width: min(420px, calc(100% - 16px)); padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px #000b; }
@@ -495,7 +500,6 @@ dialog p { font-size: 12px; margin-top: 10px; }
   .session-row { gap: 4px; padding: 16px 12px; }
   .screen-header { padding: 4px 8px; gap: 8px; }
   .session-heading h2 { font-size: 14px; }
-  .quick-badge .quick-model { display: none; }
   .transcript { padding-left: 16px; padding-right: 16px; }
   .composer { padding-left: 12px; padding-right: 12px; }
   .options-content { padding-left: 16px; padding-right: 16px; }
