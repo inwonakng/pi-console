@@ -1195,7 +1195,8 @@ function renderDirectories(paths) {
     option.id = `cwd-option-${index}`;
     option.setAttribute("role", "option");
     option.setAttribute("aria-selected", "false");
-    option.addEventListener("pointerdown", event => event.preventDefault());
+    // Keep input focus for mouse presses. Cancelling pointerdown instead drops the tap's click in some iOS WebKit builds.
+    option.addEventListener("mousedown", event => event.preventDefault());
     option.addEventListener("click", () => { pressingDirectory = false; selectDirectory(path); });
     return option;
   }));
