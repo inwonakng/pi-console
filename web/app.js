@@ -1414,23 +1414,23 @@ $("new-group").addEventListener("click", () => perform(async () => {
   const group = promptGroupName("New group on connected hosts");
   if (group) await organizeGroups({ action: "add", group });
 }));
-// A tap on a modal's backdrop targets the dialog itself, as does a tap in its padding; compare
-// against its bounds. Both pointerdown and click must be outside so a drag out of it doesn't close it.
-function closeOnBackdrop(dialog) {
-  const outside = event => {
-    const rect = dialog.getBoundingClientRect();
-    return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right
-      || event.clientY < rect.top || event.clientY > rect.bottom);
-  };
-  let pressedOutside = false;
-  dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
-  dialog.addEventListener("click", event => {
-    if (pressedOutside && outside(event)) dialog.close();
-    pressedOutside = false;
-  });
+// Every floating panel is a modal <dialog>, and any of them closes on a tap outside it. A tap on the
+// backdrop targets the dialog itself, as does a tap in its padding, so compare against its bounds.
+// Both pointerdown and click must be outside so a drag out of the dialog doesn't close it.
+function backdropDialog(event) {
+  const dialog = event.target;
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return null;
+  const rect = dialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right
+    || event.clientY < rect.top || event.clientY > rect.bottom ? dialog : null;
 }
-closeOnBackdrop($("group-actions-dialog"));
-closeOnBackdrop($("session-actions-dialog"));
+let backdropPressed = null;
+document.addEventListener("pointerdown", event => { backdropPressed = backdropDialog(event); });
+document.addEventListener("click", event => {
+  const dialog = backdropDialog(event);
+  if (dialog && dialog === backdropPressed) dialog.close();
+  backdropPressed = null;
+});
 $("group-actions-close").addEventListener("click", () => $("group-actions-dialog").close());
 $("group-actions-dialog").addEventListener("close", () => {
   const name = groupActionsTarget;
@@ -1665,7 +1665,7 @@ function createConversation(host, row) {
   renderOrganization();
   const settingFields = new Map();
   let models = [], thinkingLevels = [], optionsKey = "", optionsLoad = null, optionsError = "";
-  let screen = "conversation", quickOpen = false;
+  let screen = "conversation";
   let historyCache, historyRead, historyLoading = false, historyError = "", historyOperation;
   let historyScope = "full", historyRows = [], historySelection;
   const historyButtons = new Map();
@@ -2350,7 +2350,7 @@ function createConversation(host, row) {
     const modelValue = currentModel ? JSON.stringify([currentModel.provider, currentModel.id]) : "";
     if (optionsKey !== key) {
       models = []; thinkingLevels = []; optionsError = "";
-      if (!element.hidden && (!$("options-screen").hidden || quickOpen)) void loadSettings();
+      if (!element.hidden && (!$("options-screen").hidden || $("quick-panel").open)) void loadSettings();
     }
     const values = {
       model: modelValue, thinking: state?.thinkingLevel,
@@ -2414,14 +2414,22 @@ function createConversation(host, row) {
       : !controlsCurrent() ? "Take control to change settings." : "Changes apply to this session on the execution host.";
     $("quick-hint").textContent = enabled && !optionsLoad && !optionsError ? "" : $("settings-hint").textContent;
   }
-  // Header quick panel: the scrim covers the rest of the chat screen, so a tap outside only closes it.
-  function setQuickOpen(open) {
-    quickOpen = open;
-    $("quick-panel").hidden = $("quick-scrim").hidden = !open;
-    $("quick-badge").setAttribute("aria-expanded", String(open));
-    if (open) renderSettings();
-    if (open && optionsKey !== settingsKey()) void loadSettings();
+  // Header quick panel: a modal dialog placed just under the header, where the badge is.
+  function placeQuickPanel() {
+    const rect = element.querySelector(".screen-header").getBoundingClientRect(), panel = $("quick-panel");
+    panel.style.top = `${rect.bottom + 4}px`;
+    panel.style.left = `${rect.left + 8}px`;
+    panel.style.width = `${Math.min(420, rect.width - 16)}px`;
+    panel.style.maxHeight = `${Math.max(120, innerHeight - rect.bottom - 12)}px`;
   }
+  function openQuickPanel() {
+    placeQuickPanel();
+    $("quick-panel").showModal();
+    $("quick-badge").setAttribute("aria-expanded", "true");
+    renderSettings();
+    if (optionsKey !== settingsKey()) void loadSettings();
+  }
+  new ResizeObserver(() => { if ($("quick-panel").open) placeQuickPanel(); }).observe(element.querySelector(".screen-header"));
   // The badge never shrinks, so its last value is never cut off. Show the model only when the whole
   // group label fits; then drop the model, then the group label (rather than leave a sliver of it),
   // then shorten the values. Each step is kept only if the status line no longer overflows.
@@ -2437,15 +2445,9 @@ function createConversation(host, row) {
     }
   }
   new ResizeObserver(fitQuickBadge).observe($("session-meta"));
-  $("quick-badge").addEventListener("click", () => setQuickOpen(!quickOpen));
-  $("quick-scrim").addEventListener("click", () => setQuickOpen(false));
+  $("quick-badge").addEventListener("click", openQuickPanel);
+  $("quick-panel").addEventListener("close", () => $("quick-badge").setAttribute("aria-expanded", "false"));
   $("quick-control").addEventListener("click", () => run(takeControl));
-  $("chat-screen").addEventListener("keydown", event => {
-    if (event.key !== "Escape" || !quickOpen) return;
-    event.stopPropagation();
-    setQuickOpen(false);
-    $("quick-badge").focus();
-  });
   function displayStatus() {
     if (!host.connected || navigator.onLine === false) return "Unknown";
     if (!row.live) return "Stopped";
@@ -3310,7 +3312,7 @@ function createConversation(host, row) {
       const wasChat = !element.hidden && !chat.hidden;
       const showChat = visible && nextScreen === "conversation";
       if (wasChat && !showChat) savedScrollTop = $("transcript").scrollTop;
-      if (!showChat && quickOpen) setQuickOpen(false);
+      if (!showChat) $("quick-panel").close();
       if (visible) screen = nextScreen;
       element.hidden = !visible;
       chat.hidden = screen !== "conversation";

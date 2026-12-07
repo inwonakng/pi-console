@@ -357,10 +357,11 @@ fieldset:disabled .steps label { cursor: default; }
 [data-setting="thinking"][data-value="high"] { --setting-color: var(--peach); }
 [data-setting="thinking"][data-value="xhigh"] { --setting-color: var(--red); }
 
-/* Header quick controls: the badge opens a compact panel over a scrim. It keeps its width; the group label
-   gives way, and fitQuickBadge drops the model, then the group label, then shortens values. */
+/* Header quick controls: the badge opens a compact modal panel placed under the header. The badge keeps
+   its width; the group label gives way, and fitQuickBadge drops the model, then the group label, then
+   shortens values. */
 .session-heading .session-meta { overflow: hidden; }
-.quick-badge { position: relative; z-index: 21; flex: none; display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+.quick-badge { flex: none; display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 4px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; }
 .quick-badge[aria-expanded="true"] { border-color: var(--muted); }
 .quick-badge [data-setting] { flex: none; color: var(--setting-color, var(--muted)); }
 .quick-badge .quick-model { color: var(--muted); font-weight: 400; }
@@ -369,10 +370,9 @@ fieldset:disabled .steps label { cursor: default; }
 .session-meta[data-fit="short"] .quick-sep { display: none; }
 .session-meta[data-fit="short"] .quick-badge { gap: 6px; padding: 0 6px; }
 .quick-sep { flex: none; color: var(--overlay0); font-weight: 400; }
-.quick-scrim { position: absolute; z-index: 20; inset: 0; background: #0009; }
-.quick-panel { position: absolute; z-index: 21; top: calc(100% + 4px); left: 8px; width: min(420px, calc(100% - 16px)); padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px #000b; }
+.quick-panel { inset: auto; margin: 0; padding: 6px 12px; border-radius: 10px; box-shadow: 0 10px 30px #000b; }
 .quick-steps { min-width: 0; margin: 0; padding: 0; border: 0; }
-.quick-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 64px; align-items: center; gap: 12px; min-height: 34px; font-size: 11px; color: var(--muted); }
+.quick-row { display: grid; margin: 0; grid-template-columns: 48px minmax(0, 1fr) 64px; align-items: center; gap: 12px; min-height: 34px; font-size: 11px; color: var(--muted); }
 label.quick-row { grid-template-columns: 48px minmax(0, 1fr); }
 .quick-row select { min-height: 30px; padding: 2px 8px; color: var(--text); }
 .quick-row .step-value { font-size: 12px; }
