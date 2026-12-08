@@ -21,14 +21,15 @@ export function setupNotifications(toggle, status) {
     : !("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)
       ? "On iPhone (iOS 16.4+), add this app to your Home Screen and open it there to enable notifications. This browser does not support Web Push."
       : "";
+  const blocked = "Notifications are blocked. Allow them in your device's notification settings, then reopen this app.";
   const render = (message = deviceMessage) => {
     deviceMessage = message;
     toggle.setAttribute("aria-checked", String(enabled));
     toggle.disabled = !!unsupported || busy || !registration || !enabled && Notification.permission === "denied";
     status.textContent = message || unsupported || (enabled
       ? "On for this device. Choose which sessions notify you in their menus."
-      : Notification.permission === "denied" ? "Notifications are blocked. Allow them in your device's notification settings, then reopen this app."
-        : "Off for this device. Enable this switch before choosing sessions.");
+      : Notification.permission === "denied" ? blocked
+        : "Off for this device. Turning on notifications for a session also turns this on.");
     changes.dispatchEvent(new Event("change"));
     const signature = endpoint ? [endpoint, ...sessions].join("\n") : "";
     if (signature !== sessionSignature) { sessionSignature = signature; changes.dispatchEvent(new Event("sessions")); }
@@ -60,14 +61,36 @@ export function setupNotifications(toggle, status) {
       busy = false; render();
     }
   }
+  // iOS requires permission to be requested directly in the tap handler,
+  // before awaiting a network request or service-worker operation.
+  const requestPermission = () => Notification.permission === "granted" ? Promise.resolve("granted") : Notification.requestPermission();
+  async function subscribeDevice(permission) {
+    if (await permission !== "granted") throw new Error("Notifications were not allowed. You can change permission in your device's notification settings.");
+    let created;
+    try {
+      const config = await pushRequest("/v1/push");
+      const key = applicationKey(config.publicKey);
+      let current = await registration.pushManager.getSubscription();
+      const previousKey = current?.options.applicationServerKey;
+      if (current && (!previousKey || String(new Uint8Array(previousKey)) !== String(key))) {
+        await current.unsubscribe();
+        current = null;
+      }
+      if (!current) created = current = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      applyStatus(current.endpoint, await pushRequest("/v1/push/subscription", "POST", { subscription: current.toJSON() }));
+    } catch (error) {
+      if (created) {
+        try { await created.unsubscribe(); }
+        catch { enabled = true; } // An ambiguous save may have reached the server.
+      }
+      throw error;
+    }
+  }
   toggle.addEventListener("click", async () => {
     if (busy || unsupported || !registration) return;
     busy = true;
-    let created;
     try {
-      // iOS requires permission to be requested directly in the tap handler,
-      // before awaiting a network request or service-worker operation.
-      const permission = !enabled && Notification.permission !== "granted" ? Notification.requestPermission() : Promise.resolve(Notification.permission);
+      const permission = enabled ? null : requestPermission();
       render(enabled ? "Turning notifications off..." : "Enabling notifications...");
       if (enabled) {
         const current = await registration.pushManager.getSubscription();
@@ -79,26 +102,10 @@ export function setupNotifications(toggle, status) {
           try { await current.unsubscribe(); } catch (error) { if (serverError) throw serverError; }
         }
         applyStatus(undefined, {});
-      } else {
-        if (await permission !== "granted") throw new Error("Notifications were not allowed. You can change permission in your device's notification settings.");
-        const config = await pushRequest("/v1/push");
-        const key = applicationKey(config.publicKey);
-        let current = await registration.pushManager.getSubscription();
-        const previousKey = current?.options.applicationServerKey;
-        if (current && (!previousKey || String(new Uint8Array(previousKey)) !== String(key))) {
-          await current.unsubscribe();
-          current = null;
-        }
-        if (!current) created = current = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-        applyStatus(current.endpoint, await pushRequest("/v1/push/subscription", "POST", { subscription: current.toJSON() }));
-      }
+      } else await subscribeDevice(permission);
       sessionError = undefined;
       deviceMessage = "";
     } catch (error) {
-      if (created) {
-        try { await created.unsubscribe(); }
-        catch { enabled = true; } // An ambiguous save may have reached the server.
-      }
       deviceMessage = error.message;
     } finally {
       busy = false; render();
@@ -110,21 +117,21 @@ export function setupNotifications(toggle, status) {
     const renderSession = () => {
       const key = keyOf(target());
       control.setAttribute("aria-checked", String(!!endpoint && sessions.has(key)));
-      control.disabled = !key || !endpoint || busy;
-      hint.textContent = sessionError && sessionError.key === key ? sessionError.message : unsupported
-        || (endpoint ? "" : busy ? "Checking device notifications..."
-          : enabled ? "Device registration could not be checked. Reopen Settings to retry."
-            : "Enable notifications on this device in Settings first.");
+      control.disabled = !key || busy || !!unsupported || !registration || !endpoint && Notification.permission === "denied";
+      hint.textContent = sessionError && sessionError.key === key ? sessionError.message
+        : unsupported || (!endpoint && Notification.permission === "denied" ? blocked : "");
     };
     changes.addEventListener("change", renderSession, options);
     control.addEventListener("click", async () => {
       const session = target(), key = keyOf(session);
-      if (!key || !endpoint || busy) return;
+      if (!key || busy || unsupported || !registration) return;
+      // Turning on a session subscribes this device first when needed.
+      const permission = endpoint ? null : requestPermission();
+      const enable = !(endpoint && sessions.has(key));
       busy = true; sessionError = undefined; render();
       try {
-        const result = await pushRequest("/v1/push/session", "PUT", { endpoint, ...session, enabled: !sessions.has(key) });
-        applyStatus(endpoint, result);
-        if (!enabled) deviceMessage = "";
+        if (!endpoint) { await subscribeDevice(permission); deviceMessage = ""; }
+        applyStatus(endpoint, await pushRequest("/v1/push/session", "PUT", { endpoint, ...session, enabled: enable }));
       } catch (error) { sessionError = { key, message: error.message }; }
       finally { busy = false; render(); }
     }, options);

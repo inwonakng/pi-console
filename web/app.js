@@ -1612,6 +1612,8 @@ function createConversation(host, row) {
   $("prompt-label").htmlFor = $("prompt").id;
   $("session-notification-status").id = panelId + "-notification-status";
   $("session-notifications").setAttribute("aria-describedby", $("session-notification-status").id);
+  $("quick-notification-status").id = panelId + "-quick-notification-status";
+  $("quick-notifications").setAttribute("aria-describedby", $("quick-notification-status").id);
   $("handoff-title").id = panelId + "-handoff-title";
   $("handoff-dialog").setAttribute("aria-labelledby", $("handoff-title").id);
   $("handoff-instructions").id = panelId + "-handoff-instructions";
@@ -1641,6 +1643,8 @@ function createConversation(host, row) {
   let currentActivity;
   const answerDrafts = new Map(), submittedAnswers = new Set();
   const sessionNotifications = notifications.bindSession($("session-notifications"), $("session-notification-status"),
+    () => ({ hostId: identity, sessionId: selectedId }));
+  const headerNotifications = notifications.bindSession($("quick-notifications"), $("quick-notification-status"),
     () => ({ hostId: identity, sessionId: selectedId }));
   function renderOrganization() {
     const issue = sessionOrganizationIssue(host, row);
@@ -2426,6 +2430,7 @@ function createConversation(host, row) {
     placeQuickPanel();
     $("quick-panel").showModal();
     $("quick-badge").setAttribute("aria-expanded", "true");
+    void notifications.refresh();
     renderSettings();
     if (optionsKey !== settingsKey()) void loadSettings();
   }
@@ -3335,6 +3340,7 @@ function createConversation(host, row) {
       clearControlIntent();
       disposed = true;
       sessionNotifications.dispose();
+      headerNotifications.dispose();
       ++connectionAttempt;
       recoveryAllowed = false;
       connected = false; grant = null; attachment = null;

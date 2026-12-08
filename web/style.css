@@ -308,6 +308,8 @@ label { font-size: 12px; color: var(--muted); }
 .command-list > .button { justify-content: flex-start; padding-inline: 8px; border-radius: 0; text-align: left; --button-fill: transparent; --button-border: transparent; }
 .command-list > .button:disabled::before { background: transparent; border-color: transparent; }
 .command-list > .danger { margin-top: 4px; }
+.command-list > .setting-switch { min-height: 44px; padding-inline: 8px; color: var(--text); font-size: 13px; font-weight: 500; }
+.command-list > .notification-hint { border-top: 0; padding: 0 8px 8px; font-size: 12px; }
 .queue-panel { border-bottom: 1px solid var(--border); }
 .queue-item { padding: 12px 0; border-top: 1px solid var(--border); }
 .queue-item p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
@@ -381,6 +383,8 @@ label.quick-row { grid-template-columns: 48px minmax(0, 1fr); }
 .quick-steps .steps label { top: calc(50% - 22px); }
 .quick-steps .steps input { width: 4px; height: 4px; }
 .quick-steps .steps input:checked { transform: scale(3); }
+.quick-notify .switch { grid-column: 3; justify-self: end; }
+.quick-notification-hint { padding-bottom: 4px; font-size: 11px; }
 .quick-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
 .quick-footer:has(> :empty + [hidden]) { display: none; }
 .quick-footer span:not(:empty) { padding: 4px 0; }
