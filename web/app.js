@@ -1629,6 +1629,19 @@ function createConversation(host, row) {
   $("prompt").value = stoppedPromptDrafts.get(key) || "";
   stoppedPromptDrafts.delete(key);
   $("options-title").textContent = sessionName(row);
+  $("session-id").textContent = selectedId;
+  let copyResetTimer;
+  $("copy-session-id").addEventListener("click", async () => {
+    const button = $("copy-session-id");
+    clearTimeout(copyResetTimer);
+    try {
+      await navigator.clipboard.writeText(selectedId);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Copy failed";
+    }
+    copyResetTimer = setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  });
   let client, hello, snapshot, attachment, grant, owner;
   let busy = false, connected = false, disposed = false, startingHandoff = false;
   let reconnectPromise, reconnectingClient, recoverPromise, connectionAttempt = 0, recoveryAllowed = true;
