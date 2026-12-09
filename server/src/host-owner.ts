@@ -596,7 +596,7 @@ export class HostOwner {
       if (inspectEpoch(this.catalog.processRegistry, this.serviceEpoch).some((job) => job.parent !== null
         && !["done", "cancelled", "interrupted"].includes(job.status)
         && !((job.label === LINUX_SESSION_NETWORK_LABEL || job.label === SIDE_AGENT_LABEL) && job.status === "running"))) {
-        throw new CommandError("session_busy", "Known managed child work remains; use an intentional force stop to interrupt it");
+        throw new CommandError("session_busy", "Commands or workers started by Pi sessions are still running or were never confirmed finished; stop refused");
       }
     }
     this.closing = true;
@@ -621,7 +621,10 @@ export class HostOwner {
       // stop() revokes runtime execution before its first await.
       const results = await Promise.allSettled([...this.sessions.values()].map((session) => session.stop()));
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-      if (errors.length) throw new AggregateError(errors, "Owned cleanup failed; retain service claim for recovery");
+      if (errors.length) {
+        const causes = [...new Set(errors.map((error) => asError(error).message))].join("; ").slice(0, 1024);
+        throw new AggregateError(errors, `Session cleanup failed (${causes}); service ownership retained for recovery`);
+      }
       await this.catalog.close();
     } finally { await Promise.all(releases.map(release => release())); }
   }

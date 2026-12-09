@@ -7,7 +7,7 @@ import { checkPi } from "../../pi/scripts/check-pi.mjs";
 import { unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
-import { managementIdentity, reconcileCommand } from "./service-paths.js";
+import { managementIdentity, reconcileCommand, serverCommand } from "./service-paths.js";
 import { catalogOwnerEpochs } from "./catalog-storage.js";
 import { listenerPort } from "./remote-transport.js";
 import { managementLock, ServiceSupervisor } from "./service-supervisor.js";
@@ -16,7 +16,7 @@ import type { HostOwnerOptions } from "./host-owner.js";
 export type ManagementAction = "start" | "stop" | "restart" | "enable" | "disable";
 export class ServiceRecoveryRequired extends Error {
   constructor(readonly reason: string, channel: HostOwnerOptions["channel"], root: string) {
-    super(`${reason}\nRun explicit recovery: ${reconcileCommand(channel, root)}\nDo not delete ownership files. No recovery was attempted.`);
+    super(`${reason}\nRun explicit recovery: ${reconcileCommand(channel, root)}, then ${serverCommand(channel, root, "start")}\nDo not delete ownership files. No recovery was attempted.`);
   }
 }
 /** Shared CLI/frontend lifecycle path. Supervised Linux startup handles crash recovery. */
@@ -46,15 +46,18 @@ export async function manageService(action: ManagementAction, options: HostOwner
     }
   };
   let supervisor: ServiceSupervisor | undefined;
+  // Set when the old server began shutdown but could not finish its cleanup.
+  let stopFailure: string | undefined;
   const requireNoClaim = async (): Promise<void> => {
     progress?.("Checking that previous service ownership is released");
     const claimPath = join(root, "owner.lock");
     let claimPresent = false;
     try { await lstat(claimPath); claimPresent = true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    const reason = claimPresent ? `Service owner lock remains without a reachable service: ${claimPath}.`
+    let reason = claimPresent ? `Service owner lock remains without a reachable service: ${claimPath}.`
       : (await catalogOwnerEpochs(root, channel)).length || unreconciledEpochs(join(root, "processes.sqlite")).length
         ? "Catalog or process registry retains ownership from an interrupted service, even though owner.lock is missing." : undefined;
+    if (reason && stopFailure) reason = `The server stopped, but ${stopFailure}. ${reason}`;
     if (reason && !(supervisor?.config.platform === "linux" && ["start", "restart", "enable"].includes(action))) {
       throw new ServiceRecoveryRequired(reason, channel, root);
     }
@@ -155,6 +158,19 @@ export async function manageService(action: ManagementAction, options: HostOwner
         progress?.(force ? "Requesting forced shutdown: interrupting owned work and saving session state"
           : "Requesting shutdown: checking for active work, stopping idle sessions and saving state");
         try { await existing.client.request("service.stop", { serviceEpoch: existing.hello.serviceEpoch, force }); }
+        catch (error) {
+          existing.client.close();
+          // A refused preflight leaves the same server running and accepting
+          // connections. A cleanup failure exits while retaining its claim.
+          const view = await connect(true).catch(() => undefined);
+          view?.client.close();
+          if (view && view.hello.serviceEpoch === existing.hello.serviceEpoch && !view.hello.stopping) {
+            if (force || (error as NodeJS.ErrnoException).code !== "session_busy") throw error;
+            throw Object.assign(new Error(`${(error as Error).message}\nThe server is still running. To interrupt that work, run: ${serverCommand(channel, root, `${action} --force`)}`),
+              { code: "session_busy" });
+          }
+          stopFailure = `cleanup of its sessions failed: ${(error as Error).message}`;
+        }
         finally { existing.client.close(); }
         progress?.("Waiting for the old server endpoint to close");
         // Do not mistake the old listener for the replacement during restart.

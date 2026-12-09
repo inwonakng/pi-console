@@ -197,7 +197,7 @@ async function main(): Promise<void> {
       if (!(error instanceof ServiceRecoveryRequired) || !["start", "restart"].includes(action!)
         || !process.stdin.isTTY || !process.stderr.isTTY) throw error;
       console.error(terminalText(error.reason, "33", process.stderr));
-      console.error("Live or unresolved workers still block startup.");
+      console.error("The previous server's ownership must be reconciled before a new server can start.");
       const confirm = async (question: string): Promise<boolean> => {
         const prompt = createInterface({ input: process.stdin, output: process.stderr });
         try { return /^(y|yes)$/i.test((await prompt.question(question)).trim()); }
