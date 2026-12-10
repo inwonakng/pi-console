@@ -74,11 +74,6 @@ function setup(script, rex) {
             checkLink = link;
         }
         validate(rex, checkLink || temporary);
-        if (exists) {
-            const backup = `${target}.pi-console.bak.${suffix}`;
-            fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
-            console.log(`Backed up Rex configuration to ${backup}.`);
-        }
         fs.renameSync(temporary, target);
     } finally {
         if (fs.existsSync(temporary)) fs.unlinkSync(temporary);

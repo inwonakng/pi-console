@@ -47,11 +47,6 @@ if (updated === original) {
 } else {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const suffix = `${Date.now()}.${process.pid}`;
-    if (exists) {
-        const backup = `${target}.pi-console.bak.${suffix}`;
-        fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
-        console.log(`Backed up tmux configuration to ${backup}.`);
-    }
     const temporary = `${target}.pi-console.tmp.${suffix}`;
     try {
         fs.writeFileSync(temporary, updated, { flag: "wx", mode: exists ? fs.statSync(target).mode & 0o777 : 0o644 });
