@@ -31,12 +31,20 @@ local function select_app(apps, source)
 	if #apps == 1 then return apps[1] end
 end
 
-function M.perform(api, source, action, args)
-	local clients, err = api("client.list")
-	if not clients then return nil, err end
-	local app = select_app(M.apps(clients), source)
-	if not app then return nil, "Cannot identify a unique connected Rex app client" end
-	return api("client.perform", { client_id = app.client_id, action = action, args = args, timeout_ms = 1500 })
+function M.perform(api, source, action, args, callback)
+	local function perform(clients, err)
+		if clients then
+			local app = select_app(M.apps(clients), source)
+			if app then
+				return api("client.perform", { client_id = app.client_id, action = action, args = args, timeout_ms = 1500 }, callback)
+			end
+			err = "Cannot identify a unique connected Rex app client"
+		end
+		if callback then return callback(nil, err) end
+		return nil, err
+	end
+	if callback then return api("client.list", nil, perform) end
+	return perform(api("client.list"))
 end
 
 return M

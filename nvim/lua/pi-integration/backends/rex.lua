@@ -164,26 +164,33 @@ local function target_for(response, id)
 	return targets and targets[id]
 end
 
-local function focus_block(session, block, callback)
-	return api("session.focus_block", { session_id = session, block_id = block }, callback)
+local function focus_block(source, session, window, block, callback)
+	-- Updating the server's active window doesn't select the tab in Rex.app.
+	client.perform(api, source, "session.select", { session_id = session, window_id = window }, function(_, select_err)
+		-- Still focus on the server when the app isn't connected or declines the action.
+		api("session.focus_block", { session_id = session, block_id = block }, function(_, focus_err)
+			callback(select_err or focus_err)
+		end)
+	end)
 end
 
 function M.focus(id)
 	if type(id) ~= "string" or not id:match("^block:[%x%-]+$") then return nil, "Invalid Rex block ID" end
-	local panes = id == M.pane and { id } or { M.pane, id }
-	local response, err = api("target.resolve", resolve_args(panes))
-	if not response then return nil, err end
-	local targets = resolved(response) or {}
-	local target, source = targets[id], targets[M.pane]
-	if not target or not target.window_id then return nil, "That Rex block is no longer in a window" end
-	if not source then return nil, "Could not locate this frontend in Rex" end
-	if source.session_id ~= target.session_id then
-		local switched, switch_err = client.perform(api, source.session_id, "session.select", {
-			session_id = target.session_id, window_id = target.window_id,
-		})
-		if not switched then return nil, switch_err end
+	local function warn(err)
+		require("pi-integration.logs").notify("Could not focus Rex pane: " .. err, vim.log.levels.WARN)
 	end
-	return focus_block(target.session_id, id)
+	local panes = id == M.pane and { id } or { M.pane, id }
+	api("target.resolve", resolve_args(panes), function(response, err)
+		if not response then warn(err); return end
+		local targets = resolved(response) or {}
+		local target, source = targets[id], targets[M.pane]
+		if not target or not target.window_id then warn("That Rex block is no longer in a window"); return end
+		if not source then warn("Could not locate this frontend in Rex"); return end
+		focus_block(source.session_id, target.session_id, target.window_id, id, function(focus_err)
+			if focus_err then warn(focus_err) end
+		end)
+	end)
+	return true -- The focus request was accepted; asynchronous failures are reported above.
 end
 
 local function blocks(window)
@@ -299,7 +306,13 @@ local function launch_window(args, env, entry, callback)
 					require("pi-integration.logs").notify("Window opened, but could not reserve the block: "
 						.. (reserve_err or process_err or "launcher not running"), vim.log.levels.WARN)
 				end
-				callback(result)
+				focus_block(source.session_id, source.session_id, result.window_id, id, function(focus_err)
+					if focus_err then
+						require("pi-integration.logs").notify("Window opened, but could not focus it in Rex: "
+							.. focus_err, vim.log.levels.WARN)
+					end
+					callback(result)
+				end)
 			end)
 		end)
 	end)

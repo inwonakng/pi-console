@@ -186,28 +186,37 @@ local function window_width(session, layer, zoomed)
 	end
 end
 
-local function fit_sidebar(session, sidebar, sibling, owner, ratio, width, max_ratio)
-	if not owner then return end
-	-- Rex.app sizes the terminal asynchronously. Ignore the server's initial
-	-- 80-column PTY; only use a size reported by the same renderer as the sibling.
-	local deadline = uv.hrtime() + 250 * 1000000
-	repeat
-		local size = block_method(session, sidebar, "size")
-		if not size then return end
-		for _, desired in ipairs(size.desired or {}) do
-			if desired.client_id == owner and desired.columns > 0 then
-				local corrected = math.min(max_ratio, ratio * width / desired.columns)
-				if corrected ~= ratio then
-					must(api("session.resize_pane", {
-						session_id = session, direction = "horizontal", ratio = corrected,
-						before_block_id = sidebar, after_block_id = sibling,
-					}))
-				end
-				return
+local function fit_sidebar(source, sidebar, sibling, owner, ratio, width, max_ratio)
+	local session = source.session_id
+	if owner then
+		-- Rex.app can report the new pane's size late. Ignore the initial PTY
+		-- width until the same renderer that measured the sibling reports in.
+		local deadline = uv.hrtime() + 800 * 1000000
+		repeat
+			local size = block_method(session, sidebar, "size")
+			if not size then break end
+			local measured = vim.iter(size.desired or {}):find(function(desired)
+				return desired.client_id == owner and desired.columns > 0
+			end)
+			if measured then
+				-- Rex can rebalance on open; use the ratio that produced the
+				-- measurement, not the ratio we requested when splitting.
+				local view = must(api("session.view", { session_id = session }))
+				local window = vim.iter(view.windows):find(function(w) return w.window_id == source.window_id end)
+				local layer = window and vim.iter(window.layers):find(function(l) return l.kind == "tiled" end)
+				local split = layer and layer.layout and layer.layout.split
+				if not split or split.before.block_id ~= sidebar then return end
+				ratio = math.min(max_ratio, split.ratio * width / measured.columns)
+				break
 			end
-		end
-		uv.sleep(25)
-	until uv.hrtime() >= deadline
+			uv.sleep(50)
+		until uv.hrtime() >= deadline
+	end
+	-- Set the border explicitly even when no renderer has measured the sidebar yet.
+	must(api("session.resize_pane", {
+		session_id = session, direction = "horizontal", ratio = ratio,
+		before_block_id = sidebar, after_block_id = sibling,
+	}))
 end
 
 local function toggle_sidebar(registry, source)
@@ -238,7 +247,7 @@ local function toggle_sidebar(registry, source)
 			layout = layout(cwd, "--sidebar", true),
 		}))
 		local target = reserve(registry, session, created, "sidebar", { companion = true })
-		fit_sidebar(session, target.block_id, sibling, owner, ratio, width, max_width / columns)
+		fit_sidebar(source, target.block_id, sibling, owner, ratio, width, max_width / columns)
 	end)
 end
 
