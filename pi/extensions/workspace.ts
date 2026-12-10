@@ -110,7 +110,7 @@ function ignoredReviewNote(record: WorkspaceRecord): string {
 
 function tmuxPane(): string | undefined {
   const pane = process.env.TMUX_PANE;
-  if (!process.env.TMUX || !pane) {
+  if (!pane) {
     return undefined;
   }
   const result = runProcess("tmux", ["display-message", "-p", "-t", pane, "#{pane_id}"]);
@@ -118,6 +118,20 @@ function tmuxPane(): string | undefined {
 }
 
 function launchWorkspaceReview(record: WorkspaceRecord): { launched: boolean; reason?: string } {
+  if (!process.env.TMUX) {
+    const block = process.env.REX_BLOCK;
+    if (!block) return { launched: false };
+    const binDir = process.env.REX_BIN_DIR;
+    const server = process.env.REX_SERVER;
+    const result = runProcess(binDir ? join(binDir, "rex") : "rex", [
+      "--autostart=false", ...(server ? ["--server", server] : []),
+      "run", "-s", block, "-b", block, "--split=right", "--ratio", "50", "-c", record.worktreePath,
+      "--shell=none", "--focus=true", "--json", "--", "bash", REVIEW_SCRIPT, record.worktreePath, record.baselineCommit,
+    ]);
+    return result.status === 0 ? { launched: true }
+      : { launched: false, reason: result.stderr.trim() || "Rex could not open the reviewer block" };
+  }
+
   const sourcePane = tmuxPane();
   if (!sourcePane) {
     return { launched: false };
@@ -145,7 +159,7 @@ function launchWorkspaceReview(record: WorkspaceRecord): { launched: boolean; re
 }
 
 function retainedForManualReview(record: WorkspaceRecord, reason?: string) {
-  const prefix = reason ? `Could not open a tmux reviewer: ${reason}\n\n` : "";
+  const prefix = reason ? `Could not open a reviewer split: ${reason}\n\n` : "";
   return {
     content: [{
       type: "text" as const,
@@ -522,7 +536,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (note) ctx.ui.notify(note.trim(), "warning");
       const review = launchWorkspaceReview(record);
       if (!review.launched) {
-        const prefix = review.reason ? `Could not open a tmux reviewer: ${review.reason}\n\n` : "";
+        const prefix = review.reason ? `Could not open a reviewer split: ${review.reason}\n\n` : "";
         ctx.ui.notify(
           `${prefix}Review the workspace from another terminal with:\n\n${reviewCommand(record)}${note}`,
           review.reason ? "warning" : "info",

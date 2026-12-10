@@ -43,28 +43,6 @@ function Registry:check_dirs(create, stop_at)
 	return true
 end
 
-function Registry:prune_generations(verify)
-	if not self:check_dirs(false, self.server) then return end
-	local scan = uv.fs_scandir(self.server)
-	if not scan then return end
-	local stale = {}
-	while true do
-		local name, kind = uv.fs_scandir_next(scan)
-		if not name then break end
-		local path = vim.fs.joinpath(self.server, name)
-		if kind == "directory" and #name == 64 and name:match("^%x+$") and path ~= self.path then
-			table.insert(stale, path)
-		end
-	end
-	-- Verify after scanning: a reader with a cached generation must not remove
-	-- a newer server's directory, even if tmux restarted during the scan.
-	if #stale > 0 then
-		verify(function()
-			for _, path in ipairs(stale) do vim.fn.delete(path, "rf") end
-		end)
-	end
-end
-
 local function filename(pane, pid)
 	return vim.fn.sha256(pane) .. "." .. pid .. ".json"
 end
@@ -166,27 +144,81 @@ function Registry:clear(pane, pid)
 	if self:check_dirs() then uv.fs_unlink(vim.fs.joinpath(self.path, filename(pane, pid))) end
 end
 
--- Take the snapshot before a full pane query so pruning cannot mistake a
--- newly created pane for a dead one.
-function Registry:snapshot(pane)
-	local records = {}
-	local prefix = pane and vim.fn.sha256(pane) .. "."
-	local ok, err, code = self:check_dirs()
-	if not ok then
-		if code == "ENOENT" then return records end
-		return nil, err
-	end
-	local scan, scan_err = uv.fs_scandir(self.path)
+local function scan_records(path, prefix)
+	local scan, scan_err = uv.fs_scandir(path)
 	if not scan then return nil, scan_err end
+	local records = {}
 	while true do
 		local name, kind = uv.fs_scandir_next(scan)
 		if not name then break end
 		if kind == "file" and (not prefix or name:sub(1, #prefix) == prefix) and name:match("^%x+%.%d+%.json$") then
-			local entry = read(vim.fs.joinpath(self.path, name))
+			local entry = read(vim.fs.joinpath(path, name))
 			if entry and filename(entry.pane, entry.pid) == name then table.insert(records, entry) end
 		end
 	end
 	return records
+end
+
+-- Take the snapshot before a full pane query so pruning cannot mistake a
+-- newly created pane for a dead one.
+function Registry:snapshot(pane)
+	local ok, err, code = self:check_dirs()
+	if not ok then
+		if code == "ENOENT" then return {} end
+		return nil, err
+	end
+	return scan_records(self.path, pane and vim.fn.sha256(pane) .. ".")
+end
+
+local function has_live_writer(records)
+	for _, entry in ipairs(records) do
+		local alive, _, code = uv.kill(entry.pid, 0)
+		if alive ~= nil or code == "EPERM" then return true end
+	end
+	return false
+end
+
+local function has_live_lock(path)
+	local scan = uv.fs_scandir(path)
+	if not scan then return true end -- Don't prune a directory we couldn't check.
+	local now = os.time()
+	while true do
+		local name = uv.fs_scandir_next(scan)
+		if not name then return false end
+		if name:sub(1, 5) == "lock-" then
+			local stat = uv.fs_lstat(vim.fs.joinpath(path, name))
+			-- Match the stale-lock cutoff in rex/scripts/action.lua.
+			if stat and stat.type == "directory" and now - stat.mtime.sec <= 10 then return true end
+		end
+	end
+end
+
+-- Returns true if the caller's verification hook was invoked.
+function Registry:prune_generations(verify)
+	if not self:check_dirs(false, self.server) then return end
+	local scan = uv.fs_scandir(self.server)
+	if not scan then return end
+	local siblings = {}
+	while true do
+		local name, kind = uv.fs_scandir_next(scan)
+		if not name then break end
+		local path = vim.fs.joinpath(self.server, name)
+		if kind == "directory" and #name == 64 and name:match("^%x+$") and path ~= self.path then
+			table.insert(siblings, path)
+		end
+	end
+	if #siblings == 0 then return end
+	-- Verify the current generation after scanning. Siblings can belong to
+	-- other live local servers, so check their writers just before deletion.
+	verify(function()
+		for _, path in ipairs(siblings) do
+			if not has_live_lock(path) then
+				local records = scan_records(path)
+				if records and not has_live_writer(records) then vim.fn.delete(path, "rf") end
+			end
+		end
+	end)
+	return true
 end
 
 local function preferred(entry, other)

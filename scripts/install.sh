@@ -170,7 +170,13 @@ case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" 
 install_progress 10 'Checking prerequisites'
 missing=
 required_commands='curl git node npm realpath rg'
-if [ "$mode" = full ]; then required_commands="$required_commands nvim tmux fzf cargo cc tree-sitter tar unzip"; fi
+if [ "$mode" = full ]; then
+    required_commands="$required_commands nvim fzf cargo cc tree-sitter tar unzip"
+    if ! command -v tmux >/dev/null 2>&1 && ! command -v rex >/dev/null 2>&1 \
+        && [ ! -x '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex' ]; then
+        fail 'Full installation requires tmux or Rex. Install one and retry, or use --server-only for a headless installation.'
+    fi
+fi
 if [ "$(uname -s)" = Linux ]; then required_commands="$required_commands bwrap socat"; fi
 for command in $required_commands; do
     if ! command -v "$command" >/dev/null 2>&1; then missing="$missing $command"; fi

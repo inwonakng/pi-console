@@ -10,6 +10,7 @@ unset OSC7577_TOKEN PI_CONSOLE_LAUNCHER_PID
 usage() {
     printf 'Usage: %s [--overview | --sidebar | --new | --resume ID]\n' "${0##*/}" >&2
     printf '       %s tmux {setup|toggle|new|overview|sidebar} [ARGS...]\n' "${0##*/}" >&2
+    printf '       %s rex {setup|toggle|new|overview|sidebar} [BLOCK]\n' "${0##*/}" >&2
     printf '       [--cwd OWNER_PATH] [--root PATH | --remote HTTP_ORIGIN]\n' >&2
     printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume} [OPTIONS]\n' "${0##*/}" >&2
     printf '       %s --version\n' "${0##*/}" >&2
@@ -35,7 +36,7 @@ fi
 
 # Headless packaging still provides service administration and the direct Pi TUI.
 if [ "$PI_CONSOLE_INSTALL_MODE" = server-only ] && [ "${1-}" != --version ]; then
-    printf 'This is a server-only installation. Use server subcommands or pi-stable/pi-dev; rerun the installer with --full for Neovim/tmux.\n' >&2
+    printf 'This is a server-only installation. Use server subcommands or pi-stable/pi-dev; rerun the installer with --full for Neovim and multiplexer integration.\n' >&2
     exit 1
 fi
 
@@ -75,6 +76,23 @@ if [ "${1-}" = "tmux" ]; then
         *)
             usage
             ;;
+    esac
+fi
+
+if [ "${1-}" = rex ]; then
+    [ "$#" -ge 2 ] || usage
+    action=$2
+    shift 2
+    case "$action" in
+        setup)
+            [ "$#" -eq 0 ] || usage
+            exec bash "$app_root/rex/scripts/entry.sh" setup
+            ;;
+        toggle|new|overview|sidebar)
+            [ "$#" -le 1 ] || usage
+            exec bash "$app_root/rex/scripts/entry.sh" "$action" "${1-${REX_BLOCK-}}"
+            ;;
+        *) usage ;;
     esac
 fi
 

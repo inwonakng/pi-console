@@ -1,10 +1,10 @@
 -- Select once per Neovim. tmux takes priority inside nested multiplexers.
-local backend
+local backend, is_rex
 if (vim.env.TMUX or "") ~= "" then
 	local tmux = require("pi-integration.backends.tmux")
 	if tmux.available() then backend = tmux end
 elseif (vim.env.REX_BLOCK or "") ~= "" then
-	backend = require("pi-integration.backends.rex")
+	backend, is_rex = require("pi-integration.backends.rex"), true
 end
 
 local function unavailable()
@@ -16,19 +16,27 @@ end
 
 local fallback = {
 	available = function() return false end,
-	register_enter = function() end,
 	launch_service = unavailable,
 	open_overview = unavailable_action,
 	toggle_sidebar = unavailable_action,
 }
-local M = setmetatable({ restore_argv = require("pi-integration.mux.restore").argv }, { __index = function(_, key)
+local restore = require("pi-integration.mux.restore")
+local M = setmetatable({}, { __index = function(_, key)
 	if backend and backend.available() then return backend[key] end
 	return fallback[key]
 end })
 
+function M.restore_argv(config, session_id, cwd)
+	return restore.argv(config, session_id, cwd, is_rex)
+end
+
 function M.prepare(callback)
 	if backend and backend.prepare then backend.prepare(callback)
 	else callback() end
+end
+
+function M.register_enter(...)
+	if backend and backend.available() and backend.register_enter then backend.register_enter(...) end
 end
 
 local function current_registry() return backend and backend.registry end
@@ -76,7 +84,8 @@ local function instances(registry, records, live)
 	local entries = {}
 	for pane, entry in pairs(registry:entries(records, live)) do
 		if entry.role == "conversation" and type(entry.title) == "string" and type(entry.status) == "string"
-			and (type(entry.cwd) == "string" or entry.cwd == nil and entry.frontend_attachment == true and entry.session_id == nil) then
+			and (type(entry.cwd) == "string" or entry.cwd == nil and
+				(entry.reservation == true or entry.frontend_attachment == true and entry.session_id == nil)) then
 			entry.id, entry.location = pane, live[pane]
 			table.insert(entries, entry)
 		end

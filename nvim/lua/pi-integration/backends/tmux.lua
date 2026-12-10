@@ -27,10 +27,14 @@ local function command_result(result, raw)
 	return raw and (result.stdout or "") or vim.trim(result.stdout or "")
 end
 
+local function run_sync(argv, raw)
+	local ok, process = pcall(vim.system, argv, { text = true })
+	if not ok then return nil, tostring(process) end
+	return command_result(process:wait(2000), raw)
+end
+
 local function command(args, raw)
-	local argv = { "tmux", "-S", socket }
-	vim.list_extend(argv, args)
-	return command_result(vim.system(argv, { text = true }):wait(2000), raw)
+	return run_sync(vim.list_extend({ "tmux", "-S", socket }, args), raw)
 end
 
 local function command_async(args, callback)
@@ -135,10 +139,10 @@ function M.focus(id)
 		end
 		-- A popup must hand navigation back to its outer client when the
 		-- destination contains that popup, rather than displaying itself.
-		local switched, switch_err = command_result(vim.system({
+		local switched, switch_err = run_sync({
 			"bash", vim.g.pi_console_root .. "/tmux/scripts/popup-client.sh", "--switch",
 			socket, matches[1], session,
-		}, { text = true }):wait(2000))
+		})
 		if not switched then
 			return nil, switch_err
 		end

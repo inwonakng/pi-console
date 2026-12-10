@@ -14,6 +14,7 @@ vim.opt.hidden = true
 vim.opt.ignorecase = true
 
 vim.schedule(function()
+	-- Rex and standalone terminals use the editor's own SSH environment.
 	local ssh_connection = vim.env.SSH_CONNECTION or ""
 	if vim.env.TMUX and vim.env.TMUX ~= "" then
 		-- Use the latest attachment, rather than the shell's stale SSH environment.

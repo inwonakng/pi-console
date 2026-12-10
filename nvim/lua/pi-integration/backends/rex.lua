@@ -1,12 +1,14 @@
 local json = require("pi-integration.utils.json")
 local launch_service = require("pi-integration.mux.launch")
 local M = { pane = vim.env.REX_BLOCK, sidebar_companion = vim.env.PI_CONSOLE_SIDEBAR_COMPANION == "1" }
-local server, bin_dir, preferred_client = vim.env.REX_SERVER, vim.env.REX_BIN_DIR, vim.env.REX_CLIENT
-local executable = bin_dir and bin_dir ~= "" and vim.fs.joinpath(bin_dir, "rex") or "rex"
+local client = require("pi-integration.backends.rex-client")
+local server, bin_dir = vim.env.REX_SERVER, vim.env.REX_BIN_DIR
+local executable = bin_dir and bin_dir ~= "" and vim.fs.joinpath(bin_dir, "rex")
+	or vim.fn.executable("rex") == 1 and "rex"
+	or "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 local credentials = require("pi-integration.mux.rex-credentials")
 vim.env.PI_CONSOLE_SIDEBAR_COMPANION = nil
 
-local timeout = 2000
 local function command_result(result)
 	if result.code ~= 0 then
 		local message = vim.trim(result.stderr or "")
@@ -15,7 +17,8 @@ local function command_result(result)
 	return vim.trim(result.stdout or "")
 end
 
-local function run(argv, parse, callback)
+local function run(argv, parse, callback, timeout)
+	timeout = timeout or 2000
 	local function result(output)
 		local text, err = command_result(output)
 		if not text then return nil, err end
@@ -47,19 +50,33 @@ end
 
 function M.prepare(callback)
 	if M.registry or vim.fn.executable(executable) ~= 1 then callback(); return end
-	api("server.status", nil, function(status)
-		if status and status.host_id and status.instance_id then
-			-- A Rex server restart also restarts its frontends.
-			M.registry = require("pi-integration.mux.registry").open("rex", status.host_id, status.instance_id)
-			M.registry:prune_generations(function(prune)
-				api("server.status", nil, function(current)
-					if current and current.host_id == status.host_id and current.instance_id == status.instance_id then
-						prune()
+	local function finish(instance, err)
+		M.registry = instance
+		if err then require("pi-integration.logs").add("warn", "Could not prepare Rex registry", tostring(err)) end
+		callback()
+	end
+	api("server.status", nil, function(status, status_err)
+		if not status or type(status.host_id) ~= "string" or status.host_id == ""
+			or type(status.instance_id) ~= "string" or status.instance_id == "" then
+			finish(nil, status_err or "Missing Rex server identity")
+			return
+		end
+		local ok, instance, verifying = pcall(function()
+			local registry = require("pi-integration.mux.registry").open("rex", status.host_id, status.instance_id)
+			local pending = registry:prune_generations(function(prune)
+				api("server.status", nil, function(current, err)
+					if not current or current.host_id ~= status.host_id or current.instance_id ~= status.instance_id then
+						finish(nil, err or "Rex server generation changed")
+						return
 					end
+					local pruned, prune_err = pcall(prune)
+					if pruned then finish(registry) else finish(nil, prune_err) end
 				end)
 			end)
-		end
-		callback()
+			return registry, pending
+		end)
+		if not ok then finish(nil, instance)
+		elseif not verifying then finish(instance) end
 	end)
 end
 
@@ -147,38 +164,6 @@ local function target_for(response, id)
 	return targets and targets[id]
 end
 
-local function app_clients(result)
-	local apps = {}
-	for _, client in ipairs(result.clients or {}) do
-		if client.connection_state == "connected" and client.info and client.info.kind == "app" then
-			table.insert(apps, client)
-		end
-	end
-	return apps
-end
-
-local function attached(client, session)
-	return type(client.session_ids) == "table" and vim.tbl_contains(client.session_ids, session)
-end
-
-local function select_app(apps, source)
-	if preferred_client and preferred_client ~= "" then
-		for _, client in ipairs(apps) do
-			if client.client_id == preferred_client then return client end
-		end
-		local matches = vim.tbl_filter(function(client)
-			return (client.info.label or ""):lower() == preferred_client:lower()
-		end, apps)
-		if #matches == 1 then return matches[1] end
-	end
-	if #apps > 1 then
-		apps = vim.tbl_filter(function(client)
-			return attached(client, source)
-		end, apps)
-	end
-	if #apps == 1 then return apps[1] end
-end
-
 local function focus_block(session, block, callback)
 	return api("session.focus_block", { session_id = session, block_id = block }, callback)
 end
@@ -193,12 +178,9 @@ function M.focus(id)
 	if not target or not target.window_id then return nil, "That Rex block is no longer in a window" end
 	if not source then return nil, "Could not locate this frontend in Rex" end
 	if source.session_id ~= target.session_id then
-		local result, client_err = api("client.list")
-		if not result then return nil, client_err end
-		local app = select_app(app_clients(result), source.session_id)
-		if not app then return nil, "Cannot identify a unique Rex app client to switch between sessions" end
-		local switched, switch_err = api("client.perform", { client_id = app.client_id, action = "session.select",
-			args = { session_id = target.session_id, window_id = target.window_id }, timeout_ms = 1500 })
+		local switched, switch_err = client.perform(api, source.session_id, "session.select", {
+			session_id = target.session_id, window_id = target.window_id,
+		})
 		if not switched then return nil, switch_err end
 	end
 	return focus_block(target.session_id, id)
@@ -252,28 +234,23 @@ end
 local function session_attached(result, session)
 	-- Rex.app attaches to every session, and client.inspect does not expose the
 	-- selected one. Attachment is necessary but not proof this session is shown.
-	for _, client in ipairs(app_clients(result)) do
-		if attached(client, session) then return true end
+	for _, app in ipairs(client.apps(result)) do
+		if client.attached(app, session) then return true end
 	end
 	return false
 end
 
-function M.is_visible_async(callback, focused)
+function M.is_visible_async(callback)
 	view_async(function(view, err)
 		if not view then callback(nil, err); return end
 		local window, layer = own_window(view)
-		if not window_visible(view, window, layer) or focused and window.focused_block_id ~= M.pane then
-			callback(false)
-			return
-		end
+		if not window_visible(view, window, layer) then callback(false); return end
 		api("client.list", nil, function(clients, client_err)
 			if not clients then callback(nil, client_err); return end
-			callback(session_attached(clients, view.session_id))
+			if session_attached(clients, view.session_id) then callback(nil) else callback(false) end
 		end)
 	end)
 end
-
-function M.is_focused_async(callback) M.is_visible_async(callback, true) end
 
 local function sidebars_in(window)
 	local entries = M.registry:entries() or {}
@@ -394,7 +371,7 @@ local function reconcile_label()
 	end)
 end
 
--- Phase 3 creates the overview window with its own label.
+-- The Rex overview launcher labels the window at creation.
 function M.start_overview() return true end
 
 function M.refresh_presentation(_, snapshot)
@@ -423,12 +400,9 @@ function M.clear_presentation()
 	last_requested_title, last_label_check = nil, nil
 end
 
-function M.register_enter(buf, callback)
-	vim.keymap.set("n", "<CR>", callback, { buffer = buf })
-end
-
 local function launcher_action(launcher, action, callback)
-	run({ "bash", launcher, "rex", action, M.pane }, false, callback)
+	-- Match the helper's 3s budget in rex/pi-console.lua.
+	run({ "bash", launcher, "rex", action, M.pane }, false, callback, 3000)
 end
 function M.open_overview(launcher, callback) launcher_action(launcher, "overview", callback) end
 function M.toggle_sidebar(launcher, callback) launcher_action(launcher, "sidebar", callback) end

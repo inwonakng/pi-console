@@ -1,0 +1,240 @@
+local app_root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
+vim.opt.runtimepath:prepend(app_root .. "/nvim")
+local uv = vim.uv
+local json = require("pi-integration.utils.json")
+local client = require("pi-integration.backends.rex-client")
+local Registry = require("pi-integration.mux.registry")
+local executable, launcher, action, block = unpack(arg)
+local label = vim.env.PI_CONSOLE_TMUX_SESSION
+local command = { executable, "--autostart=false" }
+if (vim.env.REX_SERVER or "") ~= "" then
+	vim.list_extend(command, { "--server", vim.env.REX_SERVER })
+end
+
+local function api(method, args)
+	local argv = vim.list_extend(vim.list_slice(command), { "api", "call", method, json.encode(args or vim.empty_dict()) })
+	local result = vim.system(argv, { text = true }):wait(method == "client.perform" and 1600 or 500)
+	if result.code ~= 0 then
+		local message = vim.trim(result.stderr or "")
+		return nil, message ~= "" and message or (method .. " failed (exit " .. result.code .. ")")
+	end
+	return json.decode_object(result.stdout), "Invalid JSON response to " .. method
+end
+
+local function must(value, err)
+	if not value then error(err, 0) end
+	return value
+end
+
+local function locked(registry, key, run)
+	must(registry:check_dirs(true))
+	local path = vim.fs.joinpath(registry.path, "lock-" .. vim.fn.sha256(key))
+	local deadline = uv.hrtime() + 450 * 1000000
+	while true do
+		local acquired, err, code = uv.fs_mkdir(path, 448)
+		if acquired then break end
+		must(code == "EEXIST", err)
+		must(uv.hrtime() < deadline, "Another Pi Console action is still running; try again")
+		-- A killed helper can leave its directory behind. Give live helpers
+		-- longer than either caller's timeout before treating it as stale.
+		local stat = uv.fs_lstat(path)
+		if not (stat and stat.type == "directory" and os.time() - stat.mtime.sec > 10 and uv.fs_rmdir(path)) then
+			uv.sleep(15)
+		end
+	end
+	local ok, result = pcall(run)
+	local released, err = uv.fs_rmdir(path)
+	must(ok, result)
+	must(released, err)
+	return result
+end
+
+local function block_method(session, id, method)
+	return api("block.method", { session_id = session, block_id = id, method = method })
+end
+
+local function local_directory(path)
+	if type(path) ~= "string" then return end
+	path = path:gsub("^file://localhost/", "file:///")
+	if path:match("^file:///") then path = vim.uri_to_fname(path) end
+	if path:sub(1, 1) ~= "/" then return end
+	local stat = uv.fs_stat(path)
+	if stat and stat.type == "directory" then return path end
+end
+
+local function terminal_cwd(source)
+	local reported = block_method(source.session_id, block, "pwd")
+	local cwd = reported and local_directory(reported.pwd)
+	if cwd then return cwd end
+	local process = block_method(source.session_id, block, "process") or {}
+	return local_directory(type(process.foreground) == "table" and process.foreground.cwd)
+		or local_directory(type(process.child) == "table" and process.child.cwd)
+		or local_directory(process.home) or vim.env.HOME
+end
+
+local function layout(cwd, flag, companion)
+	return { block = { flavor = "com.superlogical.terminal.shell", options = {
+		shell = "none", cwd = cwd, command = { launcher, flag },
+		env = { REX_SERVER = vim.env.REX_SERVER, PATH = vim.env.PATH,
+			PI_CONSOLE_SIDEBAR_COMPANION = companion and "1" or nil },
+	} } }
+end
+
+local function reserve(registry, session, created, role, fields)
+	local id = must(created.block_ids and created.block_ids[1], "Rex did not return the new block ID")
+	local ok, err = pcall(function()
+		local process = must(block_method(session, id, "process"))
+		local pid = must(type(process.child) == "table" and process.child.pid, "The Pi Console launcher is not running")
+		must(registry:reserve(id, pid, role, fields))
+	end)
+	if not ok then
+		-- Roll back only the block this helper created.
+		api("block.close", { session_id = session, block_id = id, keep_last = role == "sidebar" })
+		error(err, 0)
+	end
+	return { session_id = session, window_id = created.window_id, block_id = id }
+end
+
+local function registered_block(windows, entries, role, companion)
+	local target
+	for _, window in ipairs(windows) do
+		for _, layer in ipairs(window.layers) do
+			for _, candidate in ipairs(layer.blocks) do
+				local entry = entries[candidate.block_id]
+				if entry and entry.role == role and (not companion or entry.companion == true) then
+					must(not target, "Multiple Pi Console " .. role .. " blocks found; close the extra one first")
+					target = { window_id = window.window_id, block_id = candidate.block_id }
+				end
+			end
+		end
+	end
+	return target
+end
+
+local function ensure_agents(registry, source)
+	return locked(registry, "agents:" .. label, function()
+		local session
+		local sessions = must(api("session.list"))
+		for _, candidate in ipairs(sessions.sessions) do
+			if candidate.label == label then
+				must(not session, "Multiple Rex sessions named " .. label)
+				session = candidate.session_id
+			end
+		end
+		if action == "toggle" and session == source.session_id then return { session_id = session } end
+		if session then
+			local view = must(api("session.view", { session_id = session }))
+			local overview = registered_block(view.windows, must(registry:entries()), "overview")
+			if overview then
+				overview.session_id = session
+				return overview
+			end
+		end
+		local cwd = terminal_cwd(source)
+		local window = { window_label = "󰕮 ", layout = layout(cwd, "--overview") }
+		if session then
+			window.session_id, window.focus = session, false
+			return reserve(registry, session, must(api("session.new_window", window)), "overview", { cwd = cwd })
+		end
+		local created = must(api("session.create", { label = label, initial_windows = { window } }))
+		return reserve(registry, created.session_id, created.initial_windows[1], "overview", { cwd = cwd })
+	end)
+end
+
+local function focus(source, target)
+	if source.session_id ~= target.session_id then
+		must(client.perform(api, source.session_id, "session.select", {
+			session_id = target.session_id, window_id = target.window_id,
+		}))
+	end
+	if target.block_id then
+		must(api("session.focus_block", { session_id = target.session_id, block_id = target.block_id }))
+	end
+end
+
+local function window_width(session, layer, zoomed)
+	local leaves = {}
+	local function collect(node)
+		if node.block_id then
+			leaves[#leaves + 1] = node
+			return 1
+		end
+		local split = node.split
+		local before, after = collect(split.before), collect(split.after)
+		return split.direction == "horizontal" and before + after + 1 or math.max(before, after)
+	end
+	local minimum = collect(layer.layout)
+	-- A wide leaf loses fewer cells to rounding. Its layout rect is normalized
+	-- to the whole window, so a half-width leaf estimates twice its own size.
+	table.sort(leaves, function(a, b) return a.rect[3] > b.rect[3] end)
+	for _, leaf in ipairs(leaves) do
+		if not zoomed or leaf.block_id == zoomed then
+			local size = block_method(session, leaf.block_id, "size")
+			if size and size.columns and size.columns > 0 then
+				return math.floor(size.columns / (zoomed and 1 or leaf.rect[3]) + 0.5), minimum
+			end
+		end
+	end
+end
+
+local function toggle_sidebar(registry, source)
+	locked(registry, "sidebar:" .. source.window_id, function()
+		local session = source.session_id
+		local view = must(api("session.view", { session_id = session }))
+		local window = must(vim.iter(view.windows):find(function(w) return w.window_id == source.window_id end),
+			"The invoking Rex window is no longer in this session")
+		local sidebar = registered_block({ window }, must(registry:entries()), "sidebar", true)
+		if sidebar then
+			must(api("block.close", { session_id = session, block_id = sidebar.block_id, keep_last = true }))
+			return
+		end
+		local layer = must(vim.iter(window.layers):find(function(l) return l.kind == "tiled" end),
+			"This Rex window has no tiled panes")
+		local root = must(layer.layout, "This Rex window has no tiled layout")
+		local zoomed = window.tiled_zoomed_block_id
+		local columns, minimum = window_width(session, layer, type(zoomed) == "string" and zoomed)
+		must(columns, "Could not measure the Rex window width")
+		local width = math.min(34, math.floor(columns / 3), columns - minimum - 1)
+		must(width >= 20, "Terminal is too narrow for the Pi sidebar (needs 20 columns plus the existing panes)")
+		local cwd = terminal_cwd(source)
+		local created = must(api("session.new_split", {
+			session_id = session, anchor_id = root.block_id or root.split.split_id,
+			direction = "horizontal", side = "before", ratio = width / columns, focus = false,
+			layout = layout(cwd, "--sidebar", true),
+		}))
+		reserve(registry, session, created, "sidebar", { companion = true })
+	end)
+end
+
+local function run()
+	must(block and block:match("^block:[%x%-]+$"), "Expected a Rex block ID (or REX_BLOCK)")
+	local response = must(api("target.resolve", { kinds = { "block" }, queries = { block } }))
+	local row = response.results[1]
+	local source = row and row.status == "resolved" and row.target
+	must(source and source.block_id == block and source.window_id, "The invoking Rex block is no longer in a window")
+	local status = must(api("server.status"))
+	local registry = Registry.open("rex", status.host_id, status.instance_id)
+	if action == "sidebar" then toggle_sidebar(registry, source); return end
+
+	local target = ensure_agents(registry, source)
+	if target.session_id == source.session_id and (action == "toggle" or action == "overview" and target.block_id == block) then
+		must(client.perform(api, source.session_id, "client.navigate.back"))
+		return
+	end
+	if action == "new" then
+		local session, cwd = target.session_id, terminal_cwd(source)
+		-- Leave Rex's default label so the frontend can manage it, starting with New Session.
+		local created = must(api("session.new_window", { session_id = session, focus = false, layout = layout(cwd, "--new") }))
+		target = reserve(registry, session, created, "conversation", { cwd = cwd })
+	elseif action == "toggle" then
+		-- Keep the agents session's last selection.
+		target = { session_id = target.session_id }
+	end
+	focus(source, target)
+end
+
+local ok, err = pcall(run)
+if not ok then
+	io.stderr:write("Pi Console Rex: " .. tostring(err) .. "\n")
+	os.exit(1)
+end

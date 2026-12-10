@@ -3266,9 +3266,7 @@ function M.open(restore)
 			end
 		end)
 	end
-	local focus_event_seen = false
 	vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, { callback = function(event)
-		focus_event_seen = true
 		frontend_focused = event.event == "FocusGained"
 		if frontend_focused then
 			workspace_stats.due = 0
@@ -3283,16 +3281,10 @@ function M.open(restore)
 		visibility_timer = vim.uv.new_timer()
 		visibility_timer:start(0, 1000, vim.schedule_wrap(check_visibility))
 	end
-	if mux.is_focused_async then
-		mux.is_focused_async(function(focused)
-			if not focus_event_seen and not frontend_leaving and focused then
-				frontend_focused = true
-				record_focus()
-			end
-		end)
-	else
-		frontend_focused = mux.available() and mux.is_focused() == true
-		if frontend_focused then record_focus() end
+	-- Rex can confirm placement, not keyboard focus; wait for FocusGained.
+	if mux.is_focused and mux.is_focused() == true then
+		frontend_focused = true
+		record_focus()
 	end
 	-- Resolve saved owner metadata before the layout's first render.
 	require("pi-integration.service-hosts").start()

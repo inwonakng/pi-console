@@ -2,8 +2,10 @@ local registry = require("pi-integration.mux.registry")
 local generations = {}
 
 local function query_generation(socket)
-	local result = vim.system({ "tmux", "-S", socket, "display-message", "-p", "#{pid}:#{start_time}" },
-		{ text = true }):wait(2000)
+	local ok, process = pcall(vim.system, { "tmux", "-S", socket, "display-message", "-p", "#{pid}:#{start_time}" },
+		{ text = true })
+	if not ok then return nil, tostring(process) end
+	local result = process:wait(2000)
 	if result.code ~= 0 then return nil, vim.trim(result.stderr or "tmux command failed") end
 	local generation = vim.trim(result.stdout or "")
 	if not generation:match("^%d+:%d+$") then return nil, "Could not identify tmux server generation" end

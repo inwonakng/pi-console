@@ -34,7 +34,13 @@ case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" 
 install_progress 10 'Checking prerequisites'
 missing=
 required_commands='node npm git realpath rg tar'
-if [ "$mode" = full ]; then required_commands="$required_commands nvim tmux fzf cargo cc tree-sitter curl unzip"; fi
+if [ "$mode" = full ]; then
+    required_commands="$required_commands nvim fzf cargo cc tree-sitter curl unzip"
+    if ! command -v tmux >/dev/null 2>&1 && ! command -v rex >/dev/null 2>&1 \
+        && [ ! -x '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex' ]; then
+        fail 'Full installation requires tmux or Rex. Install one and retry, or use --server-only for a headless installation.'
+    fi
+fi
 if [ "$(uname -s)" = Linux ]; then required_commands="$required_commands bwrap socat"; fi
 for command in $required_commands; do
     if ! command -v "$command" >/dev/null 2>&1; then missing="$missing $command"; fi
@@ -109,7 +115,7 @@ mkdir "$staging/source"
 # Copy current sources (including uncommitted edits), never live dependencies/builds.
 # Extract only after tar succeeds; a failed source copy must not be activated.
 tar -C "$project_root" --exclude=node_modules --exclude=dist --exclude=.DS_Store \
-    -cf "$staging/source.tar" bin nvim pi server tmux scripts web
+    -cf "$staging/source.tar" bin nvim pi server tmux rex scripts web
 tar -C "$staging/source" -xf "$staging/source.tar"
 install_progress 50 "Building $mode runtime"
 bash "$staging/source/scripts/build-runtime.sh"

@@ -86,7 +86,7 @@ function hostEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    if (/^(?:NVIM|VIM|TMUX)/.test(key)
+    if (/^(?:NVIM|VIM|TMUX|REX_)/.test(key) || key === "OSC7577_TOKEN"
       || /^(?:ITERM|KITTY)_/.test(key)
       || /^(?:PI_CONSOLE_|PI_SIDE_|PI_SPAWN_|PI_WORKSPACE_|PI_SUBAGENT_)/.test(key)
       || ["PI_BINARY", "PI_SESSION_DIR", "PI_INTERACTION_MODE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "WINDOWID"].includes(key)) continue;

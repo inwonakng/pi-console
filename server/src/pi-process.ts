@@ -76,8 +76,9 @@ export class PiProcess {
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);
     const env = { ...options.environment };
-    for (const key of ["TMUX", "TMUX_PANE", "PI_CONSOLE_OVERVIEW", "PI_CONSOLE_SIDEBAR", "PI_CONSOLE_SESSION", "PI_CONSOLE_RESTART_FILE",
+    for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "PI_CONSOLE_OVERVIEW", "PI_CONSOLE_SIDEBAR", "PI_CONSOLE_SESSION", "PI_CONSOLE_RESTART_FILE",
       "PI_SIDE_AGENT", "PI_SPAWN_AGENT", "PI_SPAWN_ACCESS_MODE", "PI_WORKSPACE_ID", "PI_SUBAGENT_NAME", "PI_INTERACTION_MODE"]) delete env[key];
+    for (const key of Object.keys(env)) if (key.startsWith("REX_")) delete env[key];
     env.PI_CONSOLE_SERVICE = "1";
     env.PI_CONSOLE_SESSION_FILE = "file" in options.session ? options.session.file : "";
     env.PI_WORKSPACE_ROOT = options.workspaceRoot;

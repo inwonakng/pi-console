@@ -52,7 +52,7 @@ Install these before starting (both installers check versions and required capab
 - Node.js >=22.19.0, Git >=2.45.0, Bash, curl, tar, npm, `realpath`, and `ripgrep`.
   Git must support `merge-tree --write-tree --merge-base` with raw tree operands.
 - For a full client: Neovim >=0.12.0 with `vim.pack.add` and Tree-sitter runtime ABI >=13,
-  tmux, `fzf`, `unzip`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
+  tmux or Rex, `fzf`, `unzip`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
   (`tree-sitter generate` and `tree-sitter build`; install through a package manager, not npm).
 - On Linux, `bubblewrap` and `socat` for command sandboxing.
 
@@ -194,6 +194,31 @@ but do not automatically close their attachments after session destruction.
 `<prefix>` is your tmux prefix key. In the overview or sidebar, use `j`/`k` and
 Enter to select a conversation. See [tmux integration](docs/USAGE.md#tmux-integration)
 for setup details.
+
+## Use with Rex
+
+With a local Rex server running, enable Remote Control in Rex.app and define a
+`leader` key mode in your Rex config. Then run:
+
+```sh
+pi-console rex setup
+```
+
+This adds the bindings and restore rules to `~/.config/rex/init.lua` (or under
+`$XDG_CONFIG_HOME`) and reloads the running server. The same install works with
+both multiplexers; pi-console uses tmux when nested inside it.
+
+| Key | Action |
+| --- | --- |
+| `leader g` | Switch to the agents session, or go back from it |
+| `leader G` | Start a conversation in the agents session at the current terminal's directory |
+| `leader o` | Open or focus the overview, or go back if already on it |
+| `leader O` | Toggle a companion sidebar in the current window |
+
+Rex has no Pi Console popups. A sidebar opened while the window is zoomed stays
+hidden until you unzoom. Visibility is approximate because Rex does not report
+which session the app is showing. In Rex 1.0.1, restore keeps the original launch's
+host and cwd flags; only the reported `--resume` UUID updates.
 
 ## Permissions and configuration
 
