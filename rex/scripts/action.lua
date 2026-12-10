@@ -141,14 +141,22 @@ local function ensure_agents(registry, source)
 	end)
 end
 
-local function focus(source, target)
-	if source.session_id ~= target.session_id then
-		must(client.perform(api, source.session_id, "session.select", {
-			session_id = target.session_id, window_id = target.window_id,
-		}))
+local function navigate(source, step)
+	if vim.env.PI_CONSOLE_REX_CLIENT_STEP == "1" then
+		io.stdout:write(json.encode(step), "\n")
+	elseif step.select then
+		must(client.perform(api, source.session_id, "session.select", step.select))
+	else
+		must(client.perform(api, source.session_id, "client.navigate.back"))
 	end
+end
+
+local function focus(source, target)
 	if target.block_id then
 		must(api("session.focus_block", { session_id = target.session_id, block_id = target.block_id }))
+	end
+	if source.session_id ~= target.session_id then
+		navigate(source, { select = { session_id = target.session_id, window_id = target.window_id } })
 	end
 end
 
@@ -171,10 +179,35 @@ local function window_width(session, layer, zoomed)
 		if not zoomed or leaf.block_id == zoomed then
 			local size = block_method(session, leaf.block_id, "size")
 			if size and size.columns and size.columns > 0 then
-				return math.floor(size.columns / (zoomed and 1 or leaf.rect[3]) + 0.5), minimum
+				local columns = math.floor(size.columns / (zoomed and 1 or leaf.rect[3]) + 0.5)
+				return columns, minimum, leaf.block_id, type(size.owner) == "string" and size.owner
 			end
 		end
 	end
+end
+
+local function fit_sidebar(session, sidebar, sibling, owner, ratio, width, max_ratio)
+	if not owner then return end
+	-- Rex.app sizes the terminal asynchronously. Ignore the server's initial
+	-- 80-column PTY; only use a size reported by the same renderer as the sibling.
+	local deadline = uv.hrtime() + 250 * 1000000
+	repeat
+		local size = block_method(session, sidebar, "size")
+		if not size then return end
+		for _, desired in ipairs(size.desired or {}) do
+			if desired.client_id == owner and desired.columns > 0 then
+				local corrected = math.min(max_ratio, ratio * width / desired.columns)
+				if corrected ~= ratio then
+					must(api("session.resize_pane", {
+						session_id = session, direction = "horizontal", ratio = corrected,
+						before_block_id = sidebar, after_block_id = sibling,
+					}))
+				end
+				return
+			end
+		end
+		uv.sleep(25)
+	until uv.hrtime() >= deadline
 end
 
 local function toggle_sidebar(registry, source)
@@ -192,17 +225,20 @@ local function toggle_sidebar(registry, source)
 			"This Rex window has no tiled panes")
 		local root = must(layer.layout, "This Rex window has no tiled layout")
 		local zoomed = window.tiled_zoomed_block_id
-		local columns, minimum = window_width(session, layer, type(zoomed) == "string" and zoomed)
+		local columns, minimum, sibling, owner = window_width(session, layer, type(zoomed) == "string" and zoomed)
 		must(columns, "Could not measure the Rex window width")
-		local width = math.min(34, math.floor(columns / 3), columns - minimum - 1)
+		local max_width = math.min(math.floor(columns / 3), columns - minimum - 1)
+		local width = math.min(34, max_width)
 		must(width >= 20, "Terminal is too narrow for the Pi sidebar (needs 20 columns plus the existing panes)")
+		local ratio = width / columns
 		local cwd = terminal_cwd(source)
 		local created = must(api("session.new_split", {
 			session_id = session, anchor_id = root.block_id or root.split.split_id,
-			direction = "horizontal", side = "before", ratio = width / columns, focus = false,
+			direction = "horizontal", side = "before", ratio = ratio, focus = false,
 			layout = layout(cwd, "--sidebar", true),
 		}))
-		reserve(registry, session, created, "sidebar", { companion = true })
+		local target = reserve(registry, session, created, "sidebar", { companion = true })
+		fit_sidebar(session, target.block_id, sibling, owner, ratio, width, max_width / columns)
 	end)
 end
 
@@ -218,7 +254,7 @@ local function run()
 
 	local target = ensure_agents(registry, source)
 	if target.session_id == source.session_id and (action == "toggle" or action == "overview" and target.block_id == block) then
-		must(client.perform(api, source.session_id, "client.navigate.back"))
+		navigate(source, { back = true })
 		return
 	end
 	if action == "new" then

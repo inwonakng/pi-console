@@ -27,7 +27,7 @@ local function run(ctx, subcommand)
 	end
 	if not endpoint then error("Pi Console needs a local Rex Unix socket", 0) end
 	local result, exec_err = rex.exec({ "/bin/bash", launcher, "rex", subcommand, ctx.block_id }, {
-		env = { REX_SERVER = endpoint, REX_CLIENT = os.getenv("REX_CLIENT") or ctx.client_id or false, TMUX = false },
+		env = { REX_SERVER = endpoint, PI_CONSOLE_REX_CLIENT_STEP = "1", TMUX = false },
 		timeout = 3,
 	})
 	if not result then error(exec_err, 0) end
@@ -35,6 +35,12 @@ local function run(ctx, subcommand)
 		local message = (result.stderr or ""):gsub("%s+$", "")
 		error(message ~= "" and message or "Pi Console helper failed (exit " .. tostring(result.code) .. ")", 0)
 	end
+	if result.stdout == "" then return end
+	local step, step_err = rex.json.decode(result.stdout)
+	if not step then error(step_err, 0) end
+	-- Let the invoking app finish the config action before it handles navigation.
+	if step.select then rex.client.queue("session.select", step.select)
+	elseif step.back then rex.client.queue("client.navigate.back") end
 end
 
 local function bind(key, subcommand, title)

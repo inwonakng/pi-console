@@ -277,19 +277,19 @@ function M.close_sidebar()
 end
 
 local function launch_window(args, env, entry, callback)
+	env.PATH = vim.env.PATH
 	if server and server ~= "" then env.REX_SERVER = server end
 	api("target.resolve", resolve_args({ M.pane }), function(response, err)
 		local source = target_for(response, M.pane)
 		if not source then callback(nil, err or "Could not locate this frontend in Rex"); return end
 		-- An owner's cwd may be remote; the Rex terminal starts locally.
-		api("session.new_window", { session_id = source.session_id, focus = false, layout = { block = {
+		api("session.new_window", { session_id = source.session_id, focus = true, layout = { block = {
 			flavor = "com.superlogical.terminal.shell",
-			options = { shell = "none", cwd = vim.fn.getcwd(), command = args,
-				env = next(env) and env or vim.empty_dict() },
+			options = { shell = "none", cwd = vim.fn.getcwd(), command = args, env = env },
 		} } }, function(result, open_err)
 			local id = result and result.block_ids and result.block_ids[1]
 			if not id then callback(nil, open_err or "Could not identify new Rex block"); return end
-			rex({ "block", "call", "-b", id, "process" }, function(process, process_err)
+			api("block.method", { session_id = source.session_id, block_id = id, method = "process" }, function(process, process_err)
 				local pid = process and type(process.child) == "table" and process.child.pid
 				local reserved, reserve_err
 				if pid then
@@ -299,7 +299,7 @@ local function launch_window(args, env, entry, callback)
 					require("pi-integration.logs").notify("Window opened, but could not reserve the block: "
 						.. (reserve_err or process_err or "launcher not running"), vim.log.levels.WARN)
 				end
-				focus_block(source.session_id, id, callback)
+				callback(result)
 			end)
 		end)
 	end)

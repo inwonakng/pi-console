@@ -126,7 +126,7 @@ function launchWorkspaceReview(record: WorkspaceRecord): { launched: boolean; re
     const result = runProcess(binDir ? join(binDir, "rex") : "rex", [
       "--autostart=false", ...(server ? ["--server", server] : []),
       "run", "-s", block, "-b", block, "--split=right", "--ratio", "50", "-c", record.worktreePath,
-      "--shell=none", "--focus=true", "--json", "--", "bash", REVIEW_SCRIPT, record.worktreePath, record.baselineCommit,
+      "--shell=none", "--env", "PATH", "--focus=true", "--json", "--", "bash", REVIEW_SCRIPT, record.worktreePath, record.baselineCommit,
     ]);
     return result.status === 0 ? { launched: true }
       : { launched: false, reason: result.stderr.trim() || "Rex could not open the reviewer block" };
