@@ -6,10 +6,12 @@ import { managedBash } from "./shared/managed-bash";
 import { assertManagedResources } from "../scripts/managed-process.mjs";
 import { startServiceRuntime, stopServiceRuntime } from "./shared/service-ui";
 import { initializeModelReadiness, modelReady, recordModelSelection } from "./shared/model-readiness";
+import { registerFirstModelOutputTimeout } from "./shared/first-model-output";
 
 /** Extra lifecycle status for service-owned RPC workers; ordinary Pi is unchanged. */
 export default function serviceExtension(pi: ExtensionAPI): void {
   if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  registerFirstModelOutputTimeout(pi);
   pi.on("before_agent_start", event => {
     event.systemPromptOptions.promptGuidelines.push("pi-console renders HTML previews in assistant responses. Use the html-preview skill when a visual would communicate more clearly than text.");
   });
