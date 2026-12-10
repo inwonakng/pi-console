@@ -1,5 +1,6 @@
 local help = require("pi-integration.help")
 local runtime = require("pi-integration.runtime")
+local mux = require("pi-integration.mux")
 local session_list = require("pi-integration.session-list")
 local list_cursor = require("pi-integration.list-cursor")
 local icons = require("pi-integration.status-icons")
@@ -163,7 +164,7 @@ function M.open(config)
 		update_footer(label)
 		if registered and (label ~= nil) ~= busy then
 			busy = label ~= nil
-			runtime.set_overview_busy(busy)
+			mux.set_overview_busy(busy)
 		end
 	end
 	local function selected()
@@ -329,7 +330,7 @@ function M.open(config)
 		table.insert(mapping_specs, { lhs = key, desc = description })
 		vim.keymap.set("n", key, callback, { buffer = list_buf, desc = description, silent = true })
 		if key == "<CR>" then
-			require("pi-integration.backends.tmux-input").register(list_buf, callback)
+			mux.register_enter(list_buf, callback)
 		end
 	end
 	local function require_selected()
@@ -450,7 +451,7 @@ function M.open(config)
 		activity_timer:stop(); activity_timer:close()
 		if not leaving then
 			vim.schedule(close_footer)
-			if busy then runtime.set_overview_busy(false) end
+			if busy then mux.set_overview_busy(false) end
 		end
 	end
 	focus_autocmd = vim.api.nvim_create_autocmd("FocusGained", {

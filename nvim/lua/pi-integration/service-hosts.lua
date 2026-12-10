@@ -1,6 +1,6 @@
 local store = require("pi-integration.frontend-store")
 local transport = require("pi-integration.service-connection")
-local tmux = require("pi-integration.backends.tmux")
+local mux = require("pi-integration.mux")
 local M = {}
 local hosts, started, timer = {}, false, nil
 local forgotten_explicit = {}
@@ -461,12 +461,12 @@ local function list_entries(attachments)
 end
 function M.list()
 	M.start()
-	return list_entries(tmux.available() and tmux.list())
+	return list_entries(mux.available() and mux.list())
 end
 function M.list_async(callback)
 	M.start()
-	if tmux.available() then
-		tmux.list_async(function(attachments) callback(list_entries(attachments)) end)
+	if mux.available() then
+		mux.list_async(function(attachments) callback(list_entries(attachments)) end)
 	else
 		vim.schedule(function() callback(list_entries()) end)
 	end
@@ -488,7 +488,7 @@ function M.target(host)
 	return { service_root = host.root, service_remote = host.remote, expected_host = host.host_id }
 end
 function M.open(entry, in_place)
-	if entry.frontend_pane then return require("pi-integration.backends.tmux").focus(entry.frontend_pane) end
+	if entry.frontend_pane then return mux.focus(entry.frontend_pane) end
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected; cached rows cannot be attached or mutated" end
 	local resume = entry.status == "Stopped"
@@ -505,23 +505,23 @@ function M.open(entry, in_place)
 		frontend.select_owner(M.target(host), entry.session_id, resume)
 		return true
 	end
-	if not tmux.available() then return nil, "Opening a conversation from this view requires tmux" end
-	local panes, err = tmux.list()
+	if not mux.available() then return nil, "Opening a conversation from this view requires a supported terminal multiplexer" end
+	local panes, err = mux.list()
 	if not panes then return nil, err end
 	for _, pane in ipairs(panes) do
 		if pane.host_id == entry.host_id and pane.session_id == entry.session_id then
 			-- A reserved pane is already launching with --resume.
 			if not pane.is_starting then
-				local requested, failure, code = tmux.resume_frontend(pane)
+				local requested, failure, code = mux.resume_frontend(pane)
 				if not requested then
 					if code == "busy" then return nil, failure end
 					notify(failure)
 				end
 			end
-			return tmux.focus(pane.id)
+			return mux.focus(pane.id)
 		end
 	end
-	return tmux.launch_service(frontend.config.launcher, M.target(host), entry.session_id)
+	return mux.launch_service(frontend.config.launcher, M.target(host), entry.session_id)
 end
 local function saved_request(host, envelope, callback)
 	local key = host.host_id .. "/" .. envelope.id
@@ -930,7 +930,7 @@ function M.new_conversation(group)
 				end }, function(cwd)
 				if not current() then return end
 				local frontend = require("pi-integration.service-frontend")
-				local opened, err = tmux.launch_service(frontend.config.launcher, M.target(host), nil, cwd, group)
+				local opened, err = mux.launch_service(frontend.config.launcher, M.target(host), nil, cwd, group)
 				if not opened then notify(err) end
 			end)
 		end)
@@ -941,7 +941,7 @@ function M.new_in_project(entry)
 	if not host or not host.connected then return nil, "Host disconnected" end
 	local cwd = entry.directory or entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
-	local opened, err = require("pi-integration.backends.tmux").launch_service(
+	local opened, err = mux.launch_service(
 		require("pi-integration.service-frontend").config.launcher, M.target(host), nil, cwd, entry.group)
 	return opened, err
 end
@@ -976,7 +976,7 @@ function M.manage(entry, action, argument)
 		if action ~= "kill" or not entry.frontend_pane then return nil, "Frontend has no session yet" end
 		vim.ui.select({ "Close frontend", "Cancel" }, { prompt = "Close this unstarted frontend? Local drafts are preserved." }, function(choice)
 			if choice ~= "Close frontend" then return end
-			local closed, err = require("pi-integration.backends.tmux").close_frontend(entry)
+			local closed, err = mux.close_frontend(entry)
 			if not closed then notify(err) end
 		end)
 		return true

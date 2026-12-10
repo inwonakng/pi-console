@@ -2,6 +2,11 @@
 
 set -eu
 
+# Only the frontend reports Rex resume state; the service can outlive this terminal.
+unset rex_resume_token
+rex_resume_token=${OSC7577_TOKEN-}
+unset OSC7577_TOKEN PI_CONSOLE_LAUNCHER_PID
+
 usage() {
     printf 'Usage: %s [--overview | --sidebar | --new | --resume ID]\n' "${0##*/}" >&2
     printf '       %s tmux {setup|toggle|new|overview|sidebar} [ARGS...]\n' "${0##*/}" >&2
@@ -145,7 +150,7 @@ while :; do
     }
     pi_console_build_snapshot
     export NVIM_APPNAME="$PI_CONSOLE_NVIM_APPNAME"
-    if nvim -u "$app_root/nvim/init.lua"; then
+    if OSC7577_TOKEN="$rex_resume_token" PI_CONSOLE_LAUNCHER_PID=$$ nvim -u "$app_root/nvim/init.lua"; then
         status=0
     else
         status=$?

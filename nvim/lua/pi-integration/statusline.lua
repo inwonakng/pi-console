@@ -212,7 +212,7 @@ local function activity_spinner_frame(state)
 	return activity_spinner_frames[((tick - 1) % #activity_spinner_frames) + 1]
 end
 
--- Spinner label from the same status as the tmux icon: server activity, then local activity.
+-- Spinner label from the same status as the mux icon: server activity, then local activity.
 local function spinner_label(state)
 	local status = state.session_activity
 	if status == "Compacting" then return "compacting" end

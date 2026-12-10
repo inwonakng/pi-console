@@ -4,8 +4,9 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const [action, socket, argument] = process.argv.slice(2);
+const [action, socket, argument, extra] = process.argv.slice(2);
 const hookOption = "@resurrect-hook-post-save-layout";
 const installedOption = "@pi_console_resurrect_save_hook";
 const fallbackOption = "@pi_console_resurrect_save_fallback";
@@ -19,13 +20,15 @@ function tmux(args) {
 function option(name) {
     return tmux(["show-options", "-gqv", name]);
 }
-function install(root) {
+function install(root, program) {
+    if (!program || !path.isAbsolute(program)) throw new Error("Expected an absolute Neovim path");
     const current = option(hookOption);
     if (current !== option(installedOption)) {
         tmux(["set-option", "-g", fallbackOption, current]);
     }
     const helper = path.join(root, "tmux", "scripts", "resurrect.mjs");
-    const command = `node ${quote(helper)} --save ${quote(socket)}`;
+    // Resurrect appends the layout path as the last argument.
+    const command = `node ${quote(helper)} --save ${quote(socket)} ${quote(program)}`;
     tmux(["set-option", "-g", hookOption, command]);
     tmux(["set-option", "-g", installedOption, command]);
     const processes = option("@resurrect-processes");
@@ -34,36 +37,7 @@ function install(root) {
         tmux(["set-option", "-g", "@resurrect-processes", `${processes} "~pi-console"`.trim()]);
     }
 }
-function launcherFor(launcher) {
-    const root = path.dirname(path.dirname(launcher));
-    if (path.basename(path.dirname(root)) !== "versions") return launcher;
-    let marker;
-    try { marker = readFileSync(path.join(root, ".pi-console-install"), "utf8"); }
-    catch (error) { if (error.code === "ENOENT") return launcher; throw error; }
-    // Installed dev frontends follow updates/rollback, just like tmux bindings.
-    // Stable releases retain the exact installation they were viewing.
-    return /^channel=dev$/m.test(marker)
-        ? path.join(path.dirname(path.dirname(root)), "current", "bin", "pi-console") : launcher;
-}
-function restoreCommand(state) {
-    if (state.version !== 1 || !["overview", "sidebar", "conversation"].includes(state.role)
-        || typeof state.launcher !== "string" || !path.isAbsolute(state.launcher)) {
-        throw new Error("Invalid pi-console restore registration");
-    }
-    const args = ["bash", launcherFor(state.launcher)];
-    if (state.role !== "conversation") args.push(`--${state.role}`);
-    else if (state.session_id) args.push("--resume", state.session_id);
-    for (const [key, flag] of [["service_remote", "--remote"], ["service_root", "--root"],
-        ["expected_host", "--expected-host"], ["cwd", "--cwd"]]) {
-        if (state[key]) args.push(flag, state[key]);
-    }
-    if (args.some((value) => typeof value !== "string" || /[\r\n\t\0]/.test(value))) {
-        throw new Error("Pi-console restore arguments cannot contain tabs, newlines or NUL");
-    }
-    // Resurrect types this into a shell; replace it so quitting closes the pane.
-    return `exec ${args.map(quote).join(" ")}`;
-}
-function save(file) {
+function save(file, program) {
     const fallback = option(fallbackOption);
     if (fallback) {
         // Match resurrect's hook semantics: append the layout path once, without
@@ -72,16 +46,15 @@ function save(file) {
         if (result.error) throw result.error;
         if (result.status !== 0) throw new Error("Existing resurrect save hook failed");
     }
+    const helper = fileURLToPath(new URL("./registry.lua", import.meta.url));
+    const result = spawnSync(program, ["--headless", "-u", "NONE", "-i", "NONE", "-l", helper, "restore", socket], { encoding: "utf8" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(result.stderr.trim() || "Registry lookup failed");
     const panes = new Map();
-    const format = "#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_dead}\t#{@pi_console_restore}";
-    for (const line of tmux(["list-panes", "-a", "-F", format]).split("\n")) {
-        const [session, window, pane, dead, raw] = line.split("\t");
-        if (dead !== "0" || !raw) continue;
-        const state = JSON.parse(raw);
-        if (!Number.isSafeInteger(state.pid) || state.pid <= 0) throw new Error("Invalid pi-console restore PID");
-        try { process.kill(state.pid, 0); }
-        catch (error) { if (error.code === "ESRCH") continue; throw error; }
-        panes.set(JSON.stringify([session, window, pane]), restoreCommand(state));
+    for (const [session, window, pane, argv] of JSON.parse(result.stdout)) {
+        if (!Array.isArray(argv) || !argv.length || argv.some((arg) => typeof arg !== "string" || /[\r\n\t\0]/.test(arg))) continue;
+        // Resurrect types this into a shell; replace it so quitting closes the pane.
+        panes.set(JSON.stringify([session, window, pane]), `exec ${["bash", ...argv].map(quote).join(" ")}`);
     }
     const contents = readFileSync(file, "utf8");
     let changed = false;
@@ -104,13 +77,16 @@ function save(file) {
 }
 try {
     if (!socket || !argument || !["--install", "--save"].includes(action)) {
-        throw new Error("Usage: resurrect.mjs --install SOCKET APP_ROOT | --save SOCKET LAYOUT_FILE");
+        throw new Error("Usage: resurrect.mjs --install SOCKET APP_ROOT NVIM | --save SOCKET NVIM LAYOUT_FILE");
     }
     if (action === "--install") {
         tmux(["wait-for", "-L", "pi-console-resurrect-install"]);
-        try { install(argument); }
+        try { install(argument, extra); }
         finally { tmux(["wait-for", "-U", "pi-console-resurrect-install"]); }
-    } else save(argument);
+    } else {
+        // An installed hook may still use the old signature until setup is reapplied.
+        save(extra ?? argument, extra ? argument : "nvim");
+    }
 } catch (error) {
     console.error(`pi-console resurrect: ${error.message}`);
     process.exitCode = 1;

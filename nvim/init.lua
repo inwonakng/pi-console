@@ -4,6 +4,7 @@ local app_root = vim.fs.dirname(config_root)
 
 vim.g.pi_console_root = app_root
 vim.opt.runtimepath:prepend(config_root)
+require("pi-integration.mux.rex-credentials") -- Scrub the launcher credentials before loading plugins.
 require("pi-integration.build-info") -- Capture the launch identity before loading plugins.
 
 -- vim.pack has no separate lockfile path: it uses vim.fn.stdpath("config").

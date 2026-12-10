@@ -3,7 +3,6 @@ local M = { config = { access_modes = { "readonly", "ask", "edit", "full" },
 	integration_modes = { "ask", "allowed" } } }
 local tree = require("pi-integration.tree")
 local layout = require("pi-integration.layout")
-local messages = require("pi-integration.messages")
 local transcript = require("pi-integration.transcript")
 local statusline = require("pi-integration.statusline")
 local buffer = require("pi-integration.utils.buffer")
@@ -14,6 +13,7 @@ local feedback_ui = require("pi-integration.service-feedback")
 local logs = require("pi-integration.logs")
 local snapshots = require("pi-integration.service-snapshot")
 local side_view = require("pi-integration.side")
+local mux = require("pi-integration.mux")
 local feedback = {}
 state.show_nested_tools = false
 local session_id, attachment, snapshot, hello, grant, job
@@ -65,15 +65,29 @@ local function status_data(key)
 	local ok, value = pcall(vim.json.decode, raw or "")
 	return ok and value or nil
 end
+local function dialog_description(value)
+	local ok, data = pcall(vim.json.decode, value or "")
+	if not ok or type(data) ~= "table" then return end
+	if data.kind == "pi_service_dialog" or data.kind == "pi_side_dialog" then
+		local description = dialog_description(data.title) or { title = data.title }
+		description.sideConversationId = data.sideConversationId or description.sideConversationId
+		return description
+	end
+	if data.kind == "pi_input" or data.kind == "pi_confirmation" or data.kind == "pi_compact_select"
+		or data.kind == "pi_approval_preview" then return data end
+end
 local function publish_attachment(heartbeat_only)
 	if frontend_leaving then return end
-	local tmux = require("pi-integration.backends.tmux")
-	if not tmux.available() then return end
+	if not mux.available() then return end
 	-- The server discards an unused window's session once this frontend exits,
 	-- so restore opens a fresh window in the same directory instead.
 	local unused_window = ctx.ui.window_id and not ctx.ui.window_submission
-	tmux.publish_restore(M.config, not unused_window and session_id or nil, selected_cwd)
-	if M.config.role ~= "conversation" then return end
+	local restore = mux.restore_argv(M.config, not unused_window and session_id or nil, selected_cwd)
+	if M.config.role ~= "conversation" then
+		mux.publish({ role = M.config.role, restore = restore,
+			companion = M.config.role == "sidebar" and mux.sidebar_companion or nil })
+		return
+	end
 	local pi_state = snapshot and snapshot.piState or {}
 	local name = pi_state.sessionName ~= "" and pi_state.sessionName or "New Session"
 	local label = status_data("pi-session-label")
@@ -90,12 +104,22 @@ local function publish_attachment(heartbeat_only)
 		status = snapshot.phase == "stopped" and "Stopped" or snapshot.status
 	end
 	status = require("pi-integration.local-activity").display_status(status)
+	local waiting_kind
+	if status == "Waiting" and snapshot then
+		for _, item in ipairs(snapshot.interactions.pending) do
+			if not item.submitted then
+				local description = dialog_description(item.request.title)
+				waiting_kind = description and description.kind == "pi_approval_preview" and "permission" or "question"
+				break
+			end
+		end
+	end
 	if status == "Stopped" then name, slug = "Stopped session", "Stopped session" end
-	tmux.publish({ version = 1, frontend_attachment = true, host_id = identity, session_id = session_id,
-		pid = vim.uv.os_getpid(), server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
-		updated = os.time(), cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
+	mux.publish({ role = "conversation", restore = restore, frontend_attachment = true, host_id = identity, session_id = session_id,
+		server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
+		cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
 		title = name, slug = slug, intended_group = not session_id and state.new_session_group or nil,
-		status = status, last_focused_at = state.last_focused_at,
+		status = status, waiting_kind = waiting_kind, last_focused_at = state.last_focused_at,
 		service_epoch = snapshot and snapshot.serviceEpoch, runtime_revision = snapshot and snapshot.runtimeRevision }, heartbeat_only)
 end
 local function owner_key() return M.config.expected_host or M.config.service_remote or M.config.service_root or "local" end
@@ -824,6 +848,7 @@ render = function(metadata_only)
 				end
 			end
 		end
+		local messages = require("pi-integration.messages")
 		local lines, items = messages.collect_message_lines(ctx, visible, conversation and conversation.tools, transcript_cache)
 		transcript.update_lines(ctx, messages.split_transcript_lines(lines, state))
 		transcript.apply_collected_transcript_items(ctx, items)
@@ -1914,17 +1939,6 @@ end
 local function pending(id)
 	for _, item in ipairs(snapshot and snapshot.interactions.pending or {}) do if item.request.id == id and not item.submitted then return item end end
 end
-local function dialog_description(value)
-	local ok, data = pcall(vim.json.decode, value or "")
-	if not ok or type(data) ~= "table" then return end
-	if data.kind == "pi_service_dialog" or data.kind == "pi_side_dialog" then
-		local description = dialog_description(data.title) or { title = data.title }
-		description.sideConversationId = data.sideConversationId or description.sideConversationId
-		return description
-	end
-	if data.kind == "pi_input" or data.kind == "pi_confirmation" or data.kind == "pi_compact_select"
-		or data.kind == "pi_approval_preview" then return data end
-end
 local function request_label(item)
 	local request_data = item.request
 	local data = dialog_description(request_data.title)
@@ -2289,7 +2303,7 @@ function M.change_cwd(path)
 				if backup() then kill_session(true, open) end
 			elseif choice == "Detach and switch" then open()
 			elseif choice == "Open in a new tab" then
-				local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, group)
+				local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, group)
 				if not opened then notify(err) end
 			end
 		end)
@@ -2331,7 +2345,7 @@ function M.quit()
 end
 function M.new_session_window()
 	with_new_session_cwd(function(cwd, group)
-		local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, nil, cwd, group)
+		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, group)
 		if not opened then notify(err) end
 	end)
 end
@@ -2918,8 +2932,8 @@ tree_ctx.tree = {
 		if not control_current() then notify("Viewer: use :PiControl first.", vim.log.levels.WARN); return false end
 		if not tree_ctx.tree.cache_current(captured) or not current(captured) then notify("History context changed; refresh the tree before changing history.", vim.log.levels.WARN); return false end
 		if not require("pi-integration.utils.guard").if_history_change_allowed(tree_ctx, "changing history") then return false end
-		if (action == "clone" or action == "fork") and not require("pi-integration.backends.tmux").available() then
-			notify("Opening a " .. action .. " in a new window requires tmux.", vim.log.levels.WARN); return false
+		if (action == "clone" or action == "fork") and not mux.available() then
+			notify("Opening a " .. action .. " in a new window requires a supported terminal multiplexer.", vim.log.levels.WARN); return false
 		end
 		return true
 	end,
@@ -2949,7 +2963,7 @@ tree_ctx.tree = {
 					failed(err or close_err or "Could not write the fork's input draft."); return
 				end
 			end
-			local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config,
+			local opened, err = mux.launch_service(M.config.launcher, M.config,
 				result.sessionId, nil, nil, { initial_draft_file = path, on_error = failed })
 			if not opened then failed(err) end
 		end)
@@ -2957,7 +2971,7 @@ tree_ctx.tree = {
 	clone = function(id, captured)
 		history_command("history.clone", { entryId = id }, captured, function(result)
 			if not result.sessionId then return end
-			local opened, err = require("pi-integration.backends.tmux").launch_service(M.config.launcher, M.config, result.sessionId)
+			local opened, err = mux.launch_service(M.config.launcher, M.config, result.sessionId)
 			if not opened then notify((err or "Could not open clone") .. "\nClone saved; select it in :PiSessions.", vim.log.levels.ERROR) end
 		end)
 	end,
@@ -3183,6 +3197,7 @@ local function follow_resumed_selection()
 	end
 end
 function M.open(restore)
+	if frontend_leaving then return end
 	if restore then state.new_session_group = restore.new_session_group
 	else state.new_session_group = vim.env.PI_CONSOLE_INITIAL_GROUP end
 	local initial_draft_file = vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE
@@ -3231,11 +3246,10 @@ function M.open(restore)
 		state.last_focused_at = seconds * 1000000 + microseconds
 		publish_attachment()
 	end
-	local backend = require("pi-integration.backends.tmux")
 	local function check_visibility()
-		if not backend.available() or visibility_pending then return end
+		if not mux.available() or visibility_pending then return end
 		visibility_pending = true
-		backend.is_visible_async(function(visible)
+		mux.is_visible_async(function(visible)
 			visibility_pending = false
 			if not visibility_timer then return end
 			-- A failed query must never strand the UI in hidden mode.
@@ -3252,7 +3266,9 @@ function M.open(restore)
 			end
 		end)
 	end
+	local focus_event_seen = false
 	vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, { callback = function(event)
+		focus_event_seen = true
 		frontend_focused = event.event == "FocusGained"
 		if frontend_focused then
 			workspace_stats.due = 0
@@ -3263,12 +3279,21 @@ function M.open(restore)
 	vim.api.nvim_create_autocmd({ "WinScrolled", "WinEnter", "VimResized" }, { callback = function()
 		vim.schedule(acknowledge_viewed_response)
 	end })
-	if backend.available() then
+	if mux.available() then
 		visibility_timer = vim.uv.new_timer()
 		visibility_timer:start(0, 1000, vim.schedule_wrap(check_visibility))
 	end
-	frontend_focused = backend.available() and backend.is_focused() == true
-	if frontend_focused then record_focus() end
+	if mux.is_focused_async then
+		mux.is_focused_async(function(focused)
+			if not focus_event_seen and not frontend_leaving and focused then
+				frontend_focused = true
+				record_focus()
+			end
+		end)
+	else
+		frontend_focused = mux.available() and mux.is_focused() == true
+		if frontend_focused then record_focus() end
+	end
 	-- Resolve saved owner metadata before the layout's first render.
 	require("pi-integration.service-hosts").start()
 	if not restore and not session_id then selected_cwd = vim.env.PI_CONSOLE_SERVICE_CWD or selected_cwd end
@@ -3324,8 +3349,8 @@ function M.open(restore)
 	publish_attachment()
 end
 vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
-	-- Detach still resolves local state, but must not publish a new tmux status
-	-- just before clear() drains and removes the existing publication.
+	-- Detach still resolves local state, but must not publish mux metadata
+	-- just before clear() removes the existing publication.
 	frontend_leaving = true
 	if visibility_timer then visibility_timer:stop(); visibility_timer:close(); visibility_timer = nil end
 	if refresh_timer then refresh_timer:stop(); refresh_timer:close(); refresh_timer = nil end
@@ -3333,10 +3358,9 @@ vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
 	if heartbeat then heartbeat:stop(); heartbeat:close(); heartbeat = nil end
 	backup()
 	M.detach()
-	local tmux = require("pi-integration.backends.tmux")
-	if tmux.available() then
-		tmux.clear()
-		if M.config.role == "conversation" and not restarting_frontend then tmux.close_sidebar() end
+	if mux.available() then
+		mux.clear(restarting_frontend)
+		if M.config.role == "conversation" and not restarting_frontend then mux.close_sidebar() end
 	end
 end })
 action_connection = require("pi-integration.service-action-connection").new({

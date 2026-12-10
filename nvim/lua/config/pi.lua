@@ -21,4 +21,6 @@ local integration = require("pi-integration")
 integration.setup({ role = role,
 	launcher = vim.fs.joinpath(app_root, "bin", "pi-console"), restart_file = restart_file })
 -- Build the layout after VimEnter finishes restoring the startup window.
-vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = vim.schedule_wrap(function() integration.open(restore) end) })
+vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = vim.schedule_wrap(function()
+	require("pi-integration.mux").prepare(function() integration.open(restore) end)
+end) })

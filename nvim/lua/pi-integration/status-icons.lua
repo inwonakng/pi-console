@@ -1,4 +1,4 @@
--- Shared by the compact overview and managed tmux window titles.
+-- Shared by the compact overview and multiplexer window titles.
 -- Colors use Catppuccin Frappe with a dedicated new-session accent.
 local M = { animation_interval_ms = 500, subagent_icon = "󰇥" }
 -- Material bookmark pair: same grid, so toggling a pin keeps the column width.
@@ -53,7 +53,7 @@ styles.Disconnected = styles.Unknown
 function M.get(status)
 	local style = styles[status] or styles.Unknown
 	if style.frames then
-		-- Use subsecond monotonic time so the sidebar and tmux publisher can
+		-- Use subsecond monotonic time so the sidebar and tab renderer can
 		-- advance frames at the shared refresh interval without another timer.
 		local tick = math.floor(vim.uv.hrtime() / (M.animation_interval_ms * 1000000))
 		return { icon = style.frames[(tick % #style.frames) + 1], color = style.color }

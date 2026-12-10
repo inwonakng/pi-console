@@ -1,4 +1,5 @@
 local runtime = require("pi-integration.runtime")
+local mux = require("pi-integration.mux")
 local help = require("pi-integration.help")
 local build_info = require("pi-integration.build-info")
 local session_list = require("pi-integration.session-list")
@@ -223,22 +224,20 @@ function M.open(config)
 		table.insert(mapping_specs, { key, buffer = buf, desc = description })
 		vim.keymap.set("n", key, action, { buffer = buf, silent = true, desc = description })
 		if key == "<CR>" then
-			require("pi-integration.backends.tmux-input").register(buf, action)
+			mux.register_enter(buf, action)
 		end
 	end
-	local function tmux_action(action)
-		vim.system({ "bash", config.launcher, "tmux", action, vim.env.TMUX_PANE }, { text = true }, vim.schedule_wrap(function(result)
-			if result.code ~= 0 then
-				notify(vim.trim(result.stderr or "tmux operation failed"))
-			end
-		end))
+	local function run_action(action)
+		action(config.launcher, function(ok, err)
+			if not ok then notify(err) end
+		end)
 	end
 	list.bind(map, selected, navigation, config, function(result, err)
 		if not result then notify(err) end
 		refresh()
 	end, refresh)
-	map("o", function() tmux_action("overview") end, "Open full overview")
-	map("q", function() tmux_action("sidebar") end, "Close sidebar")
+	map("o", function() run_action(mux.open_overview) end, "Open full overview")
+	map("q", function() run_action(mux.toggle_sidebar) end, "Close sidebar")
 	map("r", refresh, "Refresh summary")
 	map("<leader>pr", function() require("pi-integration").restart_console() end, "Restart frontend")
 	map("/", function()

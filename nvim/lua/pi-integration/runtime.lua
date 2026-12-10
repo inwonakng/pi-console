@@ -1,13 +1,10 @@
 local hosts = require("pi-integration.service-hosts")
-local tmux = require("pi-integration.backends.tmux")
+local mux = require("pi-integration.mux")
 local M = {}
 function M.start_overview()
 	hosts.start()
-	if tmux.available() then return tmux.start_overview() end
+	if mux.available() then return mux.start_overview() end
 	return true
-end
-function M.set_overview_busy(busy)
-	if tmux.available() then tmux.set_overview_busy(busy) end
 end
 function M.list() return hosts.list() end
 function M.list_async(callback) hosts.list_async(callback) end

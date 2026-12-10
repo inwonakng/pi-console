@@ -108,12 +108,12 @@ local function restore_formats(window, tab, current, changes)
 	end
 end
 
-function M.refresh(window, run, attempt)
+function M.refresh(window, run, registry, attempt)
 	local boundary = "pi-console-panes-" .. vim.uv.hrtime()
 	local output, err = run({ "display-message", "-p", "-t", window,
 		"#{version}\t#{window_name}\t#{automatic-rename}\t#{" .. option .. "}",
 		";", "display-message", "-p", boundary,
-		";", "list-panes", "-t", window, "-F", "#{pane_id}\t#{pane_dead}\t#{@pi_sidebar}\t#{@pi_console}\t#{@pi_overview_activity}" }, true)
+		";", "list-panes", "-t", window, "-F", "#{pane_id}\t#{pane_dead}" }, true)
 	if not output then return nil, err end
 	local sections = vim.split(output, boundary .. "\n", { plain = true })
 	if #sections ~= 2 then return nil, "Unexpected tmux pane metadata" end
@@ -122,26 +122,17 @@ function M.refresh(window, run, attempt)
 	if not name then return nil, "Unexpected tmux window metadata" end
 	local previous = json.decode_object(payload)
 	local tab = previous and previous.version == 2 and vim.deepcopy(previous) or { version = 2, formats = {} }
+	local registered, registry_err = registry:entries()
+	if not registered then return nil, registry_err end
 	local entries, pane_count = {}, 0
 	for line in pane_output:gmatch("[^\n]+") do
-		local pane, dead, sidebar, value, overview_value = line:match("^(%%%d+)\t(%d)\t(.-)\t(.-)\t(.*)$")
-		if pane and sidebar ~= "1" then
-			pane_count = pane_count + 1
-			local entry = json.decode_object(value)
-			if dead == "0" and entry and entry.version == 1 and type(entry.pid) == "number"
-				and entry.pid > 0 and entry.pid == math.floor(entry.pid)
-				and type(entry.status) == "string" and type(entry.title) == "string"
-				and type(entry.updated) == "number" and vim.uv.kill(entry.pid, 0) then
-				entry.pane = pane
-				if os.time() - entry.updated > 10 then entry.status = "Unresponsive" end
-				table.insert(entries, entry)
-			elseif dead == "0" then
-				local overview = json.decode_object(overview_value)
-				if overview and overview.version == 1 and overview.overview_busy == true and type(overview.pid) == "number"
-					and overview.pid > 0 and overview.pid == math.floor(overview.pid) and vim.uv.kill(overview.pid, 0) then
-					table.insert(entries, { pane = pane, status = "Loading", overview = true })
-				end
-			end
+		local pane, dead = line:match("^(%%%d+)\t([01])$")
+		local entry = dead == "0" and registered[pane]
+		if pane and not (entry and entry.role == "sidebar" and entry.companion == true) then pane_count = pane_count + 1 end
+		if entry and entry.role == "conversation" and type(entry.status) == "string" and type(entry.title) == "string" then
+			table.insert(entries, entry)
+		elseif entry and entry.role == "overview" and entry.overview_busy == true then
+			table.insert(entries, { pane = pane, status = "Loading", overview = true })
 		end
 	end
 	table.sort(entries, function(a, b) return tonumber(a.pane:sub(2)) < tonumber(b.pane:sub(2)) end)
@@ -225,7 +216,7 @@ function M.refresh(window, run, attempt)
 	if not result then return nil, commit_err end
 	if result == "pi-console-conflict" then
 		if (attempt or 0) >= 3 then return nil, "Window changed repeatedly during tab refresh" end
-		return M.refresh(window, run, (attempt or 0) + 1)
+		return M.refresh(window, run, registry, (attempt or 0) + 1)
 	end
 	return true
 end

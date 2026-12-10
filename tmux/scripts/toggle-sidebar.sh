@@ -7,8 +7,8 @@ if [ "${1-}" = --reflow ]; then
     mode=reflow
     shift
 fi
-if [ "$#" -ne 1 ]; then
-    printf 'Usage: %s [--reflow] PANE_OR_WINDOW_ID\n' "${0##*/}" >&2
+if [ "$#" -ne 1 ] && { [ "$mode" != reflow ] || [ "$#" -ne 2 ]; }; then
+    printf 'Usage: %s PANE_OR_WINDOW_ID | --reflow PANE_OR_WINDOW_ID [SIDEBAR_PANE_ID]\n' "${0##*/}" >&2
     exit 2
 fi
 
@@ -23,4 +23,4 @@ release_lock() {
     tmux wait-for -U "$lock"
 }
 trap release_lock EXIT
-nvim --clean -l "$script_dir/sidebar.lua" "$mode" "$target"
+nvim --clean -l "$script_dir/sidebar.lua" "$mode" "$@"
