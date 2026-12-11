@@ -215,6 +215,8 @@ both multiplexers; pi-console uses tmux when nested inside it.
 | `leader o` | Open or focus the overview, or go back if already on it |
 | `leader O` | Toggle a companion sidebar in the current window |
 
+Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and pi-console resizes it after it appears.
+
 Rex has no Pi Console popups. A sidebar opened while the window is zoomed stays
 hidden until you unzoom. Visibility is approximate because Rex does not report
 which session the app is showing. In Rex 1.0.1, restore keeps the original launch's

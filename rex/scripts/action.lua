@@ -186,35 +186,32 @@ local function window_width(session, layer, zoomed)
 	end
 end
 
-local function fit_sidebar(source, sidebar, sibling, owner, ratio, width, max_ratio)
+local function fit_sidebar(source, sidebar, sibling, owner, requested_ratio, width, max_ratio)
+	if not owner then return end
 	local session = source.session_id
-	if owner then
-		-- Rex.app can report the new pane's size late. Ignore the initial PTY
-		-- width until the same renderer that measured the sibling reports in.
-		local deadline = uv.hrtime() + 800 * 1000000
-		repeat
-			local size = block_method(session, sidebar, "size")
-			if not size then break end
-			local measured = vim.iter(size.desired or {}):find(function(desired)
-				return desired.client_id == owner and desired.columns > 0
-			end)
-			if measured then
-				-- Rex can rebalance on open; use the ratio that produced the
-				-- measurement, not the ratio we requested when splitting.
-				local view = must(api("session.view", { session_id = session }))
-				local window = vim.iter(view.windows):find(function(w) return w.window_id == source.window_id end)
-				local layer = window and vim.iter(window.layers):find(function(l) return l.kind == "tiled" end)
-				local split = layer and layer.layout and layer.layout.split
-				if not split or split.before.block_id ~= sidebar then return end
-				ratio = math.min(max_ratio, split.ratio * width / measured.columns)
-				break
-			end
-			uv.sleep(50)
-		until uv.hrtime() >= deadline
-	end
-	-- Set the border explicitly even when no renderer has measured the sidebar yet.
+	-- Rex.app can report the new pane's size late. Ignore the initial PTY
+	-- width until the same renderer that measured the sibling reports in.
+	local deadline = uv.hrtime() + 800 * 1000000
+	local measured
+	repeat
+		local size = block_method(session, sidebar, "size")
+		if not size then return end
+		measured = vim.iter(size.desired or {}):find(function(desired)
+			return desired.client_id == owner and desired.columns > 0
+		end)
+		if measured then break end
+		uv.sleep(50)
+	until uv.hrtime() >= deadline
+	if not measured then return end
+
+	-- Only correct a split that Rex rebalanced on open.
+	local view = must(api("session.view", { session_id = session }))
+	local window = vim.iter(view.windows):find(function(w) return w.window_id == source.window_id end)
+	local layer = window and vim.iter(window.layers):find(function(l) return l.kind == "tiled" end)
+	local split = layer and layer.layout and layer.layout.split
+	if not split or split.before.block_id ~= sidebar or math.abs(split.ratio - requested_ratio) <= 1e-3 then return end
 	must(api("session.resize_pane", {
-		session_id = session, direction = "horizontal", ratio = ratio,
+		session_id = session, direction = "horizontal", ratio = math.min(max_ratio, split.ratio * width / measured.columns),
 		before_block_id = sidebar, after_block_id = sibling,
 	}))
 end
