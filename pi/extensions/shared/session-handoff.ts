@@ -4,7 +4,8 @@ import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from 
 import { assertBashTransitionAllowed } from "./bash-jobs";
 import { modelReady } from "./model-readiness";
 import { subagentHistoryBlockReason } from "./subagent-state";
-import { workspaceForContext } from "./workspace";
+import { isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, updateWorkspace, workspaceForContext, type WorkspaceRecord } from "./workspace";
+import { appendWorkspaceLocation, moveToLocation } from "./workspace-navigation";
 
 const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this conversation. The next agent will see only this briefing and the user's next message, not this conversation or tool results. Do not continue the work, respond to the user, ask questions, or call tools.
 
@@ -12,7 +13,7 @@ Capture the user's goal and constraints, what is done, the decisions that matter
 
 export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessage"], ctx: ExtensionCommandContext,
   instructions: string, invocationId: string, lifetime: AbortSignal, wasAborted: () => boolean | undefined,
-): Promise<{ sessionFile: string; cwd: string } | undefined> {
+): Promise<{ sessionFile: string; cwd: string; workspaceId?: string } | undefined> {
   const source = ctx.sessionManager;
   const sourceFile = source.getSessionFile();
   const leaf = source.getLeafId();
@@ -21,7 +22,11 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   const refuse = (message: string) => { ctx.ui.notify(message, "error"); return undefined; };
   if (lifetime.aborted) return;
   if (!sourceFile || !existsSync(sourceFile) || !ctx.isIdle() || ctx.hasPendingMessages()) return refuse("Handoff requires an idle, saved session.");
-  if (workspaceForContext(cwd, sourceFile)) return refuse("Return to the origin checkout before handing off. The active workspace belongs to this session.");
+  const workspace = workspaceForContext(cwd, sourceFile);
+  if (workspace) {
+    const reason = workspaceHandoffBlock(workspace, sourceFile);
+    if (reason) return refuse(reason);
+  }
   if (!model || !modelReady(ctx)) return refuse("Select an available model before handing off.");
   if (!leaf || !source.buildSessionProjection().messages.some(message => message.role !== "system")) return refuse("There is no conversation to hand off yet.");
   const blocked = treeBlockReason();
@@ -66,9 +71,11 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   }
 
   // Seed a detached session without submitting a prompt or copying source authority.
-  const detached = SessionManager.inMemory(cwd, { parentSession: sourceFile });
+  const home = workspace?.destinationCwd ?? cwd;
+  const detached = SessionManager.inMemory(home, { parentSession: sourceFile });
   detached.appendModelChange(model.provider, model.id);
   detached.appendThinkingLevelChange(thinkingLevel);
+  if (workspace) appendWorkspaceLocation(detached, workspace.workspaceCwd, workspace.id, workspace.label);
   detached.appendCustomMessageEntry("pi-handoff", briefing, true, { sourceSessionId, instructions });
   const sessionFile = join(source.getSessionDir(), `${detached.getSessionId()}.jsonl`);
   const records = [detached.getHeader(), ...detached.getEntries()];
@@ -81,7 +88,36 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
     rmSync(sessionFile, { force: true });
     throw error;
   }
-  return { sessionFile, cwd };
+  return { sessionFile, cwd: home, workspaceId: workspace?.id };
+}
+
+function workspaceHandoffBlock(record: WorkspaceRecord, source: string): string | undefined {
+  if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) return "Only the session that owns a task workspace can hand it off.";
+  if (!record.retained || isWorkspaceFinalized(record) || !["active", "retained"].includes(record.lifecycle)) return "Finish the workspace transition before handing off.";
+  if (retainedChildWorkspaces(record.id).length) return "Resolve child workspaces before handing off.";
+}
+
+/** The host has durably registered the successor before requesting this step. */
+export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, workspaceId: string, successor: string) {
+  const source = ctx.sessionManager.getSessionFile();
+  const workspace = workspaceForContext(ctx.cwd, source);
+  if (!source || workspace?.id !== workspaceId) throw new Error("Workspace changed during handoff.");
+  const reason = workspaceHandoffBlock(workspace, source) ?? treeBlockReason();
+  if (reason) throw new Error(reason);
+  const moved = await moveToLocation(ctx, workspace.destinationCwd, ctx.sessionManager.getLeafId(), {
+    markLocation: true,
+    onArrival: async next => {
+      const updated = await updateWorkspace(workspaceId, record => {
+        const reason = workspaceHandoffBlock(record, source);
+        if (reason) throw new Error(reason);
+        record.sourceSessionFile = successor;
+      });
+      if (!sameSessionFile(updated.sourceSessionFile, successor)) throw new Error("Workspace ownership did not transfer.");
+      (next.sessionManager as SessionManager).appendCustomEntry("pi-workspace-handoff", { workspaceId, successor });
+    },
+  });
+  if (!moved) throw new Error("Workspace return cancelled; the source retains ownership.");
+  return { changed: true };
 }
 
 function treeBlockReason(): string | undefined {

@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { assertManagedResources } from "../../scripts/managed-process.mjs";
-import { assertHistoryWorkspaceAvailable, beginWorkspaceContinuation, clearWorkspaceContinuation, getWorkspaceContinuation, getWorkspaceTransitionError, getPendingWorkspaceId, loadWorkspace, setExpectedWorkspaceMissing, setPendingWorkspace, setWorkspaceTransitionError, workspaceDisplayState, WORKSPACE_CONTINUATION_STATUS, type WorkspaceRecord } from "./workspace";
+import { assertHistoryWorkspaceAvailable, beginWorkspaceContinuation, clearWorkspaceContinuation, getWorkspaceContinuation, getWorkspaceTransitionError, getPendingWorkspaceId, loadWorkspace, setExpectedWorkspaceMissing, setPendingWorkspace, setWorkspaceTransitionError, sameSessionFile, workspaceDisplayState, WORKSPACE_CONTINUATION_STATUS, type WorkspaceRecord } from "./workspace";
 import { hasRunningSubagents, subagentHistoryBlockReason, withSubagentWorkspaceRestore } from "./subagent-state";
 import { prepareProjectTrust, projectTrustReady } from "./project-trust";
 import { modelReady, preserveModelForSwitch } from "./model-readiness";
@@ -15,6 +15,10 @@ type MoveContext = ExtensionCommandContext & {
   sendMessage(message: { customType: string; content: string; display: boolean }, options: { triggerTurn: boolean }): Promise<void>;
 };
 
+export function appendWorkspaceLocation(manager: SessionManager, cwd: string, workspaceId?: string, label = "Origin checkout") {
+  manager.appendCustomEntry(LOCATION_ENTRY, { workspaceId: workspaceId ?? null, label, cwd });
+}
+
 export function locationForEntry(ctx: ExtensionContext, entryId: string | null): Location {
   const branch = entryId === null ? [] : ctx.sessionManager.getBranch(entryId);
   for (let index = branch.length - 1; index >= 0; index--) {
@@ -25,6 +29,9 @@ export function locationForEntry(ctx: ExtensionContext, entryId: string | null):
       const workspace = loadWorkspace(data.workspaceId);
       if (!workspace || !workspace.retained || !existsSync(workspace.worktreePath)) {
         throw new Error(`Workspace ${data.workspaceId} is no longer available. Its history can be viewed, but not resumed there.`);
+      }
+      if (workspace.kind === "task" && !sameSessionFile(workspace.sourceSessionFile, ctx.sessionManager.getSessionFile())) {
+        throw new Error(`Workspace ${workspace.id} belongs to another session. Its history can be viewed, but not resumed there.`);
       }
       return { cwd: workspace.workspaceCwd, workspace };
     }
@@ -98,11 +105,7 @@ export async function moveToLocation(
         }
       }
       if (options.markLocation) {
-        manager.appendCustomEntry(LOCATION_ENTRY, {
-          workspaceId: options.workspaceId ?? null,
-          label: options.workspaceLabel ?? "Origin checkout",
-          cwd,
-        });
+        appendWorkspaceLocation(manager, cwd, options.workspaceId, options.workspaceLabel);
       } else if (options.saveCursor !== false) {
         manager.appendCustomEntry(CURSOR_ENTRY, {});
       }

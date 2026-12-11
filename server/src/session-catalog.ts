@@ -131,7 +131,7 @@ export class SessionCatalog {
       .map((row) => {
         const session = JSON.parse(String(row.metadata)) as CatalogSession;
         return loadQueue ? this.withQueue(session) : session;
-      }).filter(session => !session.deleted)
+      }).filter(session => !session.deleted && !this.handoffs.has(session.id))
       .sort((left, right) => Date.parse(right.lastActivityAt ?? right.createdAt) - Date.parse(left.lastActivityAt ?? left.createdAt)));
   }
 
@@ -140,6 +140,7 @@ export class SessionCatalog {
   }
 
   getMetadata(id: string): Omit<CatalogSession, "acceptedQueue"> {
+    if (this.handoffs.has(id)) throw new CommandError("session_busy", "Workspace handoff in progress");
     const session = this.findMetadata(id);
     if (!session) throw new Error("Unknown service session");
     return session;
@@ -491,6 +492,18 @@ export class SessionCatalog {
     try { await handle.sync(); } finally { await handle.close(); }
     await syncDirectory(directory);
     return record;
+  }
+
+  // Do not expose an open/delete race between durable registration and the
+  // workspace's owner change. On interruption the registered file remains
+  // discoverable, irrespective of which session still owns the worktree.
+  private readonly handoffs = new Set<string>();
+  async withHandoffDestination(record: CatalogSession, finish: () => Promise<void>): Promise<void> {
+    this.handoffs.add(record.id);
+    try {
+      await this.change(() => insertSession(this.db, record));
+      await finish();
+    } finally { this.handoffs.delete(record.id); }
   }
 
   async updateCommand(receipt: CommandReceipt, detached?: CatalogSession): Promise<void> {

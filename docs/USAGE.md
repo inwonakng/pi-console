@@ -85,8 +85,10 @@ The source returns to its original branch. The request and response stay in
 history on a side branch, out of the main transcript. The new session starts
 with the briefing; the next agent gets that briefing and your next message, not
 the old conversation or its tool results. In Neovim's instructions editor,
-Ctrl+Enter submits and `:q` cancels. Return to the origin checkout before handing
-off from a managed workspace.
+Ctrl+Enter submits and `:q` cancels. Handing off an active task workspace transfers its existing worktree, including
+uncommitted changes, to the new session. The new session opens there and waits
+for your next message. The source returns to the origin checkout; its worktree
+history remains viewable. Resolve any child workspaces before handing off.
 
 ### Side conversations
 

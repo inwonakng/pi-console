@@ -1548,7 +1548,28 @@ export class OwnedSession {
             if (!result.data?.sessionFile || !result.data.cwd) throw new Error("Detached session result omitted identity");
             detached = await this.catalog.detachedSessionRecord(result.data.sessionFile, result.data.cwd);
             if (detached.id === this.id) throw new Error("Detached session reused the source identity");
-            outcome.result = { sessionId: detached.id, ...(result.data.editorText !== undefined ? { editorText: result.data.editorText } : {}) };
+            const destinationId = detached.id;
+            if (flight.operation === "session.handoff" && result.data.workspaceId) {
+              const name = "pi-console-session-handoff-finish";
+              await this.ensureBundledCommand(flight.worker, name, "service.ts", checkRuntime);
+              await this.catalog.withHandoffDestination(detached, async () => {
+                // Only the originating runtime can finish its prepared transfer.
+                const guard = () => {
+                  checkRuntime();
+                  if (flight.cancelled || flight.worker.interactionRuntime()?.id !== flight.runtimeId) throw new Error("Handoff context changed");
+                };
+                flight.result = undefined;
+                flight.message = "/" + name + " " + JSON.stringify({ version: 1, invocationId: flight.invocationId,
+                  runtimeId: flight.runtimeId, sessionId: this.record.piSessionId, sessionFile: this.catalog.sessionFile(this.id), payload: {} });
+                const response = await flight.worker.request({ type: "prompt", message: flight.message }, guard);
+                const finished: OperationResult | undefined = (flight as BundledFlight).result;
+                if (response.command !== "prompt" || response.data.disposition !== "handled" || finished?.status !== "completed"
+                  || finished.data?.changed !== true) throw new Error("Workspace handoff was not confirmed");
+              });
+              detached = undefined; // Already registered before the transfer.
+              historyRefreshed = false;
+            }
+            outcome.result = { sessionId: destinationId, ...(result.data.editorText !== undefined ? { editorText: result.data.editorText } : {}) };
           } else if (flight.operation === "history.navigate" || flight.operation === "history.delete") {
             if (result.data?.changed !== true || flight.operation === "history.delete" && !["applied", "cleanup_incomplete"].includes(result.data.status ?? "")) throw new Error("Missing history completion");
             outcome.result = { changed: true, contextRevision: flight.resultRevision,

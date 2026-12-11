@@ -8,6 +8,7 @@ export type BundledOperation =
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" } }
   | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "full")[] } }
   | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed")[] } }
+  | { operation: "session.handoff-finish"; payload: Record<string, never> }
   | { operation: "session.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }
   | { operation: "history.clone"; payload: { entryId: string } }
@@ -39,6 +40,7 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const exact = (p: Record<string, unknown>, keys: string[]) => Object.keys(p).length === keys.length && keys.every((key) => key in p);
 export function validBundled(operation: unknown, p: Record<string, unknown>): boolean {
   switch (operation) {
+    case "session.handoff-finish":
     case "spawn.cancel": return exact(p, []);
     case "bash.transition": return exact(p, ["action", "token"]) && ["acquire", "release"].includes(String(p.action))
       && typeof p.token === "string" && /^[\w-]{1,128}$/.test(p.token);

@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerServiceHistory } from "./shared/service-history";
 import { registerServiceOperation } from "./shared/service-operation";
-import { createSessionHandoff } from "./shared/session-handoff";
+import { createSessionHandoff, finishWorkspaceHandoff } from "./shared/session-handoff";
 import { managedBash } from "./shared/managed-bash";
 import { assertManagedResources } from "../scripts/managed-process.mjs";
 import { startServiceRuntime, stopServiceRuntime } from "./shared/service-ui";
@@ -26,9 +26,19 @@ export default function serviceExtension(pi: ExtensionAPI): void {
   const lifetime = new AbortController();
   let aborted: boolean | undefined;
   pi.on("agent_settled", event => { aborted = event.aborted; });
-  registerServiceOperation(pi, "session.handoff", ({ instructions }, ctx, { invocationId }) => {
+  let prepared: { invocationId: string; workspaceId: string; sessionFile: string } | undefined;
+  registerServiceOperation(pi, "session.handoff", async ({ instructions }, ctx, { invocationId }) => {
+    prepared = undefined;
     aborted = undefined;
-    return createSessionHandoff(pi.sendMessage, ctx, instructions, invocationId, lifetime.signal, () => aborted);
+    const result = await createSessionHandoff(pi.sendMessage, ctx, instructions, invocationId, lifetime.signal, () => aborted);
+    if (result?.workspaceId) prepared = { invocationId, workspaceId: result.workspaceId, sessionFile: result.sessionFile };
+    return result;
+  });
+  registerServiceOperation(pi, "session.handoff-finish", async (_payload, ctx, { invocationId }) => {
+    const destination = prepared;
+    prepared = undefined;
+    if (!destination || destination.invocationId !== invocationId || lifetime.signal.aborted || aborted) return;
+    return finishWorkspaceHandoff(ctx, destination.workspaceId, destination.sessionFile);
   });
   let initialized = false;
   pi.on("session_start", async (_event, ctx) => {
