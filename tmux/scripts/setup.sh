@@ -46,7 +46,7 @@ printf -v launch 'bash %q' "$app_root/bin/pi-console"
 tmux source-file "$script_dir/../pi-console.conf"
 # Install the selected launcher before helpers: a helper failure must not leave
 # temporary PATH-based bindings that can launch the other channel.
-keys=(g G o O)
+keys=(g G o C-o)
 actions=(toggle new overview sidebar)
 expected_bindings=()
 # Let tmux render the expected commands rather than duplicating its quoting.
@@ -56,7 +56,7 @@ trap 'tmux unbind-key -a -T "$verification_table"' EXIT
 for i in "${!keys[@]}"; do
     command="$launch tmux ${actions[$i]} '#{pane_id}'"
     run_shell=(run-shell)
-    if [ "${keys[$i]}" != O ]; then
+    if [ "${actions[$i]}" != sidebar ]; then
         command+=" '#{client_name}'"
         run_shell+=(-b)
     fi
@@ -65,6 +65,10 @@ for i in "${!keys[@]}"; do
     expected_bindings+=("${expected/"-T $verification_table "/"-T prefix "}")
     tmux bind-key "${keys[$i]}" "${run_shell[@]}" "$command"
 done
+# Remove the old sidebar shortcut on running servers, but keep custom O bindings.
+if [[ "$(tmux list-keys -T prefix O 2>/dev/null)" == *"/bin/pi-console tmux sidebar "* ]]; then
+    tmux unbind-key -T prefix O
+fi
 node "$app_root/tmux/scripts/client-enter.mjs" --install "$(tmux display-message -p '#{socket_path}')"
 bash "$app_root/tmux/scripts/popup-client.sh" --install-hooks "$(tmux display-message -p '#{socket_path}')"
 nvim_path=$(command -v nvim)

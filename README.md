@@ -189,7 +189,7 @@ but do not automatically close their attachments after session destruction.
 | `<prefix>g` | Toggle the conversation popup                                                  |
 | `<prefix>G` | Start a conversation in the agents session, using the current pane's directory |
 | `<prefix>o` | Open or focus the overview                                                     |
-| `<prefix>O` | Toggle the sidebar                                                             |
+| `<prefix> C-o` | Toggle the sidebar                                                             |
 
 `<prefix>` is your tmux prefix key. In the overview or sidebar, use `j`/`k` and
 Enter to select a conversation. See [tmux integration](docs/USAGE.md#tmux-integration)
@@ -216,7 +216,7 @@ nested inside it.
 | `leader g` | Switch to the agents session, or go back from it |
 | `leader G` | Start a conversation in the agents session at the current terminal's directory |
 | `leader o` | Open or focus the overview, or go back if already on it |
-| `leader O` | Toggle a companion sidebar in the current window |
+| `leader Ctrl+O` | Toggle a companion sidebar in the current window |
 
 Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and pi-console resizes it after it appears.
 

@@ -317,7 +317,7 @@ server. If no server is running, they take effect next startup. A custom
 | `<prefix>g` | Toggle the conversation popup |
 | `<prefix>G` | Start a conversation in the agents session, using the current pane's directory |
 | `<prefix>o` | Open or focus the overview; close the popup if already focused |
-| `<prefix>O` | Toggle the sidebar in the current window |
+| `<prefix> C-o` | Toggle the sidebar in the current window |
 
 The popup uses a modal pane on servers that support it. Closing it leaves the
 conversations running. Release and development builds use separate central popup

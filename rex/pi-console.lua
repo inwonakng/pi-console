@@ -52,4 +52,4 @@ end
 bind("g", "toggle", "Switch to Pi Console Agents or Go Back")
 bind("shift+g", "new", "New Pi Console Conversation")
 bind("o", "overview", "Open Pi Console Overview")
-bind("shift+o", "sidebar", "Toggle Pi Console Sidebar")
+bind("ctrl+o", "sidebar", "Toggle Pi Console Sidebar")
