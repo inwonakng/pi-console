@@ -155,7 +155,9 @@ local function focus(source, target)
 	if target.block_id then
 		must(api("session.focus_block", { session_id = target.session_id, block_id = target.block_id }))
 	end
-	if source.session_id ~= target.session_id then
+	-- Updating the server's active window doesn't select the tab in Rex.app,
+	-- so select it there too, even within the same session.
+	if source.session_id ~= target.session_id or target.window_id then
 		navigate(source, { select = { session_id = target.session_id, window_id = target.window_id } })
 	end
 end
