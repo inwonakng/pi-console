@@ -204,9 +204,12 @@ With a local Rex server running, enable Remote Control in Rex.app and define a
 pi-console rex setup
 ```
 
-This adds the bindings and restore rules to `~/.config/rex/init.lua` (or under
-`$XDG_CONFIG_HOME`) and reloads the running server. The same install works with
-both multiplexers; pi-console uses tmux when nested inside it.
+This adds a block to `~/.config/rex/init.lua` (or under `$XDG_CONFIG_HOME`) that
+loads the bindings and restore rules from this machine's install, and reloads the
+running server. The install path is kept in `~/.local/state/pi-console/rex.lua`,
+so the same `init.lua` can be shared with machines that use another install or
+none. The same install works with both multiplexers; pi-console uses tmux when
+nested inside it.
 
 | Key | Action |
 | --- | --- |
