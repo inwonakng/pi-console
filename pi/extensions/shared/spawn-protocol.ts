@@ -58,7 +58,8 @@ export type WorkerPermissionRequest = PermissionAttempt & {
   state: "pending" | "approved" | "denied" | "cancelled" | "consumed";
   createdAt: string;
   resolvedAt?: string;
-  decision?: { actor: "parent" | "user" | "worker"; outcome: "approved" | "denied" | "cancelled"; reason?: string };
+  decision?: { actor: "parent" | "user" | "worker"; outcome: "approved" | "denied" | "cancelled"; reason?: string;
+    lifetime?: "assignment"; delegatedBy?: string };
 };
 export type WorkerAdmissionOperation = {
   version: 1;

@@ -5,7 +5,7 @@ import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter, type ExtensionAPI, type
 import { Type } from "typebox";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { beginEpoch, managedSpawn, managedResult, stopManaged } from "../scripts/managed-process.mjs";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -19,7 +19,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessGeneration, accessRevision, effectiveWorkerMode, getAccessMode, onAccessChanged } from "./shared/access-state";
-import { canonicalPath, getSessionGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
+import { canonicalPath, pathInside, validatePermissionScope, getSessionGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
 import { loadExtensionSettings, type SubagentModelSetting } from "./shared/extension-settings";
 import { saveSessionSetting } from "./shared/session-settings";
 import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
@@ -875,19 +875,38 @@ function writeStatus(run: SpawnRun): void {
   renameSync(temporary, run.statusPath);
 }
 
+function permissionSummary(request: WorkerPermissionRequest) {
+  return { request: request.id, tool: request.tool, permission: request.permission, cwd: request.cwd,
+    preview: request.preview.text, singleUse: !canDelegate(request) || undefined };
+}
+
+function canDelegate(request: WorkerPermissionRequest): boolean {
+  return request.remember && ["read", "write", "network", "unix-socket"].includes(request.permission.kind);
+}
+
+function coversRequest(source: WorkerPermissionRequest, next: WorkerPermissionRequest): boolean {
+  if (!canDelegate(next) || source.workerId !== next.workerId || source.assignmentId !== next.assignmentId
+    || source.runtimeId !== next.runtimeId || source.parentRuntimeId !== next.parentRuntimeId
+    || source.workspaceId !== next.workspaceId || source.cwd !== next.cwd || source.tool !== next.tool) return false;
+  const { kind, scope } = source.permission;
+  const target = next.permission;
+  if (kind === "read" || kind === "write") {
+    return (kind === target.kind || (kind === "write" && target.kind === "read"))
+      && canonicalPath(scope) === scope && pathInside(scope, target.scope);
+  }
+  if (kind !== target.kind) return false;
+  if (kind === "network") return scope === "*" || scope === target.scope || target.scope.startsWith(scope + ":");
+  return kind === "unix-socket" && scope === target.scope;
+}
+
 function pendingRequestSummary(run: SpawnRun): string | undefined {
   const permissions = run.permissionRequests.filter((request) => request.state === "pending");
   const questions = run.requests.filter((request) => request.state === "pending");
   if (!permissions.length && !questions.length) return;
-  const instructions: string[] = [];
-  if (permissions.length) {
-    instructions.push(run.execution === "waiting_user"
-      ? "Worker blocked: awaiting the user's permission decision in the existing approval UI. Do not submit another decision while it is pending."
-      : "Worker blocked: awaiting your permission decision. Use spawn_control action=approve or deny with id=workerId, assignmentId, requestId=id, runtimeId, parentRuntimeId from the permission request. Approval beyond your authority opens the existing user approval UI; reply cannot grant permission.");
-  }
-  if (questions.length) instructions.push("Worker blocked: awaiting your clarification reply. Use spawn_control action=reply with id=workerId, assignmentId, requestId=id from the question, and message containing your answer. Read needed context or ask the user if a decision is missing; do not invent consent.");
-  instructions.push("Resolve the request before observing this worker again, or explicitly stop the worker if abandoning the assignment. status and join cannot resolve it or resume the worker. After responding, use join to wait for the next request or result.");
-  return `${instructions.join("\n")}\n${agentContext({ kind: "worker", id: run.id }, { pendingPermissions: permissions, pendingQuestions: questions })}`;
+  return agentContext({ kind: "worker", id: run.id }, {
+    ...(permissions.length ? { pendingPermissions: permissions.map(permissionSummary), waitingUser: run.execution === "waiting_user" || undefined } : {}),
+    ...(questions.length ? { pendingQuestions: questions } : {}),
+  });
 }
 
 function resultSummary(run: SpawnRun): string {
@@ -985,7 +1004,7 @@ async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promis
 function formatSpawnStarted(run: SpawnRun): string {
   const worktree = worktreeInfo(run);
   const worktreeLine = worktree?.retained && worktree.path ? `\n- Worktree: ${worktree.path}` : "";
-  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- transcript: ${run.transcriptPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait, not repeated status checks. join and foreground spawn return when a worker needs a response or finishes. Handle a returned question with reply, or permission with approve/deny using the exact request and runtime IDs, before joining again. Read needed context or obtain missing user input; polling cannot resume a blocked worker. Use status/report/diff for inspection, not waiting. accept explicitly integrates completed, quiescent workers. Conversational workers support followup corrections before acceptance and close. Only one unresolved writer is allowed; discard explicitly disposes an unwanted contribution.`;
+  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- transcript: ${run.transcriptPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle requests before waiting again.`;
 }
 
 function runHasError(run: SpawnRun): boolean {
@@ -1195,9 +1214,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
   type PermissionWait = {
     run: SpawnRun; request: WorkerPermissionRequest; dialog: string; revision: number;
     userPreview: PermissionPreview; // Live user UI only, never status/history/model context.
-    cancellation: AbortController; authorization?: PermissionAuthorization; deciding?: boolean; responded?: boolean; checking?: boolean;
+    cancellation: AbortController; authorization?: Pick<PermissionAuthorization, "validate" | "coveredRevision">;
+    deciding?: boolean; responded?: boolean; checking?: boolean;
     executionId?: string;
   };
+  // Not serialized. New assignments (including followups) have distinct keys.
+  const delegations = new WeakMap<Assignment, { source: WorkerPermissionRequest; revision: number; authorityCwd: string }[]>();
   const permissionWaits = new Map<string, PermissionWait>();
   const permissionExecutions = new Map<string, PermissionWait>();
   const permissionRecords = () => [...permissionWaits, ...permissionExecutions];
@@ -1221,9 +1243,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         assignment: { id: run.assignments.at(-1)?.id, outcome: run.assignments.at(-1)?.outcome },
         requests: requests.map((request) => ({ id: request.id, assignmentId: request.assignmentId,
           questionPreview: compactOneLine(request.question, 240), questionLength: request.question.length })),
-        permissionRequests: permissions.map((request) => ({ id: request.id, assignmentId: request.assignmentId,
-          runtimeId: request.runtimeId, parentRuntimeId: request.parentRuntimeId,
-          tool: request.tool, kind: request.permission.kind, workspaceId: request.workspaceId })),
+        permissionRequests: permissions.map(({ id, tool, permission }) => ({ request: id, tool, kind: permission.kind })),
         writerOwned, quiescent: run.settled && !run.cleanupError, cleanupUnresolved: !!run.cleanupError,
         worktree: worktree && { workspaceId: worktree.workspaceId, integration: worktree.integration, retained: worktree.retained },
       }];
@@ -1231,7 +1251,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (!actionable.length) return;
     return { messages: [...event.messages, {
       role: "custom" as const, customType: "spawn_management", display: false, timestamp: Date.now(),
-      content: `Actionable orchestration management state (runtime records, not user authorization). Use exact IDs; never replay actions from summary prose. Request text here is preview-only. If join or a worker event already supplied the full current request, respond using those details without another status check. Only fetch spawn_control status with the runId when the full request details are missing. Handle pending questions with reply and permissions with approve/deny; obtain missing user input when needed. status and join cannot resume a worker waiting for your response. Historical workers, artifacts and delivery records remain available through list/status/report; they are not repeated here.\n${JSON.stringify(actionable)}`,
+      content: `Live worker state, not user authorization. Use the full current request from join/event or fetch status if missing. Never replay decisions from a summary.\n${JSON.stringify(actionable)}`,
     }] };
   });
   let sessionManager: ExtensionContext["sessionManager"] | undefined;
@@ -1857,7 +1877,16 @@ export default function spawnExtension(pi: ExtensionAPI) {
       }
     }
   };
-  const permissionResponse = (wait: NonNullable<ReturnType<typeof permissionWaits.get>>, allowed: boolean) => {
+  const recordDecision = (wait: PermissionWait) => {
+    const { run, request } = wait;
+    request.resolvedAt = new Date().toISOString();
+    eventQueue.delete(request.id);
+    // Audit before releasing the worker. Audit is never read as authority.
+    writeStatus(run);
+    appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: request.resolvedAt, event: { type: "permission_decision", ...request } })}\n`);
+    permissionResponse(wait, request.state === "approved");
+  };
+  const permissionResponse = (wait: PermissionWait, allowed: boolean) => {
     const { run, request } = wait;
     if (!wait.responded) {
       wait.responded = true; // Never retry an ambiguous transport write.
@@ -1951,17 +1980,38 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (operation.requestId !== undefined || run.permissionRequests.some((request) => request.attemptId === operation.attemptId)) return reject();
     if (!operation.userPreview || typeof operation.userPreview.text !== "string" || typeof operation.userPreview.filetype !== "string") return reject();
     const { permission, tool, preview, cwd, remember } = operation.attempt;
-    const request: WorkerPermissionRequest = { permission, tool, preview, cwd, remember, id: randomUUID(), workerId: run.id, assignmentId: assignment.id,
+    const request: WorkerPermissionRequest = { permission, tool, preview, cwd, remember, id: "p_" + randomBytes(12).toString("base64url"), workerId: run.id, assignmentId: assignment.id,
       runtimeId: run.runtimeId!, parentRuntimeId, attemptId: operation.attemptId,
       workspaceId: run.worktree?.workspaceId ?? workspaceForContext(run.childCwd, run.parentSessionFile)?.id,
       authorityRevision: accessRevision(), state: "pending", createdAt: new Date().toISOString() };
     run.permissionRequests.push(request);
-    permissionWaits.set(request.id, { run, request, userPreview: operation.userPreview, dialog: event.id as string, revision: accessGeneration(), cancellation: new AbortController() });
+    const wait: PermissionWait = { run, request, userPreview: operation.userPreview, dialog: event.id as string,
+      revision: accessGeneration(), cancellation: new AbortController() };
+    permissionWaits.set(request.id, wait);
+    const grant = delegations.get(assignment)?.find(({ source, revision, authorityCwd }) =>
+      revision === accessRevision() && run.authorityRevision === revision && coversRequest(source, request)
+      && hasPermission(request.permission, authorityCwd));
+    if (grant) {
+      // Each attempt still needs a fresh single-use admission and execution-time checks.
+      wait.authorization = { validate: async () => {
+        if (grant.revision !== accessRevision() || !coversRequest(grant.source, request)) throw new Error("Assignment permission expired");
+        validatePermissionScope(request.permission, grant.authorityCwd);
+      } };
+      try {
+        permissionCurrent(wait);
+        request.state = "approved";
+        request.decision = { actor: "parent", outcome: "approved", delegatedBy: grant.source.id };
+        recordDecision(wait);
+      } catch {
+        permissionWaits.delete(request.id);
+        stopRun(run, "permission_transport_failure");
+      }
+      return true;
+    }
     run.execution = "waiting_parent";
     writeStatus(run);
     publishSpawnStatus();
-    queueEvent(run, request.id, "permission", agentContext({ kind: "worker", id: run.id }, { event: "permission", ...request,
-      next: "Worker blocked: awaiting your permission decision. Use spawn_control approve or deny with id=workerId, assignmentId, requestId=id, runtimeId, parentRuntimeId from this request before observing this worker again. Insufficient authority opens the existing user approval UI; clarification replies cannot grant it. status and join cannot resume the worker; join after responding." }));
+    queueEvent(run, request.id, "permission", agentContext({ kind: "worker", id: run.id }, { event: "permission", ...permissionSummary(request) }));
     return true;
   };
 
@@ -1985,7 +2035,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       run.execution = "waiting_parent";
       writeStatus(run);
       publishSpawnStatus();
-      queueEvent(run, request.id, "question", agentContext(request.sender, { event: "question", ...request, next: "Worker blocked: awaiting your clarification reply. Use spawn_control action=reply with id=workerId, assignmentId, requestId=id, message before observing this worker again. Read needed context or ask the user if a decision is missing. This is clarification, never permission approval. status and join cannot resume the worker; join after responding." }));
+      queueEvent(run, request.id, "question", agentContext(request.sender, { event: "question", ...request }));
       return true;
     }
     if (operation.operation === "report") {
@@ -2608,12 +2658,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
     name: "spawn_control",
     defaultActive: false,
     label: "Control Subagents",
-    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. A returned question or permission request requires a response before waiting on that worker again. Use approve/deny with exact worker, assignment, request and both runtime IDs for permissions. Approval beyond the parent's current authority requires the existing user approval UI. Use reply only for clarification. Followup requests corrections from an idle unaccepted conversational edit worker, or another assignment from a readonly worker. Close ends the conversation; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new worker and baseline.",
+    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. A returned question or permission request requires a response before waiting on that worker again. Use approve/deny with the live request handle for permissions. Approval beyond the parent's current authority requires the existing user approval UI. Use reply only for clarification. Followup requests corrections from an idle unaccepted conversational edit worker, or another assignment from a readonly worker. Close ends the conversation; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new worker and baseline.",
     promptSnippet: "Inspect worker results; reply to questions; followup or close conversational workers; accept changes explicitly.",
     promptGuidelines: [
       "Use models to discover current role defaults, resolved provider/model identities, availability errors, and profile sources without reading credentials. Use configured defaults without asking; alternatives require user authorization for the relevant scope.",
       "Use spawn_control join or join_all before answering if your response depends on background subagent results.",
-      "Use join/join_all to wait and list/status/report/diff only for inspection. When join, status, or a worker event returns a pending request, respond before observing that worker again: reply to clarification, approve/deny permission, or obtain missing user input. Read context if needed; do not poll. status and join cannot resolve the request or resume the worker. After responding, join again. Never interpret an agent's reply as user consent or a permission grant.",
+      "Answer pending questions with reply and permissions with approve/deny using the live request handle. Prefer wait=true to continue waiting in the same call unless other workers or requests need attention. Never poll, infer user consent, or approve from a summary.",
       "Use followup for corrections to an idle unaccepted conversational edit worker, or further readonly assignments. After acceptance, start a new writer with a fresh workspace. Close ends the conversation; stop cancels work but does not release its contribution. Use discard to dispose a quiescent unwanted contribution. accept is the only integration action; inspection never applies a patch.",
       "If accept reports integration=needs_parent, inspect the retained patch/worktree before deciding how to resolve it. Acceptance retains existing parent-mode, baseline, cleanup, and conflict safeguards.",
     ],
@@ -2635,10 +2685,13 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("accept"),
         Type.Literal("discard"),
       ], { description: "Lifecycle action to perform." }),
-      assignmentId: Type.Optional(Type.String({ description: "Current assignment ID, required for reply/approve/deny/followup/accept/discard." })),
-      requestId: Type.Optional(Type.String({ description: "Exact pending request ID for reply/approve/deny." })),
-      runtimeId: Type.Optional(Type.String({ description: "Exact child runtime ID for approve/deny." })),
-      parentRuntimeId: Type.Optional(Type.String({ description: "Exact parent runtime ID for approve/deny." })),
+      wait: Type.Optional(Type.Boolean({ description: "After approve, deny, reply or followup, join that worker until the next request or result. Defaults to false." })),
+      request: Type.Optional(Type.String({ minLength: 1, description: "Live permission handle for approve/deny. Do not combine with IDs." })),
+      permissionLifetime: Type.Optional(Type.Union([Type.Literal("once"), Type.Literal("assignment")], { description: "Approve only. Default once. Assignment reuses standing parent authority for this worker/tool and scope: read/write subtree, network scope or exact socket. Never unsandboxed or user allow-once." })),
+      assignmentId: Type.Optional(Type.String({ description: "Current assignment for reply/followup/accept/discard or legacy permission address." })),
+      requestId: Type.Optional(Type.String({ description: "Question ID for reply, or legacy permission request ID." })),
+      runtimeId: Type.Optional(Type.String({ description: "Legacy permission child runtime ID." })),
+      parentRuntimeId: Type.Optional(Type.String({ description: "Legacy permission parent runtime ID." })),
       message: Type.Optional(Type.String({ minLength: 1, description: "Agent-authored answer or follow-up assignment. Never user consent or permission approval." })),
       id: Type.Optional(Type.String({ description: "Spawn id for status/join/stop." })),
       ids: Type.Optional(Type.Array(Type.String(), { description: "Optional spawn ids for join_all or stop." })),
@@ -2647,6 +2700,19 @@ export default function spawnExtension(pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       ui = ctx.ui;
       const allRuns = Array.from(runs.values());
+      if (params.wait !== undefined && !["approve", "deny", "reply", "followup"].includes(params.action)) throw new Error("wait requires approve, deny, reply or followup");
+      if (params.permissionLifetime !== undefined && params.action !== "approve") throw new Error("Only approve accepts permissionLifetime");
+      if (params.request !== undefined && params.action !== "approve" && params.action !== "deny") throw new Error("Only approve and deny accept a permission handle");
+      const joinWorker = (run: SpawnRun, acknowledgment?: string, decision?: ReturnType<typeof spawnDisplayDetails>) =>
+        finalizeJoin([run], signal, "tool", (waitedMs) => {
+          const text = resultSummary(run);
+          return { content: [{ type: "text" as const, text: acknowledgment ? acknowledgment + "\n" + text : text }], isError: runHasError(run),
+            details: decision ? { ...decision, waitedMs } : spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs) };
+        }, () => {
+          if (run.status === "running") {
+            onUpdate?.({ content: [{ type: "text", text: "Waiting for subagent " + run.id + "…" }], details: spawnDisplayDetails("join", [runDisplayFields(run)]) });
+          }
+        });
       const getRun = (id: string | undefined): SpawnRun => {
         if (!id) {
           throw new Error(`action=${params.action} requires id`);
@@ -2689,15 +2755,20 @@ export default function spawnExtension(pi: ExtensionAPI) {
       }
 
       if (params.action === "approve" || params.action === "deny") {
-        if (Object.keys(params).some((key) => !["action", "id", "assignmentId", "requestId", "runtimeId", "parentRuntimeId"].includes(key))) {
-          throw new Error("Permission decisions accept only the exact request address; scopes and messages cannot change authority");
+        const compact = params.request !== undefined;
+        const address = compact ? ["request"] : ["id", "assignmentId", "requestId", "runtimeId", "parentRuntimeId"];
+        if (Object.keys(params).some(key => !["action", "wait", "permissionLifetime", ...address].includes(key))) {
+          throw new Error("Supply a permission handle or the full legacy address, never both or a modified scope");
         }
-        const run = getRun(params.id);
-        const wait = permissionWaits.get(params.requestId ?? "");
-        if (!wait || wait.run !== run || wait.request.state !== "pending" || wait.deciding
-          || params.assignmentId !== wait.request.assignmentId || params.runtimeId !== wait.request.runtimeId
-          || params.parentRuntimeId !== wait.request.parentRuntimeId) throw new Error("Stale, duplicate, or incorrectly addressed permission decision");
+        const wait = permissionWaits.get(params.request ?? params.requestId ?? "");
+        if (!wait || wait.request.state !== "pending" || wait.deciding || wait.run !== runs.get(wait.request.workerId)
+          || (!compact && (params.id !== wait.request.workerId || params.assignmentId !== wait.request.assignmentId
+            || params.runtimeId !== wait.request.runtimeId || params.parentRuntimeId !== wait.request.parentRuntimeId))) {
+          throw new Error("Stale, duplicate, or incorrectly addressed permission decision");
+        }
+        const run = wait.run;
         permissionCurrent(wait);
+        if (params.permissionLifetime === "assignment" && !canDelegate(wait.request)) throw new Error("This permission is single-use only");
         wait.deciding = true;
         const { request } = wait;
         const action = params.action;
@@ -2746,6 +2817,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
             if (run.authorityRevision !== accessRevision()) throw new Error("Worker authority synchronization changed during approval");
             request.state = "approved";
             request.decision = { actor: covered ? "parent" : "user", outcome: "approved" };
+            if (params.permissionLifetime === "assignment" && wait.authorization.coveredRevision === accessRevision()) {
+              request.decision.lifetime = "assignment";
+            }
           }
         } catch (error) {
           const denied = permissionWasDenied(error);
@@ -2757,13 +2831,17 @@ export default function spawnExtension(pi: ExtensionAPI) {
           // Match Pi's error result text while retaining the permission decision snapshot.
           return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: details() };
         }
-        request.resolvedAt = new Date().toISOString();
-        eventQueue.delete(request.id);
-        // Audit before releasing the worker. Audit is never read as authority.
-        writeStatus(run);
-        appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: request.resolvedAt, event: { type: "permission_decision", ...request } })}\n`);
-        permissionResponse(wait, request.state === "approved");
-        return { content: [{ type: "text", text: `Permission ${request.id}: ${request.state}.` }], details: details() };
+        recordDecision(wait);
+        const lifetime = request.decision?.lifetime ?? "once";
+        if (lifetime === "assignment") {
+          const assignment = run.assignments.at(-1)!;
+          const grants = delegations.get(assignment) ?? [];
+          grants.push({ source: request, revision: wait.authorization!.coveredRevision!, authorityCwd: ctx.cwd });
+          delegations.set(assignment, grants);
+        }
+        const summary = "Permission " + request.id + ": " + request.state + (request.state === "approved" ? " (" + lifetime + ")" : "") + ".";
+        if (params.wait) return joinWorker(run, summary, details());
+        return { content: [{ type: "text", text: summary }], details: details() };
       }
 
       if (params.action === "reply" || params.action === "followup" || params.action === "accept" || params.action === "report"
@@ -2797,8 +2875,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
             throw error;
           }
           publishSpawnStatus();
-          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }],
-            details: spawnDisplayDetails("reply", [{ ...runDisplayFields(run), outcome: "answered", question: request.question }]) };
+          const details = spawnDisplayDetails("reply", [{ ...runDisplayFields(run), outcome: "answered", question: request.question }]);
+          if (params.wait) return joinWorker(run, "Reply sent.", details);
+          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }], details };
         }
         if (params.action === "followup") {
           const writer = !!run.worktree;
@@ -2843,6 +2922,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             throw error;
           }
           publishSpawnStatus();
+          if (params.wait) return joinWorker(run, "Followup sent.", spawnDisplayDetails("followup", [runDisplayFields(run)]));
           const text = formatSpawnStarted(run);
           return { content: [{ type: "text", text }],
             details: spawnDisplayDetails("followup", [outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error)]) };
@@ -2905,18 +2985,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         return { content: [{ type: "text", text }], details: spawnDisplayDetails("stop", stops.map(({ run, stopRequested }) => stopFields(run, text, stopRequested))) };
       }
 
-      if (params.action === "join") {
-        const run = getRun(params.id);
-        return finalizeJoin([run], signal, "tool", (waitedMs) => {
-          const text = resultSummary(run);
-          return { content: [{ type: "text" as const, text }], isError: runHasError(run),
-            details: spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs) };
-        }, () => {
-          if (run.status === "running") {
-            onUpdate?.({ content: [{ type: "text", text: `Waiting for subagent ${run.id}…` }], details: spawnDisplayDetails("join", [runDisplayFields(run)]) });
-          }
-        });
-      }
+      if (params.action === "join") return joinWorker(getRun(params.id));
 
       if (params.action === "join_all") {
         const selected = params.ids?.length

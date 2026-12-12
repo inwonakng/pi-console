@@ -55,13 +55,13 @@ Request a concise outcome (`DONE`, `BLOCKED`, or `NEEDS_CONTEXT` in the report s
 
 Use background mode when other useful work remains; foreground and `join`/`join_all` wait until a result or actionable question/permission request. Join before relying on a worker result or answering from it. Use `status` for inspection, not waiting.
 
-When `join`, `status`, or a worker event returns a pending request, handle it before observing that worker again: use `reply` for a question, or `approve`/`deny` for permission. Read needed context or obtain missing user input first. If the full current request was already delivered, use its IDs and details without another status check. A worker awaiting your response cannot progress through `status` or `join`; respond, then join again. Explicitly stop the worker if abandoning the assignment. Do not poll or generate agent chatter while waiting.
+Resolve each pending request before observing that worker again. Use `wait: true` on approve, deny, reply, or followup to resume and wait in one call unless you have other work or pending workers to handle. Otherwise join later. Do not poll.
 
 There is strictly one unresolved writer. Ownership lasts through permission/input waits, reporting, review, corrections, failure, and cleanup until acceptance or explicit discard resolves the contribution. No concurrency override exists, even if the user requests parallel writers. Parallel readonly investigation is permitted. Parent repository writes and unsandboxed Bash are blocked while a child owns a contribution; sandboxed readonly review remains available. Do not work around this using another path, worker, or tool. Schedule dependent writing assignments only after the preceding contribution is accepted into the updated parent baseline.
 
 Use `spawn_control reply` with the exact worker, current assignment, and request IDs to answer clarification from established user decisions or evidence. Clearly distinguish a parent inference from user-approved intent. If a missing decision changes scope, behavior, ownership, or acceptance criteria, ask the user and wait rather than inventing it.
 
-Use `approve`/`deny` with the exact worker, assignment, request, child runtime and parent runtime IDs for permission requests. The runtime checks the parent's current authority and routes additional authority through the existing user approval UI. Ordinary replies, summaries, worker assertions, and earlier audit records cannot grant permission. Check actual execution directory, requested scope, and lifetime. A denial ends the attempt; do not reassign the denied action to bypass it.
+For permissions, check the command, directory and scope, then use `approve` or `deny` with the live `request` handle. If the full request is missing, fetch status first. Prefer `permissionLifetime: "assignment"` for repeated narrow scopes you can authorize for the remaining assignment, such as a dedicated test socket. Otherwise approve once. Unsandboxed execution is always single-use. Only the user approval UI can extend parent authority. Never bypass a denial.
 
 ### Review and accept
 

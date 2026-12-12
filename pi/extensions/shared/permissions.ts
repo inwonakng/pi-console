@@ -27,6 +27,8 @@ export type PermissionPreview = { text: string; filetype: string };
 /** An active file action, distinct from its single-use admission handle. */
 export type PermissionExecution = { recheck: () => Promise<void>; finish: () => void };
 export type PermissionAuthorization = {
+  // Only a standing local permission can back assignment-scoped delegation.
+  coveredRevision?: number;
   validate: () => Promise<void>;
   begin: () => Promise<PermissionExecution>;
 };
@@ -302,6 +304,13 @@ function permissionSummary(permission: Permission): string {
   }
 }
 
+export function validatePermissionScope(permission: Permission, authorityCwd: string, allowOnce = false): void {
+  if (!allowOnce && !hasPermission(permission, authorityCwd)) throw new Error("Supporting permission is no longer effective");
+  if (permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket") {
+    if (canonicalPath(permission.scope) !== permission.scope) throw new Error("Permission path changed before execution");
+  }
+}
+
 export function requestPermission(
   ctx: ExtensionContext,
   permission: Permission,
@@ -326,13 +335,10 @@ export function requestPermission(
     const authorization = (allowOnce = false): PermissionAuthorization => {
       const check = () => {
         assertCurrent();
-        if (!allowOnce && !hasPermission(permission, authorityCwd)) throw new Error("Supporting permission is no longer effective");
-        if (permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket") {
-          if (canonicalPath(permission.scope) !== permission.scope) throw new Error("Permission path changed before execution");
-        }
+        validatePermissionScope(permission, authorityCwd, allowOnce);
       };
       let begun = false;
-      return { validate: async () => check(), begin: async () => {
+      return { coveredRevision: allowOnce ? undefined : accessRevision(), validate: async () => check(), begin: async () => {
         if (permission.kind !== "write" || !["write", "edit"].includes(tool)) throw new Error("Active action checks are limited to file mutations");
         if (begun) throw new Error("File action already admitted");
         begun = true;
