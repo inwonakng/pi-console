@@ -839,14 +839,14 @@ function M.summary_highlight(state, output_id)
 		return "PiToolWorkspaceQuote"
 	elseif output.name == "permission" then
 		return "PiPermissionQuote"
-	end
-	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
-	local pending = call and (call.execution_status == "running" or call.execution_status == "interrupted")
-	if spawn_interaction.is_interaction(output.name) then
+	elseif output.name == "web_search" or output.name == "web_fetch" then
+		return "PiToolWebQuote"
+	elseif is_todo_tool_name(output.name) then
+		return "PiTodoQuote"
+	elseif spawn_interaction.is_interaction(output.name) then
+		local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
 		if spawn_interaction.failed(output) or (call and call.execution_status == "interrupted") then return "DiagnosticError" end
 		if not spawn_interaction.inspection(output) then return "PiSubagentQuote" end
-	elseif not output.is_error and not pending and is_todo_tool_name(output.name) then
-		return "PiTodoQuote"
 	end
 	return "PiToolQuote"
 end
