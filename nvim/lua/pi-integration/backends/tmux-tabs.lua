@@ -184,10 +184,11 @@ function M.refresh(window, run, registry, attempt)
 		local native = major and (tonumber(major) > 3 or tonumber(major) == 3 and tonumber(minor) >= 8)
 		local statuses = {}
 		for _, entry in ipairs(entries) do
-			local style = icons.get(entry.status)
-			local icon = native and icons.tmux_animation(entry.status) or nil
+			local status = icons.tab_status(entry.status, entry.waiting_kind)
+			local style = icons.get(status)
+			local icon = native and icons.tmux_animation(status) or nil
 			table.insert(statuses, "#[fg=" .. style.color .. (style.bold and ",bold" or ",nobold") .. "]"
-				.. (icon or icons.tab_name(entry.status)))
+				.. (icon or icons.tab_name(status)))
 		end
 		for _, key in ipairs(formats) do
 			local format, saved = current[key], tab.formats[key]

@@ -11,6 +11,11 @@ vim.api.nvim_create_autocmd("FileType", {
 	end,
 })
 
+-- Rex supports Kitty graphics, but terminal_image only detects kitty and Ghostty.
+if (vim.env.REX_BLOCK or "") ~= "" then
+	require("terminal_image").setup({ enabled = true })
+end
+
 require("latex_renderer").setup({
 	scale = 0.8,
 })

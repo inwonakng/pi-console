@@ -171,6 +171,20 @@ local function tool_summary_rows(state, preview)
 	return rows
 end
 
+-- The row's leading name: the label before the first " · ", cut at a
+-- "Bash:" or "Tool: read:" style prefix when present.
+local function name_span(line)
+	local first = 3
+	local icon = line:match("^[\128-\255]+ ", first)
+	if icon then first = first + #icon end
+	local rest = line:sub(first)
+	local separator = rest:find(" · ", 1, true)
+	local label = separator and rest:sub(1, separator - 1) or rest
+	local name = label:match("^Tool: [^:%s]+") or label:match("^([%a ]-):") or label
+	if name == "" then return nil end
+	return first - 1, first - 1 + #name
+end
+
 local function apply_edit_stat_highlights(buf, line_index, line)
 	local stats_start, _, add_count, remove_count = line:find("%+(%d+)/%-(%d+) · [^·]+$")
 	if not stats_start then
@@ -238,10 +252,21 @@ function M.apply_quote_highlights_to_buffer(buf, state, opts)
 		end
 		if highlight then
 			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 0, {
-				end_col = #line,
+				end_row = index,
+				end_col = 0,
 				hl_group = highlight,
+				hl_eol = true,
+				strict = false,
 				priority = 250,
 			})
+			local name_start, name_end = name_span(line)
+			if name_start then
+				vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, name_start, {
+					end_col = name_end,
+					hl_group = "PiQuoteName",
+					priority = 275,
+				})
+			end
 			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 0, {
 				virt_text = { { "▋", "PiQuoteBar" } },
 				virt_text_pos = "overlay",

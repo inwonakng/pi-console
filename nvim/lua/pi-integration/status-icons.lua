@@ -31,13 +31,15 @@ local colors = {
 	apricot = "#FFAB5C",
 	teal = "#81c8be",
 }
+-- `static` replaces an animation where a tab label cannot animate (Rex).
 local styles = {
 	Done = { icon = "✓", color = colors.green, bold = true },
-	Working = { frames = M.working_frames, color = colors.blue },
-	Busy = { frames = M.working_frames, color = colors.teal },
+	Working = { frames = M.working_frames, static = "󰒓", color = colors.blue },
+	Busy = { frames = M.working_frames, static = "󱌣", color = colors.teal },
 	Waiting = { icon = "", color = colors.yellow },
-	Compacting = { icon = "", color = colors.mauve },
-	Loading = { frames = loading_frames, color = colors.blue },
+	Question = { icon = "󰘥", color = colors.yellow },
+	Compacting = { icon = "󰘕", color = colors.mauve },
+	Loading = { frames = loading_frames, static = "󰔟", color = colors.blue },
 	Idle = { icon = "󰽥", color = colors.muted },
 	Unstarted = { icon = "", color = colors.apricot },
 	Error = { icon = "", color = colors.red },
@@ -47,8 +49,24 @@ local styles = {
 }
 styles.Retrying = styles.Working
 styles.Starting = styles.Loading
+for _, status in ipairs({ "Connecting", "Reconnecting", "checking", "attaching", "restoring" }) do
+	styles[status] = styles.Loading
+end
+styles.Unattached = styles.Idle
 styles.Unresponsive = styles.Unknown
 styles.Disconnected = styles.Unknown
+
+-- Tabs know which kind of request a waiting session has; session lists do not.
+function M.tab_status(status, waiting_kind)
+	if status == "Waiting" and waiting_kind == "question" then return "Question" end
+	return status
+end
+
+-- One glyph for labels that cannot animate.
+function M.static_icon(status)
+	local style = styles[status] or styles.Unknown
+	return style.static or style.icon
+end
 
 function M.get(status)
 	local style = styles[status] or styles.Unknown

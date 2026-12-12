@@ -103,23 +103,36 @@ local function publish_attachment(heartbeat_only)
 	elseif snapshot then
 		status = snapshot.phase == "stopped" and "Stopped" or snapshot.status
 	end
-	status = require("pi-integration.local-activity").display_status(status)
-	local waiting_kind
+	local local_activity = require("pi-integration.local-activity")
+	status = local_activity.display_status(status)
+	-- One line for terminals that show what a tab is doing or waiting for.
+	local waiting_kind, status_message
 	if status == "Waiting" and snapshot then
 		for _, item in ipairs(snapshot.interactions.pending) do
 			if not item.submitted then
 				local description = dialog_description(item.request.title)
 				waiting_kind = description and description.kind == "pi_approval_preview" and "permission" or "question"
+				local data = description or { title = item.request.title }
+				status_message = data.prompt or data.request or data.summary or data.title
+				if waiting_kind == "permission" and type(data.tool) == "string" and type(status_message) == "string" then
+					status_message = data.tool .. ": " .. status_message
+				end
 				break
 			end
 		end
+	elseif status == "Loading" then status_message = local_activity.current()
+	else
+		status_message = ({ Busy = state.busy_label, Compacting = "compacting context", Retrying = "retrying",
+			Error = state.status_error })[status]
 	end
+	if type(status_message) == "string" then status_message = status_message:gsub("^%l", string.upper)
+	else status_message = nil end
 	if status == "Stopped" then name, slug = "Stopped session", "Stopped session" end
 	mux.publish({ role = "conversation", restore = restore, frontend_attachment = true, host_id = identity, session_id = session_id,
 		server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
 		cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
 		title = name, slug = slug, intended_group = not session_id and state.new_session_group or nil,
-		status = status, waiting_kind = waiting_kind, last_focused_at = state.last_focused_at,
+		status = status, waiting_kind = waiting_kind, status_message = status_message, last_focused_at = state.last_focused_at,
 		service_epoch = snapshot and snapshot.serviceEpoch, runtime_revision = snapshot and snapshot.runtimeRevision }, heartbeat_only)
 end
 local function owner_key() return M.config.expected_host or M.config.service_remote or M.config.service_root or "local" end
