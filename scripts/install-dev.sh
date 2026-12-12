@@ -131,6 +131,7 @@ release="$commit-$mode-${staging##*.}"
 install_progress 90 'Activating runtime'
 mkdir -p "$install_root/versions" "$bin_dir"
 [ ! -e "$install_root/versions/$release" ] && [ ! -L "$install_root/versions/$release" ] || fail 'Runtime already exists.'
+node "$staging/source/scripts/install-skills.mjs" "$install_root" "$release"
 mv -- "$staging/source" "$install_root/versions/$release"
 printf 'checkout=%s\n' "$project_root" >"$staging/marker"
 mv -f -- "$staging/marker" "$marker"

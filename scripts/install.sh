@@ -353,6 +353,9 @@ printf 'layout=versioned\nsource=%s\n' "$repository" >"$staging/root-marker"
 mv -f -- "$staging/root-marker" "$install_root/.pi-console-install"
 [ ! -e "$install_root/versions/$release" ] && [ ! -L "$install_root/versions/$release" ] \
     || fail "Refusing to replace a runtime: $release"
+if [ -f "$source_dir/scripts/install-skills.mjs" ]; then
+    node "$source_dir/scripts/install-skills.mjs" "$install_root" "$release"
+fi
 mv -- "$source_dir" "$install_root/versions/$release"
 # Activate only after required downloads and dependency installation have succeeded.
 ln -s "versions/$release" "$staging/current"

@@ -178,6 +178,15 @@ function displayLabel(state: WorkspaceDisplayState): string {
   return `${state.name}${branch}`;
 }
 
+const MODE_NOTICE = "pi-workspace-integration-mode";
+
+function integrationNotice() {
+  const content = getIntegrationMode() === "allowed"
+    ? "Integration mode: allowed. Task integration and workspace discard are pre-authorized."
+    : "Integration mode: ask. Task integration and workspace discard require confirmation.";
+  return { customType: MODE_NOTICE, content, display: false };
+}
+
 function publishIntegrationMode(ctx: ExtensionContext): void {
   const mode = getIntegrationMode();
   ctx.ui.setStatus(
@@ -385,18 +394,33 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     for (const file of options.contextFiles) {
       if (pathInside(root, file.path)) file.path = relative(ctx.cwd, file.path);
     }
+
+    // Persist the notice alongside the next prompt, never starting a turn just
+    // for a setting change. Compare only the active, post-compaction branch.
+    if (!options.toolGuidelines.workspace.length) return;
+    const last = ctx.sessionManager.buildContextEntries().findLast(entry => entry.type === "custom_message" && entry.customType === MODE_NOTICE);
+    const message = integrationNotice();
+    if (last?.type !== "custom_message" || last.content !== message.content) return { message };
   });
 
   pi.on("context", (event, ctx) => {
-    // A resumed branch or automatic compaction may lack the switch message.
-    // Restore the location for this request only, without adding transcript rows.
-    const last = event.messages.findLast(message => message.role === "custom" && message.customType === "workspace-continuation");
+    // Compaction or a mode change during a run can bypass before_agent_start.
+    const messages = event.messages;
+    const last = messages.findLast(message => message.role === "custom" && message.customType === "workspace-continuation");
     const notice = workspaceCwdNotice(ctx.cwd);
-    if (last?.role === "custom" && typeof last.content === "string" && last.content.endsWith(notice)) return;
-    if (!last && ctx.cwd === ctx.sessionManager.getHeader()?.cwd) return;
-    return { messages: [...event.messages, {
-      role: "custom" as const, customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice,
-    }] };
+    const hasLocation = last?.role === "custom" && typeof last.content === "string" && last.content.endsWith(notice);
+    const initial = messages.length;
+    if (!hasLocation && (last || ctx.cwd !== ctx.sessionManager.getHeader()?.cwd)) {
+      messages.push({ role: "custom", customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice });
+    }
+    if (toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
+      const mode = messages.findLast(message => message.role === "custom" && message.customType === MODE_NOTICE);
+      const current = integrationNotice();
+      if (mode?.role !== "custom" || mode.content !== current.content) {
+        messages.push({ role: "custom", timestamp: Date.now(), ...current });
+      }
+    }
+    if (messages.length !== initial) return { messages };
   });
 
   pi.on("tool_call", (event, ctx) => {
@@ -572,7 +596,6 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     const changed = mode !== getIntegrationMode();
     setIntegrationMode(mode);
     if (changed) saveSessionSetting(pi, INTEGRATION_SETTING, mode);
-    refreshWorkspaceTool(ctx);
     publishIntegrationMode(ctx);
     return { mode: getIntegrationMode() };
   };
@@ -589,11 +612,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return;
       }
 
-      const changed = requestedMode !== getIntegrationMode();
-      setIntegrationMode(requestedMode);
-      if (changed) saveSessionSetting(pi, INTEGRATION_SETTING, requestedMode);
-      refreshWorkspaceTool(ctx);
-      publishIntegrationMode(ctx);
+      await applyIntegrationMode(requestedMode, ctx);
       ctx.ui.notify(`Integration mode: ${getIntegrationMode()}`, "info");
     },
   });
@@ -938,9 +957,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       autoCommit || active?.reverts || active?.integrationCommit
         ? "Integration commits are enabled. Supply a descriptive commitMessage; commits remain local. Revert integrations always create a commit."
         : "Automatic integration commits are disabled by user configuration; normal integration applies changes uncommitted.",
-      getIntegrationMode() === "allowed"
-        ? "Integration mode: allowed. Task integration and workspace discard are pre-authorized."
-        : "Integration mode: ask. Task integration and workspace discard require confirmation.",
+      "The workspace tool enforces the current integration mode for task integration and discard. Follow the latest mode notice.",
     ];
     const nextContext = JSON.stringify([available, guidance]);
     if (nextContext === toolContext) return;
