@@ -7,6 +7,7 @@ local executable = bin_dir and bin_dir ~= "" and vim.fs.joinpath(bin_dir, "rex")
 	or vim.fn.executable("rex") == 1 and "rex"
 	or "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 local credentials = require("pi-integration.mux.rex-credentials")
+local icons = require("pi-integration.status-icons")
 vim.env.PI_CONSOLE_SIDEBAR_COMPANION = nil
 
 local function command_result(result)
@@ -387,10 +388,20 @@ end
 -- The Rex overview launcher labels the window at creation.
 function M.start_overview() return true end
 
+-- OSC 7501 refuses control characters, including C1 controls, in base64 text.
+local function report_text(value)
+	if type(value) ~= "string" then return end
+	value = vim.trim(value:gsub("\194[\128-\159]", " "):gsub("%c", " "):gsub("%s+", " "))
+	if value == "" then return end
+	return vim.base64.encode(vim.fn.strcharpart(value, 0, 200))
+end
+
 function M.refresh_presentation(_, snapshot)
 	local state = snapshot.role == "overview" and (snapshot.overview_busy and "working" or "idle")
 		or states[snapshot.status] or "idle"
 	local status = "state=" .. state .. (state == "blocked" and ":kind=" .. (snapshot.waiting_kind or "question") or "")
+	local message = snapshot.role == "conversation" and report_text(snapshot.status_message)
+	if message then status = status .. ":msg=" .. message end
 	if status ~= last_status then
 		osc("7501", status .. ":app=pi-console")
 		last_status = status
@@ -398,8 +409,9 @@ function M.refresh_presentation(_, snapshot)
 	if snapshot.role ~= "conversation" then return end
 	local title = vim.trim((snapshot.slug or snapshot.title or ""):gsub("%c", " "))
 	if title == "" then title = "New Session" end
-	title = vim.fn.strcharpart(title, 0, 128)
-	-- Heartbeats recheck ownership even with the same title, without polling on every status change.
+	-- Rex labels cannot animate, so the glyph is static; Rex draws its own working dots.
+	title = icons.static_icon(icons.tab_status(snapshot.status, snapshot.waiting_kind)) .. " " .. vim.fn.strcharpart(title, 0, 128)
+	-- Heartbeats recheck ownership even with the same label, without polling on every publish.
 	local now = vim.uv.hrtime() / 1000000
 	if title == last_requested_title and now - last_label_check < 5000 then return end
 	last_requested_title, last_label_check = title, now
