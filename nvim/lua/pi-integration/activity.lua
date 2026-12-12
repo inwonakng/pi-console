@@ -100,7 +100,33 @@ function M.flush(state, activity, write)
 	activity.header_dirty = nil
 end
 
--- Rows are only replaced or appended; earlier rows never move. A child joins
+-- Only reorder the final render, never a checkpoint. The fold can hide only
+-- a contiguous prefix, so keep running rows last in their original order.
+function M.place_running_last(state, activity, lines)
+	local first, finished, running
+	for index, child in ipairs(activity.children) do
+		local live = M.is_running(state, child)
+		if live and not first then
+			first, finished, running = index, {}, {}
+		end
+		if first then
+			table.insert(live and running or finished, { child = child, text = lines[child.start_line] })
+		end
+	end
+	if not first or #finished == 0 then return end
+
+	local ordered = vim.list_extend(finished, running)
+	for index, row in ipairs(ordered) do
+		row.line = activity.children[first + index - 1].start_line
+	end
+	for index, row in ipairs(ordered) do
+		activity.children[first + index - 1] = row.child
+		row.child.start_line, row.child.end_line = row.line, row.line
+		lines[row.line] = row.text
+	end
+end
+
+-- During collection, rows are only replaced or appended. A child joins
 -- the trailing activity when at most one blank separator precedes it.
 function M.append(items, child, text, at, write)
 	local activity = items[#items]

@@ -675,6 +675,9 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 	end
 
 	flush_activities()
+	for _, item in ipairs(items) do
+		if item.kind == "activity" then activity.place_running_last(ctx.state, item, lines) end
+	end
 	ctx.state.transcript_html_previews = previews
 	return lines, items
 end
