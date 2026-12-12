@@ -290,6 +290,16 @@ function M.start()
 	timer = vim.uv.new_timer()
 	timer:start(1000, 1000, vim.schedule_wrap(M.refresh))
 end
+-- Each service reports the Rex server it runs alongside. Settled once no
+-- enabled host is still connecting.
+function M.find_rex_host(rex_host_id)
+	local settled = true
+	for _, host in pairs(hosts) do
+		if host.connected and host.hello.rexHostId == rex_host_id then return host, true end
+		if host.target.enabled ~= false and host.connecting then settled = false end
+	end
+	return nil, settled
+end
 function M.find(identity)
 	if not identity then return end
 	local fallback

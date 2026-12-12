@@ -220,6 +220,13 @@ nested inside it.
 
 Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and pi-console resizes it after it appears.
 
+In a window on another Rex host, `leader g` and `leader o` use this machine's
+agents session. `leader G` starts the conversation on the pi-console service that
+runs as the same user beside that host's Rex server, in the terminal's directory.
+That service must be one of your [hosts](docs/USAGE.md#configuration), and both
+machines need a pi-console version that matches services to Rex servers. The
+sidebar needs a window on this machine.
+
 Rex has no Pi Console popups. A sidebar opened while the window is zoomed stays
 hidden until you unzoom. Visibility is approximate because Rex does not report
 which session the app is showing. In Rex 1.0.1, restore keeps the original launch's

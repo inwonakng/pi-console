@@ -6,6 +6,8 @@ local client = require("pi-integration.backends.rex-client")
 local Registry = require("pi-integration.mux.registry")
 local executable, launcher, action, block = unpack(arg)
 local label = vim.env.PI_CONSOLE_TMUX_SESSION
+-- The invoking window is on another Rex server; only the agents session is here.
+local remote = vim.env.PI_CONSOLE_REX_REMOTE == "1"
 local command = { executable, "--autostart=false" }
 if (vim.env.REX_SERVER or "") ~= "" then
 	vim.list_extend(command, { "--server", vim.env.REX_SERVER })
@@ -63,6 +65,7 @@ local function local_directory(path)
 end
 
 local function terminal_cwd(source)
+	if remote then return vim.env.HOME end
 	local reported = block_method(source.session_id, block, "pwd")
 	local cwd = reported and local_directory(reported.pwd)
 	if cwd then return cwd end
@@ -72,9 +75,9 @@ local function terminal_cwd(source)
 		or local_directory(process.home) or vim.env.HOME
 end
 
-local function layout(cwd, flag, companion)
+local function layout(cwd, flag, companion, extra)
 	return { block = { flavor = "com.superlogical.terminal.shell", options = {
-		shell = "none", cwd = cwd, command = { launcher, flag },
+		shell = "none", cwd = cwd, command = vim.list_extend({ launcher, flag }, extra or {}),
 		env = { REX_SERVER = vim.env.REX_SERVER, PATH = vim.env.PATH,
 			PI_CONSOLE_SIDEBAR_COMPANION = companion and "1" or nil },
 	} } }
@@ -252,10 +255,13 @@ end
 
 local function run()
 	must(block and block:match("^block:[%x%-]+$"), "Expected a Rex block ID (or REX_BLOCK)")
-	local response = must(api("target.resolve", { kinds = { "block" }, queries = { block } }))
-	local row = response.results[1]
-	local source = row and row.status == "resolved" and row.target
-	must(source and source.block_id == block and source.window_id, "The invoking Rex block is no longer in a window")
+	local source = {}
+	if not remote then
+		local response = must(api("target.resolve", { kinds = { "block" }, queries = { block } }))
+		local row = response.results[1]
+		source = row and row.status == "resolved" and row.target
+		must(source and source.block_id == block and source.window_id, "The invoking Rex block is no longer in a window")
+	end
 	local status = must(api("server.status"))
 	local registry = Registry.open("rex", status.host_id, status.instance_id)
 	if action == "sidebar" then toggle_sidebar(registry, source); return end
@@ -267,9 +273,14 @@ local function run()
 	end
 	if action == "new" then
 		local session, cwd = target.session_id, terminal_cwd(source)
+		local extra, owner_cwd = nil, cwd
+		if remote then
+			owner_cwd = must(vim.env.PI_CONSOLE_REX_SOURCE_CWD, "Missing the remote terminal's directory")
+			extra = { "--rex-host", must(vim.env.PI_CONSOLE_REX_SOURCE_HOST, "Missing the remote Rex host"), "--cwd", owner_cwd }
+		end
 		-- Leave Rex's default label so the frontend can manage it, starting with New Session.
-		local created = must(api("session.new_window", { session_id = session, focus = false, layout = layout(cwd, "--new") }))
-		target = reserve(registry, session, created, "conversation", { cwd = cwd })
+		local created = must(api("session.new_window", { session_id = session, focus = false, layout = layout(cwd, "--new", nil, extra) }))
+		target = reserve(registry, session, created, "conversation", { cwd = owner_cwd })
 	elseif action == "toggle" then
 		-- Keep the agents session's last selection.
 		target = { session_id = target.session_id }

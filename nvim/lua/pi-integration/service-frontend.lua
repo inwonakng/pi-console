@@ -96,7 +96,7 @@ local function publish_attachment(heartbeat_only)
 	local identity = M.config.expected_host or "unknown"
 	local status = "Loading"
 	if action_connection and action_connection.status then status = action_connection.status
-	elseif not job then status = "Disconnected"
+	elseif not job then status = state.finding_rex_host and "Connecting" or "Disconnected"
 	elseif not hello then status = "Connecting"
 	elseif not session_id then status = starting and "Starting" or "Unstarted"
 	elseif not attachment then status = session_status or "Unattached"
@@ -708,7 +708,7 @@ local function update_status_state()
 	state.host_name = current_owner_label()
 	state.pinned = session_pinned()
 	state.group = session_group_display()
-	state.connection_status = job and (hello and "connected" or "connecting") or "disconnected"
+	state.connection_status = job and (hello and "connected" or "connecting") or state.finding_rex_host and "connecting" or "disconnected"
 	local status_error = owner and owner.error or not attachment and session_error or nil
 	if status_error and state.status_error ~= status_error then notify(status_error, vim.log.levels.ERROR) end
 	state.status_error = status_error
@@ -778,7 +778,7 @@ local function update_status_state()
 	state.session_activity = attachment and owner and owner.status or nil
 	local initializing = attachment ~= nil and owner and owner.phase == "initializing"
 	local acquiring = attachment ~= nil and not terminal and ctx.ui.control_acquiring()
-	state.is_loading = job ~= nil and (not hello or session_status == "checking" or session_status == "attaching"
+	state.is_loading = state.finding_rex_host or job ~= nil and (not hello or session_status == "checking" or session_status == "attaching"
 		or session_status == "restoring" or initializing or acquiring)
 	local stages = { checking = "checking session", attaching = "receiving session", restoring = "starting worker" }
 	state.loading_stage = state.is_loading and (not hello and "connecting" or stages[session_status]
@@ -1347,6 +1347,29 @@ local function open_selection()
 end
 connect = function(automatic)
 	if automatic and not reconnect_enabled then return end
+	-- A remote Rex window names its machine only by Rex identity. Wait for
+	-- discovery to reach the service that runs alongside that Rex server.
+	if M.config.rex_host and not M.config.expected_host and not M.config.service_remote then
+		if state.finding_rex_host then return end
+		state.finding_rex_host = true
+		local function poll()
+			if frontend_leaving then return end
+			-- An explicit host selection meanwhile takes precedence.
+			if M.config.expected_host or M.config.service_remote then state.finding_rex_host = false; return end
+			local hosts = require("pi-integration.service-hosts")
+			local host, settled = hosts.find_rex_host(M.config.rex_host)
+			if not settled then vim.defer_fn(poll, 100); return end
+			state.finding_rex_host = false
+			if not host then render(); notify("Can't find pi-console on this Rex host.", vim.log.levels.ERROR); return end
+			local target = hosts.target(host)
+			M.config.service_remote, M.config.service_root, M.config.expected_host =
+				target.service_remote, target.service_root, target.expected_host
+			connect()
+		end
+		-- Let startup open the layout before the first render.
+		vim.schedule(function() render(); poll() end)
+		return
+	end
 	if not M.config.expected_host then
 		local ok, identity = pcall(require("pi-integration.service-hosts").expected_identity, M.config)
 		if not ok then notify(identity); return end
@@ -3174,7 +3197,8 @@ function M.on_transcript_rendered(buf)
 end
 function M.setup(config)
 	M.config = vim.tbl_extend("force", M.config, config or {}, { service_root = vim.env.PI_CONSOLE_SERVICE_ROOT,
-		service_remote = vim.env.PI_CONSOLE_SERVICE_REMOTE, expected_host = vim.env.PI_CONSOLE_SERVICE_EXPECTED_HOST })
+		service_remote = vim.env.PI_CONSOLE_SERVICE_REMOTE, expected_host = vim.env.PI_CONSOLE_SERVICE_EXPECTED_HOST,
+		rex_host = vim.env.PI_CONSOLE_REX_HOST })
 	assert(not M.config.service_remote or not M.config.service_root, "Remote attachment cannot use a local root")
 	assert(not M.config.service_remote or (M.config.service_remote:match("^http://[^/?#@%s]+/?$")
 		and not M.config.service_remote:find("[%c]")), "Remote endpoint must be an HTTP origin without user info, path, query or fragment")

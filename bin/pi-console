@@ -11,7 +11,7 @@ usage() {
     printf 'Usage: %s [--overview | --sidebar | --new | --resume ID]\n' "${0##*/}" >&2
     printf '       %s tmux {setup|toggle|new|overview|sidebar} [ARGS...]\n' "${0##*/}" >&2
     printf '       %s rex {setup|toggle|new|overview|sidebar} [BLOCK]\n' "${0##*/}" >&2
-    printf '       [--cwd OWNER_PATH] [--root PATH | --remote HTTP_ORIGIN]\n' >&2
+    printf '       [--cwd OWNER_PATH] [--root PATH | --remote HTTP_ORIGIN | --rex-host REX_HOST_ID]\n' >&2
     printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume} [OPTIONS]\n' "${0##*/}" >&2
     printf '       %s --version\n' "${0##*/}" >&2
     printf 'Local launches select the invocation directory; the first prompt or shell command creates a session.\n' >&2
@@ -96,7 +96,7 @@ if [ "${1-}" = rex ]; then
     esac
 fi
 
-unset PI_CONSOLE_SESSION PI_CONSOLE_OVERVIEW PI_CONSOLE_SIDEBAR PI_CONSOLE_SERVICE_SESSION PI_CONSOLE_SERVICE_ROOT PI_CONSOLE_SERVICE_REMOTE PI_CONSOLE_SERVICE_CWD PI_CONSOLE_SERVICE_EXPECTED_HOST
+unset PI_CONSOLE_SESSION PI_CONSOLE_OVERVIEW PI_CONSOLE_SIDEBAR PI_CONSOLE_SERVICE_SESSION PI_CONSOLE_SERVICE_ROOT PI_CONSOLE_SERVICE_REMOTE PI_CONSOLE_SERVICE_CWD PI_CONSOLE_SERVICE_EXPECTED_HOST PI_CONSOLE_REX_HOST
 selection=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -117,6 +117,8 @@ while [ "$#" -gt 0 ]; do
         --remote) export PI_CONSOLE_SERVICE_REMOTE=$2 ;;
         --cwd) export PI_CONSOLE_SERVICE_CWD=$2 ;;
         --expected-host) export PI_CONSOLE_SERVICE_EXPECTED_HOST=$2 ;;
+        # The service that runs alongside this Rex server, found by discovery.
+        --rex-host) export PI_CONSOLE_REX_HOST=$2 ;;
         *) usage ;;
     esac
     shift 2

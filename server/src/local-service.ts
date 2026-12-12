@@ -18,6 +18,7 @@ import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
 import { endpoint, serviceBuild } from "./service-paths.js";
 import { ServiceRestart } from "./service-restart.js";
+import { RexHost } from "./rex-host.js";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
 
@@ -56,6 +57,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const buildId = await serviceBuild();
   const owner = await HostOwner.open(options);
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
+  const rexHost = new RexHost();
+  void rexHost.current();
   let webPush: WebPushNotifications | undefined;
   let desktop: DesktopNotifications;
   const deliverNotification = (event: OriginNotification) => {
@@ -234,7 +237,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             result = { version: PROTOCOL, capabilities: isRemote ? CAPABILITIES.filter((c) => c !== "service.stop" && c !== "notifications.desktop.toggle") : CAPABILITIES,
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
-              network: listenerAddresses(port), ...(!isRemote ? { endpoint: path } : {}) };
+              network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
             break;
           case "health":
             exact(p, []);
