@@ -1301,13 +1301,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }));
   };
 
-  pi.on("before_agent_start", (event, ctx) => {
+  pi.on("before_agent_start", (_event, ctx) => {
     if (retired) return;
-    refreshSpawnTool(ctx);
-    // Keep this run's prompt snapshot in sync with the registered tool guidance.
-    event.systemPromptOptions.toolGuidelines.spawn = pi.getActiveTools().includes("spawn")
-      ? pi.getAllTools().find((tool) => tool.name === "spawn")?.promptGuidelines ?? []
-      : [];
     runtimeContext = ctx;
   });
 
@@ -1343,7 +1338,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
     permissionExecutions.clear();
     permissionDialogs.clear();
     sessionManager = ctx.sessionManager;
-    refreshSpawnTool(ctx);
     runs.clear();
     runtimeContext = ctx;
     compacting = false;
@@ -2462,7 +2456,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     },
   });
 
-  const registerSpawnTool = (writingGuidance: string) => pi.registerTool({
+  pi.registerTool({
     name: "spawn",
     defaultActive: false,
     label: "Spawn Subagent",
@@ -2477,7 +2471,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       "Prefer researcher for investigation and summarization, reviewer for review, verifier for verification, and worker for self-contained tasks requiring file changes.",
       "Use accessMode=readonly for research, planning, review, and verification. Delegate file changes with accessMode=edit and worktree isolation. One writer owns the slot through input waits, completion and review until acceptance/cleanup or explicit discard resolves it. Parent repository writes and unsandboxed Bash are blocked during ownership; sandboxed read commands remain available. There is no concurrent-writer override.",
       "For implementation tasks in a Git repository, enter the task workspace before spawning any subagents, including read-only researchers.",
-      writingGuidance,
+      "Writing subagents require an active, non-finalized Git task workspace. They use isolated child worktrees; inspect with spawn_control join/report/diff and explicitly accept to integrate. Outside Git, use read-only workers and apply edits directly in the parent.",
     ],
     parameters: Type.Object({
       prompt: Type.String({ description: "The complete bounded prompt/task for the subagent." }),
@@ -2609,23 +2603,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
       });
     },
   });
-
-  let currentWritingGuidance: string | undefined;
-  function refreshSpawnTool(ctx: ExtensionContext): void {
-    const active = workspaceForContext(ctx.cwd, ctx.sessionManager.getSessionFile());
-    const writingGuidance = !findGitRoot(ctx.cwd)
-      ? "This directory is not a Git repository. Use read-only subagents for parallel work; the parent applies edits directly."
-      : !active
-        ? "Before spawning writing subagents, enter a task workspace with workspace action=enter."
-        : isWorkspaceFinalized(active)
-          ? "This workspace is finalized. Do not spawn writing subagents here."
-          : "Writing subagents use isolated child worktrees of the active workspace. Use spawn_control join/report/diff to inspect; accept explicitly integrates their changes.";
-    if (writingGuidance === currentWritingGuidance) return;
-    registerSpawnTool(writingGuidance);
-    currentWritingGuidance = writingGuidance;
-  }
-
-  registerSpawnTool("Writing subagents require an active Git task workspace.");
 
   pi.registerTool({
     name: "spawn_control",

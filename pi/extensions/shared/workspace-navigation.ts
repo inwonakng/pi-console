@@ -10,6 +10,10 @@ import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 const LOCATION_ENTRY = "pi-workspace-location";
 const CURSOR_ENTRY = "pi-workspace-cursor";
 
+export function workspaceCwdNotice(cwd: string): string {
+  return `Current working directory: ${JSON.stringify(cwd)}`;
+}
+
 type Location = { cwd: string; workspace?: WorkspaceRecord };
 type MoveContext = ExtensionCommandContext & {
   sendMessage(message: { customType: string; content: string; display: boolean }, options: { triggerTurn: boolean }): Promise<void>;
@@ -126,7 +130,7 @@ export async function moveToLocation(
       if (!sendMessage) throw new Error("The switched session cannot resume the agent.");
       continuation.phase = "starting";
       publishWorkspaceState(nextCtx);
-      const content = options.continueWith;
+      const content = `${options.continueWith}\n${workspaceCwdNotice(nextCtx.cwd)}`;
       continueArrival = async () => {
         await sendMessage({ customType: "workspace-continuation", content, display: false }, { triggerTurn: true });
         // A pre-start abort can finish without agent_start. Never clear a newer handoff.

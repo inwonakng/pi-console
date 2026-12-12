@@ -14,7 +14,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspaceToolBlock } from "./shared/workspace-policy";
 import { withBashIdle } from "./shared/bash-sandbox";
-import { canonicalPath, requestPermission } from "./shared/permissions";
+import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { projectTrustReady } from "./shared/project-trust";
 import { hasRunningSubagents, subagentHistoryBlockReason } from "./shared/subagent-state";
 import {
@@ -27,7 +27,7 @@ import { getInteractionMode } from "./shared/interaction-mode";
 import { notifyPiWorkspaceIntegration } from "./shared/notifications";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { loadExtensionSettings } from "./shared/extension-settings";
-import { activeLocation, moveToLocation, publishWorkspaceState } from "./shared/workspace-navigation";
+import { activeLocation, moveToLocation, publishWorkspaceState, workspaceCwdNotice } from "./shared/workspace-navigation";
 import {
   createWorkspace,
   createRevertWorkspace,
@@ -371,9 +371,32 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     refreshWorkspaceTool(ctx);
     // This event holds a prompt snapshot from before tool registration refreshed it.
-    event.systemPromptOptions.toolGuidelines.workspace = pi.getActiveTools().includes("workspace")
+    const options = event.systemPromptOptions;
+    options.toolGuidelines.workspace = pi.getActiveTools().includes("workspace")
       ? pi.getAllTools().find((tool) => tool.name === "workspace")?.promptGuidelines ?? []
       : [];
+
+    // Providers that fold system updates into the prefix would otherwise rewrite
+    // the entire history on each switch. Only normalize checkout-local paths.
+    const root = toolDirectory?.gitRoot;
+    if (!root) return;
+    const initial = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
+    options.sections.cwd = `Initial directory: ${JSON.stringify(initial)}. The latest working directory notice supersedes it. Resolve relative paths in the current checkout.`;
+    for (const file of options.contextFiles) {
+      if (pathInside(root, file.path)) file.path = relative(ctx.cwd, file.path);
+    }
+  });
+
+  pi.on("context", (event, ctx) => {
+    // A resumed branch or automatic compaction may lack the switch message.
+    // Restore the location for this request only, without adding transcript rows.
+    const last = event.messages.findLast(message => message.role === "custom" && message.customType === "workspace-continuation");
+    const notice = workspaceCwdNotice(ctx.cwd);
+    if (last?.role === "custom" && typeof last.content === "string" && last.content.endsWith(notice)) return;
+    if (!last && ctx.cwd === ctx.sessionManager.getHeader()?.cwd) return;
+    return { messages: [...event.messages, {
+      role: "custom" as const, customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice,
+    }] };
   });
 
   pi.on("tool_call", (event, ctx) => {
@@ -894,20 +917,20 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   });
 
   let toolContext: string | undefined;
-  let toolDirectory: { cwd: string; active?: WorkspaceRecord; gitAvailable: boolean; autoCommit: boolean } | undefined;
+  let toolDirectory: { cwd: string; active?: WorkspaceRecord; gitRoot?: string; autoCommit: boolean } | undefined;
   function refreshWorkspaceTool(ctx: ExtensionContext, reuseDirectory = false): void {
     // Tree navigation restores branch settings, but does not change the runtime's directory.
     if (!reuseDirectory || toolDirectory?.cwd !== ctx.cwd) {
       toolDirectory = {
         cwd: ctx.cwd,
         active: workspaceForContext(ctx.cwd, sessionFile(ctx)),
-        gitAvailable: !!findGitRoot(ctx.cwd),
+        gitRoot: findGitRoot(ctx.cwd),
         autoCommit: loadExtensionSettings().workspace?.["auto-commit"] === true,
       };
     }
-    const { active, gitAvailable, autoCommit } = toolDirectory;
+    const { active, gitRoot, autoCommit } = toolDirectory;
     // Keep recovery available when a previously assigned workspace is missing.
-    const available = gitAvailable || !!getExpectedWorkspaceMissing();
+    const available = !!gitRoot || !!getExpectedWorkspaceMissing();
     const guidance = [
       active?.kind === "child"
         ? "Reuse the assigned child workspace. Do not enter or integrate a task workspace; the parent integrates your changes through spawn_control."
