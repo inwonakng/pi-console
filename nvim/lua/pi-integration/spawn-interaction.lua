@@ -216,7 +216,7 @@ local function detail(output, execution, action, runs, waited, args)
 			add(lines, "Integration", integrations[run.integration])
 			if after_first then add(lines, nil, integration_text(text, after_first)) end
 		end
-		if not action or action == "spawn" or action == "join" or action == "join_all" or action == "event" then
+		if waited or not action or action == "spawn" or action == "join" or action == "join_all" or action == "event" then
 			local payload = payloads_by_id[run.runId or run.id] or (#runs == 1 and first)
 			if payload then add_result(lines, payload) end
 		end
