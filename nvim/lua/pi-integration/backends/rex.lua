@@ -248,6 +248,9 @@ local function session_attached(result, session)
 	return false
 end
 
+-- A visibility check can spawn both session.view and client.list. FocusGained checks immediately.
+M.visibility_interval_ms = 5000
+
 function M.is_visible_async(callback)
 	view_async(function(view, err)
 		if not view then callback(nil, err); return end

@@ -3321,7 +3321,7 @@ function M.open(restore)
 	end })
 	if mux.available() then
 		visibility_timer = vim.uv.new_timer()
-		visibility_timer:start(0, 1000, vim.schedule_wrap(check_visibility))
+		visibility_timer:start(0, mux.visibility_interval_ms or 1000, vim.schedule_wrap(check_visibility))
 	end
 	-- Rex can confirm placement, not keyboard focus; wait for FocusGained.
 	if mux.is_focused and mux.is_focused() == true then
