@@ -501,6 +501,19 @@ local function ensure_bar_buffer(state, bar)
 	vim.api.nvim_set_option_value("bufhidden", "hide", { buf = buf })
 	vim.api.nvim_set_option_value("swapfile", false, { buf = buf })
 	vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
+	-- Directional window commands can still enter a split with focusable=false.
+	vim.api.nvim_create_autocmd("WinEnter", {
+		buffer = buf,
+		desc = "Keep focus out of the pi-console status bars",
+		callback = function()
+			local previous = vim.fn.win_getid(vim.fn.winnr("#"))
+			if previous ~= 0 and vim.api.nvim_win_get_config(previous).focusable then
+				vim.api.nvim_set_current_win(previous)
+			elseif buffer.window_matches(state.transcript_win, state.transcript_buf) then
+				vim.api.nvim_set_current_win(state.transcript_win)
+			end
+		end,
+	})
 	state[bar.buf] = buf
 	return buf
 end
@@ -728,7 +741,6 @@ function M.setup(ctx)
 		end)
 	end
 
-	local bars = service_bars
 	local footer_group = vim.api.nvim_create_augroup("PiNvimStatusFooter", { clear = true })
 	do
 		local interval_ms = 250 -- Match the stable conversation footer.
@@ -752,26 +764,6 @@ function M.setup(ctx)
 		group = footer_group,
 		desc = "Keep the pi-console status bars pinned",
 		callback = schedule_update,
-	})
-	vim.api.nvim_create_autocmd("WinEnter", {
-		group = footer_group,
-		desc = "Keep focus out of the pi-console status bars",
-		callback = function()
-			local state = ctx.state
-			local function is_bar(win)
-				for _, bar in ipairs(bars) do
-					if buffer.window_matches(win, state[bar.buf]) then return true end
-				end
-				return false
-			end
-			if not is_bar(vim.api.nvim_get_current_win()) then return end
-			local previous_win = vim.fn.win_getid(vim.fn.winnr("#"))
-			if not is_bar(previous_win) and vim.api.nvim_win_is_valid(previous_win) then
-				vim.api.nvim_set_current_win(previous_win)
-			elseif ctx.transcript.win_valid() then
-				vim.api.nvim_set_current_win(state.transcript_win)
-			end
-		end,
 	})
 	vim.api.nvim_create_autocmd("SafeState", {
 		group = footer_group,
