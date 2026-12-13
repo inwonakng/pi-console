@@ -710,6 +710,7 @@ local function render_tree_buffer(ctx, opts)
 		search_row = #lines
 	end
 	table.insert(lines, "")
+	local first_row = #lines + 1
 	local line_nodes, match_rows = {}, {}
 	state.tree_workspace_highlights = {}
 	state.tree_workspace_highlight_slots = {}
@@ -734,6 +735,7 @@ local function render_tree_buffer(ctx, opts)
 			{ start_col = #prefix, end_col = #prefix + 3, hl_group = "PiOverviewKey" },
 		}
 	end
+	state.tree_first_row = first_row
 	state.tree_nodes_by_line, state.tree_match_rows = line_nodes, match_rows
 	write_tree_rows(ctx, lines, highlights)
 	state.tree_focus_id, state.tree_rendered_query = focus_id, query
@@ -749,9 +751,9 @@ local function restore_tree_view(ctx, opts)
 		return
 	end
 
-	local line = find_tree_line_by_id(ctx, opts.entry_id) or find_tree_line_by_id(ctx, opts.parent_id) or opts.row or 1
-	local max_line = math.max(1, vim.api.nvim_buf_line_count(state.tree_buf))
-	line = math.min(math.max(line, 1), max_line)
+	local line = find_tree_line_by_id(ctx, opts.entry_id) or find_tree_line_by_id(ctx, opts.parent_id) or opts.row or state.tree_first_row
+	local max_line = vim.api.nvim_buf_line_count(state.tree_buf)
+	line = math.min(math.max(line, state.tree_first_row), max_line)
 
 	pcall(vim.api.nvim_win_call, state.tree_win, function()
 		if opts.view then
@@ -965,9 +967,7 @@ local function show_tree(ctx, position, reuse)
 	vim.api.nvim_set_option_value("cursorline", false, { win = state.tree_preview_win })
 	list_cursor.attach(state.tree_buf)
 	list_cursor.attach(state.tree_preview_buf)
-	local first_row
-	for row in pairs(state.tree_nodes_by_line) do first_row = math.min(first_row or row, row) end
-	restore_tree_view(ctx, position or { entry_id = focus_id, row = state.tree_match_rows[1] or first_row or 1 })
+	restore_tree_view(ctx, position or { entry_id = focus_id, row = state.tree_match_rows[1] })
 	update_preview(ctx)
 	floats.close_on_win_leave(state.tree_buf, function()
 		close_tree_window(ctx)
@@ -1063,6 +1063,9 @@ local function show_tree(ctx, position, reuse)
 		group = tree_preview_augroup,
 		buffer = state.tree_buf,
 		callback = function()
+			if vim.api.nvim_win_get_cursor(0)[1] < state.tree_first_row then
+				vim.api.nvim_win_set_cursor(0, { state.tree_first_row, 0 })
+			end
 			update_preview(ctx)
 		end,
 	})
