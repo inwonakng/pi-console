@@ -179,6 +179,7 @@ local function size_select_picker(select_opts, items, winopts, fit_pane)
 		end
 		-- One extra row for the divider between the preview and the choices.
 		local preview_height = preview_rows_needed > 0 and math.min(10, math.max(2, preview_rows_needed)) + 1 or 0
+		local options_full = rows + 2
 		local transcript_win = select_opts.pi_transcript_win
 		if (fit_pane ~= false or available < 3) and transcript_win and vim.api.nvim_win_is_valid(transcript_win) then
 			local input_pos = vim.api.nvim_win_get_position(input_win)
@@ -186,13 +187,19 @@ local function size_select_picker(select_opts, items, winopts, fit_pane)
 			-- Only resize vertically stacked panes; preserve side-by-side geometry.
 			if input_pos[2] == transcript_pos[2] and width == vim.api.nvim_win_get_width(transcript_win) then
 				local total = available + vim.api.nvim_win_get_height(transcript_win)
-				local height = math.min(math.max(3, math.floor(total * 0.5)), rows + 2 + preview_height)
+				-- Prefer half the stack, but grow past it so every choice and a
+				-- minimal preview fit, leaving the transcript a few rows.
+				local essential = options_full + math.min(preview_height, 3)
+				local limit = math.max(3, total - math.max(5, vim.o.winminheight))
+				local target = math.min(limit, math.max(math.floor(total * 0.5), essential))
+				local height = math.min(target, options_full + preview_height)
 				if select_opts.pi_resize_input then select_opts.pi_resize_input(math.max(3, height))
 				else vim.api.nvim_win_set_height(input_win, math.max(3, height)) end
 				available = vim.api.nvim_win_get_height(input_win)
 			end
 		end
-		local options_height = math.min(rows + 2, math.max(3, available - preview_height))
+		-- Choices take priority; the preview gets the remaining rows or hides.
+		local options_height = math.min(options_full, available)
 		local preview = math.min(preview_height, available - options_height)
 		winopts.preview.hidden = preview_rows_needed == 0 or preview < 3
 		if not winopts.preview.hidden then winopts.preview.vertical = "up:" .. preview end
