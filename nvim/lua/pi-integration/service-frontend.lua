@@ -105,6 +105,10 @@ local function publish_attachment(heartbeat_only)
 	end
 	local local_activity = require("pi-integration.local-activity")
 	status = local_activity.display_status(status)
+	-- Tab-only: the session status stays main-chat activity, which the footer and
+	-- abort rely on, but a generating side chat should not look idle in the tab.
+	local side_working = state.side_activity_label and (status == "Idle" or status == "Done")
+	if side_working then status = "Working" end
 	-- One line for terminals that show what a tab is doing or waiting for.
 	local waiting_kind, status_message
 	if status == "Waiting" and snapshot then
@@ -122,7 +126,8 @@ local function publish_attachment(heartbeat_only)
 		end
 	elseif status == "Loading" then status_message = local_activity.current()
 	else
-		status_message = ({ Busy = state.busy_label, Compacting = "compacting context", Retrying = "retrying",
+		status_message = side_working and "Side chat: " .. state.side_activity_label
+			or ({ Busy = state.busy_label, Compacting = "compacting context", Retrying = "retrying",
 			Error = state.status_error })[status]
 	end
 	if type(status_message) == "string" then status_message = status_message:gsub("^%l", string.upper)
