@@ -184,7 +184,19 @@ function source:get_completions(ctx, callback)
 		end
 		complete(entries)
 	elseif vim.tbl_contains(KINDS, kind) then
+		-- The first load waits for zotero-tools: answer with a placeholder now,
+		-- then re-query this menu once entries arrive.
+		local answered = false
 		self:load(kind, function(entries)
+			if answered then
+				local trigger = require("blink.cmp.completion.trigger")
+				if not cancelled and trigger.context and vim.fn.mode() == "i"
+					and vim.api.nvim_get_current_buf() == ctx.bufnr then
+					trigger.show({ force = true, trigger_kind = "keyword" })
+				end
+				return
+			end
+			answered = true
 			local matches = {}
 			for index, entry in ipairs(entries) do
 				local rank = score(entry.search, query)
@@ -199,6 +211,14 @@ function source:get_completions(ctx, callback)
 			end
 			complete(filtered)
 		end)
+		if not answered then
+			answered = true
+			complete({ {
+				value = ctx.line:sub(ref.start + 1, ctx.cursor[2]),
+				label = "Loading Zotero " .. kind .. "s…",
+				description = "zotero-tools",
+			} })
+		end
 	else
 		complete({})
 	end
