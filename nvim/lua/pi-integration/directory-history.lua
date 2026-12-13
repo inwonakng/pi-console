@@ -59,7 +59,8 @@ local function edit_history(opts, draft, column, submit, input)
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.bo[buf].bufhidden = "wipe"
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-	local win = vim.api.nvim_open_win(buf, true, { split = "below", win = -1, height = #lines, style = "minimal" })
+	local win = vim.api.nvim_open_win(buf, true, { split = "below", win = -1, height = math.min(#lines, LIMIT), style = "minimal" })
+	vim.wo[win].winfixheight = true
 	vim.wo[win].winfixbuf = true
 	vim.wo[win].statusline = " Directory on " .. opts.label:gsub("%%", "%%%%") .. "  <Enter> use  <C-c> edit prompt  <C-o> browse  :q cancel"
 	vim.api.nvim_win_set_cursor(win, { #lines, column })
