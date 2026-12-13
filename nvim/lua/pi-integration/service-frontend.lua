@@ -981,18 +981,20 @@ local function apply_snapshot(value)
 		end
 	end
 	if auto_control_selection then
-		local runtime = snapshot.interactions.runtime
+		local runtime, trust, pi_state = snapshot.interactions.runtime, snapshot.trust, snapshot.piState
+		-- First launch can block on trust before Pi publishes its session state.
+		local trust_dialog = snapshot.phase == "initializing" and trust and trust.state == "pending"
+			and runtime and trust.cwd == runtime.cwd and trust.sessionFile == runtime.sessionFile
+			and #snapshot.interactions.pending > 0
 		-- The restart acknowledgment can arrive before the old runtime's last snapshot.
 		local restarting = auto_control_selection.restart_revision == snapshot.runtimeRevision
 		if not same_selection(auto_control_selection) or snapshot.error then
 			auto_control_selection = nil
 		elseif not restarting and current_controller() then
 			auto_control_selection = nil
-		elseif not restarting and (snapshot.phase == "initializing" or snapshot.phase == "ready") and snapshot.runtimeRevision == current_revision() and runtime and runtime.active
-			and snapshot.piState and snapshot.piState.sessionId == runtime.sessionId
-			and snapshot.piState.sessionFile == runtime.sessionFile then
-			-- Fresh runtime control also answers initialization dialogs. Submission
-			-- waits for hydration/readiness; preview supplies no authority.
+		elseif not restarting and (snapshot.phase == "initializing" or snapshot.phase == "ready")
+			and snapshot.runtimeRevision == current_revision() and runtime and runtime.active
+			and (trust_dialog or pi_state and pi_state.sessionId == runtime.sessionId and pi_state.sessionFile == runtime.sessionFile) then
 			auto_control_selection = nil
 			acquire_control(false, stamp())
 		end
