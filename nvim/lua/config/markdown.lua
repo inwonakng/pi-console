@@ -11,6 +11,25 @@ vim.api.nvim_create_autocmd("FileType", {
 	end,
 })
 
+-- Show [text] literally. Neovim's markdown_inline query treats it as a shortcut
+-- reference link: it conceals the brackets and highlights the text as a label.
+do
+	local source = {}
+	for _, path in ipairs(vim.treesitter.query.get_files("markdown_inline", "highlights")) do
+		source[#source + 1] = table.concat(vim.fn.readfile(path), "\n")
+	end
+	local query = table.concat(source, "\n")
+	local conceal_count, label_count
+	query, conceal_count = query:gsub('%(shortcut_link%s*%[%s*"%["%s*"%]"%s*%]%s*@markup%.link%s*%(#set! conceal ""%)%)', "")
+	query, label_count = query:gsub("(%[%s*%(link_label%)%s*%(link_text%)[^%]]*%]%s*@markup%.link%.label)",
+		"(%1 (#not-has-parent? @markup.link.label shortcut_link))")
+	if conceal_count == 1 and label_count == 1 then
+		vim.treesitter.query.set("markdown_inline", "highlights", query)
+	else
+		vim.notify("pi-console: markdown_inline highlights changed; [text] stays concealed", vim.log.levels.WARN)
+	end
+end
+
 -- Rex supports Kitty graphics, but terminal_image only detects kitty and Ghostty.
 if (vim.env.REX_BLOCK or "") ~= "" then
 	require("terminal_image").setup({ enabled = true })
