@@ -355,7 +355,17 @@ local states = {
 }
 local last_status, pending_title, labeling
 local last_requested_title, last_label_check
-local managed_window, managed_label, user_renamed
+local managed_window, managed_label, attempted_label
+
+local function label_title(label)
+	local icon, title = label:match("^(%S+) (.+)$")
+	if icon and icons.is_static_icon(icon) then return title end
+end
+
+local function record_label(id, label)
+	if M.registry:write_window_label(id, label) then managed_label = label end
+end
+
 local function reconcile_label()
 	if labeling or not pending_title then return end
 	local request = {}
@@ -370,19 +380,25 @@ local function reconcile_label()
 		local title = pending_title -- Read the latest title after resolving the window.
 		pending_title = nil
 		local window = view and own_window(view)
-		if not window or not sidebars_in(window) then finish(); return end
+		if not window or not window.label or not sidebars_in(window) then finish(); return end
 		local id = window.window_id
 		if managed_window ~= id then
-			managed_window, user_renamed = id, false
+			managed_window, attempted_label = id, nil
 			managed_label = M.registry:window_label(id) or ("Window " .. id:sub(-8))
 		end
-		if window.label ~= managed_label then user_renamed = true end
-		if user_renamed or window.label == title then finish(); return end
+		if window.label ~= managed_label then
+			-- Rex can apply a label even if the reply times out. After a restart,
+			-- recognize an icon-only change without taking over a custom title.
+			local actual = label_title(window.label)
+			local same_title = actual and (actual == label_title(managed_label) or actual == label_title(title))
+			if window.label ~= attempted_label and not same_title then finish(); return end
+			record_label(id, window.label)
+		end
+		if window.label == title then finish(); return end
+		attempted_label = title
 		api("session.set_window_label", { session_id = view.session_id, window_id = id, label = title }, function(changed)
-			if changed then
-				managed_label = title
-				M.registry:write_window_label(id, title)
-			end
+			if labeling ~= request then return end
+			if changed then record_label(id, title) end
 			finish()
 		end)
 	end)

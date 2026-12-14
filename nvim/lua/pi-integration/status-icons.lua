@@ -68,6 +68,13 @@ function M.static_icon(status)
 	return style.static or style.icon
 end
 
+function M.is_static_icon(icon)
+	for status in pairs(styles) do
+		if M.static_icon(status) == icon then return true end
+	end
+	return false
+end
+
 function M.get(status)
 	local style = styles[status] or styles.Unknown
 	if style.frames then
