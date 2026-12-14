@@ -30,6 +30,34 @@ do
 	end
 end
 
+-- Only inject $...$ as LaTeX when it follows Pandoc's tex_math_dollars rules, so
+-- currency such as "$60 first month, then $55/month" stays plain text.
+do
+	vim.treesitter.query.add_predicate("markdown-math?", function(match, _, source, pred)
+		for _, node in ipairs(match[pred[2]] or {}) do
+			local text = vim.treesitter.get_node_text(node, source)
+			if not text:match("^%$%$") then
+				if text:match("^%$%s") or text:match("%s%$$") then return false end
+				local row, col = node:end_()
+				local after = vim.api.nvim_buf_get_text(source, row, col, row, col + 1, {})[1]
+				if after:match("^%d") then return false end
+			end
+		end
+		return true
+	end, { force = true })
+
+	local source = {}
+	for _, path in ipairs(vim.treesitter.query.get_files("markdown_inline", "injections")) do
+		source[#source + 1] = table.concat(vim.fn.readfile(path), "\n")
+	end
+	local query, count = table.concat(source, "\n"):gsub("%(%(latex_block%)%s*@injection%.content", "%0 (#markdown-math? @injection.content)")
+	if count == 1 then
+		vim.treesitter.query.set("markdown_inline", "injections", query)
+	else
+		vim.notify("pi-console: markdown_inline injections changed; currency $ may render as math", vim.log.levels.WARN)
+	end
+end
+
 -- Rex supports Kitty graphics, but terminal_image only detects kitty and Ghostty.
 if (vim.env.REX_BLOCK or "") ~= "" then
 	require("terminal_image").setup({ enabled = true })
