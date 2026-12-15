@@ -3,9 +3,7 @@
 local M = {}
 
 function M.set(title)
-	title = vim.trim(title:gsub("%c", " ")):gsub("%%", "%%%%") -- '%' starts a 'titlestring' item.
-	if vim.o.title and vim.o.titlestring == title then return end
-	vim.o.titlestring = title
+	vim.o.titlestring = vim.trim(title:gsub("%c", " ")):gsub("%%", "%%%%") -- '%' starts a 'titlestring' item.
 	vim.o.title = true
 end
 
