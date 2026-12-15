@@ -78,14 +78,20 @@ local function dialog_description(value)
 end
 local function publish_attachment(heartbeat_only)
 	if frontend_leaving then return end
-	if not mux.available() then return end
-	-- The server discards an unused window's session once this frontend exits,
-	-- so restore opens a fresh window in the same directory instead.
-	local unused_window = ctx.ui.window_id and not ctx.ui.window_submission
-	local restore = mux.restore_argv(M.config, not unused_window and session_id or nil, selected_cwd)
+	local muxed = mux.available()
+	local restore
+	if muxed then
+		-- The server discards an unused window's session once this frontend exits,
+		-- so restore opens a fresh window in the same directory instead.
+		local unused_window = ctx.ui.window_id and not ctx.ui.window_submission
+		restore = mux.restore_argv(M.config, not unused_window and session_id or nil, selected_cwd)
+	end
 	if M.config.role ~= "conversation" then
-		mux.publish({ role = M.config.role, restore = restore,
-			companion = M.config.role == "sidebar" and mux.sidebar_companion or nil })
+		require("pi-integration.terminal-title").set("pi-console " .. M.config.role)
+		if muxed then
+			mux.publish({ role = M.config.role, restore = restore,
+				companion = M.config.role == "sidebar" and mux.sidebar_companion or nil })
+		end
 		return
 	end
 	local pi_state = snapshot and snapshot.piState or {}
@@ -133,6 +139,8 @@ local function publish_attachment(heartbeat_only)
 	if type(status_message) == "string" then status_message = status_message:gsub("^%l", string.upper)
 	else status_message = nil end
 	if status == "Stopped" then name, slug = "Stopped session", "Stopped session" end
+	require("pi-integration.terminal-title").set(slug)
+	if not muxed then return end
 	mux.publish({ role = "conversation", restore = restore, frontend_attachment = true, host_id = identity, session_id = session_id,
 		server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
 		cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
