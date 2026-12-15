@@ -3,7 +3,7 @@
 local M = {}
 
 function M.set(title)
-	vim.o.titlestring = vim.trim(title:gsub("%c", " ")):gsub("%%", "%%%%") -- '%' starts a 'titlestring' item.
+	vim.o.titlestring = "pi-console - " .. vim.trim(title:gsub("%c", " ")):gsub("%%", "%%%%") -- '%' starts a 'titlestring' item.
 	vim.o.title = true
 end
 

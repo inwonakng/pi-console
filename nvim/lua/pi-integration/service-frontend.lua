@@ -87,7 +87,7 @@ local function publish_attachment(heartbeat_only)
 		restore = mux.restore_argv(M.config, not unused_window and session_id or nil, selected_cwd)
 	end
 	if M.config.role ~= "conversation" then
-		require("pi-integration.terminal-title").set("pi-console " .. M.config.role)
+		require("pi-integration.terminal-title").set(M.config.role)
 		if muxed then
 			mux.publish({ role = M.config.role, restore = restore,
 				companion = M.config.role == "sidebar" and mux.sidebar_companion or nil })
