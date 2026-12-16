@@ -28,9 +28,11 @@ return function(launch_window, launcher, target, session_id, cwd, group, options
 	end
 	if key then pending[key] = true end
 	launch_window(args, env, { host_id = target.expected_host, session_id = session_id, cwd = cwd,
-		intended_group = not session_id and group or nil }, function(opened, err)
+		intended_group = not session_id and group or nil }, function(pane, err)
 		if key then pending[key] = nil end
-		if not opened then
+		if pane then
+			if options and options.on_open then options.on_open(pane) end
+		else
 			if options and options.on_error then options.on_error(err)
 			else require("pi-integration.logs").notify(err, vim.log.levels.ERROR) end
 		end

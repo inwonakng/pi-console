@@ -497,6 +497,16 @@ end
 function M.target(host)
 	return { service_root = host.root, service_remote = host.remote, expected_host = host.host_id }
 end
+local function launch_conversation(host, session_id, cwd, group)
+	local config = require("pi-integration.service-frontend").config
+	local function add_sidebar(pane)
+		mux.ensure_sidebar(config.launcher, pane, function(ok, err)
+			if not ok then notify("Conversation opened without its sidebar: " .. err) end
+		end)
+	end
+	return mux.launch_service(config.launcher, M.target(host), session_id, cwd, group,
+		{ on_open = config.role == "sidebar" and add_sidebar or nil })
+end
 function M.open(entry, in_place)
 	if entry.frontend_pane then return mux.focus(entry.frontend_pane) end
 	local host = M.find(entry.host_id)
@@ -531,7 +541,7 @@ function M.open(entry, in_place)
 			return mux.focus(pane.id)
 		end
 	end
-	return mux.launch_service(frontend.config.launcher, M.target(host), entry.session_id)
+	return launch_conversation(host, entry.session_id)
 end
 local function saved_request(host, envelope, callback)
 	local key = host.host_id .. "/" .. envelope.id
@@ -939,8 +949,7 @@ function M.new_conversation(group)
 					connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
 				end }, function(cwd)
 				if not current() then return end
-				local frontend = require("pi-integration.service-frontend")
-				local opened, err = mux.launch_service(frontend.config.launcher, M.target(host), nil, cwd, group)
+				local opened, err = launch_conversation(host, nil, cwd, group)
 				if not opened then notify(err) end
 			end)
 		end)
@@ -951,9 +960,7 @@ function M.new_in_project(entry)
 	if not host or not host.connected then return nil, "Host disconnected" end
 	local cwd = entry.directory or entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
-	local opened, err = mux.launch_service(
-		require("pi-integration.service-frontend").config.launcher, M.target(host), nil, cwd, entry.group)
-	return opened, err
+	return launch_conversation(host, nil, cwd, entry.group)
 end
 
 local function save_management(host_id, envelope, receipt)

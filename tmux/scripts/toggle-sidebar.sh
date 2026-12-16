@@ -3,12 +3,11 @@
 set -eu
 
 mode=toggle
-if [ "${1-}" = --reflow ]; then
-    mode=reflow
-    shift
-fi
+case "${1-}" in
+    --ensure|--reflow) mode=${1#--}; shift ;;
+esac
 if [ "$#" -ne 1 ] && { [ "$mode" != reflow ] || [ "$#" -ne 2 ]; }; then
-    printf 'Usage: %s PANE_OR_WINDOW_ID | --reflow PANE_OR_WINDOW_ID [SIDEBAR_PANE_ID]\n' "${0##*/}" >&2
+    printf 'Usage: %s [--ensure] PANE_OR_WINDOW_ID | --reflow PANE_OR_WINDOW_ID [SIDEBAR_PANE_ID]\n' "${0##*/}" >&2
     exit 2
 fi
 

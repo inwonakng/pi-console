@@ -315,7 +315,7 @@ local function launch_window(args, env, entry, callback)
 						require("pi-integration.logs").notify("Window opened, but could not focus it in Rex: "
 							.. focus_err, vim.log.levels.WARN)
 					end
-					callback(result)
+					callback(id)
 				end)
 			end)
 		end)
@@ -444,11 +444,12 @@ function M.clear_presentation()
 	last_requested_title, last_label_check = nil, nil
 end
 
-local function launcher_action(launcher, action, callback)
+local function launcher_action(launcher, action, callback, pane)
 	-- Match the helper's 3s budget in rex/pi-console.lua.
-	run({ "bash", launcher, "rex", action, M.pane }, false, callback, 3000)
+	run({ "bash", launcher, "rex", action, pane or M.pane }, false, callback, 3000)
 end
 function M.open_overview(launcher, callback) launcher_action(launcher, "overview", callback) end
 function M.toggle_sidebar(launcher, callback) launcher_action(launcher, "sidebar", callback) end
+function M.ensure_sidebar(launcher, pane, callback) launcher_action(launcher, "ensure-sidebar", callback, pane) end
 
 return M

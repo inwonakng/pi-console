@@ -15,14 +15,14 @@ local function tmux(args)
 end
 
 local function run(mode, target, companion)
-	assert(mode == "toggle" or mode == "reflow", "Invalid sidebar operation")
+	assert(mode == "toggle" or mode == "ensure" or mode == "reflow", "Invalid sidebar operation")
 	assert(target and target:match("^[%%@]%d+$"), "Expected a tmux pane or window ID")
 	assert(not companion or mode == "reflow" and companion:match("^%%%d+$"), "Expected a tmux sidebar pane ID")
 	local window = tmux({ "display-message", "-p", "-t", target, "#{window_id}" })
 	local registry = assert(open_registry(tmux({ "display-message", "-p", "-t", window, "#{socket_path}" })))
 	local panes = tmux({ "list-panes", "-t", window, "-F", "#{pane_id}\t#{pane_dead}" })
 	local entries = assert(registry:entries())
-	local recorded = mode == "toggle" and sidebar_hook.recorded_pane(window, tmux)
+	local recorded = mode ~= "reflow" and sidebar_hook.recorded_pane(window, tmux)
 	local sidebar, companion_present
 	for pane, dead in panes:gmatch("(%%%d+)\t([01])") do
 		if pane == companion then companion_present = true end
@@ -32,6 +32,7 @@ local function run(mode, target, companion)
 			sidebar = pane
 		end
 	end
+	if mode == "ensure" and sidebar then return end
 	if mode == "reflow" and not sidebar then
 		-- Restart handoff can temporarily leave a live pane unregistered.
 		if companion and not companion_present then tmux({ "set-hook", "-wu", "-t", window, sidebar_hook.hook }) end
@@ -83,7 +84,7 @@ local function run(mode, target, companion)
 	-- Check all subtree minimums before creating a process or modifying panes.
 	layout.add(vim.deepcopy(root), 0, width)
 	local cwd = tmux({ "display-message", "-p", "-t", target, "#{pane_current_path}" })
-	local launch = { "split-window", "-fhbd", "-l", tostring(width), "-P", "-F", "#{pane_id}\t#{pane_pid}",
+	local launch = { "split-window", mode == "toggle" and "-fhb" or "-fhbd", "-l", tostring(width), "-P", "-F", "#{pane_id}\t#{pane_pid}",
 		"-e", "PI_CONSOLE_SIDEBAR_COMPANION=1", "-t", target, "-c", cwd, "bash", app_root .. "/bin/pi-console", "--sidebar" }
 	local created, pid = tmux(launch):match("^(%%%d+)\t(%d+)$")
 	assert(created, "tmux did not return the sidebar pane ID and PID")

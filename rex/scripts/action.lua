@@ -221,7 +221,7 @@ local function fit_sidebar(source, sidebar, sibling, owner, requested_ratio, wid
 	}))
 end
 
-local function toggle_sidebar(registry, source)
+local function update_sidebar(registry, source)
 	locked(registry, "sidebar:" .. source.window_id, function()
 		local session = source.session_id
 		local view = must(api("session.view", { session_id = session }))
@@ -229,6 +229,7 @@ local function toggle_sidebar(registry, source)
 			"The invoking Rex window is no longer in this session")
 		local sidebar = registered_block({ window }, must(registry:entries()), "sidebar", true)
 		if sidebar then
+			if action == "ensure-sidebar" then return end
 			must(api("block.close", { session_id = session, block_id = sidebar.block_id, keep_last = true }))
 			return
 		end
@@ -245,7 +246,7 @@ local function toggle_sidebar(registry, source)
 		local cwd = terminal_cwd(source)
 		local created = must(api("session.new_split", {
 			session_id = session, anchor_id = root.block_id or root.split.split_id,
-			direction = "horizontal", side = "before", ratio = ratio, focus = false,
+			direction = "horizontal", side = "before", ratio = ratio, focus = action == "sidebar",
 			layout = layout(cwd, "--sidebar", true),
 		}))
 		local target = reserve(registry, session, created, "sidebar", { companion = true })
@@ -264,7 +265,7 @@ local function run()
 	end
 	local status = must(api("server.status"))
 	local registry = Registry.open("rex", status.host_id, status.instance_id)
-	if action == "sidebar" then toggle_sidebar(registry, source); return end
+	if action == "sidebar" or action == "ensure-sidebar" then update_sidebar(registry, source); return end
 
 	local target = ensure_agents(registry, source)
 	if target.session_id == source.session_id and (action == "toggle" or action == "overview" and target.block_id == block) then

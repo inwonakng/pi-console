@@ -194,7 +194,7 @@ local function launch_window(args, env, entry, callback)
 			command_async({
 				"set-option", "-wqo", "-t", pane, tab_option, json.encode({ pane = pane, name = name }),
 				";", "select-window", "-t", pane, ";", "select-pane", "-t", pane,
-			}, callback)
+			}, function(ok, select_err) callback(ok and pane, select_err) end)
 		end)
 	end)
 end
@@ -278,13 +278,14 @@ function M.clear_presentation()
 	owner_window, retry_refresh = nil, nil
 end
 
-local function launcher_action(launcher, action, callback)
-	vim.system({ "bash", launcher, "tmux", action, M.pane }, { text = true }, vim.schedule_wrap(function(result)
+local function launcher_action(launcher, action, callback, pane)
+	vim.system({ "bash", launcher, "tmux", action, pane or M.pane }, { text = true }, vim.schedule_wrap(function(result)
 		callback(command_result(result))
 	end))
 end
 
 function M.open_overview(launcher, callback) launcher_action(launcher, "overview", callback) end
 function M.toggle_sidebar(launcher, callback) launcher_action(launcher, "sidebar", callback) end
+function M.ensure_sidebar(launcher, pane, callback) launcher_action(launcher, "ensure-sidebar", callback, pane) end
 
 return M

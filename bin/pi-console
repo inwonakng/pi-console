@@ -70,7 +70,8 @@ if [ "${1-}" = "tmux" ]; then
         overview)
             exec bash "$app_root/tmux/scripts/open-agents-overview.sh" "$@"
             ;;
-        sidebar)
+        sidebar|ensure-sidebar)
+            if [ "$action" = ensure-sidebar ]; then set -- --ensure "$@"; fi
             exec bash "$app_root/tmux/scripts/toggle-sidebar.sh" "$@"
             ;;
         *)
@@ -88,7 +89,7 @@ if [ "${1-}" = rex ]; then
             [ "$#" -eq 0 ] || usage
             exec bash "$app_root/rex/scripts/entry.sh" setup
             ;;
-        toggle|new|overview|sidebar)
+        toggle|new|overview|sidebar|ensure-sidebar)
             [ "$#" -le 1 ] || usage
             exec bash "$app_root/rex/scripts/entry.sh" "$action" "${1-${REX_BLOCK-}}"
             ;;
