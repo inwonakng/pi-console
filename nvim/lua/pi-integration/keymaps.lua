@@ -14,6 +14,7 @@ M.specs = {
 		{ lhs = "<leader>?", action = "show_help", desc = "Session help" },
 		{ lhs = "<leader>ph", action = "pick_hosts", desc = "Hosts" },
 		{ lhs = "<leader>ga", action = "assign_group", desc = "Assign session to group" },
+		{ lhs = "<leader>gs", action = "pick_group_session", desc = "Search group sessions (including stopped)" },
 		{ lhs = "<leader>/", action = "pick_command", desc = "Pick Pi command" },
 		{ lhs = "<leader>pi", action = "show_input", desc = "Show Pi input" },
 		{ lhs = "<leader>pc", action = "take_control", desc = "Take control" },

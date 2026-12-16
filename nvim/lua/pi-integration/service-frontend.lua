@@ -2327,6 +2327,11 @@ function M.assign_group()
 		if not ok then notify(err, vim.log.levels.ERROR) end
 	end)
 end
+function M.pick_group_session()
+	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
+	local group = session_group(host and host.rows) or "Ungrouped"
+	require("pi-integration.service-hosts").history_picker(nil, { all_hosts = true, group = group })
+end
 function M.change_cwd(path)
 	if not hello or not job then notify("Connect to a host before choosing its directory."); return end
 	-- No conversation to leave: nothing submitted, and the session (if any) is an
