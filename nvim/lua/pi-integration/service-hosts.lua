@@ -1102,6 +1102,11 @@ end
 local function pick_host(callback, on_all)
 	M.start()
 	local choices = sorted_hosts()
+	-- Start the picker on the last chosen host.
+	local loaded, recent = pcall(store.load, "last-host", vim.empty_dict())
+	for index, host in ipairs(loaded and choices or {}) do
+		if host.key == recent.key then table.insert(choices, 1, table.remove(choices, index)); break end
+	end
 	if on_all then table.insert(choices, 1, { alias = "All hosts (connected)", all = true }) end
 	table.insert(choices, { alias = "+ Add host", add = true })
 	vim.ui.select(choices, { prompt = "Hosts", format_item = function(host)
@@ -1112,6 +1117,8 @@ local function pick_host(callback, on_all)
 		if not host then return end
 		if host.all then on_all(); return end
 		if host.add then edit(); return end
+		local saved, err = store.update("last-host", vim.empty_dict(), function(data) data.key = host.key; return true end)
+		if not saved then require("pi-integration.logs").add("warn", tostring(err)) end
 		callback(host)
 	end)
 end

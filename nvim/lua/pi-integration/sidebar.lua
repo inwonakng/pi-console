@@ -240,7 +240,10 @@ function M.open(config)
 		vim.ui.input({ prompt = "Filter sessions/hosts: ", default = query }, function(value) if value then query = value; refresh() end end)
 	end, "Search sessions/hosts")
 	map("c", function() query = ""; refresh() end, "Clear search")
-	map("<leader>pn", function() require("pi-integration.service-hosts").new_conversation() end, "New conversation on chosen host")
+	map("<leader>pn", function()
+		local node = selected()
+		require("pi-integration.service-hosts").new_conversation(node and (node.kind == "group" and node.id or node.group) or nil)
+	end, "New conversation on chosen host in selected group")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Sidebar", "", "## Keys", "" }
 		for _, spec in ipairs(mapping_specs) do
