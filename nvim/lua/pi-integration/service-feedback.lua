@@ -74,9 +74,8 @@ function M.reconcile(entries, snapshot)
 		end
 	end
 end
--- Local turns are display-only. Queue identities and observed message keys
--- replace them with owner history without matching text or authorizing delivery.
-function M.timeline_messages(entries, session, snapshot)
+-- Main transcript user messages come only from Pi's conversation history.
+function M.timeline_messages(entries, session, snapshot, echo_side_prompts)
 	local conversation = snapshot and snapshot.conversation or {}
 	-- Snapshot content is immutable; only the renderer's message-key wrapper is local.
 	local history = {}
@@ -90,7 +89,8 @@ function M.timeline_messages(entries, session, snapshot)
 		positions[key] = index
 	end
 	local buckets, unmatched, queued = {}, {}, {}
-	local function place(text, error, timeline, status)
+	local function place(text, error, timeline, status, echo)
+		if not echo and (not error or error == "") then return end
 		local observed_key = timeline and timeline.observedMessage
 		local observed = positions[observed_key]
 		local at
@@ -106,7 +106,7 @@ function M.timeline_messages(entries, session, snapshot)
 			elseif timeline.afterMessage and not ambiguous[timeline.afterMessage] then at = positions[timeline.afterMessage] end
 		end
 		local messages = {}
-		if not observed or ambiguous[observed_key] then
+		if echo and (not observed or ambiguous[observed_key]) then
 			table.insert(messages, { role = "user", content = { { type = "text", text = text } } })
 		end
 		if error and error ~= "" then
@@ -125,7 +125,7 @@ function M.timeline_messages(entries, session, snapshot)
 	for _, entry in ipairs(entries) do
 		if entry.sessionId == session and entry.operation == "prompt.submit" and entry.status ~= "Not sent"
 			and not queued[queue_id(entry)] then
-			place(entry.payload.text, entry.error, entry.timeline, entry.status)
+			place(entry.payload.text, entry.error, entry.timeline, entry.status, echo_side_prompts)
 		end
 	end
 	for _, permission in ipairs(conversation.permissions or {}) do
@@ -204,6 +204,6 @@ function M.side_timeline_messages(entries, session, side)
 		omittedPermissions = side.permissions and side.permissions.omitted,
 		partialAssistant = side.partialMessage and { message = side.partialMessage },
 		diagnostics = side.error and { { message = side.error, afterMessage = keys[#keys] or vim.NIL } },
-	} })
+	} }, true)
 end
 return M
