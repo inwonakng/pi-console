@@ -34,11 +34,6 @@ function M.snapshot()
 	return vim.deepcopy(startup)
 end
 
-function M.is_dev(entry)
-	return type(entry) == "table"
-		and ((type(entry.build) == "table" and entry.build.channel == "dev") or entry.channel == "dev")
-end
-
 function M.label(build)
 	build = build or startup
 	if build.channel == "dev" then

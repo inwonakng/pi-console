@@ -6,7 +6,6 @@ local list_cursor = require("pi-integration.list-cursor")
 local icons = require("pi-integration.status-icons")
 local statusline = require("pi-integration.statusline")
 local local_activity = require("pi-integration.local-activity")
-local build_info = require("pi-integration.build-info")
 local group_colors = require("pi-integration.group-colors")
 local session_navigation = require("pi-integration.session-navigation")
 local M = {}
@@ -244,13 +243,11 @@ function M.open(config)
 			else
 				local entry = node.entry
 				local prefix = " " .. session_list.session_prefix(node)
-				local badge = build_info.is_dev(entry) and "DEV " or ""
 				local suffix = (node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or "") .. session_list.command_suffix(entry)
-				table.insert(lines, prefix .. badge .. text(entry.title) .. suffix)
+				table.insert(lines, prefix .. text(entry.title) .. suffix)
 				local pin_icon, pin_hl = icons.pin(entry.pinned)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
-				if badge ~= "" then highlight(row, #prefix, #prefix + 3, "PiBuildDev") end
-				highlight(row, #prefix + #badge, #lines[row] - #suffix, entry.is_new_session and "PiOverviewNewSession" or "PiOverviewTitle")
+				highlight(row, #prefix, #lines[row] - #suffix, entry.is_new_session and "PiOverviewNewSession" or "PiOverviewTitle")
 				if suffix ~= "" then highlight(row, #lines[row] - #suffix, #lines[row], "PiSubagent") end
 				local values = metadata(entry)
 				local indicators, spans = indicator_columns(entry)

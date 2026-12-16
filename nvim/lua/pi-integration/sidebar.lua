@@ -149,10 +149,6 @@ function M.open(config)
 				local pin_icon, pin_hl = icons.pin(entry.pinned)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				highlight(row, 1 + #session_list.session_prefix(node), #prefix - 1, icons.highlight(entry.status))
-				if build_info.is_dev(entry) then
-					highlight(row, #prefix, #prefix + 3, "PiBuildDev")
-					prefix = prefix .. "DEV "
-				end
 				table.insert(lines, prefix .. truncate(entry.title, width - vim.fn.strdisplaywidth(prefix)))
 				local project = text(entry.project)
 				if project == "" then project = text(entry.directory) ~= "" and entry.directory or entry.cwd end
