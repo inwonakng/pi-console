@@ -33,30 +33,25 @@ local function read_file(path, contents)
 		{ role = "toolResult", toolCallId = "read-1", toolName = "read", content = { { type = "text", text = contents } } }
 end
 
-local hero = vim.iter(scenario.sessions):find(function(row) return row.slug == "hero-redesign" end)
-local read, result = read_file("styles/hero.css", ".hero { display: grid; grid-template-columns: 1fr 1fr; height: 520px; gap: 2rem; }")
-local diagnosis = [[The hero keeps two columns and a fixed height even on narrow screens. At 375px the headline wraps to five lines and pushes the button below the fold.
+local session = vim.iter(scenario.sessions):find(function(row) return row.slug == "session-search" end)
+local read, result = read_file("docs/USAGE.md", "Search uses ripgrep regex over the displayed title, directory, and timestamp.")
+local answer = reply(session.reply)
+local conversation = { user(session.prompt), read, result, answer }
+local reasoning = [[The user remembers the project, so the directory is a better search term than the session title.
 
-I would switch to a single column below `720px` and let the content set the height.]]
-local answer = reply(diagnosis)
-local conversation = { user(hero.prompt), read, result, answer }
-local reasoning = [[The layout needs to fit the text, rather than a particular phone.
+## Session history or overview?
 
-## Width budget
+Closing a window can remove the row from the overview. The history picker still lists saved conversations, even if the session is no longer running.
 
-At 375px, the current 6rem padding on each side leaves only 183px. Subtract the 32px gap and each column gets about 76px. Even a short headline will wrap at that width.
+The picker searches the directory as well as the title. A short project name like `pi-console` should narrow the list without requiring the full path.
 
-At 720px a single column with 24px gutters has 672px available. That gives the headline room to wrap without forcing the call to action off screen.
+## Identifying the right conversation
 
-## Reading order
+Several sessions can share a directory. Yesterday's timestamp helps, but the transcript preview is the best way to recognize the last exchange.
 
-The markup already puts the heading and button before the illustration. Keeping that order in the grid also keeps keyboard navigation consistent with the visual order.
+## Keeping it handy
 
-## Checks
-
-- Compare the layout at 320px, 375px and 720px.
-- Check a longer translated headline at 200% zoom.
-- Leave the desktop grid alone above the breakpoint.]]
+Pinning a session makes it visible in the overview after the window closes. Mention that after the recovery steps so the user can get back to work first.]]
 
 local function records(turns)
 	local lines = {}
@@ -69,14 +64,14 @@ end
 local views = {}
 views.regular = function() return "chat box", "Git" end
 views["question-picker"] = function()
-	local event = { method = "select", id = "hero-layout", title = vim.json.encode({
-		kind = "pi_compact_select", prompt = "Where should the illustration go on mobile?",
+	local event = { method = "select", id = "session-follow-up", title = vim.json.encode({
+		kind = "pi_compact_select", prompt = "How would you like to continue the conversation?",
 		previews = {
-			["Below the button"] = "Keep the **headline and call to action** together. The illustration follows the button in the normal reading order.",
-			["Above the headline"] = "Show the illustration first, with a shorter crop on smaller phones.",
-			["Hide it on mobile"] = "Use the space for the headline and button only.",
+			["Resume the session"] = "Pick up where you left off. The **entire conversation** stays in context.",
+			["Fork before a prompt"] = "Edit an earlier prompt in a new session. The original stays open.",
+			["Clone through a reply"] = "Keep the selected reply and try a different follow-up in a new session.",
 		},
-	}), options = { "Below the button", "Above the headline", "Hide it on mobile", "Write a custom response" } }
+	}), options = { "Resume the session", "Fork before a prompt", "Clone through a reply", "Write a custom response" } }
 	state.pending_ui_requests[event.id] = { label = event.method }
 	state.active_ui_request_id = event.id
 	require("pi-integration.events").open_dialog(ctx, event, function() end)
@@ -84,34 +79,37 @@ views["question-picker"] = function()
 end
 views["reasoning-view"] = function()
 	require("pi-integration.thinking-output").open_float(ctx, state.next_thinking_output_id)
-	return "Width budget"
+	return "Session history or overview?"
 end
 views["subagent-transcript"] = function()
-	local inspect, markup = read_file("templates/home.html", "<div class='hero'><section>...</section><img alt='' /></div>")
-	local child = { user("Review the mobile hero for accessibility. Check reading order, zoom and keyboard navigation."),
-		inspect, markup, reply([[The source order already works for screen readers. The headline and link come before the decorative image.
+	local inspect, picker = read_file("nvim/lua/pi-integration/history-picker.lua", 'prompt = "Sessions on " .. label .. " (regex) > "')
+	local child = { user("Check the pi-console guide against the session picker. Can I find a session by project directory?"),
+		inspect, picker, reply([[Yes. The picker searches each displayed row, including the directory and timestamp.
 
-## Mobile review
+## Documentation review
 
-- Keep the illustration below the button. That matches the source order without a CSS `order` override.
-- Keep `alt=""` on the image so it is skipped by screen readers.
-- Replace the fixed height with `height: auto` to prevent clipping at 200% zoom.
+The guide suggests `pwd:.*console`. The picker shows the path without a `pwd:` prefix, so that example can miss the session.
 
-The call to action is a native link with a visible focus ring. No keyboard changes are needed.]]) }
+Try one of these searches instead:
+
+- `pi-console` matches the project name in a title or directory.
+- `/projects/pi-console` narrows the matches to that path.
+
+Check the transcript preview before pressing Enter.]]) }
 	-- The transcript includes a wall-clock timestamp in its front matter.
 	local date = os.date
 	os.date = function(format, time) return date(format, time or 1738591200) end
-	require("pi-integration.spawn-transcript").open(ctx, "runs/mobile-review/transcript.jsonl",
-		"Accessibility review", nil, records(child), true)
+	require("pi-integration.spawn-transcript").open(ctx, "runs/picker-review/transcript.jsonl",
+		"Session picker review", nil, records(child), true)
 	os.date = date
-	return "Mobile review"
+	return "Documentation review"
 end
 views["session-picker"] = function()
 	local owners = {}
 	for index, row in ipairs(scenario.sessions) do
 		row.id = row.slug
 		row.timestamp = string.format("2025-02-03 %02d:00 UTC", 15 - index)
-		local turns = row == hero and conversation or { user(row.prompt), reply(row.reply) }
+		local turns = row == session and conversation or { user(row.prompt), reply(row.reply) }
 		owners[row] = {
 			host = { host_id = "local", hello = { capabilities = { "host.history" } } },
 			current = function() return true end,
@@ -121,7 +119,7 @@ views["session-picker"] = function()
 	require("pi-integration.history-picker").pick("local", scenario.sessions, owners, function(row)
 		return row.timestamp .. " | " .. row.title .. " | ~/projects/" .. row.dir .. " | " .. row.id .. " (Stopped)"
 	end, function() end, { on_archive = function() end, on_delete = function() end, on_toggle_view = function() end })
-	return "Sessions on local", "two columns"
+	return "Sessions on local", "session picker"
 end
 views["tree-view"] = function()
 	local entries = {}
@@ -133,13 +131,13 @@ views["tree-view"] = function()
 		end
 		return parent
 	end
-	local start = turn(nil, hero.prompt, diagnosis)
-	local crop = turn(start, "Try a smaller illustration above the headline.", "A shallow crop keeps the logo visible at 375px.")
-	turn(crop, "How does it look on smaller phones?", "The button still falls below the fold at 320px.")
-	turn(start, "What if we hide the illustration?", "The button fits, but the page loses its main visual cue.")
-	local stack = turn(start, "Put the illustration below the button instead.", "The mobile layout now follows the source order.")
-	turn(stack, "Check the tablet breakpoint too.", "The original two-column layout still fits at 768px.")
-	local leaf = turn(stack, "Check the layout at 200% zoom.", "The headline wraps without clipping. The button stays above the illustration at every tested size.")
+	local start = turn(nil, session.prompt, session.reply)
+	local search = turn(start, "Can I search for yesterday's sessions?", "Yes. The picker searches the timestamp too.")
+	turn(search, "What time zone does it use?", "The session list shows timestamps in UTC.")
+	turn(start, "How do I keep this session in the overview?", "Press Space p p in the conversation to pin it.")
+	local fork = turn(start, "I found it. Can I try a different prompt?", "Open the tree with Space h and select the user turn.")
+	turn(fork, "What if I want to keep the reply?", "Select the reply and press c to clone through that turn.")
+	local leaf = turn(fork, "Let's rewrite the prompt instead.", "Press f to fork. The prompt opens in a new session, ready to edit. The original stays open.")
 	ctx.messages = require("pi-integration.utils.message")
 	ctx.tree = { writable = function() return true end, read = function(done) done({ entries = entries, leafId = leaf }) end }
 	require("pi-integration.tree").show(ctx)
@@ -147,7 +145,7 @@ views["tree-view"] = function()
 end
 
 local function show()
-	state.session_id, state.session_name, state.session_cwd = hero.slug, hero.title, "~/projects/" .. hero.dir
+	state.session_id, state.session_name, state.session_cwd = session.slug, session.title, "~/projects/" .. session.dir
 	state.host_name, state.connection_status, state.client_status = "local", "connected", "active"
 	state.provider, state.model_id, state.thinking_level = scenario.model.provider, scenario.model.id, "medium"
 	state.session_stats = { tokens = { input = 2480, output = 438 }, contextUsage = { tokens = 2918, contextWindow = 200000 } }
@@ -167,23 +165,6 @@ And when the agent takes a wrong turn, you can fork the conversation and try ano
 		}
 	elseif view == "reasoning-view" then
 		table.insert(answer.content, 1, { type = "thinking", thinking = reasoning })
-	elseif view ~= "question-picker" then
-		answer.content[1].text = diagnosis .. [[
-
-
-Add this after the desktop layout in `styles/hero.css`:
-
-```css
-@media (max-width: 720px) {
-  .hero {
-    grid-template-columns: 1fr;
-    height: auto;
-    padding: 2rem 1.5rem;
-  }
-}
-```
-
-The illustration already follows the button in the markup, so no HTML changes are needed.]]
 	end
 	state.workspace.project = state.session_cwd
 	layout.open(ctx)

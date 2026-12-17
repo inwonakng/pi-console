@@ -1,59 +1,59 @@
 {
   "model": { "provider": "demo", "id": "demo-model", "name": "Demo model" },
-  "groups": ["Website", "Thesis"],
-  "conversation": "Related work on retrieval-augmented agents",
+  "groups": ["Neovim", "Web UI"],
+  "conversation": "Fork vs clone",
   "sessions": [
     {
-      "dir": "homepage",
-      "group": "Website",
-      "title": "Landing page hero redesign",
-      "slug": "hero-redesign",
-      "prompt": "The hero section on the landing page feels cramped on mobile. Can you rework the layout so the headline and call to action have more room?",
-      "turn": "working",
-      "reasoning": "The hero uses a fixed height and a two-column grid down to 320px. I should check the breakpoints in styles/hero.css first, then switch to a single column below 720px. "
-    },
-    {
-      "dir": "homepage",
-      "group": "Website",
-      "title": "Broken links in blog footer",
-      "slug": "footer-links",
-      "prompt": "Some links in the blog footer return 404. Find them and tell me what they should point to.",
+      "dir": "pi-console",
+      "group": "Neovim",
+      "title": "Find a lost session",
+      "slug": "session-search",
+      "prompt": "I closed a pi-console window yesterday. I remember the project but not the session title. How do I get it back?",
       "turn": "reply",
-      "reply": "Three footer links are broken:\n\n- `/blog/archive` moved to `/blog/all`\n- `/rss` should be `/feed.xml`\n- `/about-me` was renamed to `/about`\n\nThe footer template is `templates/footer.html`. Want me to update it?"
+      "reply": "Closing the window leaves the conversation in your history. In normal mode, press **Space s** to open the session picker.\n\n1. Type the project name. The search also checks the directory.\n2. Move through the matches and read the transcript preview.\n3. Press **Enter** to resume the conversation.\n\nIf you use it often, press **Space p p** to pin it in the overview."
     },
     {
-      "dir": "thesis",
-      "group": "Thesis",
-      "title": "Plotting ablation results",
-      "slug": "ablation-plots",
-      "prompt": "Write a script that plots the ablation results in results/ablation.csv as grouped bar charts.",
+      "dir": "pi-console",
+      "group": "Neovim",
+      "title": "Tool output splits",
+      "slug": "tool-preview",
+      "prompt": "Explore a split view for long tool output in pi-console. Keep the current floating view as the default.",
+      "turn": "working",
+      "reasoning": "I will check how the transcript opens a tool result and how focus returns to the parent window when it closes."
+    },
+    {
+      "dir": "pi-console",
+      "group": "Web UI",
+      "title": "Mobile session guide",
+      "slug": "mobile-sessions",
+      "prompt": "Draft a short guide to finding a Pi session on a phone.",
       "turn": "approval",
       "tool": {
         "name": "write",
         "arguments": {
-          "path": "scripts/plot_ablation.py",
-          "content": "import pandas as pd\nimport matplotlib.pyplot as plt\n\nresults = pd.read_csv(\"results/ablation.csv\")\nresults.pivot(index=\"dataset\", columns=\"variant\", values=\"accuracy\").plot.bar()\nplt.ylabel(\"Accuracy\")\nplt.tight_layout()\nplt.savefig(\"figures/ablation.pdf\")\n"
+          "path": "docs/mobile.md",
+          "content": "# Finding a session on your phone\n\nFilter the session list by title or directory. Tap a session to read the transcript.\n"
         }
       },
-      "reply": "Saved `scripts/plot_ablation.py`."
+      "reply": "Drafted the guide in `docs/mobile.md`."
     },
     {
-      "dir": "thesis",
-      "group": "Thesis",
-      "title": "Related work on retrieval-augmented agents",
-      "slug": "related-work",
-      "prompt": "Summarize the related work section in chapters/related.tex and point out any gaps.",
+      "dir": "pi-console",
+      "group": "Web UI",
+      "title": "Mobile prompt editor",
+      "slug": "mobile-editor",
+      "prompt": "What should I check before changing the pi-console prompt editor on mobile?",
       "turn": "reply",
-      "reasoning": "The section covers retrieval augmentation and tool use, but not evaluation. ",
-      "reply": "The section groups prior work into retrieval-augmented generation and tool-using agents. Two gaps stand out:\n\n1. No discussion of how agents are evaluated over long horizons.\n2. The memory subsection cites only work before 2024."
+      "reply": "Try a multiline draft with the keyboard open. Check that the last line stays visible and the send button stays within reach. Then switch sessions and come back to check the draft."
     },
     {
-      "dir": "dotfiles",
-      "title": "Tidy tmux key bindings",
-      "slug": "tmux-bindings",
-      "prompt": "My tmux.conf has a lot of duplicated bindings. Which ones can I remove?",
+      "dir": "pi-console",
+      "title": "Fork vs clone",
+      "slug": "fork-or-clone",
+      "prompt": "I want to try a different approach without losing the original conversation. Should I fork or clone it in pi-console?",
       "turn": "reply",
-      "reply": "`bind r source-file` and `bind | split-window -h` are each defined twice. The later definitions win, so you can remove lines 12 and 31."
+      "reasoning": "The difference is whether the selected turn should be included in the new session.",
+      "reply": "**Fork** if you want to rewrite a prompt. **Clone** if you want to keep the answer and try a different follow-up.\n\nIn Neovim, press **Space h** to open the tree.\n\n- Select a user turn and press **f** to put that prompt back in the editor.\n- Select a turn and press **c** to copy the conversation through that turn.\n\nBoth keep the original session open. Neither copies your project files."
     }
   ]
 }

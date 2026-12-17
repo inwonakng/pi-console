@@ -15,8 +15,8 @@ out=${SCREENSHOT_OUT:-$repo/assets}
 demo=${SCREENSHOT_ROOT:-/tmp/pi-demo}
 model_port=${SCREENSHOT_MODEL_PORT:-18490}
 service_port=${SCREENSHOT_SERVICE_PORT:-18443}
-cols=${SCREENSHOT_COLS:-180}
-rows=${SCREENSHOT_ROWS:-50}
+cols=${SCREENSHOT_COLS:-144}
+rows=${SCREENSHOT_ROWS:-36}
 tmux_conf=${SCREENSHOT_TMUX_CONF:-$here/tmux.conf}
 marker=.pi-console-screenshots
 
@@ -186,7 +186,7 @@ else
 fi
 
 log "Preparing demo home in $demo"
-mkdir -p "$demo/.pi/agent" "$XDG_CONFIG_HOME/pi-console" "$demo/projects"/{homepage/styles,thesis,dotfiles}
+mkdir -p "$demo/.pi/agent" "$XDG_CONFIG_HOME/pi-console" "$demo/projects/pi-console/docs"
 touch "$demo/$marker"
 node -e '
 const [scenario, port] = process.argv.slice(1);
@@ -208,26 +208,7 @@ server:
 access-mode:
   write-paths: []
 EOF
-cat > "$demo/projects/homepage/styles/hero.css" <<'EOF'
-.hero {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2rem;
-  height: 520px;
-  padding: 4rem 6rem;
-}
-
-.hero h1 {
-  font-size: 3.5rem;
-  line-height: 1.1;
-}
-
-.hero .cta {
-  align-self: end;
-  padding: 0.75rem 1.5rem;
-  border-radius: 999px;
-}
-EOF
+cp "$repo/nvim/lua/pi-integration/history-picker.lua" "$demo/projects/pi-console/history-picker.lua"
 
 log "Starting scripted model and service"
 node "$here/fake-model.mjs" "$here/scenario.json" "$model_port" > "$demo/fake-model.log" 2>&1 &
@@ -236,8 +217,8 @@ sleep 0.5
 kill -0 "$model_pid" 2>/dev/null || { printf 'Scripted model failed to start; is port %s in use?\n' "$model_port" >&2; exit 1; }
 "${launcher[@]}" server start --port "$service_port" >/dev/null
 
-demo_tmux new-session -d -s main -x "$cols" -y "$rows" -n editor -c "$demo/projects/homepage" \
-    nvim --clean -c 'set number termguicolors' styles/hero.css
+demo_tmux new-session -d -s main -x "$cols" -y "$rows" -n editor -c "$demo/projects/pi-console" \
+    nvim --clean -c 'set number termguicolors' history-picker.lua
 demo_tmux source-file "$app/tmux/pi-console.conf"
 main_pane=$(demo_tmux display-message -p -t main '#{pane_id}')
 

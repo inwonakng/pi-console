@@ -27,9 +27,63 @@ setups. Future maintenance and support are not guaranteed.
 - Supports multi-device setup, allowing for attaching/detaching to sessions on different devices.
 - PWA compatible web UI for simplified experience.
 
+## Screenshots
+
+The Neovim overview shows which conversations need an answer and which are
+still working. Expand a section below to see the corresponding view.
+
 ![Session overview showing working, waiting, and completed conversations](assets/overview.png)
 
-The Neovim overview groups conversations by project and shows their current status.
+<details>
+<summary>Session picker and transcript preview</summary>
+
+Press `Space s` and type a project name. Read the preview to find the right
+conversation, even if you forgot its title.
+
+![Session picker showing pi-console conversations and a preview of the selected transcript](assets/session-picker.png)
+
+</details>
+
+<details>
+<summary>Conversation tree</summary>
+
+Press `Space h` to explore branches. Fork an earlier prompt to rewrite it, or
+clone through a reply to try a different follow-up.
+
+![Conversation tree with branches for finding, pinning, and forking a session](assets/tree-view.png)
+
+</details>
+
+<details>
+<summary>Tool output and reasoning trace</summary>
+
+Open a reasoning trace or tool result in a floating buffer. Press `q` to
+return to the transcript.
+
+![Reasoning trace comparing the session picker with the overview](assets/reasoning-view.png)
+
+</details>
+
+<details>
+<summary>Subagent transcript</summary>
+
+Follow a subagent's review without leaving the parent conversation.
+
+![Subagent checking a directory search example against the session picker](assets/subagent-transcript.png)
+
+</details>
+
+<details>
+<summary>Question picker</summary>
+
+Choose an answer or type your own in the input pane. Your draft returns when
+the dialog closes. This example uses a separately installed question extension.
+
+![Inline picker asking whether to resume, fork, or clone a conversation](assets/question-picker.png)
+
+</details>
+
+### Web UI
 
 <p align="center">
   <img src="assets/webui-overview.png" alt="Mobile web UI session overview with filters and conversation statuses" width="300">
@@ -165,8 +219,7 @@ in normal mode.
 | `<leader>m` / `<leader>t` | Choose the model / thinking level             |
 | `<leader>pq`              | Review queued prompts                         |
 
-The [user guide](docs/USAGE.md) covers conversation controls, screenshots, and
-optional features.
+The [user guide](docs/USAGE.md) covers conversation controls and optional features.
 
 ## Use with tmux
 

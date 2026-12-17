@@ -145,6 +145,8 @@ with `:PiConsoleVersion`, and service builds with `pi-console server status`.
 
 ## Sessions and dialogs
 
+See the [screenshots in the README](../README.md#screenshots) for examples of these views.
+
 ### Session overview
 
 This is where I go when I've lost track of which conversation is doing what.
@@ -192,18 +194,14 @@ The overview also provides `/` to filter and `c` to clear the filter. Filtering
 hides groups without matching sessions but never deletes them. I keep the overview
 bound to `<prefix>o` so I don't have to remember where each conversation lives.
 
-![Session overview showing working, idle, and waiting conversations](../assets/overview.png)
-
 <details>
 <summary>Session picker and transcript preview</summary>
 
 When I want to pick up an older conversation, I search for it here and check
 the transcript preview before opening it. Like the other pickers, this uses
 [fzf-lua](https://github.com/ibhagwan/fzf-lua). Search uses ripgrep regex over
-the displayed title, directory, and timestamp; `pwd:.*console` filters by directory.
+the displayed title, directory, and timestamp; `/projects/pi-console` matches that directory.
 You can also select several sessions at once to archive or delete them.
-
-![Session history picker with a preview of the selected conversation](../assets/session-picker.png)
 
 </details>
 
@@ -242,15 +240,13 @@ summary jumps, and refresh.
   arbitrary external effects cannot be undone.
 - `<C-f>` / `<C-b>` scroll the preview, `r` refreshes, and `q` closes the tree.
 
-![Conversation tree showing multiple branches and the current message](../assets/tree-view.png)
-
 </details>
 
 <details>
 <summary>Tool output and reasoning trace</summary>
 
 Tool output, reasoning traces, and skill invocations open in floating buffers
-when you want a closer look. This screenshot shows the agent's reasoning trace.
+when you want a closer look.
 Press `q` to close it, or use `<C-h/j/k/l>` to return to the conversation.
 
 Codemode's internal tools stay within its parent call rather than appearing as
@@ -258,18 +254,13 @@ separate transcript entries. Its detail view shows JavaScript-highlighted source
 and wrapped output, reading Pi's full saved output when available. If that
 temporary file is unavailable, the view labels the truncated recorded fallback.
 
-![The agent's reasoning trace in a floating buffer over the conversation](../assets/reasoning-view.png)
-
 </details>
 
 <details>
 <summary>Subagent transcript</summary>
 
 You can check what a subagent is doing without leaving the parent conversation.
-The subagent menu lets you open its transcript or send actions to it; this
-screenshot shows a reviewer's transcript.
-
-![Subagent transcript opened over the parent conversation](../assets/subagent-transcript.png)
+Use the subagent menu to open its transcript or send it instructions.
 
 </details>
 
@@ -291,8 +282,6 @@ shows an inspect-only view for viewers.
 This presentation also works for
 standard dialogs from other extensions. The question tool itself is supplied by a
 separately installed extension.
-
-![Question picker with multiple choices and a custom response option](../assets/question-picker.png)
 
 </details>
 
