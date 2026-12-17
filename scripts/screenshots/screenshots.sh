@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Regenerate README screenshots from a scripted, isolated demo environment.
 #
-# Starts a private pi-console service, a scripted model endpoint and separate
-# tmux servers under a throwaway HOME, drives real frontends through tmux, then
-# renders the screens and the web UI with Playwright. Your own service,
+# Pass a conversation view name or `all` for service-free fixtures.
+# With no arguments, start a private service, a scripted model endpoint and separate
+# tmux servers under a throwaway HOME, drive real frontends through tmux, then
+# render the screens and the web UI with Playwright. Your own service,
 # sessions, settings and tmux are not touched. See MAINTAINING.md.
 set -euo pipefail
 
@@ -23,6 +24,67 @@ marker=.pi-console-screenshots
     printf 'Missing screenshot dependencies. Run:\n  npm ci --prefix scripts/screenshots\n  npx --prefix scripts/screenshots playwright install chromium\n' >&2
     exit 1
 }
+if [ "$#" -gt 0 ]; then
+    views=(regular question-picker subagent-transcript session-picker tree-view reasoning-view)
+    if [ "$#" -eq 1 ] && [ "$1" = all ]; then set -- "${views[@]}"; fi
+    for view in "$@"; do
+        valid=no
+        for name in "${views[@]}"; do
+            if [ "$view" = "$name" ]; then valid=yes; break; fi
+        done
+        if [ "$valid" = no ]; then
+            printf 'Expected all or a view: %s\n' "${views[*]}" >&2
+            exit 2
+        fi
+    done
+    node "$here/render.mjs" check
+    mkdir -p "$out"
+    work=$(mktemp -d "${TMPDIR:-/tmp}/pi-shots.XXXXXXXX")
+    fixture_tmux() { tmux -S "$work/tmux" -f /dev/null "$@"; }
+    cleanup_fixtures() {
+        if [ -S "$work/tmux" ]; then fixture_tmux kill-server; fi
+        rm -rf -- "$work"
+    }
+    trap cleanup_fixtures EXIT
+    unset TMUX TMUX_PANE NVIM
+    while read -r name; do unset "$name"; done < <(compgen -e | grep '^PI_')
+    source "$app/bin/channel-env.sh"
+    export XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+    export NVIM_APPNAME=$PI_CONSOLE_NVIM_APPNAME COLORTERM=truecolor
+    cols=${SCREENSHOT_COLS:-136} rows=${SCREENSHOT_ROWS:-42}
+    # Wait for the requested content (including asynchronous fzf previews)
+    # and a settled frame, not just a running Neovim process.
+    frame_ready() {
+        local expected
+        [ -s "$work/$view.ready" ] || return 1
+        fixture_tmux capture-pane -t "$view" -p > "$work/screen"
+        while IFS= read -r expected; do
+            grep -F -- "$expected" "$work/screen" >/dev/null || return 1
+        done < "$work/$view.ready"
+        fixture_tmux capture-pane -t "$view" -p -e -N > "$work/$view.ansi"
+        sleep 0.2
+        fixture_tmux capture-pane -t "$view" -p -e -N | cmp -s - "$work/$view.ansi"
+    }
+    for view in "$@"; do
+        printf '==> Capturing %s\n' "$view" >&2
+        fixture_tmux start-server \; set-option -g status off \; set-option -g default-terminal tmux-256color \; \
+            new-session -d -s "$view" -x "$cols" -y "$rows" -c "$work" \
+            env HOME="$work" XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
+            TZ=UTC SCREENSHOT_VIEW="$view" nvim -i NONE -u "$here/fixture.lua"
+        deadline=$((SECONDS + 20))
+        until frame_ready; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+                printf 'Timed out waiting for %s\n' "$view" >&2
+                fixture_tmux capture-pane -t "$view" -p >&2
+                exit 1
+            fi
+            sleep 0.2
+        done
+        node "$here/render.mjs" terminal "$work/$view.ansi" "$out/$view.png" "$cols" "$rows"
+    done
+    exit 0
+fi
+
 [ -f "$app/server/dist/cli.js" ] && [ -d "$app/pi/node_modules" ] || {
     printf 'pi-console build missing in %s. Build it (see MAINTAINING.md) or set PI_CONSOLE_APP to an installed release.\n' "$app" >&2
     exit 1
