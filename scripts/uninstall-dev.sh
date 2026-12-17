@@ -23,6 +23,9 @@ install_lock="$install_root.install-lock"
 mkdir -- "$install_lock" 2>/dev/null || fail "Installer already running or stale lock: $install_lock"
 trap 'rmdir -- "$install_lock"' EXIT
 dev_install_root
+if [ -n "$installed_checkout" ] && [ "$installed_checkout" != "$project_root" ]; then
+    fail "Dev installation belongs to another checkout: $installed_checkout"
+fi
 
 # Only remove wrappers whose full contents identify this checkout. Other dev
 # checkouts and both stable commands are deliberately left alone.

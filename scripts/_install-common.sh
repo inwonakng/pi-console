@@ -91,9 +91,11 @@ dev_install_root() {
     [ "$install_root" != "$bin_dir" ] || fail 'Application and command directories must differ.'
     case "$bin_dir/" in "$install_root/"*) fail 'Command directory must be outside the application directory.' ;; esac
     marker="$install_root/.pi-console-dev-install"
+    installed_checkout=
     if [ -e "$install_root" ]; then
-        [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(value "$marker" checkout)" = "$project_root" ] \
-            || fail "Dev installation belongs to another checkout or is unowned: $install_root"
+        [ ! -L "$marker" ] && [ -f "$marker" ] || fail "Unmanaged dev installation: $install_root"
+        installed_checkout=$(value "$marker" checkout)
+        [[ "$installed_checkout" = /* ]] || fail "Invalid dev installation marker: $marker"
         [ ! -L "$install_root/versions" ] && [ -d "$install_root/versions" ] || fail 'Invalid dev versions directory.'
         [ -L "$install_root/current" ] || fail 'Invalid dev current link.'
         local selected
@@ -103,7 +105,7 @@ dev_install_root() {
         [ ! -L "$install_root/$selected" ] && [ -d "$install_root/$selected" ] \
             && [ ! -L "$install_root/$selected/.pi-console-install" ] \
             && [ -f "$install_root/$selected/.pi-console-install" ] \
-            && [ "$(value "$install_root/$selected/.pi-console-install" checkout)" = "$project_root" ] \
+            && [ "$(value "$install_root/$selected/.pi-console-install" checkout)" = "$installed_checkout" ] \
             && [ "$(value "$install_root/$selected/.pi-console-install" channel)" = dev ] \
             || fail 'Invalid selected dev runtime.'
     fi

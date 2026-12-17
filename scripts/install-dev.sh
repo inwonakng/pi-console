@@ -20,14 +20,10 @@ mkdir -p "$(dirname -- "$install_root")"
 install_lock="$install_root.install-lock"
 mkdir -- "$install_lock" 2>/dev/null || fail "Installer already running or stale lock: $install_lock"
 trap 'status=$?; rmdir -- "$install_lock" || status=$?; install_finish "$status"' EXIT
-# Recheck ownership after acquiring the installation lock.
+# Revalidate the selected runtime after acquiring the installation lock.
 dev_install_root
 if [ -z "$mode" ] && [ -L "$install_root/current" ]; then
-    selected_marker="$install_root/current/.pi-console-install"
-    [ ! -L "$selected_marker" ] && [ -f "$selected_marker" ] \
-        && [ "$(value "$selected_marker" channel)" = dev ] \
-        && [ "$(value "$selected_marker" checkout)" = "$project_root" ] || fail 'Invalid selected dev runtime marker.'
-    mode=$(value "$selected_marker" mode)
+    mode=$(value "$install_root/current/.pi-console-install" mode)
 fi
 mode=${mode:-full}
 case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" ;; esac
