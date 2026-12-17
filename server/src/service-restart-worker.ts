@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { HostOwnerOptions } from "./host-owner.js";
 import { manageService } from "./service-management.js";
-import { selectedApplication, serviceBuild } from "./service-paths.js";
+import { serviceBuild, serviceInstallation } from "./service-paths.js";
 import { readRestart, writeRestart, type RestartReceipt } from "./service-restart.js";
 
 if (process.send) {
@@ -31,7 +31,8 @@ if (process.send) {
 async function restart({ options, receipt }: { options: HostOwnerOptions & { root: string }; receipt: RestartReceipt }): Promise<void> {
   try {
     // Resolve on the target machine, never from a frontend-supplied path.
-    const appRoot = await realpath(await selectedApplication(options.appRoot));
+    const { application } = await serviceInstallation(options.appRoot, options.channel);
+    const appRoot = await realpath(application);
     const selectedBuild = await serviceBuild(appRoot);
     const outcome = await manageService("restart", { ...options, appRoot }, {
       force: receipt.force, expectedEpoch: receipt.serviceEpoch });

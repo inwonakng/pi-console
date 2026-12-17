@@ -1,10 +1,10 @@
 import { lstat, readFile, realpath, unlink } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { bootIdentity, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
 import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogSession, type Channel } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
-import { managementIdentity, reconcileCommand } from "./service-paths.js";
+import { reconcileCommand, serviceInstallation } from "./service-paths.js";
 import { managementLock } from "./service-supervisor.js";
 
 export type RecoveryOptions = { root: string; channel: Channel; appRoot: string; force?: boolean };
@@ -43,7 +43,7 @@ function bootValue(text: string | null): BootIdentity | undefined {
 export async function reconcileService(options: RecoveryOptions, systemdUnit?: string): Promise<void> {
   const root = await realpath(options.root);
   await privateDirectory(root);
-  const owner = await managementIdentity(options.appRoot, options.channel);
+  const { owner, application, versions } = await serviceInstallation(options.appRoot, options.channel);
   // The CLI may hold the management lock while waiting for this service to start.
   // Supervised startup uses the lifetime lease without reacquiring that lock.
   const unlock = systemdUnit ? undefined : await managementLock(root);
@@ -77,8 +77,13 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
           if (typeof row.claim !== "string" || !row.claim || typeof row.owner !== "string") throw new Error(`Durable service identity is missing for epoch ${epoch}; refusing recovery`);
           const text = row.claim;
           if (onDisk !== undefined && onDisk !== text) throw new Error(`Service claim differs from durable epoch ${epoch}; leaving data unchanged`);
-          if (row.owner !== owner) throw new Error(`Epoch ${epoch} belongs to another installation/checkout (${row.owner}); refusing recovery from ${owner}`);
           const identity = claimValue(text, epoch);
+          // The durable claim names the resolved snapshot even for old checkout-owned dev epochs.
+          const sameRuntime = versions ? dirname(identity.appRoot) === versions : identity.appRoot === application;
+          const legacyDev = options.channel === "dev" && versions && row.owner.startsWith("dev:/");
+          if (!sameRuntime || (row.owner !== owner && !legacyDev)) {
+            throw new Error(`Epoch ${epoch} belongs to another installation/checkout (${row.owner}); refusing recovery from ${owner}`);
+          }
           if (typeof archived === "string" && archived !== text) throw new Error(`Conflicting recovery claim evidence for ${epoch}`);
           const boot = bootValue(typeof row.boot === "string" ? row.boot : null);
           if (boot && currentBoot && boot.machineId !== currentBoot.machineId) throw new Error(`Epoch ${epoch} belongs to another host; local reboot recovery is not evidence of its worker termination`);

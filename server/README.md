@@ -705,8 +705,9 @@ in `plans/server-mode.md` intentionally accepts unknown escaped descendants.
   checked before reloading. This is restart-required change detection, not an atomic
   source snapshot for direct checkout launches, hot reload, or a pin on arbitrary
   user/project extensions. F1 dev installs instead ship immutable application/dependency
-  snapshots; rerun the dev installer after edits. Management across snapshots checks
-  their source-checkout ownership, without accepting another checkout's dev service.
+  snapshots; rerun the dev installer after edits. Snapshots in the same installation
+  share service ownership even if the source checkout moves. Direct source launches
+  remain specific to their checkout.
 - Main/side/spawn and bundled model-facing/RPC Bash use stable-ID detached supervisors and trusted workload anchors.
   `processes.sqlite` stores prelaunch intents, grants, ancestor launch fences and
   terminal cleanup evidence. Owner death disconnects the supervisor lifeline and

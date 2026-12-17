@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { object } from "./pi-records.js";
 import { assertManagedLaunchAllowed, beginEpoch, ownerLease, sealEpoch, inspectEpoch, unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
-import { managementIdentity, reconcileCommand } from "./service-paths.js";
+import { reconcileCommand, serviceInstallation } from "./service-paths.js";
 import { CommandError, type CommandReceipt, type StoredCommand } from "./session-commands.js";
 import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
 import { validEffectiveTitle } from "./session-rename.js";
@@ -72,7 +72,7 @@ export class SessionCatalog {
       await lock.writeFile(claim);
       await lock.sync();
       await syncDirectory(root);
-      beginEpoch(join(root, "processes.sqlite"), epoch, { claim, owner: await managementIdentity(options.appRoot, options.channel) });
+      beginEpoch(join(root, "processes.sqlite"), epoch, { claim, owner: (await serviceInstallation(options.appRoot, options.channel)).owner });
       await privateDirectory(join(root, "sessions"));
       await privateDirectory(join(root, "workspaces"));
       const { db, hostId } = await openStorage(root, options.channel, () => { retainClaim = true; });

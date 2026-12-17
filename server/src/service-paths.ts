@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Channel } from "./session-catalog.js";
 
@@ -21,42 +21,23 @@ export async function serviceBuild(appRoot = applicationRoot()): Promise<string>
   for (const file of (await readdir(root)).filter((file) => file.endsWith(".js")).sort()) hash.update(file).update(await readFile(join(root, file)));
   return `sha256:${hash.digest("hex")}`;
 }
-/** Installed dev snapshots share management ownership only with their source checkout. */
-export async function devCheckout(appRoot: string): Promise<string> {
-  let marker: string;
-  try { marker = await readFile(join(appRoot, ".pi-console-install"), "utf8"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return appRoot;
-    throw error;
-  }
-  const fields = new Map(marker.trimEnd().split("\n").map((line) => {
-    const index = line.indexOf("=");
-    return [line.slice(0, index), line.slice(index + 1)];
-  }));
-  const checkout = fields.get("checkout");
-  if (fields.get("channel") !== "dev" || !checkout || !isAbsolute(checkout)) return appRoot;
-  return checkout;
-}
-/** Installed snapshots use a stable selection path; live owners retain resolved roots. */
-export async function selectedApplication(appRoot: string): Promise<string> {
-  const root = await realpath(appRoot);
-  if (dirname(root).endsWith("/versions")) {
-    const selected = join(dirname(dirname(root)), "current");
-    // Refuse a selection link outside this installation.
-    const target = await realpath(selected);
-    if (dirname(target) !== dirname(root)) throw new Error("Selected runtime is outside its installation");
-    return selected;
-  }
-  return root;
-}
-export async function managementIdentity(appRoot: string, channel: Channel): Promise<string> {
+/** Snapshots belong to their installation. An unpackaged checkout owns only itself. */
+export async function serviceInstallation(appRoot: string, channel: Channel): Promise<{
+  owner: string; application: string; versions?: string;
+}> {
   const root = await realpath(appRoot);
   let marker: string | undefined;
   try { marker = await readFile(join(root, ".pi-console-install"), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  const markerChannel = marker?.match(/^channel=(.+)$/m)?.[1] ?? "dev";
+  const markerChannel = marker === undefined ? "dev" : marker.match(/^channel=(.+)$/m)?.[1];
+  if (!markerChannel) throw new Error(`Missing installation channel: ${root}`);
   if (markerChannel !== channel) throw new Error(`This ${markerChannel} runtime cannot administer the ${channel} channel`);
-  return channel === "dev" ? `dev:${await devCheckout(root)}` : `stable:${dirname(root).endsWith("/versions") ? dirname(dirname(root)) : root}`;
+  const versions = dirname(root);
+  if (marker === undefined || !versions.endsWith("/versions")) return { owner: `${channel}:${root}`, application: root };
+  const installation = dirname(versions);
+  const application = join(installation, "current");
+  if (dirname(await realpath(application)) !== versions) throw new Error("Selected runtime is outside its installation");
+  return { owner: `${channel}:${installation}`, application, versions };
 }
 export function requireNode(): void {
   const [major, minor] = process.versions.node.split(".").map(Number);

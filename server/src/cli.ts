@@ -9,7 +9,7 @@ import { catalogOwnerEpochs } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
-import { applicationRoot, defaultRoot, managementIdentity, reconcileCommand, requireNode, serviceBuild } from "./service-paths.js";
+import { applicationRoot, defaultRoot, reconcileCommand, requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
 import { LiveWorkersBlockRecovery, reconcileService } from "./service-recovery.js";
 import type { Channel } from "./session-catalog.js";
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
     console.log("Reconciled ownership. Start the service, then resume sessions as needed."); return;
   }
   if (action === "run") {
-    await managementIdentity(options.appRoot, channel);
+    await serviceInstallation(options.appRoot, channel);
     if (!binary || !isAbsolute(binary)) throw new Error("Pi >=1.3.0 is required to run a local server. Install Pi and make sure pi is available on PATH.");
     let systemdUnit: string | undefined;
     if (systemd) {

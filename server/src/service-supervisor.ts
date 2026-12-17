@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { privateDirectory, privateJson, syncDirectory } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
-import { managementIdentity, selectedApplication, shellQuote } from "./service-paths.js";
+import { serviceInstallation, shellQuote } from "./service-paths.js";
 import type { Channel } from "./session-catalog.js";
 
 const exec = promisify(execFile);
@@ -127,7 +127,12 @@ export class ServiceSupervisor {
       || typeof value.directory !== "string" || typeof value.label !== "string" || typeof value.node !== "string"
       || typeof value.application !== "string" || !Array.isArray(value.args) || !value.args.every((arg) => typeof arg === "string")
       || !object(value.environment) || !Object.values(value.environment).every((v) => typeof v === "string")) throw new Error("Invalid startup registration; leaving it untouched");
-    if (value.owner !== await managementIdentity(appRoot, channel)) throw new Error("Startup registration belongs to another installation/checkout; refusing management");
+    const { owner, application, versions } = await serviceInstallation(appRoot, channel);
+    // Older dev registrations recorded the checkout as owner, but already launch this installation's current link.
+    const legacyDev = channel === "dev" && versions && value.owner.startsWith("dev:/");
+    if (value.application !== application || (value.owner !== owner && !legacyDev)) {
+      throw new Error(`Startup is registered for ${value.application}; refusing management from ${application}`);
+    }
     if (value.platform !== process.platform || directory && resolve(directory) !== value.directory) throw new Error("Startup registration platform/directory differs; refusing management");
     const supervisor = new ServiceSupervisor(value as Startup);
     await supervisor.assertDefinition(true);
@@ -135,7 +140,7 @@ export class ServiceSupervisor {
   }
   static async create(options: { root: string; channel: Channel; appRoot: string; binary: string; directory?: string; path?: string; extraArgs: string[] }): Promise<ServiceSupervisor> {
     if (process.platform !== "darwin" && process.platform !== "linux") throw new Error("Startup supports macOS launchd and Linux user-systemd only");
-    const application = await selectedApplication(options.appRoot);
+    const { owner, application } = await serviceInstallation(options.appRoot, options.channel);
     const directory = resolve(options.directory ?? (process.platform === "darwin" ? join(homedir(), "Library/LaunchAgents") : join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "systemd/user")));
     for (const value of [options.root, directory, application, options.binary, ...options.extraArgs]) {
       if (/[\0\r\n]/.test(value)) throw new Error("Supervisor paths/options must not contain NUL/newline characters");
@@ -150,7 +155,7 @@ export class ServiceSupervisor {
     }
     if (Object.values(environment).some((v) => /[\0\r\n]/.test(v))) throw new Error("Service environment must not contain NUL/newline characters");
     const supervisor = new ServiceSupervisor({ version: 1, platform: process.platform, root: options.root, channel: options.channel,
-      owner: await managementIdentity(options.appRoot, options.channel), directory, label, node: "node", application,
+      owner, directory, label, node: "node", application,
       args: ["--channel", options.channel, "--root", options.root, ...options.extraArgs], environment });
     await supervisor.validateRuntime();
     await mkdir(directory, { recursive: true });

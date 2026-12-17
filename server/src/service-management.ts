@@ -7,7 +7,7 @@ import { checkPi } from "../../pi/scripts/check-pi.mjs";
 import { unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
-import { managementIdentity, reconcileCommand, serverCommand } from "./service-paths.js";
+import { reconcileCommand, serverCommand, serviceInstallation } from "./service-paths.js";
 import { catalogOwnerEpochs } from "./catalog-storage.js";
 import { listenerPort } from "./remote-transport.js";
 import { managementLock, ServiceSupervisor } from "./service-supervisor.js";
@@ -32,9 +32,10 @@ export async function manageService(action: ManagementAction, options: HostOwner
   if (explicitPort) extraArgs.push("--port", String(port));
   if (options.provider) extraArgs.push("--provider", options.provider);
   if (options.model) extraArgs.push("--model", options.model);
+  progress?.("Checking installation identity");
+  const { owner: selected } = await serviceInstallation(options.appRoot, channel);
   const assertManagementOwner = async (hello: Record<string, unknown>): Promise<void> => {
-    const selected = await managementIdentity(options.appRoot, channel);
-    const running = typeof hello.appRoot === "string" ? await managementIdentity(hello.appRoot, channel) : undefined;
+    const running = typeof hello.appRoot === "string" ? (await serviceInstallation(hello.appRoot, channel)).owner : undefined;
     if (running !== selected) throw new Error(`Profile belongs to another installation/checkout (${running}); refusing management from ${selected}. Use a separate --root or its launcher. Explicit compatible frontend attachment remains allowed.`);
   };
   const connect = async (allowDisconnect = false): Promise<Awaited<ReturnType<typeof LocalClient.open>> | undefined> => {
@@ -70,8 +71,6 @@ export async function manageService(action: ManagementAction, options: HostOwner
     }
     return file;
   };
-  progress?.("Checking installation identity");
-  await managementIdentity(options.appRoot, channel);
   progress?.("Acquiring management lock (waiting for other lifecycle commands)");
   const unlock = await managementLock(root);
   try {
