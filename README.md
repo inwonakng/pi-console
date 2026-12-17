@@ -76,8 +76,8 @@ Follow a subagent's review without leaving the parent conversation.
 <details>
 <summary>Question picker</summary>
 
-Choose an answer or type your own in the input pane. Your draft returns when
-the dialog closes. This example uses a separately installed question extension.
+Choose an answer or type your own directly in the input pane. Your draft returns
+when the dialog closes.
 
 ![Inline picker asking whether to resume, fork, or clone a conversation](assets/question-picker.png)
 
