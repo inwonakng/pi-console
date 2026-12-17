@@ -291,14 +291,9 @@ wait_for "the overview" 30 screen_has "Pi sessions"
 sleep 2
 capture overview
 
-log "Capturing a conversation"
-IFS=$'\t' read -r index title < <(scenario conversation)
-# Conversation windows render once displayed; they were created in scenario order.
-demo_tmux select-window -t "=$agents:$index"
-wait_for "the conversation" 30 screen_has "$title"
-sleep 2
-capture regular
+HOME=$real_home PI_CONSOLE_APP="$app" bash "$here/screenshots.sh" regular
 
 log "Capturing the web UI"
+IFS=$'\t' read -r _ title < <(scenario conversation)
 render web "http://127.0.0.1:$service_port/" "$out" "$count" "$title"
 log "Wrote overview.png, regular.png, webui-overview.png and webui-conversation.png to $out"

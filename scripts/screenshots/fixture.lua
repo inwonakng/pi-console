@@ -67,7 +67,7 @@ local function records(turns)
 end
 
 local views = {}
-views.regular = function() return "grid-template-columns" end
+views.regular = function() return "chat box", "Git" end
 views["question-picker"] = function()
 	local event = { method = "select", id = "hero-layout", title = vim.json.encode({
 		kind = "pi_compact_select", prompt = "Where should the illustration go on mobile?",
@@ -150,9 +150,22 @@ local function show()
 	state.session_id, state.session_name, state.session_cwd = hero.slug, hero.title, "~/projects/" .. hero.dir
 	state.host_name, state.connection_status, state.client_status = "local", "connected", "active"
 	state.provider, state.model_id, state.thinking_level = scenario.model.provider, scenario.model.id, "medium"
-	state.workspace.project = state.session_cwd
 	state.session_stats = { tokens = { input = 2480, output = 438 }, contextUsage = { tokens = 2918, contextWindow = 200000 } }
-	if view == "reasoning-view" then
+	if view == "regular" then
+		state.session_id, state.session_name, state.session_cwd = "why-nvim", "Why Neovim?", "~/projects/pi-console"
+		conversation = {
+			user("why would you build a harness UI in nvim?"),
+			reply([[Because you just typed `ciw` into a chat box again. Here it actually changes the word.
+
+- **Edit a prompt** like any other buffer. Move a paragraph, undo it, then put it back.
+- **Search the transcript** with `/panic` and jump to the next match with `n`.
+- **Yank a code block** straight into a split and try it before you trust it.
+
+And when the agent takes a wrong turn, you can fork the conversation and try another approach.]]),
+			user("so now I can undo the agent too?"),
+			reply("For the conversation, yes. For the code, please tell me you use Git."),
+		}
+	elseif view == "reasoning-view" then
 		table.insert(answer.content, 1, { type = "thinking", thinking = reasoning })
 	elseif view ~= "question-picker" then
 		answer.content[1].text = diagnosis .. [[
@@ -172,6 +185,7 @@ Add this after the desktop layout in `styles/hero.css`:
 
 The illustration already follows the button in the markup, so no HTML changes are needed.]]
 	end
+	state.workspace.project = state.session_cwd
 	layout.open(ctx)
 	local lines, items = messages.collect_message_lines(ctx, conversation)
 	ctx.buffer.set_lines(state.transcript_buf, messages.split_transcript_lines(lines, state), false)

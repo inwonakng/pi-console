@@ -14,7 +14,7 @@ Neovim configuration separate from your regular editor.
 This is a work in progress that I use daily and share as inspiration for similar
 setups. Future maintenance and support are not guaranteed.
 
-![A conversation in a tmux popup, with the transcript above the prompt buffer](assets/regular.png)
+![Pi explains why you might build an agent UI in Neovim, with the transcript above the prompt buffer](assets/regular.png)
 
 ## Features
 
