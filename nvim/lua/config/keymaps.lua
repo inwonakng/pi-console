@@ -28,6 +28,7 @@ if not vim.g.pi_overview then
 	map("n", "<leader>pt", function()
 		require("pi-integration").show_transcript()
 	end, { desc = "Pi transcript" })
+	map("n", "<leader>pL", "<cmd>PiResetLayout<cr>", { desc = "Reset Pi layout in current tab" })
 	map("n", "<leader>ps", function()
 		require("pi-integration").toggle_side()
 	end, { desc = "Open/hide side chat" })

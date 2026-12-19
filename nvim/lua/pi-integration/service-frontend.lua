@@ -3109,6 +3109,7 @@ function M.pick_command()
 	end)
 end
 function M.refresh_messages() refresh(true) end
+function M.reset_layout() layout.reset(ctx) end
 function M.show_input() layout.show_input(ctx) end
 function M.show_transcript() layout.show_transcript(ctx) end
 function M.show_help()
@@ -3362,7 +3363,7 @@ function M.open(restore)
 		PiHosts = M.pick_hosts, PiManagement = require("pi-integration.service-hosts").management_operations, PiSessions = M.pick_session, PiNew = M.new_session, PiTranscript = M.show_owner_transcript,
 		PiWorkspaceReview = M.show_workspace_diff, PiWorkspaceReviews = M.pick_workspace_reviews,
 		PiWorkspace = M.pick_workspace, PiKill = M.kill_session, PiRetitle = M.retitle, PiHostRequest = M.show_host_request,
-		PiRefreshOptions = M.refresh_options }) do
+		PiResetLayout = M.reset_layout, PiRefreshOptions = M.refresh_options }) do
 		vim.api.nvim_create_user_command(name, fn, {})
 	end
 	vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufWritePost" }, { callback = function(event)

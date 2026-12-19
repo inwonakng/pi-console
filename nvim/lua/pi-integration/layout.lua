@@ -179,4 +179,29 @@ function M.open(ctx)
 	return true
 end
 
+function M.reset(ctx)
+	local state = ctx.state
+	local picker = require("pi-integration.pending-picker")
+	local main
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		if picker.owns_window(win) then
+			ctx.ui.notify("Resolve the pending Pi action before resetting the layout.", vim.log.levels.WARN)
+			return
+		end
+		if buffer.window_matches(win, state.transcript_buf) then
+			main = win
+		elseif not main and buffer.window_matches(win, state.input_buf) then
+			main = win
+		end
+	end
+	if main then
+		vim.api.nvim_set_current_win(main)
+	else
+		M.ensure_transcript_buffer(ctx)
+		vim.cmd("topleft sbuffer " .. state.transcript_buf)
+	end
+	vim.cmd("only")
+	M.open(ctx)
+end
+
 return M
