@@ -25,16 +25,16 @@ local function recent_directories(paths)
 	return directories
 end
 
+function M.newer_session(row, previous)
+	return not row.archived and (not previous or row.createdAt > previous.createdAt
+		or row.createdAt == previous.createdAt and row.id < previous.id)
+end
+
 function M.default_cwd(rows, group)
 	local newest, matching
-	local function later(row, previous)
-		return not previous or row.createdAt > previous.createdAt or row.createdAt == previous.createdAt and row.id < previous.id
-	end
 	for _, row in ipairs(rows) do
-		if not row.archived then
-			if later(row, newest) then newest = row end
-			if row.group == group and later(row, matching) then matching = row end
-		end
+		if M.newer_session(row, newest) then newest = row end
+		if row.group == group and M.newer_session(row, matching) then matching = row end
 	end
 	return matching and matching.cwd or newest and newest.cwd or "~/"
 end

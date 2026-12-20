@@ -1,4 +1,5 @@
 local store = require("pi-integration.frontend-store")
+local directories = require("pi-integration.directory-history")
 local transport = require("pi-integration.service-connection")
 local mux = require("pi-integration.mux")
 local M = {}
@@ -934,7 +935,8 @@ local function sorted_hosts()
 	end)
 	return choices
 end
-function M.new_conversation(group)
+function M.new_conversation(selected_group)
+	local group = selected_group
 	if group == "Ungrouped" then group = nil end
 	M.select_host(function(host)
 		local connection = host.connection
@@ -943,7 +945,6 @@ function M.new_conversation(group)
 		connection.request("sessions", {}, function(ok, result)
 			if not current() then return end
 			if not ok then return notify(result.message) end
-			local directories = require("pi-integration.directory-history")
 			directories.owner_input({ label = host.alias, key = channel .. "/" .. host.host_id, default = directories.default_cwd(result.sessions, group),
 				current = current, request = function(query, callback)
 					connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
@@ -953,7 +954,7 @@ function M.new_conversation(group)
 				if not opened then notify(err) end
 			end)
 		end)
-	end)
+	end, nil, selected_group)
 end
 function M.new_in_project(entry)
 	local host = M.find(entry.host_id)
@@ -1099,13 +1100,27 @@ local function edit(previous)
 		end)
 	end)
 end
-local function pick_host(callback, on_all)
+local function group_host_key(group)
+	local newest, key
+	for _, host in pairs(known_hosts()) do
+		for _, row in ipairs(host.rows) do
+			if (row.group or "Ungrouped") == group and directories.newer_session(row, newest) then
+				newest, key = row, host.key
+			end
+		end
+	end
+	return key
+end
+local function pick_host(callback, on_all, group)
 	M.start()
 	local choices = sorted_hosts()
-	-- Start the picker on the last chosen host.
-	local loaded, recent = pcall(store.load, "last-host", vim.empty_dict())
-	for index, host in ipairs(loaded and choices or {}) do
-		if host.key == recent.key then table.insert(choices, 1, table.remove(choices, index)); break end
+	local preferred = group and group_host_key(group)
+	if not preferred then
+		local loaded, recent = pcall(store.load, "last-host", vim.empty_dict())
+		if loaded then preferred = recent.key end
+	end
+	for index, host in ipairs(choices) do
+		if host.key == preferred then table.insert(choices, 1, table.remove(choices, index)); break end
 	end
 	if on_all then table.insert(choices, 1, { alias = "All hosts (connected)", all = true }) end
 	table.insert(choices, { alias = "+ Add host", add = true })
@@ -1122,8 +1137,8 @@ local function pick_host(callback, on_all)
 		callback(host)
 	end)
 end
-function M.select_host(callback, on_all)
-	pick_host(function(host) with_connected_host(host, callback) end, on_all)
+function M.select_host(callback, on_all, group)
+	pick_host(function(host) with_connected_host(host, callback) end, on_all, group)
 end
 local function restart_supported(host)
 	return host.connected and vim.tbl_contains(host.hello.capabilities or {}, "service.restart")
