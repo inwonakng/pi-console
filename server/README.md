@@ -1115,7 +1115,7 @@ second item or a renewed pause.
 Items retain insertion order and `queued`/`sending`/`failed` states. Edit/remove
 requires the exact item revision and refuses sending or already-dispatched items
 with `queue_conflict`. Editing failed text explicitly requeues it in its original
-position, binding it to the current epoch/context. Failed items remain visible
+position under the current service epoch. Failed items remain visible
 but do not block later queued work. Empty edits are rejected; remove is explicit.
 A snapshot is copied data, never an instruction to resend.
 
@@ -1138,6 +1138,8 @@ retires after an observed user message; if settlement arrives without one it sta
 failed/uncertain. Text remains recoverable in its receipt even after retirement.
 Native rejection retains a failed item; unproven delivery is never auto-retried.
 
+Queued prompts stay with the live session across workspace and history changes.
+Each prompt binds to the current runtime revision when it enters `sending`.
 At the actual backpressured write, worker/runtime/identity and readiness/execution
 are rechecked. Trust/workspace status must belong to the current worker runtime,
 not merely an earlier runtime with matching cwd/file. Fresh binding-time statuses
@@ -1147,7 +1149,7 @@ a replaced context fails it without sending. Replacement also retires an old
 sending/preflight item as failed; a late acknowledgment cannot change a newer
 prompt's dispatch latch. `pi-history-changed` advances the
 owner revision even for same-runtime branch edits. Accepted text survives control
-transfer, not automatic retargeting to a new branch. Clean stop/reopen retains
+transfer. Clean stop/reopen retains
 unfinished items as failed diagnostics; editing explicitly authorizes retry in
 the new context. No automatic replay occurs across owner epochs.
 
@@ -1203,8 +1205,7 @@ only normal title/label/name data and application receipts are published. No edi
 text or navigation action is introduced by rename. Rename is not a generic dispatcher;
 C's separately typed operations handle supported retitle/model/modes/history/workspace/
 side/spawn/notification controls. History completion text is initiating-grant-bound
-recovery, not a broadcast editor action or receipt/snapshot/reconnect replay. Runtime/history/
-workspace replacements still fence old-context accepted text for explicit review;
+recovery, not a broadcast editor action or receipt/snapshot/reconnect replay.
 `queueItemText` recovery receipts remain intact and uncertain work is never replayed.
 
 ### Bounds and shutdown

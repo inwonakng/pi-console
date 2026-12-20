@@ -1155,7 +1155,7 @@ export class OwnedSession {
   private queueChanged(): void {
     const snapshot = this.queueSnapshot();
     const pending = new Set(snapshot.items.filter(item => item.status !== "failed"
-      && item.runtimeRevision === this.runtimeRevision && item.serviceEpoch === this.catalog.epoch).map(item => item.id));
+      && item.serviceEpoch === this.catalog.epoch).map(item => item.id));
     for (const id of this.queueRecipients.keys()) if (!pending.has(id)) this.queueRecipients.delete(id);
     this.publish({ acceptedQueue: snapshot, owner: this.ownerState() });
     this.scheduleQueue();
@@ -1185,7 +1185,7 @@ export class OwnedSession {
           item.timeline = this.conversation.timelineAnchor;
         }
         item.status = "queued";
-        delete item.startup; // Explicit editing binds to the reviewed current context.
+        delete item.startup;
         item.error = undefined;
         item.serviceEpoch = this.catalog.epoch;
         item.runtimeRevision = command.runtimeRevision;
@@ -1258,11 +1258,10 @@ export class OwnedSession {
       this.queueFlight = undefined;
       this.queueChanged();
     }
-    // Never silently retarget accepted text after startup replacement, branch
-    // navigation, clean resume or owner epoch changes. Failed items keep order.
+    // Pending prompts belong to the live session, but never replay across service restarts.
     let changed = false;
     for (const item of items) {
-      if (item.status !== "queued" || item.serviceEpoch === this.catalog.epoch && (item.startup !== undefined || item.runtimeRevision === this.runtimeRevision)) continue;
+      if (item.status !== "queued" || item.serviceEpoch === this.catalog.epoch) continue;
       item.status = "failed"; item.revision++;
       item.error = { code: "stale_runtime", message: "Accepted prompt targets a replaced context; review before editing/resubmitting" };
       this.reservations.releaseItem(item.id);
@@ -1277,6 +1276,7 @@ export class OwnedSession {
       this.trackCommand(this.prepareWindowPrompt(item).finally(() => { this.startupPending = false; this.scheduleQueue(); }));
       return;
     }
+    item.runtimeRevision = this.runtimeRevision;
     const worker = this.commandRuntime(item.runtimeRevision);
     item.status = "sending"; item.revision++;
     await this.catalog.replaceQueue(this.id, items);
@@ -2407,8 +2407,7 @@ export class OwnedSession {
       throw new Error("Invalid Pi workspace continuation status");
     }
     if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "pi-history-changed") {
-      // Branch/history edits can keep the same Pi runtime UUID. Fence queued
-      // text and deferred commands against that changed conversation context.
+      // Fence in-flight writes and deferred commands even if the Pi runtime UUID is unchanged.
       this.runtimeRevision++;
       this.preview = undefined;
       this.previewGeneration++;
@@ -2917,7 +2916,6 @@ export class OwnedSession {
       this.queueRunPending = false;
       this.turnRecipient = undefined;
       this.mainEffectsAmbiguous = false;
-      this.queueRecipients.clear();
       this.spawnRecipients.clear();
     }
     this.runtimeRevision += revision - this.workerRevision;
