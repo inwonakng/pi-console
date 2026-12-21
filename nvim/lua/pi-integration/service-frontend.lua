@@ -2802,7 +2802,7 @@ function M.pick_jobs()
 end
 function M.open_member(id)
 	if not hello then return notify("Connect to the session host first.") end
-	local ok, err = require("pi-integration.service-hosts").open({ host_id = hello.hostId, session_id = id })
+	local ok, err = require("pi-integration.service-hosts").open({ host_id = hello.hostId, session_id = id }, false)
 	if not ok then notify(err) end
 end
 function M.show_team(run)
