@@ -17,7 +17,7 @@
       "src": "https://github.com/ibhagwan/fzf-lua"
     },
     "nvim-extras": {
-      "rev": "d07d06adf67c1ea18887eecf2f0d386dbf37c1df",
+      "rev": "4662e331b6af8fa009656db3b6191201f0fcd968",
       "src": "https://github.com/inwonakng/nvim-extras"
     },
     "nvim-treesitter": {

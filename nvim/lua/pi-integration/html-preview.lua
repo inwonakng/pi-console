@@ -113,7 +113,8 @@ local function show(state)
 		if block.path and not block.handle and not failed[block.path] then
 			if uv.fs_stat(block.path) then
 				block.handle = image.place(buf, {
-					path = block.path, anchor_row = block.row, align = "center", max_width = columns,
+					path = block.path, anchor_row = block.row, anchor_middle = true,
+					align = "center", max_width = columns,
 					-- Center padding uses the full window, but virtual lines
 					-- start after the gutter. Leave room so they aren't clipped.
 					win_margin = math.max(0, 2 * textoff - 1),
