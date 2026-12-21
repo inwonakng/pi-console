@@ -19,7 +19,10 @@ local function message_role_title(message, state)
 	if role == "custom" and message.customType == "pi-handoff-request" then return "Handoff request" end
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
 	local sender = context and context.sender
-	if role == "custom" and type(sender) == "table" and (sender.kind == "parent" or sender.kind == "worker") then
+	if role == "custom" and type(sender) == "table" and sender.kind == "worker" then
+		return require("pi-integration.team").label(sender.id, state and state.members)
+	end
+	if role == "custom" and type(sender) == "table" and sender.kind == "parent" then
 		return message_utils.agent_label(sender)
 	end
 	if role == "toolResult" then

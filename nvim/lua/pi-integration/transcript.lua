@@ -250,7 +250,9 @@ function M.apply_quote_highlights_to_buffer(buf, state, opts)
 			})
 			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 3, { end_col = #line, hl_group = color, strict = false, priority = 1100 })
 			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 0, {
-				virt_text = { { " 󰚩 ", { "PiTeamHeader", color } } }, virt_text_pos = "overlay", priority = 1100,
+				-- Above render-markdown's heading icon (default priority 4096) so the
+				-- robot replaces it, like the Assistant/Orchestrator headers.
+				virt_text = { { " 󰚩 ", { "PiTeamHeader", color } } }, virt_text_pos = "overlay", priority = 5000,
 			})
 		end
 		local row = rows[index]
