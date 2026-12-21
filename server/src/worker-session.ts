@@ -90,7 +90,7 @@ export class WorkerSession {
     return false;
   }
 
-  async request(input: Record<string, unknown>, process: PiProcess): Promise<unknown> {
+  async request(input: Record<string, unknown>, process: PiProcess, assignmentChanged: () => void): Promise<unknown> {
     if (input.action === "next") {
       if (this.waiting) throw new Error("Already waiting for this worker");
       if (this.events.length) return this.events.shift();
@@ -109,11 +109,20 @@ export class WorkerSession {
     if (cmd.type === "get_state" || cmd.type === "get_last_assistant_text") return process.request({ type: cmd.type });
     if (cmd.type !== "prompt" || typeof cmd.message !== "string" || !/^\/spawn-(authority|assignment) /.test(cmd.message)) throw new Error("Invalid assignment command");
     const assignment: unknown = cmd.message.startsWith("/spawn-assignment ") ? JSON.parse(cmd.message.slice("/spawn-assignment ".length)) : undefined;
+    let dispatched: typeof this.assigned;
     const result = await process.request({ type: "prompt", message: cmd.message }, () => {
       if (assignment === undefined) return;
       if (!object(assignment) || assignment.workerId !== this.launch.id || typeof assignment.assignmentId !== "string" || !assignment.assignmentId)
         throw new Error("Invalid assignment address");
-      this.assigned = { process, id: assignment.assignmentId };
+      dispatched = this.assigned = { process, id: assignment.assignmentId };
+      // Publish after the write position, without running subscribers inside it.
+      queueMicrotask(assignmentChanged);
+    }).catch(error => {
+      if (dispatched && this.assigned === dispatched) {
+        this.assigned = undefined;
+        assignmentChanged();
+      }
+      throw error;
     });
     if (cmd.message.startsWith("/spawn-authority ")) {
       const authority = this.authority;

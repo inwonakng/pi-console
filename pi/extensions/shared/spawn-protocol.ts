@@ -58,7 +58,6 @@ export function registerTeamProtocol(pi: ExtensionAPI, worker?: { id: string; as
       board: Type.Optional(Type.Boolean({ description: "Orchestrator only: inspect recent messages instead of sending." })) }),
     async execute(_id, request, signal, _update, ctx) {
       const assignmentId = worker?.assignment();
-      if (worker && !assignmentId) throw new Error("No active assignment");
       if (ctx.mode !== "rpc" || !ctx.hasUI) throw new Error("Team requires its managed RPC runtime");
       const raw = await ctx.ui.input(WORKER_REQUEST + JSON.stringify({ action: "team", assignmentId, request }), undefined, { signal });
       if (!raw) throw new Error("Team request cancelled or transport closed");

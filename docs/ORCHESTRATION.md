@@ -64,11 +64,9 @@ Workers stay grouped under their orchestrator in the Neovim overview/sidebar and
 
 Each worker is an ordinary session with its own transcript. In Neovim, `<leader>pS` lists workers and opens a worker session, the team board, or join/stop actions. Spawn tool calls and worker reports render as ordinary tool output and agent messages.
 
-In the browser, expand Activity and open a subagent row to read the recorded interaction. Join rows show what came back and how long the orchestrator waited. Permission requests and reports that wake an idle orchestrator have their own rows. Within a row, select **Open subagent** to open Options -> Subagents with that worker expanded and focused. If the row refers to several workers, each has its own button. If the worker is no longer listed, the browser shows a notice.
+In the browser, select a worker under its orchestrator to open its transcript. **Team** opens the shared board; **Parent** returns to the orchestrator. In Neovim, `<leader>pB` opens the board directly.
 
-The browser session list shows workers as `agent (slug)` with their execution state. Select a worker to open its session; **Team** opens the shared board.
-
-The host routes team messages among live members of the same orchestrator. A busy recipient reads a message between tool calls; an idle one starts a turn. Stopped workers and writers under review cannot receive messages. The team board keeps assignments, reports, and messages. The controller of an attached worker can message that worker directly as the user. Agent-authored assignments and messages keep their attribution.
+To message a live worker as the user, take control of its session and send from the normal conversation input in either frontend. The host checks whether the worker can receive messages. A busy worker reads a message between tool calls; an idle worker starts a turn. Stopped workers and writers under review cannot receive messages. The team board keeps assignments, reports, and messages with their attribution.
 
 Workers ask the orchestrator with `team`. The orchestrator can answer within the approved scope or ask the user through the existing question UI. Messages never create assignments or grant permissions. Permission requests use the existing approval dialog with worker, assignment, and request attribution. Only the current controller can answer; observers can inspect.
 

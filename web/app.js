@@ -1634,6 +1634,7 @@ function createConversation(host, row) {
   $("session-title").textContent = sessionName(row);
   $("session-directory").textContent = sessionLocation(host, row.cwd);
   const selectedId = row.id;
+  const parentId = row.parentSessionId;
   const identity = host.hello.hostId;
   const key = sessionKey(identity, selectedId);
   $("prompt").value = stoppedPromptDrafts.get(key) || "";
@@ -1654,6 +1655,7 @@ function createConversation(host, row) {
   });
   let client, hello, snapshot, attachment, grant, owner;
   let busy = false, connected = false, disposed = false, startingHandoff = false;
+  let promptEdit = 0;
   let reconnectPromise, reconnectingClient, recoverPromise, connectionAttempt = 0, recoveryAllowed = true;
   let controlIntent, controlGeneration = 0, controlAcquiring, restoringControl;
   const recovery = recoveryState();
@@ -1962,8 +1964,12 @@ function createConversation(host, row) {
   const executionActive = () => owner?.piState?.isStreaming || ["Working", "Compacting", "Retrying"].includes(owner?.status)
     || owner?.subagentRuns?.some(run => !run.quiescent);
   const handoffPending = () => startingHandoff || Boolean(owner?.handoffId);
-  function renderSend(controlled = Boolean(controlsCurrent()), ready = owner?.phase === "ready") {
-    $("send").disabled = !controlled || !ready || busy || handoffPending() || revertingHistory() || !$("prompt").value.trim();
+  function canSend(controlled = Boolean(controlsCurrent()), ready = owner?.phase === "ready") {
+    return controlled && ready && !busy && Boolean($("prompt").value.trim())
+      && (parentId ? owner?.teamMessageable === true : !handoffPending() && !revertingHistory());
+  }
+  function renderSend(controlled, ready) {
+    $("send").disabled = !canSend(controlled, ready);
   }
   function renderControls() {
     const controlled = Boolean(controlsCurrent());
@@ -1973,7 +1979,7 @@ function createConversation(host, row) {
     $("stop").disabled = !available || busy;
     $("control").textContent = controlled ? "Detach" : "Take control";
     $("control").disabled = !available || busy;
-    $("take-control").hidden = controlled || !available;
+    $("take-control").hidden = controlled || !available || Boolean(parentId && !owner?.teamMessageable);
     $("take-control").disabled = busy;
     $("quick-control").hidden = controlled || !available;
     $("quick-control").disabled = busy;
@@ -1982,7 +1988,7 @@ function createConversation(host, row) {
       : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";
     const running = executionActive();
     const active = running || Boolean(owner?.handoffId);
-    $("abort").hidden = !controlled || !active;
+    $("abort").hidden = Boolean(parentId) || !controlled || !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
     $("new-project").disabled = !host.connected || navigator.onLine === false || !projectDirectory();
@@ -1990,13 +1996,15 @@ function createConversation(host, row) {
     const ready = owner?.phase === "ready";
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
     // Draft edits are local; sending still requires the current grant.
-    $("prompt").disabled = !!row.parentSessionId || !(controlled && ready) && !(row.live && controlIntent);
+    $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
     renderSend(controlled, ready);
     $("composer-hint").textContent = navigator.onLine === false ? "Offline. Recovery resumes when online."
-      : !row.live && host.connected ? "Session stopped. Resume it from History."
+      : !row.live && host.connected ? parentId ? "Worker stopped. Transcript only." : "Session stopped. Resume it from History."
       : !host.connected || !connected ? host.recovery.blocked || recovery.blocked || !recoveryAllowed
         ? "Disconnected. Review the host registration or reconnect explicitly."
         : "Disconnected. Reconnecting..."
+      : parentId && !owner?.teamMessageable ? "This worker cannot receive messages right now."
+      : parentId ? controlled ? "Messages go directly to this worker." : "Take control to message this worker."
       : revertingHistory() ? "Wait for history to finish undoing work before sending."
       : !controlled ? owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only" : !ready ? "Waiting for session setup."
       : handoffPending() ? "Wait for the handoff to finish before sending."
@@ -2242,11 +2250,15 @@ function createConversation(host, row) {
   }
 
   let teamView;
-  const parentId = row.parentSessionId;
   if (parentId) {
-    $("composer").hidden = $("session-group").hidden = true;
+    $("session-group").hidden = true;
     bookmark.remove();
     $("team-actions").hidden = false;
+    $("prompt-label").textContent = "Message to worker";
+    $("prompt").placeholder = "Message this worker...";
+    $("send").title = "Send message";
+    $("send").setAttribute("aria-label", "Send message");
+    $("options").hidden = $("history").hidden = true;
   }
   const members = () => teamMembers(host, parentId || selectedId);
   const memberName = id => members().find(run => run.runId === id)?.slug || id;
@@ -2254,11 +2266,6 @@ function createConversation(host, row) {
   $("team").onclick = () => navigate(sessionRoute(host, row) + "/team");
   $("team-parent").onclick = () => navigate(sessionRoute(host, row));
   $("worker-parent").onclick = () => openWorker(parentId);
-  $("team-send").onclick = () => {
-    if (!parentId || !controlsCurrent()) return;
-    const message = window.prompt("Message " + memberName(selectedId));
-    if (message?.trim()) run(() => command("team.message", { id: selectedId, message }));
-  };
   $("team-filter").onchange = $("team-search").oninput = renderBoard;
   function resetTeam() {
     if (!teamView) return;
@@ -2307,12 +2314,6 @@ function createConversation(host, row) {
   }
   function renderTeam() {
     $("team").hidden = !parentId && !members().length;
-    if (parentId) {
-      const messageable = members().some(run => run.runId === selectedId && run.messageable);
-      if (!messageable) $("take-control").hidden = true;
-      $("team-send").disabled = !controlsCurrent() || busy || !messageable;
-      $("options").hidden = $("history").hidden = $("quick-badge").hidden = $("abort").hidden = true;
-    }
     if ($("team-screen").hidden || !connected || !snapshot) return;
     if (teamView && !sameContext(teamView.context)) resetTeam();
     const filter = $("team-filter");
@@ -2412,7 +2413,7 @@ function createConversation(host, row) {
       part.dataset.short = id === "integration" ? { ask: "⇄?", allowed: "⇄✓" }[value] ?? part.dataset.long
         : { readonly: "read", minimal: "min", medium: "med" }[value] ?? part.dataset.long;
     }
-    $("quick-badge").hidden = !snapshot;
+    $("quick-badge").hidden = Boolean(parentId) || !snapshot;
     fitQuickBadge();
     $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("session.read");
     $("settings-hint").textContent = navigator.onLine === false ? "Offline. Current settings cannot be checked."
@@ -3051,13 +3052,16 @@ function createConversation(host, row) {
   });
   $("composer").addEventListener("submit", event => {
     event.preventDefault();
+    if (!canSend()) return;
     const value = $("prompt").value;
-    if (handoffPending() || revertingHistory() || !value.trim()) return;
-    if (value.trimStart().startsWith("/")) { notice("Slash commands are not supported here. Send a regular prompt."); return; }
+    if (!parentId && value.trimStart().startsWith("/")) { notice("Slash commands are not supported here. Send a regular prompt."); return; }
+    const edit = promptEdit;
     run(async () => {
       const captured = context();
-      const receipt = await command("prompt.submit", { text: value });
-      if (sameContext(captured) && ["accepted", "completed"].includes(receipt.status) && $("prompt").value === value) {
+      const receipt = parentId ? await command("team.message", { id: selectedId, message: value })
+        : await command("prompt.submit", { text: value });
+      if (sameContext(captured) && (receipt.status === "completed" || !parentId && receipt.status === "accepted")
+        && promptEdit === edit && $("prompt").value === value) {
         $("prompt").value = "";
         resizePrompt();
       }
@@ -3070,7 +3074,7 @@ function createConversation(host, row) {
     prompt.style.height = `${prompt.scrollHeight + 2}px`;
     if (following) $("transcript").scrollTop = $("transcript").scrollHeight;
   }
-  $("prompt").addEventListener("input", () => { resizePrompt(); renderSend(); });
+  $("prompt").addEventListener("input", () => { promptEdit++; resizePrompt(); renderSend(); });
   $("prompt").addEventListener("paste", event => {
     const prompt = event.currentTarget;
     if (prompt.disabled || prompt.readOnly) return;

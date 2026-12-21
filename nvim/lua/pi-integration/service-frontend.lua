@@ -641,6 +641,10 @@ ctx = { state = state, config = M.config,
 	notices = { empty_session = "Send a message to begin." },
 	buffer = { valid = valid, set_modifiable = function(buf, value) vim.bo[buf].modifiable = value end },
 	session = { setup_keymaps = function() end }, transcript = {} }
+ctx.ui.worker_messageable = function()
+	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
+	return owner and owner.teamMessageable == true
+end
 ctx.ui.prompt_blocked = function()
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 	if owner and #owner.interactions.pending > 0 then
@@ -1766,6 +1770,7 @@ end
 ctx.ui.take_control = function()
 	if not job or not snapshot or not attachment then notify("Attach to a live session first."); return end
 	if control_current() then return end
+	if state.parent_session_id and not ctx.ui.worker_messageable() then return notify("This worker cannot receive messages right now.") end
 	local captured = stamp()
 	local controller = current_controller()
 	if controller then
@@ -1899,14 +1904,16 @@ function M.submit_prompt(original)
 	-- A worker's prompt reaches only that worker, as an ordinary user message.
 	if state.parent_session_id then
 		if vim.trim(original) == "" then return end
+		if not ctx.ui.worker_messageable() then return notify("This worker cannot receive messages right now; draft kept in the input.") end
 		if not control_current() then return notify("Use :PiControl before messaging this worker.") end
-		local buf = state.input_buf
+		local buf, captured = state.input_buf, stamp()
+		local tick = valid(buf) and vim.api.nvim_buf_get_changedtick(buf)
 		command("team.message", { id = session_id, message = original }, function(ok)
-			if ok and valid(buf) and text(buf) == original then
+			if ok and current(captured) and valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick and text(buf) == original then
 				layout.set_buffer_lines(ctx, buf, { "" }, true)
 				vim.bo[buf].modified = false
 			end
-		end, stamp())
+		end, captured)
 		return
 	end
 	local trimmed = vim.trim(original)

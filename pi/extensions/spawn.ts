@@ -655,11 +655,6 @@ function stopFields(run: SpawnRun, text: string, stopRequested: boolean): SpawnI
   return outcomeFields(run, outcome, text, run.cleanupError ?? run.error);
 }
 
-// Any live worker can receive messages; stopped writers under review cannot.
-function canMessage(run: SpawnRun): boolean {
-  return !run.settled && !!run.child && !run.closing && !run.accepting && !run.stopReason && run.execution !== "closing";
-}
-
 function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
   return {
     version: 1,
@@ -670,7 +665,7 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
 
     parentId: run.parentId,
     lifetime: run.lifetime,
-    messageable: canMessage(run),
+    ...(!durable && { closing: run.closing === true, accepting: run.accepting === true }),
     execution: run.execution,
     assignments: run.assignments,
     permissionRequests: run.permissionRequests,

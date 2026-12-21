@@ -59,8 +59,9 @@ type SessionActivity = {
   runningCommands: number;
   unresolvedCommands: number;
   turnOutcome?: ConversationSnapshot["execution"]["outcome"];
+  teamMessageable?: boolean;
   subagentRuns: {
-    runId: string; status: string; execution?: string; messageable?: boolean; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
+    runId: string; status: string; execution?: string; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
     slug?: string; title?: string; agent?: string; role?: string; accessMode?: string; selectedModel?: { provider: string; id: string }; progress?: string;
     assignment?: { id: string; outcome?: string };
     pendingRequests: { id: string; assignmentId: string; kind: "permission"; tool?: string }[];
@@ -457,7 +458,7 @@ export class HostOwner {
       const launch = workerLaunch(input.launch);
       const runtime = parent.teamRuntime(process);
       const check = () => {
-        if (this.sessions.get(parent.id) !== parent || this.closing) throw new Error("Orchestrator is closing");
+        if (this.sessions.get(parent.id) !== parent || this.closing) throw new CommandError("session_unavailable", "Orchestrator is closing");
         runtime.check();
       };
       check();
@@ -476,7 +477,9 @@ export class HostOwner {
     return session.workerRequest(input);
   }
 
-  private teamMember(parent: OwnedSession, child: OwnedSession | undefined) {
+  // The same live membership check gates tool delivery, direct user delivery,
+  // worker control and the availability shown on the worker's owner stream.
+  teamMember(parent: OwnedSession, child: OwnedSession | undefined) {
     const link = child?.assignment;
     if (!child || !link || child.parentSessionId !== parent.id || link.parentId !== parent.id || this.sessions.get(child.id) !== child) {
       throw new CommandError("session_unavailable", "Worker is unavailable");
@@ -489,11 +492,24 @@ export class HostOwner {
       if (child.assignment !== link || link.assignmentId(runtime.worker) !== assignmentId || !assignmentId) {
         throw new CommandError("stale_runtime", "Worker assignment changed");
       }
-      const run = parent.messageableWorker(link, assignmentId);
+      const run = parent.currentTeamRun(link, assignmentId);
       if (!run) throw new CommandError("session_unavailable", "Worker is unavailable");
       return run;
     };
     return { runtime, assignmentId, run: check(), check };
+  }
+
+  teamMessageable(child: OwnedSession): boolean {
+    const parent = child.parentSessionId && this.sessions.get(child.parentSessionId);
+    if (!parent) return false;
+    try { this.teamMember(parent, child); return true; }
+    catch { return false; }
+  }
+
+  refreshTeamAvailability(parent: OwnedSession): void {
+    for (const child of this.sessions.values()) {
+      if (child.parentSessionId === parent.id) child.refreshTeamAvailability();
+    }
   }
 
   private teamParent(parent: OwnedSession | undefined, process?: PiProcess) {
@@ -740,6 +756,7 @@ export class HostOwner {
       }
     }
     this.closing = true;
+    for (const session of this.sessions.values()) if (session.parentSessionId) session.refreshTeamAvailability();
     const releases: (() => Promise<void>)[] = [];
     if (!force) {
       try {
@@ -750,7 +767,10 @@ export class HostOwner {
         }
       } catch (error) {
         try { await Promise.all(releases.map(release => release())); }
-        finally { this.closing = false; }
+        finally {
+          this.closing = false;
+          for (const session of this.sessions.values()) if (session.parentSessionId) session.refreshTeamAvailability();
+        }
         throw error;
       }
     }
@@ -831,8 +851,10 @@ export class OwnedSession {
   private mainEffectsAmbiguous = false;
   private readonly spawnRecipients = new Map<string, Controller | undefined>();
   private subagentRuns: SessionActivity["subagentRuns"] = [];
-  private teamRunRuntimes = new Map<string, string>();
+  private teamRunStates = new Map<string, { runtimeId: string; settled: boolean; closing: boolean; accepting: boolean; stopped: boolean }>();
   private teamParentRuntimeId?: string;
+  private teamRefreshScheduled = false;
+  private publishedTeamMessageable = false;
   private readonly publications: string[] = [];
   private publishing = false;
   private admission: Promise<void> = Promise.resolve();
@@ -905,7 +927,7 @@ export class OwnedSession {
   async workerRequest(input: Record<string, unknown>): Promise<unknown> {
     if (input.action === "stop") return this.stop();
     if (!this.worker || !this.assignment) throw new Error("Worker has no runtime");
-    return this.assignment.request(input, this.worker);
+    return this.assignment.request(input, this.worker, () => this.refreshTeamAvailability());
   }
 
   private privateEvent(process: PiProcess, event: PiEvent, reply: (value?: string) => void): boolean {
@@ -941,10 +963,12 @@ export class OwnedSession {
     return { worker: worker!, revision, check };
   }
 
-  messageableWorker(link: WorkerSession, assignmentId: string): SessionActivity["subagentRuns"][number] | undefined {
-    const id = link.launch.id;
-    if (link.launch.parentRuntimeId !== this.teamParentRuntimeId || link.launch.runtimeId !== this.teamRunRuntimes.get(id)) return;
-    return this.subagentRuns.find(run => run.runId === id && run.messageable && !run.quiescent && run.assignment?.id === assignmentId);
+  currentTeamRun(link: WorkerSession, assignmentId: string): SessionActivity["subagentRuns"][number] | undefined {
+    const { id, runtimeId, parentRuntimeId } = link.launch;
+    const state = this.teamRunStates.get(id);
+    if (!state || runtimeId !== state.runtimeId || parentRuntimeId !== this.teamParentRuntimeId
+      || state.settled || state.closing || state.accepting || state.stopped) return;
+    return this.subagentRuns.find(run => run.runId === id && run.execution !== "closing" && !run.quiescent && run.assignment?.id === assignmentId);
   }
 
   deliverTeamMessage(runtime: TeamRuntime, check: () => void, claim: () => TeamDelivery): Promise<void> {
@@ -1023,7 +1047,9 @@ export class OwnedSession {
     if (this.viewers.size >= 32) throw new Error("Session viewer limit exceeded");
     if (typeof label !== "string" || !label.trim() || Buffer.byteLength(label) > 256) throw new CommandError("invalid_command", "Invalid attachment label");
     const id = randomUUID();
-    const subscription = new SessionSubscription(id, this.snapshotSince(known), () => {
+    const initial = this.snapshotSince(known);
+    if (!this.viewers.size && initial.teamMessageable !== undefined) this.publishedTeamMessageable = initial.teamMessageable;
+    const subscription = new SessionSubscription(id, initial, () => {
       this.viewers.delete(subscription);
       this.control.detach(id);
       this.discardIfUnused();
@@ -1236,10 +1262,10 @@ export class OwnedSession {
       }
       sender.control.authorize(command);
       const recipient = sender.control.snapshot();
+      let checkWorker: (() => unknown) | undefined;
       if (sender !== this) {
         if (command.runtimeRevision !== sender.runtimeRevision) throw new CommandError("stale_runtime", "Worker runtime changed");
-        if (!this.subagentRuns.some(run => run.runId === sender.id && run.messageable) && command.operation !== "control.release")
-          throw new CommandError("session_unavailable", "Worker is closed");
+        if (command.operation !== "control.release") checkWorker = this.host!.teamMember(this, sender).check;
       }
       const revision = sender === this ? command.runtimeRevision : this.runtimeRevision;
       const worker = this.commandRuntime(revision);
@@ -1283,6 +1309,7 @@ export class OwnedSession {
         await this.catalog.reserveCommand({ fingerprint, receipt }, queue, () => {
           if (teamDelivery) authorizeTeam();
           else admission?.();
+          checkWorker?.();
           if (command.operation === "prompt.submit") this.assertPromptAllowed();
           if (isNative(command)) this.assertNativeTransitionAllowed(command);
         });
@@ -1306,7 +1333,7 @@ export class OwnedSession {
       // acknowledgment can never cause a duplicate to steal control again.
       if (command.operation.startsWith("control.")) {
         let error: unknown;
-        try { this.commandRuntime(revision); sender.control.apply(command); }
+        try { this.commandRuntime(revision); checkWorker?.(); sender.control.apply(command); }
         catch (failure) { error = failure; }
         this.trackCommand(sender.finishCommand(receipt, error));
       } else if (command.operation === "prompt.submit" || command.operation.startsWith("queue.")) {
@@ -2104,7 +2131,9 @@ export class OwnedSession {
         if (Number.isSafeInteger(counts.unresolved) && Number(counts.unresolved) >= 0) unresolvedCommands = Number(counts.unresolved);
       }
     } catch { /* Status is never log content or execution authority. */ }
-    return { status, ...(status === "Busy" && busyLabel ? { busyLabel } : {}), runningCommands, unresolvedCommands, completionSeq: this.conversation.completedTurns, turnOutcome: this.conversation.turnOutcome, subagentRuns: this.subagentRuns };
+    return { status, ...(status === "Busy" && busyLabel ? { busyLabel } : {}), runningCommands, unresolvedCommands, completionSeq: this.conversation.completedTurns,
+      turnOutcome: this.conversation.turnOutcome, subagentRuns: this.subagentRuns,
+      teamMessageable: this.parentSessionId ? this.host?.teamMessageable(this) ?? false : undefined };
   }
 
   private ownerState(): OwnedSessionState {
@@ -2181,6 +2210,7 @@ export class OwnedSession {
     const token = randomUUID();
     const runtimeId = worker.interactionRuntime()!.id;
     this.bashTransitionToken = token; // Fence queue dispatch before the handshake awaits.
+    if (this.teamRunStates.size) this.scheduleTeamAvailability();
     const request = (action: BashTransitionPayload["action"]) => this.interruptOperation(revision, worker, "bash-transition", "access-mode.ts", { action, token });
     try { await request("acquire"); }
     catch (error) {
@@ -2188,6 +2218,7 @@ export class OwnedSession {
       // fence; retire that runtime rather than leave an invisible reservation.
       if (!(error instanceof CommandError)) this.commandFailure(error);
       if (this.bashTransitionToken === token) this.bashTransitionToken = undefined;
+      if (this.teamRunStates.size) this.scheduleTeamAvailability();
       this.scheduleQueue();
       throw error;
     }
@@ -2198,6 +2229,7 @@ export class OwnedSession {
         if (worker === this.worker && runtime?.active && runtime.id === runtimeId) await request("release");
       } finally {
         if (this.bashTransitionToken === token) this.bashTransitionToken = undefined;
+        if (this.teamRunStates.size) this.scheduleTeamAvailability();
         this.scheduleQueue();
       }
     };
@@ -2229,6 +2261,7 @@ export class OwnedSession {
       if (!error && closeAttachment) this.publish({ closeFrontend: { attachmentId: closeAttachment, commandId: receipt.id } });
     } finally {
       this.lifecyclePending = false;
+      if (this.teamRunStates.size) this.scheduleTeamAvailability();
       this.scheduleQueue();
     }
   }
@@ -2278,6 +2311,7 @@ export class OwnedSession {
     const active = handoff || this.queueRunPending || this.conversation.awaitingSettlement || this.conversation.running
       || this.conversation.compacting || this.conversation.retrying;
     this.aborting++;
+    if (this.teamRunStates.size) this.scheduleTeamAvailability();
     try {
       // Fence completion delivery and initiate agent cancellation BEFORE any
       // dialog, queue, or worker cleanup waits. hasUI in raw RPC is not evidence
@@ -2311,7 +2345,11 @@ export class OwnedSession {
       try { await worker.request({ type: "abort" }, guard); }
       finally { await this.cancelSubagents(revision, worker); }
       if (clearingError) throw clearingError;
-    } finally { this.aborting--; this.scheduleQueue(); }
+    } finally {
+      this.aborting--;
+      if (this.teamRunStates.size) this.scheduleTeamAvailability();
+      this.scheduleQueue();
+    }
     // This command starts a detached, coalesced question; it never waits for an
     // answer. It runs outside abort's dialog-cancellation window.
     await this.interruptOperation(revision, worker, "bash-interrupt", "access-mode.ts",
@@ -2786,6 +2824,10 @@ export class OwnedSession {
         "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(event.type)
       || (event.type === "extension_ui_request" && event.method === "setStatus"
         && ["pi-console-runtime", "pi-console-dialog", "pi-project-trust", "pi-workspace", "pi-workspace-continuation", "pi-bash-jobs"].includes(event.statusKey))) this.changed();
+    if (this.teamRunStates.size && ((event.type === "tool_execution_start" || event.type === "tool_execution_end") && event.toolName === "workspace"
+      || event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "pi-history-changed")) {
+      this.scheduleTeamAvailability();
+    }
     if (event.type === "agent_settled" || event.type === "compaction_end"
       || (event.type === "extension_ui_request" && event.method === "setStatus"
         && (event.statusKey === "pi-history-changed" || event.statusKey === "pi-workspace" && workspaceChanged))) {
@@ -3085,11 +3127,15 @@ export class OwnedSession {
     if (!object(payload) || !Array.isArray(payload.runs)) return;
     const ids = new Set<string>();
     const subagentRuns: SessionActivity["subagentRuns"] = [];
-    const runRuntimes = new Map<string, string>();
+    const runStates: typeof this.teamRunStates = new Map();
     for (const run of payload.runs) {
       if (!object(run) || typeof run.runId !== "string") continue;
       ids.add(run.runId);
-      if (typeof run.runtimeId === "string") runRuntimes.set(run.runId, run.runtimeId);
+      if (typeof run.runtimeId === "string" && typeof run.settled === "boolean"
+        && typeof run.closing === "boolean" && typeof run.accepting === "boolean") {
+        runStates.set(run.runId, { runtimeId: run.runtimeId, settled: run.settled,
+          closing: run.closing, accepting: run.accepting, stopped: !!run.stopReason });
+      }
       if (!this.spawnRecipients.has(run.runId)) this.spawnRecipients.set(run.runId,
         run.status === "running" && !this.conversation.idle && !this.mainEffectsAmbiguous ? this.turnRecipient ?? undefined : undefined);
       if (typeof run.status !== "string") continue;
@@ -3100,7 +3146,7 @@ export class OwnedSession {
         pendingRequests.push({ id: request.id, assignmentId: request.assignmentId, kind: "permission",
           tool: typeof request.tool === "string" ? request.tool : undefined });
       }
-      subagentRuns.push({ runId: run.runId, status: run.status, messageable: run.messageable === true,
+      subagentRuns.push({ runId: run.runId, status: run.status,
         execution: typeof run.execution === "string" ? run.execution : undefined,
         writerOwned: run.writerOwned === true, readyForReview: run.readyForReview === true, quiescent: run.quiescent === true,
         hasPatch: typeof run.patchPath === "string" && run.patchPath !== "",
@@ -3120,8 +3166,10 @@ export class OwnedSession {
         progress: typeof run.progress === "string" ? run.progress : undefined });
     }
     for (const id of this.spawnRecipients.keys()) if (!ids.has(id)) this.spawnRecipients.delete(id);
-    this.teamRunRuntimes = runRuntimes;
+    const hadTeam = this.teamRunStates.size > 0;
+    this.teamRunStates = runStates;
     this.teamParentRuntimeId = typeof payload.parentRuntimeId === "string" ? payload.parentRuntimeId : undefined;
+    if (hadTeam || runStates.size) this.scheduleTeamAvailability();
     if (isDeepStrictEqual(this.subagentRuns, subagentRuns)) return;
     this.subagentRuns = subagentRuns;
     this.changed();
@@ -3130,7 +3178,8 @@ export class OwnedSession {
   private retain(change: ConversationChange): void {
     if (change.type === "runtime_ended") {
       this.subagentRuns = [];
-      this.teamRunRuntimes.clear();
+      if (this.teamRunStates.size) this.scheduleTeamAvailability();
+      this.teamRunStates.clear();
       this.teamParentRuntimeId = undefined;
     }
     if (change.type === "history" || change.type === "invalidate_history" || change.type === "event"
@@ -3147,7 +3196,24 @@ export class OwnedSession {
     else this.publish({ conversation: change });
   }
 
+  refreshTeamAvailability(): void {
+    if (this.viewers.size && this.host?.teamMessageable(this) !== this.publishedTeamMessageable) {
+      this.publish({ owner: this.ownerState() });
+    }
+  }
+
+  private scheduleTeamAvailability(): void {
+    if (this.teamRefreshScheduled) return;
+    this.teamRefreshScheduled = true;
+    queueMicrotask(() => {
+      this.teamRefreshScheduled = false;
+      this.host?.refreshTeamAvailability(this);
+    });
+  }
+
   private publish(change: Pick<OwnedSessionUpdate, "owner" | "conversation" | "effect" | "command" | "acceptedQueue" | "closeFrontend">): void {
+    if (this.teamRunStates.size && (!change.conversation || change.owner)) this.scheduleTeamAvailability();
+    if (change.owner?.teamMessageable !== undefined) this.publishedTeamMessageable = change.owner.teamMessageable;
     const update: OwnedSessionUpdate = {
       sessionId: this.id, serviceEpoch: this.catalog.epoch, runtimeRevision: this.runtimeRevision,
       sequence: ++this.sequence, ...change,
