@@ -1,4 +1,5 @@
 local M = {}
+local floats = require("pi-integration.floats")
 local messages = require("pi-integration.utils.message")
 local team_colors = require("pi-integration.team-colors")
 local ns = vim.api.nvim_create_namespace("pi-team-board")
@@ -21,6 +22,7 @@ function M.open(ctx, selected)
 	ctx.resources.qualify(buf, "Team board")
 	vim.bo[buf].bufhidden = "wipe"
 	local width, height = math.min(104, vim.o.columns - 4), math.max(4, math.floor(vim.o.lines * 0.75))
+	local parent = vim.api.nvim_get_current_win()
 	local win = vim.api.nvim_open_win(buf, true, {
 		relative = "editor", width = width, height = height, style = "minimal", border = "rounded",
 		row = math.floor((vim.o.lines - height) / 2), col = math.floor((vim.o.columns - width) / 2),
@@ -57,14 +59,17 @@ function M.open(ctx, selected)
 		end
 		if follow then vim.api.nvim_win_set_cursor(win, { math.max(#lines, 1), 0 }) end
 	end
-	local function close() vim.api.nvim_win_close(win, true) end
+	local function close() floats.close_window(win) end
+	floats.close_on_win_leave(buf, close, { win = win, parent = parent })
 	local function bind(key, fn) vim.keymap.set("n", key, fn, { buffer = buf, silent = true }) end
 	bind("q", close)
 	bind("<Esc>", close)
 	bind("f", function()
 		local choices = { { slug = "All messages" }, { runId = "orchestrator", slug = "Orchestrator" } }
 		vim.list_extend(choices, ctx.members)
-		vim.ui.select(choices, { prompt = "Filter team", format_item = function(run) return run.slug or run.runId end }, function(run)
+		-- The picker is a child of the board so focusing it does not close the board.
+		vim.ui.select(choices, { prompt = "Filter team", format_item = function(run) return run.slug or run.runId end,
+			on_create = function(event) floats.track_window(event.winid, { parent = win }) end }, function(run)
 			if run then selected = run.runId; draw() end
 		end)
 	end)
