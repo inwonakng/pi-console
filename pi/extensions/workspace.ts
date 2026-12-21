@@ -5,6 +5,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type ExtensionCommandContext,
+  getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -229,10 +230,9 @@ function returnPending(record: WorkspaceRecord | undefined): record is Workspace
 
 function checkRequestedIgnoredFiles(record: WorkspaceRecord, paths: string[] | undefined): void {
   if (!paths?.length) return;
-  const requested = paths.map((path) => relative(record.destinationRoot, resolve(record.destinationCwd, path))).sort();
-  const included = (record.includedIgnoredFiles ?? []).map((file) => file.path).sort();
-  if (paths.some((path) => !path || path.startsWith("/") || path.includes("\0"))
-    || JSON.stringify(requested) !== JSON.stringify(included)) {
+  const included = new Set((record.includedIgnoredFiles ?? []).map((file) => file.path));
+  if (paths.some((path) => !path || path.startsWith("/") || path.includes("\0")
+    || !included.has(relative(record.destinationRoot, resolve(record.destinationCwd, path))))) {
     throw new Error("Existing ignored files must be selected on the first enter call. Resume without ignoredFiles; newly created ignored files can be selected with ignoredFiles on action=integrate.");
   }
 }
@@ -385,9 +385,19 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       ? pi.getAllTools().find((tool) => tool.name === "workspace")?.promptGuidelines ?? []
       : [];
 
+    // Keep the global context file and the project's own: ancestors of the
+    // repository (or of a non-Git cwd) differ between an origin and its worktree.
+    const root = toolDirectory?.gitRoot;
+    const agentDir = canonicalPath(getAgentDir());
+    const project = canonicalPath(root ?? ctx.cwd);
+    options.contextFiles = options.contextFiles.filter((file) => {
+      // Compare directories: context files are often symlinks into dotfiles.
+      const directory = canonicalPath(dirname(file.path));
+      return directory === agentDir || pathInside(project, directory);
+    });
+
     // Providers that fold system updates into the prefix would otherwise rewrite
     // the entire history on each switch. Only normalize checkout-local paths.
-    const root = toolDirectory?.gitRoot;
     if (!root) return;
     const initial = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
     options.sections.cwd = `Initial directory: ${JSON.stringify(initial)}. The latest working directory notice supersedes it. Resolve relative paths in the current checkout.`;
@@ -654,7 +664,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/session IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup.",
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
     promptGuidelines: [
-      "Before making implementation changes with edit or write inside the git repository containing the current session cwd, call workspace with action=enter as the only tool call in that assistant response, unless the current session is already in an associated workspace. To edit existing ignored files, provide their paths relative to the original cwd in ignoredFiles on the first enter call; only those files are copied and later integrated. Wait for the cwd switch before using more tools.",
+      "Before making implementation changes with edit or write inside the git repository containing the current session cwd, call workspace with action=enter as the only tool call in that assistant response, unless the current session is already in an associated workspace. Ignored context files (AGENTS.md, CLAUDE.md) and the project .pi directory are carried over automatically and integrated like selected ignored files; installed .pi packages are shared, not integrated. To edit other existing ignored files, provide their paths relative to the original cwd in ignoredFiles on the first enter call; those files are copied and later integrated. Wait for the cwd switch before using more tools.",
       "Temporary probes, scripts, and generated artifacts may be created under $TMPDIR without entering a workspace; keep them outside the repository and remove them when finished.",
       "Call workspace with action=status when the expected workspace is missing, its lifecycle is unclear, or sandboxed git status reports unexpected files. Status inspects the host view after sandbox cleanup; sandbox protection placeholders are not evidence that real files appeared in the checkout.",
       "To preserve newly created ignored files, provide ignoredFiles on action=integrate, with paths relative to the original cwd. They must be ignored in the worktree and absent from the origin. You may also reserve absent paths on the first enter call. Keep these files in the worktree; do not manually copy them into the origin before integration. They are copied outside the Git commit after the ignore rule is applied.",

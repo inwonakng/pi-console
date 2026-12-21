@@ -18,6 +18,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -79,6 +80,8 @@ export type WorkspaceRecord = {
   reverts?: { workspaceId: string; commit: string; reason: string; prepared: boolean };
   changedFiles: string[];
   includedIgnoredFiles?: { path: string; originalHash: string | null }[];
+  /** Ignored package stores symlinked to the origin; never snapshotted or integrated. */
+  sharedPaths?: string[];
   unpreservedFiles?: string[];
   resultPatchPath: string;
   applicationPatchPath: string;
@@ -320,14 +323,23 @@ function rejectUnsupportedRepositoryState(gitRoot: string): void {
   }
 }
 
-function captureSnapshot(gitRoot: string, workspaceId: string, purpose: string, trackedTree?: string): Snapshot {
+/** Symlinks match only non-directory ignore rules, so exclude shared links explicitly. */
+function addAllArgs(exclude: string[] = []): string[] {
+  return ["add", "-A", "--", ".", ...exclude.map((path) => `:(exclude,literal)${path}`)];
+}
+
+function captureSnapshot(gitRoot: string, workspaceId: string, purpose: string, trackedTree?: string, exclude?: string[]): Snapshot {
   const input = prepareSnapshot(gitRoot, workspaceId, purpose, trackedTree);
   try {
-    gitBuffer(gitRoot, ["add", "-A"], { env: input.env });
+    gitBuffer(gitRoot, addAllArgs(exclude), { env: input.env });
     return finishSnapshot(gitRoot, workspaceId, purpose, input);
   } finally {
     rmSync(input.tempIndex, { force: true });
   }
+}
+
+function captureWorktreeSnapshot(record: WorkspaceRecord, purpose: string): Snapshot {
+  return captureSnapshot(record.worktreePath, record.id, purpose, undefined, record.sharedPaths);
 }
 
 function prepareSnapshot(gitRoot: string, workspaceId: string, purpose: string, trackedTree?: string) {
@@ -369,7 +381,7 @@ async function captureDiscardSnapshot(record: WorkspaceRecord, purpose: string):
   const root = record.worktreePath;
   const input = prepareSnapshot(root, record.id, purpose);
   try {
-    await gitAsync(root, ["add", "-A"], input.env);
+    await gitAsync(root, addAllArgs(record.sharedPaths), input.env);
     return finishSnapshot(root, record.id, purpose, input);
   } finally {
     rmSync(input.tempIndex, { force: true });
@@ -495,6 +507,45 @@ export function findGitRoot(cwd: string): string | undefined {
   return gitTextOrUndefined(cwd, ["rev-parse", "--show-toplevel"]);
 }
 
+const CONTEXT_FILES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+/** Installed project packages under .pi: shared with the origin rather than copied. */
+const PACKAGE_STORES = ["npm", "git"];
+
+/**
+ * Ignored context files (repository root down to the cwd) and the cwd's .pi
+ * directory that are missing from a fresh worktree. Regular files are copied;
+ * package stores are linked. Other entry types are not carried.
+ */
+function piResourcePaths(root: string, worktree: string, relativeCwd: string): { copies: string[]; links: string[] } {
+  const directories = [""];
+  for (const part of relativeCwd ? relativeCwd.split("/") : []) directories.push(join(directories.at(-1)!, part));
+  const configDir = join(relativeCwd, ".pi");
+  const stores = PACKAGE_STORES.map((name) => join(configDir, name));
+  const ignored = (paths: string[], directory: boolean) => splitNul(gitBuffer(root, [
+    "ls-files", "--others", "--ignored", "--exclude-standard", "-z", ...(directory ? ["--directory"] : []),
+    "--", ...paths.map((path) => `:(literal)${path}`),
+  ])).map((path) => path.replace(/\/$/, ""));
+
+  const copies: string[] = [], links: string[] = [];
+  const visit = (path: string) => {
+    const exists = existsSync(join(worktree, path));
+    if (!exists && stores.some((store) => path === store || path.startsWith(`${store}/`))) {
+      links.push(path);
+      return;
+    }
+    const stat = lstatSync(join(root, path));
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(join(root, path))) visit(join(path, name));
+    } else if (stat.isFile() && !exists) copies.push(path);
+  };
+  const contextFiles = ignored(directories.flatMap((dir) => CONTEXT_FILES.map((name) => join(dir, name))), false)
+    .filter((path) => lstatSync(join(root, path)).isFile() && !existsSync(join(worktree, path)));
+  // --directory may list an ignored directory along with ignored entries inside it.
+  const entries = ignored([configDir], true).sort();
+  entries.filter((path, index) => !entries.slice(0, index).some((parent) => path.startsWith(`${parent}/`))).forEach(visit);
+  return { copies: [...contextFiles, ...copies], links };
+}
+
 export function createWorkspace(input: {
   kind: WorkspaceKind;
   destinationCwd: string;
@@ -526,26 +577,37 @@ export function createWorkspace(input: {
   const artifactDir = join(ARTIFACTS_DIR, id);
   mkdirSync(artifactDir, { recursive: true });
   const includedIgnoredFiles: NonNullable<WorkspaceRecord["includedIgnoredFiles"]> = [];
+  const sharedPaths: string[] = [];
+  const prepareTarget = (path: string): string => {
+    const target = join(worktreePath, path);
+    if (!pathInside(worktreePath, target) || existsSync(target)) {
+      throw new Error(`Cannot carry ignored file into worktree: ${path}`);
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    if (!pathInside(worktreePath, target)) {
+      throw new Error(`Ignored file would escape the worktree: ${path}`);
+    }
+    return target;
+  };
+  const copyIn = (path: string, originalHash: string) => {
+    copyFileSync(join(destinationRoot, path), prepareTarget(path));
+    if (regularFileHash(worktreePath, path) !== originalHash || regularFileHash(destinationRoot, path) !== originalHash) {
+      throw new Error(`Ignored file changed while entering the workspace: ${path}`);
+    }
+    includedIgnoredFiles.push({ path, originalHash });
+  };
   try {
     for (const path of includedPaths) {
       const originalHash = optionalFileHash(destinationRoot, path);
-      if (originalHash === null) {
-        includedIgnoredFiles.push({ path, originalHash });
-        continue;
-      }
-      const target = join(worktreePath, path);
-      if (!pathInside(worktreePath, target) || existsSync(target)) {
-        throw new Error(`Cannot copy ignored file into worktree: ${path}`);
-      }
-      mkdirSync(dirname(target), { recursive: true });
-      if (!pathInside(worktreePath, target)) {
-        throw new Error(`Ignored file would escape the worktree: ${path}`);
-      }
-      copyFileSync(join(destinationRoot, path), target);
-      if (regularFileHash(worktreePath, path) !== originalHash || regularFileHash(destinationRoot, path) !== originalHash) {
-        throw new Error(`Ignored file changed while entering the workspace: ${path}`);
-      }
-      includedIgnoredFiles.push({ path, originalHash });
+      if (originalHash === null) includedIgnoredFiles.push({ path, originalHash });
+      else copyIn(path, originalHash);
+    }
+    // Resources Pi loads from the session cwd must not change across the switch.
+    const resources = piResourcePaths(destinationRoot, worktreePath, relativeCwd);
+    for (const path of resources.copies) copyIn(path, regularFileHash(destinationRoot, path));
+    for (const path of resources.links) {
+      symlinkSync(join(destinationRoot, path), prepareTarget(path));
+      sharedPaths.push(path);
     }
   } catch (error) {
     const removed = gitResult(destinationRoot, ["worktree", "remove", "--force", worktreePath]);
@@ -577,6 +639,7 @@ export function createWorkspace(input: {
     integration: "pending",
     changedFiles: [],
     includedIgnoredFiles,
+    sharedPaths,
     resultPatchPath: join(artifactDir, "result.patch"),
     applicationPatchPath: join(artifactDir, "application.patch"),
     conflictPath: join(artifactDir, "conflict.txt"),
@@ -736,16 +799,16 @@ function snapshotWorkspaceResult(record: WorkspaceRecord): WorkspaceRecord {
   if (!existsSync(record.worktreePath)) {
     throw new Error(`Workspace path is missing: ${record.worktreePath}`);
   }
-  const result = captureSnapshot(record.worktreePath, record.id, "result");
+  const result = captureWorktreeSnapshot(record, "result");
   record.resultCommit = result.commit;
   record.resultTree = result.tree;
   record.resultRef = result.ref;
   const patch = gitBuffer(record.worktreePath, ["diff", "--binary", "--full-index", record.baselineTree, result.tree]);
   writeFileSync(record.resultPatchPath, patch);
   record.changedFiles = splitNul(gitBuffer(record.worktreePath, ["diff", "--no-renames", "--name-only", "-z", record.baselineTree, result.tree]));
-  const included = new Set((record.includedIgnoredFiles ?? []).map((file) => file.path));
+  const carried = new Set([...(record.includedIgnoredFiles ?? []).map((file) => file.path), ...(record.sharedPaths ?? [])]);
   record.unpreservedFiles = splitNul(gitBuffer(record.worktreePath, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]))
-    .filter((path) => !included.has(path));
+    .filter((path) => !carried.has(path));
   saveWorkspace(record);
   return record;
 }
@@ -1214,7 +1277,7 @@ async function resumeWorkspaceCommit(record: WorkspaceRecord, signal?: AbortSign
     .map(path => join(record.destinationRoot, path));
   await withMutationQueues(paths, async () => {
     checkCancellation(signal);
-    const source = captureSnapshot(record.worktreePath, record.id, `recovery-source-${randomUUID()}`);
+    const source = captureWorktreeSnapshot(record, `recovery-source-${randomUUID()}`);
     try {
       assertSnapshotTree(record.worktreePath, plan.sourceTree, source.tree, "Workspace changed after commit preparation; preserve the newer edits before recovering this integration.");
     } finally { deleteRef(record.worktreePath, source.ref); }
@@ -1389,7 +1452,7 @@ export async function removeWorkspace(id: string, finalLifecycle: "integrated" |
       if (isWorkspaceFinalized(record)) {
         // Preserve the recorded integration snapshot and patch. A retained,
         // finalized worktree may have acquired new edits after failed cleanup.
-        const current = captureSnapshot(record.worktreePath, record.id, "deletion-check-" + randomUUID());
+        const current = captureWorktreeSnapshot(record, "deletion-check-" + randomUUID());
         try {
           if (current.tree !== record.resultTree) throw new Error(`Finalized workspace ${record.label} has newer changes; preserve them before deleting its session.`);
         } finally { deleteRef(record.worktreePath, current.ref); }
