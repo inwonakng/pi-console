@@ -72,6 +72,8 @@ export class WorkerSession {
       }
       if (["input", "select", "confirm", "editor"].includes(event.method)) { reply(); return true; }
     }
+    // The orchestrator observes turns a message started on an idle worker.
+    if (event.type === "agent_start") this.emit({ type: "agent_start" });
     if (event.type === "agent_end") {
       const last = event.messages.slice().reverse().find(message => message.role === "assistant");
       this.terminal = last?.role === "assistant" ? { stopReason: last.stopReason, errorMessage: last.errorMessage } : undefined;
@@ -101,7 +103,7 @@ export class WorkerSession {
     const cmd = input.command;
     if (!object(cmd)) throw new Error("Invalid assignment command");
     if (cmd.type === "get_state" || cmd.type === "get_last_assistant_text") return process.request({ type: cmd.type });
-    if (cmd.type !== "prompt" || typeof cmd.message !== "string" || !/^\/spawn-(authority|assignment) /.test(cmd.message)) throw new Error("Invalid assignment command");
+    if (cmd.type !== "prompt" || typeof cmd.message !== "string" || !/^\/spawn-(authority|assignment|message) /.test(cmd.message)) throw new Error("Invalid assignment command");
     const result = await process.request({ type: "prompt", message: cmd.message });
     if (cmd.message.startsWith("/spawn-authority ")) {
       const authority = this.authority;

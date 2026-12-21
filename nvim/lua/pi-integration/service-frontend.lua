@@ -693,7 +693,22 @@ end
 local function notification_status()
 	return require("pi-integration.service-hosts").notification_status(M.config.expected_host, session_id)
 end
+-- Team member names label message headers; colors tint them. Returns whether
+-- names changed, which requires rebuilding the transcript text.
+function M.update_team_members()
+	local members = hello and session_id and require("pi-integration.service-hosts").team_members(hello.hostId, state.parent_session_id or session_id) or {}
+	local labels, colors = {}, {}
+	for _, member in ipairs(members) do
+		labels[member.runId] = member.slug
+		if member.slug then colors[member.slug] = member.color end
+	end
+	local relabel = not vim.deep_equal(labels, state.team_labels)
+	state.members, state.team_labels = members, labels
+	if not vim.deep_equal(colors, state.team_colors) then state.team_colors = colors end
+	return relabel
+end
 function M.host_rows_changed(identity, desktop_changed)
+	if identity == M.config.expected_host and M.update_team_members() and state.frontend_visible then refresh(true) end
 	if identity ~= M.config.expected_host and not desktop_changed then return end
 	local pinned, notifications, group = session_pinned(), notification_status(), session_group_display()
 	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(group, state.group) then return end
@@ -714,13 +729,8 @@ local function update_status_state()
 	state.session_name = pi_state.sessionName ~= "" and pi_state.sessionName or nil
 	state.session_id = session_id
 	local parent_id = owner and owner.parentSessionId
-	if owner and state.parent_session_id ~= parent_id then
-		state.parent_session_id = parent_id
-		if parent_id and buffer.window_matches(state.input_win, state.input_buf) and buffer.window_matches(state.transcript_win, state.transcript_buf) then
-			vim.api.nvim_win_close(state.input_win, true)
-			state.input_win = nil
-		end
-	end
+	if owner then state.parent_session_id = parent_id end
+	M.update_team_members()
 	state.session_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
 	state.host_name = current_owner_label()
 	state.pinned = session_pinned()
@@ -1885,8 +1895,20 @@ ctx.ui.resume_history_send = function()
 	submit_input(text(held.buf))
 end
 function M.submit_prompt(original)
-	if state.parent_session_id then return M.message_worker() end
 	original = original or text(state.input_buf)
+	-- A worker's prompt reaches only that worker, as an ordinary user message.
+	if state.parent_session_id then
+		if vim.trim(original) == "" then return end
+		if not control_current() then return notify("Use :PiControl before messaging this worker.") end
+		local buf = state.input_buf
+		command("team.message", { id = session_id, message = original }, function(ok)
+			if ok and valid(buf) and text(buf) == original then
+				layout.set_buffer_lines(ctx, buf, { "" }, true)
+				vim.bo[buf].modified = false
+			end
+		end, stamp())
+		return
+	end
 	local trimmed = vim.trim(original)
 	if trimmed == "" then return end
 	if ctx.ui.prompt_blocked() then return end
@@ -2776,20 +2798,16 @@ function M.open_member(id)
 	local ok, err = require("pi-integration.service-hosts").open({ host_id = hello.hostId, session_id = id })
 	if not ok then notify(err) end
 end
-function M.message_worker()
-	if not state.parent_session_id or not attachment then return notify("Select a managed worker session first.") end
-	if not control_current() then return notify("Use :PiControl before messaging this worker.") end
-	local captured, id = stamp(), session_id
-	vim.ui.input({ prompt = "Message worker (shared with orchestrator): " }, function(message)
-		if message and vim.trim(message) ~= "" then command("team.message", { id = id, message = message }, nil, captured) end
-	end)
-end
 function M.show_team(run)
 	if not attachment or not snapshot then notify("Attach to a session first."); return end
 	local host = require("pi-integration.service-hosts")
 	local members = host.team_members(hello.hostId, state.parent_session_id or session_id)
 	require("pi-integration.team").open({ members = members, resources = owner_resources(), ui = { notify = notify },
-		open = M.open_member }, run and run.runId or state.parent_session_id and session_id)
+		orchestrator_id = state.parent_session_id or session_id, current_id = session_id,
+		open = function(id)
+			local ok, err = require("pi-integration.service-hosts").open({ host_id = hello.hostId, session_id = id }, false)
+			if not ok then notify(err) end
+		end }, run and run.runId or state.parent_session_id and session_id)
 end
 function M.pick_spawn(run_id)
 	if state.parent_session_id then return M.open_member(state.parent_session_id) end
@@ -3051,7 +3069,6 @@ end
 function M.refresh_messages() refresh(true) end
 function M.reset_layout() layout.reset(ctx) end
 function M.show_input()
-	if state.parent_session_id then return M.message_worker() end
 	layout.show_input(ctx)
 end
 function M.show_transcript() layout.show_transcript(ctx) end
@@ -3392,7 +3409,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
 	"rename_session", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
-	"show_team", "message_worker", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
+	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
 	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode" }) do
 	local fn = M[name]

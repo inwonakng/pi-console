@@ -3,7 +3,6 @@ local runtime = require("pi-integration.runtime")
 local hosts = require("pi-integration.service-hosts")
 local organization = require("pi-integration.session-organization")
 local icons = require("pi-integration.status-icons")
-local message_utils = require("pi-integration.utils.message")
 local M = {}
 
 function M.text(value)
@@ -69,32 +68,16 @@ function M.session_suffix(node)
 	return suffix .. M.command_suffix(node.entry)
 end
 
-function M.subagent_label(node)
-	local run = node.run
-	local execution = M.text(run.execution or run.status)
-	local states = {
-		working = "Working", running = "Working", waiting_parent = "Waiting for parent", waiting_user = "Waiting for user",
-		idle = "Idle", closing = "Stopping", closed = "Closed", failed = "Failed", cancelled = "Cancelled",
-		completed = "Done", error = "Error", aborted = "Stopped",
-	}
-	local state = states[execution] or (execution ~= "" and execution or "Unknown")
-	local pending = type(run.pendingRequests) == "table" and run.pendingRequests or {}
-	for _, request in ipairs(pending) do
-		if request.kind == "question" then state = "Waiting for reply" end
-		if request.kind == "permission" then state = "Waiting for approval"; break end
+-- Assignment and review state, without repeating the session status.
+function M.worker_state(run)
+	for _, request in ipairs(type(run.pendingRequests) == "table" and run.pendingRequests or {}) do
+		if request.kind == "permission" then return "Waiting for approval" end
 	end
-	local parts = { message_utils.subagent_label(run), state }
-	if (execution == "working" or execution == "running") and #pending == 0 then
-		local progress = M.text(run.progress)
-		local agent = M.text(run.agent)
-		local prefix = agent ~= "" and (agent .. " subagent ") or "Subagent "
-		if progress:sub(1, #prefix) == prefix then progress = progress:sub(#prefix + 1) end
-		-- Keep activity, without startup IDs, tool arguments, or report contents.
-		if progress:match("^%S+ started %(") then progress = "" end
-		progress = progress:match("^(running %S+)") or progress:match("^(completed %S+)")
-			or progress:gsub("^(writing final report):.*", "%1…")
-		if progress ~= "" then table.insert(parts, progress) end
-	end
+	local outcome = type(run.assignment) == "table" and run.assignment.outcome or nil
+	local states = { completed = "Done", blocked = "Blocked", incomplete = "Incomplete", interrupted = "Interrupted" }
+	local parts = {}
+	if states[outcome] then table.insert(parts, states[outcome])
+	elseif outcome == "pending" and run.execution == "idle" then table.insert(parts, "No report yet") end
 	local code_states = {
 		pending = "pending", applied = "integrated", none = "no changes",
 		needs_parent = "needs attention", failed = "integration failed",
@@ -103,7 +86,43 @@ function M.subagent_label(node)
 	if run.readyForReview and (not code or run.integration == "pending") then code = "ready for review" end
 	if not code and run.writerOwned then code = "unresolved" end
 	if code then table.insert(parts, "code: " .. code) end
-	return "       " .. icons.subagent_icon .. " " .. table.concat(parts, " · ")
+	return table.concat(parts, " · ")
+end
+
+-- Two rows like a session, nested under the orchestrator: title and slug, then
+-- access mode, status, assignment state, directory and model. Each row is
+-- { text, spans } where spans are { first, last, group } byte ranges.
+function M.worker_rows(node, opts)
+	local run = node.run
+	local access = opts.access(run.accessMode)
+	local guide = "    │ "
+	local title = M.text(run.title) ~= "" and M.text(run.title) or M.text(run.slug)
+	local slug = M.text(run.slug)
+	local first = guide .. title
+	local first_spans = { { 0, #guide, "PiTeamGuide" }, { #guide, #first, "PiOverviewTitle" } }
+	if slug ~= "" and slug ~= title then
+		local start = #first + 2
+		first = first .. "  " .. slug
+		table.insert(first_spans, { start, #first, run.color or "PiSubagent" })
+	end
+	local status = M.text(run.session_status) ~= "" and M.text(run.session_status) or "Stopped"
+	local values = { status }
+	local state = M.worker_state(run)
+	if state ~= "" then table.insert(values, state) end
+	for _, value in ipairs(opts.details or {}) do
+		local detail = value(run)
+		if detail and detail ~= "" then table.insert(values, detail) end
+	end
+	local lead = guide .. "  " .. (access.text ~= "" and access.text or " ") .. "  "
+	local second = lead .. table.concat(values, " · ")
+	local second_spans = { { 0, #guide, "PiTeamGuide" }, { #lead, #second, "PiOverviewMetadata" },
+		{ #lead, #lead + #status, icons.highlight(status) } }
+	if access.text ~= "" then table.insert(second_spans, { #guide + 2, #guide + 2 + #access.text, access.highlight }) end
+	if opts.width then
+		first = opts.truncate(first, opts.width)
+		second = opts.truncate(second, opts.width)
+	end
+	return { { first, first_spans }, { second, second_spans } }
 end
 
 local function group_input(prompt, default, callback, report)

@@ -235,11 +235,24 @@ function M.apply_quote_highlights_to_buffer(buf, state, opts)
 		end
 	end
 	local previous = state and state.transcript_quote_cache
-	if previous and previous.buf == buf and previous.tick == tick
+	local team = state and state.team_colors
+	if previous and previous.buf == buf and previous.tick == tick and previous.team == team
 		and vim.deep_equal(previous.rows, rows) then return end
 	vim.api.nvim_buf_clear_namespace(buf, quote_ns, 0, -1)
 	local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 	for index, line in ipairs(lines) do
+		-- Teammates' message headers take their team color, like the board.
+		local member = team and line:match("^## (.+)$")
+		local color = member and team[member]
+		if color then
+			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 0, {
+				end_row = index, end_col = 0, hl_group = "PiTeamHeader", hl_eol = true, strict = false, priority = 1050,
+			})
+			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 3, { end_col = #line, hl_group = color, strict = false, priority = 1100 })
+			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 0, {
+				virt_text = { { " 󰚩 ", { "PiTeamHeader", color } } }, virt_text_pos = "overlay", priority = 1100,
+			})
+		end
 		local row = rows[index]
 		local highlight = row and row.highlight
 		if not highlight and line:find("> 󱌽 ", 1, true) == 1 then
@@ -304,7 +317,7 @@ function M.apply_quote_highlights_to_buffer(buf, state, opts)
 			end
 		end
 	end
-	if state then state.transcript_quote_cache = { buf = buf, tick = tick, rows = rows } end
+	if state then state.transcript_quote_cache = { buf = buf, tick = tick, rows = rows, team = team } end
 end
 
 -- Native fold commands can leave the cursor in place, so CursorMoved is not

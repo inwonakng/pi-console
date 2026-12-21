@@ -77,7 +77,8 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("ui_prompt_start", (event, ctx) => {
-		if (promptDisablesNotification(event.title)) return;
+		// The orchestrator's worker channel uses input dialogs as private transport.
+		if (promptDisablesNotification(event.title) || event.title?.startsWith("pi-console-worker:")) return;
 		const notified = notifyPiNeedsInput(ctx, undefined, !questionNotification?.notified);
 		if (questionNotification && notified) questionNotification.notified = true;
 	});

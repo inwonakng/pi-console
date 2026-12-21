@@ -421,18 +421,25 @@ function M.organize(payload, entry, on_success)
 	return true
 end
 
+-- Workers in spawn order: the orchestrator's run record plus the worker's own
+-- session row (status, directory, controller) and its team color.
 function M.team_members(identity, parent_id)
 	local host = M.find(identity)
-	local runs, members = {}, {}
+	local runs, rows, members = {}, {}, {}
 	for _, row in ipairs(host and host.rows or {}) do
 		if row.id == parent_id and row.live then
 			for _, run in ipairs(row.live.subagentRuns or {}) do runs[run.runId] = run end
 		end
+		if row.parentSessionId == parent_id then table.insert(rows, row) end
 	end
-	for _, row in ipairs(host and host.rows or {}) do
-		if row.parentSessionId == parent_id then
-			table.insert(members, runs[row.id] or { runId = row.id, slug = row.name, status = row.live and row.live.status or "Stopped" })
-		end
+	table.sort(rows, function(a, b) return (a.createdAt or "") < (b.createdAt or "") end)
+	for index, row in ipairs(rows) do
+		local member = vim.tbl_extend("force", { runId = row.id, slug = row.name, status = "Stopped" }, runs[row.id] or {})
+		member.session_status = host.connected and (row.live and (row.live.status or "Idle") or "Stopped") or "Unknown"
+		member.cwd = row.live and row.live.cwd or row.cwd
+		member.controller = row.live and row.live.controller
+		member.color = require("pi-integration.team-colors").worker(index)
+		table.insert(members, member)
 	end
 	return members
 end

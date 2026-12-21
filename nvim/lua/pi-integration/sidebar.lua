@@ -69,7 +69,7 @@ function M.open(config)
 		vim.api.nvim_buf_clear_namespace(buf, selection_ns, 0, -1)
 		local row = vim.api.nvim_win_get_cursor(win)[1]
 		local node = rows[row]
-		if not node or node.kind ~= "session" then return end
+		if not node or node.kind == "group" then return end
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(buf, selection_ns, line - 1, 0, {
 				end_row = line, end_col = 0, hl_group = "CursorLine", hl_eol = true, priority = 200,
@@ -137,9 +137,15 @@ function M.open(config)
 					highlight(#lines, 0, #summary, "Comment")
 				end
 			elseif node.kind == "subagent" then
-				table.insert(lines, truncate(session_list.subagent_label(node), width))
-				highlight(row, 0, #lines[row], "PiSubagent")
-				table.insert(stripes, { row = row - 1, group = node.group })
+				local worker_rows = session_list.worker_rows(node, { width = width, truncate = truncate,
+					access = function(mode) return require("pi-integration.statusline").status_indicators({ access_mode = mode })[1] end })
+				for offset, worker_row in ipairs(worker_rows) do
+					table.insert(lines, worker_row[1])
+					for _, span in ipairs(worker_row[2]) do
+						if span[1] < #worker_row[1] then highlight(row + offset - 1, span[1], math.min(span[2], #worker_row[1]), span[3]) end
+					end
+					table.insert(stripes, { row = row + offset - 2, group = node.group })
+				end
 			else
 				local entry = node.entry
 				local icon = icons.get(entry.status).icon

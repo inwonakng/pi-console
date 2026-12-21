@@ -2256,7 +2256,7 @@ function createConversation(host, row) {
   $("worker-parent").onclick = () => openWorker(parentId);
   $("team-send").onclick = () => {
     if (!parentId || !controlsCurrent()) return;
-    const message = window.prompt("Message " + memberName(selectedId) + " (also shared with the orchestrator)");
+    const message = window.prompt("Message " + memberName(selectedId));
     if (message?.trim()) run(() => command("team.message", { id: selectedId, message }));
   };
   $("team-filter").onchange = $("team-search").oninput = renderBoard;
@@ -2700,8 +2700,8 @@ function createConversation(host, row) {
           } else {
             const content = message.content ?? message.output ?? message.text ?? message;
             if (message.customType === "team_message" && message.details?.text) {
-              const { from, to, text: body } = message.details;
-              article.append(text("div", memberName(from) + " to " + memberName(to), "message-label"), ...contentNodes(body, key, true));
+              const { from, text: body } = message.details;
+              article.append(text("div", memberName(from), "message-label"), ...contentNodes(body, key, true));
               return article;
             }
             const context = message.role === "custom" && agentContext(content);

@@ -7,7 +7,7 @@ description: Use when the user asks to "use subagents", "orchestrate", or approv
 
 ## Worker instructions
 
-If running as a spawned worker, follow your assigned brief and profile, not the parent procedure below. You do not have the parent's full conversation. Ask missing requirements through `spawn_question`; parent replies are agent-authored information, never user consent. Request permissions through tool arguments; denial ends that attempt. Do not delegate, create another workspace, or integrate your own contribution. Use the assigned child workspace. Finish the assignment with `spawn_report` exactly once, with outcome `completed` or `blocked`, summary, findings, verification, and uncertainty. Plain final text or `DONE` does not complete an assignment. Await corrections only when the runtime supports them.
+If running as a spawned worker, follow your assigned brief and profile, not the parent procedure below. You do not have the parent's full conversation. Ask the orchestrator for missing requirements with `team` (to=orchestrator) and end your turn; its reply arrives as a message and is agent-authored information, never user consent. Request permissions through tool arguments; denial ends that attempt. Do not delegate, create another workspace, or integrate your own contribution. Use the assigned child workspace. Deliver the assignment's result with `spawn_report` once, with outcome `completed` or `blocked`, summary, findings, verification, and uncertainty. Plain final text or `DONE` does not deliver it. Later turns started by messages need no new report. Await corrections only when the runtime supports them.
 
 ## Activation
 
@@ -41,7 +41,7 @@ Prefer `researcher` for investigation, `reviewer` for independent review, `verif
 
 Use conversational workers (the default for readonly and isolated edit) when teammates need to exchange findings. Give each a clear scope. A reviewer can send corrections directly to the implementer with `team`. Keep design decisions and acceptance with the parent. Check the latest assignment and diff before accepting, since a peer message can restart work.
 
-Use bounded lifetime for one assignment. Bounded workers can ask questions and request permissions but close after reporting and cleanup. Use conversational lifetime for repeated readonly assignments or isolated edit corrections before acceptance. Other access/isolation combinations do not support conversational lifetime. Lifetime is independent of role, model, and foreground/background execution. Waiting/idle conversations do not consume model calls; assignments still have deadlines, including clarification waits.
+Use bounded lifetime for one assignment. Bounded workers can message you and request permissions but close after their turn ends and cleanup. Use conversational lifetime for repeated readonly assignments or isolated edit corrections before acceptance. Other access/isolation combinations do not support conversational lifetime. Lifetime is independent of role, model, and foreground/background execution. Idle conversations do not consume model calls; assignments still have deadlines, including permission waits.
 
 ### Write the assignment
 
@@ -51,17 +51,17 @@ Give the worker enough context to act without the parent's conversation:
 - Constraints, permitted actions, exact file/directory ownership, dependencies that must be satisfied first, and decisions the worker must not make.
 - Observable acceptance criteria, focused checks to run, evidence/artifacts to return, and known verification limitations.
 
-Request a concise outcome (`DONE`, `BLOCKED`, or `NEEDS_CONTEXT` in the report summary), changes/findings, verification commands/results, and uncertainty. Require `spawn_question` for clarification while working and `spawn_report` for explicit completion. A blocked report is distinct from completion. Do not ask for a process diary.
+Request a concise outcome (`DONE`, `BLOCKED`, or `NEEDS_CONTEXT` in the report summary), changes/findings, verification commands/results, and uncertainty. Workers ask for clarification with `team` messages and deliver results with `spawn_report`. A blocked report is distinct from completion. Do not ask for a process diary.
 
 ### Coordinate within approved scope
 
-Use background mode when other useful work remains; foreground and `join`/`join_all` wait until a result or actionable question/permission request. Join before relying on a worker result or answering from it. Use `status` for inspection, not waiting.
+Use background mode when other useful work remains; foreground and `join`/`join_all` wait until a worker reports, goes idle without a report, or requests permission. Join before relying on a worker result or answering from it. Use `status` for inspection, not waiting.
 
-Resolve each pending request before observing that worker again. Use `wait: true` on approve, deny, reply, or followup to resume and wait in one call unless you have other work or pending workers to handle. Otherwise join later. Do not poll.
+Resolve each pending request before observing that worker again. Use `wait: true` on approve, deny, or followup to resume and wait in one call unless you have other work or pending workers to handle. Otherwise join later. Do not poll.
 
 There is strictly one unresolved writer. Ownership lasts through permission/input waits, reporting, review, corrections, failure, and cleanup until acceptance or explicit discard resolves the contribution. No concurrency override exists, even if the user requests parallel writers. Parallel readonly investigation is permitted. Parent repository writes and unsandboxed Bash are blocked while a child owns a contribution; sandboxed readonly review remains available. Do not work around this using another path, worker, or tool. Schedule dependent writing assignments only after the preceding contribution is accepted into the updated parent baseline.
 
-Use `spawn_control reply` with the exact worker, current assignment, and request IDs to answer clarification from established user decisions or evidence. Clearly distinguish a parent inference from user-approved intent. If a missing decision changes scope, behavior, ownership, or acceptance criteria, ask the user and wait rather than inventing it.
+Worker questions arrive as team messages, between your tool calls or as a new turn. Answer with `team` (to=worker ID) from established user decisions or evidence. A worker that asked usually goes idle without a report; join returns then, and the worker continues once your answer arrives. Clearly distinguish a parent inference from user-approved intent. If a missing decision changes scope, behavior, ownership, or acceptance criteria, ask the user and wait rather than inventing it.
 
 For permissions, check the command, directory and scope, then use `approve` or `deny` with the live `request` handle. If the full request is missing, fetch status first. Prefer `permissionLifetime: "assignment"` for repeated narrow scopes you can authorize for the remaining assignment, such as a dedicated test socket. Otherwise approve once. Unsandboxed execution is always single-use. Only the user approval UI can extend parent authority. Never bypass a denial.
 

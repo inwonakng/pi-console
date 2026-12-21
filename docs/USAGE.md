@@ -582,11 +582,12 @@ Open the team board with `b` in the overview or `<leader>pB` in a session.
 The board starts filtered to the selected worker; use `f` to change the filter
 and `/` to search. On the web, select **Team**.
 
-Workers have no prompt composer. Take control of a conversational worker and
-use `<leader>pmw` or **Message** to send a note. The orchestrator receives a
-copy. Messages do not grant permissions. The `team` tool lets teammates send
-addressed messages; busy workers queue them and idle workers resume. Closed
-workers remain readable but cannot receive messages.
+Take control of a live worker and type in its prompt to message it, like any
+session. Only the worker sees your message; a busy worker reads it between tool
+calls and an idle worker starts a turn. Messages do not grant permissions and
+never start new assignments. The `team` tool lets teammates message each other
+and the orchestrator the same way. Closed workers, and writers stopped for
+review, remain readable but cannot receive messages.
 
 For ignored files, `workspace action=enter ignoredFiles=[...]` copies existing
 ignored files into the worktree or reserves paths that do not exist yet. Newly

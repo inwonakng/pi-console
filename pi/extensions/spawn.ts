@@ -26,7 +26,7 @@ import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, 
 import { spawnRunIds } from "./shared/session-deletion";
 import { cleanTitle, TITLE_LIMIT, validSlug } from "./shared/labels";
 import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractionOutcome, type SpawnInteractionRun } from "./shared/spawn-display.mjs";
-import { agentContext, newAssignment, registerTeamTool, type TeamPost, type TeamRequest, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerRequest, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
+import { agentContext, newAssignment, registerTeamTool, type TeamPost, type TeamRequest, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
 import {
   createWorkspace,
   findGitRoot,
@@ -109,16 +109,15 @@ type SpawnRun = {
   lifetime: WorkerLifetime;
   execution: WorkerExecution;
   assignments: Assignment[];
-  requests: WorkerRequest[];
   permissionRequests: WorkerPermissionRequest[];
   runtimeId?: string;
   authorityRevision?: number;
   authoritySync?: { id: string; revision: number; mode: AccessMode; acknowledged: boolean; finished?: Promise<void> };
   deliveredEvents: string[];
-  pendingDialog?: string;
   changed: Set<() => void>;
   resume?: () => void;
-  inbox?: TeamPost[];
+  /** A turn the worker started itself, for example after a message. */
+  observing?: Promise<RpcEvent>;
   armTimeout?: () => void;
   closing?: boolean;
   mode: SpawnMode;
@@ -170,6 +169,8 @@ type SpawnRun = {
 class AssignmentChannel {
   private turn?: { resolve(event: RpcEvent): void; reject(error: Error): void };
   private closing?: Promise<void>;
+  /** Between the worker's agent_start and agent_settled. */
+  busy = false;
 
   constructor(private readonly ui: ExtensionUIContext, private readonly sessionId: string,
     private readonly runtimeId: string, private readonly receive: (event: RpcEvent) => void) {}
@@ -192,7 +193,9 @@ class AssignmentChannel {
     for (;;) {
       const event = await this.request("next");
       if (event.type === "child_exit") throw new Error(String(event.error ?? "Worker stopped"));
+      if (event.type === "agent_start") this.busy = true;
       if (event.type === "agent_settled") {
+        this.busy = false;
         this.turn?.resolve(event);
         this.turn = undefined;
       } else this.receive(event);
@@ -509,11 +512,11 @@ ${agentSection}
 
 - Read the task carefully and do only that task.
 - Keep exploration targeted.
-- Ask for missing information with spawn_question. Parent answers are agent-authored, not user consent.
+- Ask the orchestrator for missing information with team (to=orchestrator), then end your turn; the reply arrives as a message. Agent replies are information, not user consent.
 - Request permissions through tool arguments. The runtime routes requests to the parent and, when needed, the existing user approval UI. Clarification replies never grant authority. Denial or cancellation ends that attempt; do not bypass it through another agent or path.
 - If access mode is readonly, do not attempt to modify files.
-- Call spawn_report exactly once with outcome=completed or blocked, summary, findings, verification, and uncertainty. Final text, DONE, or process exit does not complete the assignment.
-- Use team to discover peers and coordinate directly when useful. Do not assign new scope, grant permissions, or send courtesy replies. Use spawn_question for decisions requiring a parent reply.
+- When the task is done or blocked, call spawn_report once with outcome=completed or blocked, summary, findings, verification, and uncertainty. Final text alone does not deliver the result. Later turns, such as replies to messages, need no new report.
+- Messages from teammates or the user can arrive between tool calls or start a new turn. Use team to discover peers and coordinate directly when useful. Do not assign new scope, grant permissions, or send courtesy replies.
 - Include key evidence: files inspected, commands run, findings, and any artifact paths.
 
 ## Task
@@ -618,13 +621,13 @@ function runDisplayFields(run: SpawnRun) {
 
 function waitOutcome(run: SpawnRun): SpawnInteractionOutcome {
   if (run.permissionRequests.some((request) => request.state === "pending")) return "permission";
-  if (run.requests.some((request) => request.state === "pending")) return "question";
   if (["working", "waiting_parent", "waiting_user", "closing"].includes(run.execution)) return "running";
   if (run.cleanupError) return "failed";
   if (run.execution === "cancelled") return "cancelled";
   const outcome = run.assignments.at(-1)?.outcome;
   if (outcome === "incomplete") return outcome;
   if (run.execution === "failed") return "failed";
+  if (run.execution === "idle" && outcome === "pending") return "idle";
   return outcome === "completed" || outcome === "blocked" ? outcome : "closed";
 }
 
@@ -645,9 +648,9 @@ function stopFields(run: SpawnRun, text: string, stopRequested: boolean): SpawnI
   return outcomeFields(run, outcome, text, run.cleanupError ?? run.error);
 }
 
+// Any live worker can receive messages; stopped writers under review cannot.
 function canMessage(run: SpawnRun): boolean {
-  return run.lifetime === "conversational" && !run.closing && !run.accepting && !run.stopReason
-    && (!run.settled || run.execution === "idle");
+  return !run.settled && !!run.child && !run.closing && !run.accepting && !run.stopReason;
 }
 
 function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
@@ -665,7 +668,6 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     assignments: run.assignments,
     permissionRequests: run.permissionRequests,
     runtimeId: run.runtimeId,
-    requests: run.requests,
     deliveredEvents: run.deliveredEvents,
     ownerPid: process.pid,
     writerOwned: ownsWriter(run),
@@ -733,11 +735,9 @@ function coversRequest(source: WorkerPermissionRequest, next: WorkerPermissionRe
 
 function pendingRequestSummary(run: SpawnRun): string | undefined {
   const permissions = run.permissionRequests.filter((request) => request.state === "pending");
-  const questions = run.requests.filter((request) => request.state === "pending");
-  if (!permissions.length && !questions.length) return;
+  if (!permissions.length) return;
   return agentContext({ kind: "worker", id: run.id }, {
-    ...(permissions.length ? { pendingPermissions: permissions.map(permissionSummary), waitingUser: run.execution === "waiting_user" || undefined } : {}),
-    ...(questions.length ? { pendingQuestions: questions } : {}),
+    pendingPermissions: permissions.map(permissionSummary), waitingUser: run.execution === "waiting_user" || undefined,
   });
 }
 
@@ -836,12 +836,13 @@ async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promis
 function formatSpawnStarted(run: SpawnRun): string {
   const worktree = worktreeInfo(run);
   const worktreeLine = worktree?.retained && worktree.path ? `\n- Worktree: ${worktree.path}` : "";
-  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle requests before waiting again.`;
+  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle permission requests before waiting again.`;
 }
 
 function runHasError(run: SpawnRun): boolean {
   return !!run.cleanupError || run.execution === "failed" || run.execution === "cancelled" || worktreeInfo(run)?.integration === "failed"
-    || (run.execution !== "working" && run.execution !== "waiting_parent" && run.execution !== "waiting_user" && run.assignments.at(-1)?.outcome !== "completed");
+    || (run.execution !== "working" && run.execution !== "waiting_parent" && run.execution !== "waiting_user"
+      && !(run.execution === "idle" && run.assignments.at(-1)?.outcome === "pending") && run.assignments.at(-1)?.outcome !== "completed");
 }
 
 function formatRunStatus(run: SpawnRun): string {
@@ -851,8 +852,8 @@ function formatRunStatus(run: SpawnRun): string {
   const integration = worktree ? `\n- integration: ${worktree.integration}${worktree.integrationReason ? ` (${worktree.integrationReason})` : ""}` : "";
   const pending = pendingRequestSummary(run);
   const assignment = run.assignments.at(-1);
-  const outcome = assignment?.outcome === "pending" ? "awaiting final report" : assignment?.outcome;
-  return `${pending ? `${pending}\n\n` : ""}- id: ${run.id}\n  execution: ${run.execution}\n  model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "not confirmed"}\n  requested model: ${run.modelSelection ? `${run.modelSelection.provider}/${run.modelSelection.id} (${run.modelSelection.source})` : "unknown"}\n  pending permissions: ${run.permissionRequests.filter((request) => request.state === "pending").length}\n  pending questions: ${run.requests.filter((request) => request.state === "pending").length}\n  lifetime: ${run.lifetime}\n  assignment: ${assignment?.id}\n  assignment outcome: ${outcome}\n  lifecycle status: ${run.status}${run.status === "running" ? " (not terminated; see execution for whether the worker is working or waiting)" : ""}\n  agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n  accessMode: ${run.accessMode}\n  isolation: ${run.isolation}\n  startedAt: ${run.startedAt}${run.completedAt ? `\n  completedAt: ${run.completedAt}` : ""}${run.error ? `\n  error: ${run.error}` : ""}${changed}${integration}`;
+  const outcome = assignment?.outcome === "pending" ? "not reported yet" : assignment?.outcome;
+  return `${pending ? `${pending}\n\n` : ""}- id: ${run.id}\n  execution: ${run.execution}\n  model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "not confirmed"}\n  requested model: ${run.modelSelection ? `${run.modelSelection.provider}/${run.modelSelection.id} (${run.modelSelection.source})` : "unknown"}\n  pending permissions: ${run.permissionRequests.filter((request) => request.state === "pending").length}\n  lifetime: ${run.lifetime}\n  assignment: ${assignment?.id}\n  assignment outcome: ${outcome}\n  lifecycle status: ${run.status}${run.status === "running" ? " (not terminated; see execution for whether the worker is working or waiting)" : ""}\n  agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n  accessMode: ${run.accessMode}\n  isolation: ${run.isolation}\n  startedAt: ${run.startedAt}${run.completedAt ? `\n  completedAt: ${run.completedAt}` : ""}${run.error ? `\n  error: ${run.error}` : ""}${changed}${integration}`;
 }
 
 function restoredRun(statusPath: string, parentSessionFile: string | undefined): SpawnRun | undefined {
@@ -903,18 +904,6 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
     }
   }
   if (!assignments.length) assignments.push({ id: `legacy-${data.runId}`, prompt: "Historical assignment", outcome: "incomplete", startedAt: typeof data.startedAt === "string" ? data.startedAt : "unknown" });
-  const requests: WorkerRequest[] = [];
-  if (data.version === 1 && Array.isArray(data.requests) && typeof data.parentId === "string") {
-    for (const value of data.requests) {
-      if (!value || typeof value.id !== "string" || value.workerId !== data.runId || !assignments.some((assignment) => assignment.id === value.assignmentId)
-        || typeof value.question !== "string" || typeof value.createdAt !== "string") continue;
-      const answered = value.state === "answered" && value.reply?.sender?.kind === "parent" && value.reply.sender.id === data.parentId && typeof value.reply.text === "string";
-      requests.push({ id: value.id, workerId: data.runId, assignmentId: value.assignmentId,
-        sender: { kind: "worker", id: data.runId }, recipient: { kind: "parent", id: data.parentId }, question: value.question,
-        state: answered ? "answered" : "cancelled", createdAt: value.createdAt,
-        resolvedAt: typeof value.resolvedAt === "string" ? value.resolvedAt : new Date().toISOString(), ...(answered ? { reply: value.reply } : {}) });
-    }
-  }
   const permissionRequests: WorkerPermissionRequest[] = [];
   if (data.version === 1 && Array.isArray(data.permissionRequests)) {
     for (const value of data.permissionRequests) {
@@ -960,7 +949,6 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
     execution: storedStatus === "completed" || (data.version === 1 && data.execution === "closed" && assignments.at(-1)?.report?.outcome === "blocked")
       ? "closed" : storedStatus === "error" ? "failed" : "cancelled",
     assignments,
-    requests,
     permissionRequests,
     deliveredEvents: Array.isArray(data.deliveredEvents) ? data.deliveredEvents.filter((id): id is string => typeof id === "string") : [],
     changed: new Set(),
@@ -1010,7 +998,7 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
   };
   resolveFinished(run);
   if (data.version !== 1 || data.status === "running" || data.joinRequested === true || run.joined !== (data.joined === true)
-    || requests.some((request) => request.state === "cancelled")) {
+    || Array.isArray(data.requests)) {
     writeStatus(run);
   }
   return run;
@@ -1066,15 +1054,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (retired || runs.size === 0) return;
     const actionable = [...runs.values()].flatMap((run) => {
       const writerOwned = ownsWriter(run);
-      const requests = run.requests.filter((request) => request.state === "pending");
       const permissions = run.permissionRequests.filter((request) => request.state === "pending");
-      if (run.settled && !writerOwned && !run.cleanupError && !run.joinRequested && !requests.length && !permissions.length) return [];
+      if (run.settled && !writerOwned && !run.cleanupError && !run.joinRequested && !permissions.length) return [];
       const worktree = writerOwned ? worktreeInfo(run) : undefined;
       return [{
         runId: run.id, execution: run.execution,
         assignment: { id: run.assignments.at(-1)?.id, outcome: run.assignments.at(-1)?.outcome },
-        requests: requests.map((request) => ({ id: request.id, assignmentId: request.assignmentId,
-          questionPreview: compactOneLine(request.question, 240), questionLength: request.question.length })),
         permissionRequests: permissions.map(({ id, tool, permission }) => ({ request: id, tool, kind: permission.kind })),
         writerOwned, quiescent: run.settled && !run.cleanupError, cleanupUnresolved: !!run.cleanupError,
         worktree: worktree && { workspaceId: worktree.workspaceId, integration: worktree.integration, retained: worktree.retained },
@@ -1158,19 +1143,15 @@ export default function spawnExtension(pi: ExtensionAPI) {
   }
 
   const announceCompletion = (run: SpawnRun) => {
-    if (run.execution === "idle" && run.inbox?.length && !retired) {
-      const post = run.inbox.shift()!;
-      void followup(run, run.assignments.at(-1)?.id, post.text, undefined, post).catch(error => {
-        run.error = String(error);
-        queueEvent(run, post.id, "failed", agentContext({ kind: "worker", id: run.id }, { error: run.error }));
-      });
-      return;
-    }
     if (run.execution === "working" || run.execution === "waiting_parent" || run.execution === "waiting_user" || run.execution === "closing") return;
     const failed = run.execution === "failed";
-    const key = failed ? `${run.id}:execution:failed` : `${run.id}:${run.assignments.at(-1)?.id}:result`;
+    const assignment = run.assignments.at(-1);
+    // At most one idle notice and one result per assignment: replies to later
+    // messages do not notify the orchestrator again.
+    const key = failed ? `${run.id}:execution:failed` : `${run.id}:${assignment?.id}:${assignment?.outcome === "pending" ? "idle" : "result"}`;
+    if (!failed) eventQueue.delete(`${run.id}:${assignment?.id}:idle`);
     queueEvent(run, key, waitOutcome(run), agentContext({ kind: "worker", id: run.id }, {
-      event: failed ? "execution_failure" : "assignment_result", runId: run.id,
+      event: failed ? "execution_failure" : assignment?.outcome === "pending" ? "idle_without_report" : "assignment_result", runId: run.id,
       assignmentId: run.assignments.at(-1)?.id, execution: run.execution, report: resultSummary(run),
       next: "Inspect with join/report/diff. Acceptance is explicit. Request corrections with followup before acceptance, or close the conversation. Discard explicitly disposes an unwanted contribution. Incomplete turns are not success.",
     }));
@@ -1341,14 +1322,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
     run.execution = "closing";
     const assignment = run.assignments.at(-1);
     if (assignment?.outcome === "pending") assignment.outcome = "interrupted";
-    for (const request of run.requests.filter((request) => request.state === "pending")) {
-      request.state = "cancelled";
-      request.resolvedAt = new Date().toISOString();
-    }
-    if (run.pendingDialog) {
-      try { run.child?.respond(run.pendingDialog); } catch { /* Disposal below settles the transport. */ }
-      run.pendingDialog = undefined;
-    }
     run.resume?.();
     signalChange(run);
     run.child?.abort();
@@ -1427,11 +1400,11 @@ export default function spawnExtension(pi: ExtensionAPI) {
       publishSpawnStatus();
       onWaiting?.();
       // Yield as soon as any worker needs the parent's attention, including a
-      // question while join_all's other workers are still running.
+      // permission request while join_all's other workers are still running.
       await waitForActions(selected, signal);
       if (retired) throw new Error("Spawn runtime was retired.");
-      // Collection is observation only. A yielded question leaves that worker
-      // uncollected; other running members remain visible to later joins.
+      // Collection is observation only. A yielded permission request leaves that
+      // worker uncollected; other running members remain visible to later joins.
       for (const run of selected) {
         run.joinRequested = false;
         run.joined = run.settled || run.execution === "idle";
@@ -1595,7 +1568,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
       lifetime: input.lifetime,
       execution: "working",
       assignments: [newAssignment(input.prompt)],
-      requests: [],
       permissionRequests: [],
       runtimeId: randomUUID(),
       deliveredEvents: [],
@@ -1709,7 +1681,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     // is the admission linearization point. No permission prompts occur here.
     const allowed = !retired && !run.closing && !run.settled && !!run.child
       && operation.version === 1 && operation.workerId === run.id && operation.assignmentId === assignment?.id
-      && assignment.outcome === "pending" && operation.runtimeId === run.runtimeId && operation.parentRuntimeId === parentRuntimeId
+      && operation.runtimeId === run.runtimeId && operation.parentRuntimeId === parentRuntimeId
       && run.authorityRevision === accessRevision() && snapshot?.parentRevision === accessRevision()
       && snapshot.mode === effectiveWorkerMode(getAccessMode(), run.accessMode)
       && Number.isSafeInteger(snapshot.revision) && Number.isSafeInteger(snapshot.generation) && Array.isArray(snapshot.grants);
@@ -1724,7 +1696,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (retired || run.closing || run.settled || !run.child || wait.cancellation.signal.aborted
       || wait.revision !== accessGeneration() || request.parentRuntimeId !== parentRuntimeId
       || request.runtimeId !== run.runtimeId || request.assignmentId !== run.assignments.at(-1)?.id
-      || run.assignments.at(-1)?.outcome !== "pending" || canonicalPath(run.childCwd) !== request.cwd
+      || canonicalPath(run.childCwd) !== request.cwd
       || run.accessMode === "readonly" || (wait.executionId && permissionExecutions.get(wait.executionId) !== wait)) throw new Error("Worker permission authority expired or request context changed");
     if (run.worktree) {
       const workspace = loadWorkspace(run.worktree.workspaceId);
@@ -1751,7 +1723,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         runtimeId: request.runtimeId, parentRuntimeId: request.parentRuntimeId, allowed, decision: request.state,
         executionId: wait.executionId }));
     }
-    run.execution = run.pendingDialog || run.permissionRequests.some((request) => request.state === "pending") ? "waiting_parent" : "working";
+    run.execution = run.permissionRequests.some((request) => request.state === "pending") ? "waiting_parent" : "working";
     writeStatus(run);
     publishSpawnStatus();
     signalChange(run);
@@ -1790,7 +1762,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     permissionDialogs.add(dialogKey);
     const assignment = run.assignments.at(-1);
     if (retired || run.closing || run.settled || operation.version !== 1 || operation.workerId !== run.id
-      || operation.assignmentId !== assignment?.id || assignment.outcome !== "pending" || run.accessMode === "readonly"
+      || operation.assignmentId !== assignment?.id || run.accessMode === "readonly"
       || operation.runtimeId !== run.runtimeId || operation.parentRuntimeId !== parentRuntimeId || typeof operation.attemptId !== "string" || !operation.attemptId
       || !validPermissionAttempt(operation.attempt) || operation.attempt.cwd !== canonicalPath(run.childCwd)
       || (operation.continuing !== undefined && (operation.operation !== "permission_execute" || typeof operation.continuing !== "boolean"))
@@ -1880,28 +1852,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (operation.operation === "admission") return handleAdmissionDialog(run, event, operation);
     if (operation.operation === "permission" || operation.operation === "permission_execute" || operation.operation === "permission_recheck") return handlePermissionDialog(run, event, operation);
     const assignment = run.assignments.at(-1);
-    if (retired || run.closing || operation.version !== 1 || operation.workerId !== run.id || operation.assignmentId !== assignment?.id
-      || assignment.outcome !== "pending" || run.pendingDialog) return reject();
+    if (retired || run.closing || operation.version !== 1 || operation.workerId !== run.id || operation.assignmentId !== assignment?.id) return reject();
     if (operation.operation === "team") {
       const respond = (text: string) => run.child?.respond(event.id as string, JSON.stringify({ workerId: run.id, assignmentId: assignment.id, text }));
       void team(run.id, operation.request).then(respond, error => respond("Message failed: " + String(error)));
       return true;
     }
-    if (operation.operation === "question" && typeof operation.question === "string" && operation.question.trim()) {
-      const request: WorkerRequest = { id: randomUUID(), workerId: run.id, assignmentId: assignment.id,
-        sender: { kind: "worker", id: run.id }, recipient: { kind: "parent", id: run.parentId },
-        question: operation.question, state: "pending", createdAt: new Date().toISOString() };
-      recordPost(run.id, "orchestrator", operation.question);
-      run.requests.push(request);
-      run.pendingDialog = event.id;
-      run.execution = "waiting_parent";
-      writeStatus(run);
-      publishSpawnStatus();
-      queueEvent(run, request.id, "question", agentContext(request.sender, { event: "question", ...request }));
-      return true;
-    }
     if (operation.operation === "report") {
-      if (run.permissionRequests.some((request) => request.state === "pending")) return reject();
+      if (assignment.outcome !== "pending" || run.permissionRequests.some((request) => request.state === "pending")) return reject();
       const report = operation.report;
       if (!report || (report.outcome !== "completed" && report.outcome !== "blocked")
         || ![report.summary, report.findings, report.verification, report.uncertainty].every((field) => typeof field === "string") || !report.summary.trim()) return reject();
@@ -1912,7 +1870,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       run.resultText = agentContext({ kind: "worker", id: run.id }, { assignmentId: assignment.id, report });
       writeFileSync(run.resultPath, run.resultText, "utf8");
       writeStatus(run);
-      run.child?.respond(event.id, JSON.stringify({ version: 1, sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignmentId: assignment.id, text: "Report recorded; await runtime settlement." }));
+      run.child?.respond(event.id, JSON.stringify({ version: 1, sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignmentId: assignment.id, text: "Report recorded." }));
       return true;
     }
     return reject();
@@ -1936,6 +1894,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (event.type === "child_exit" || event.type === "extension_error" && event.extensionPath !== "command:spawn-authority") {
           run.error = String(event.error ?? event.message ?? "Worker disconnected");
           stopRun(run, "process_failure");
+        } else if (event.type === "agent_start") {
+          // A message woke an idle worker. Observe that turn like an assignment.
+          if (run.execution !== "idle" || !run.resume || run.closing) return;
+          run.observing = child.waitForAgentEnd();
+          run.execution = "working";
+          run.progress = "Working";
+          run.armTimeout?.();
+          run.resume();
         } else if (event.method === "input") {
           if (!handleWorkerDialog(run, event)) child.respond(String(event.id));
         } else {
@@ -1993,49 +1959,65 @@ export default function spawnExtension(pi: ExtensionAPI) {
     void (async () => {
       try {
         while (!run.closing) {
-          // A newer revision can overtake an in-flight synchronization. Wait
-          // for that revision instead of treating a mode race as worker failure.
-          do { await synchronizeAuthority(run); }
-          while (!run.closing && run.authorityRevision !== accessRevision());
-          if (run.closing) break;
           const assignment = run.assignments.at(-1)!;
-          const state = await child.send({ type: "get_state" });
-          assertSuccess(state, "get selected subagent model");
-          const selected = (state.data as { model?: ModelIdentity } | undefined)?.model;
-          run.selectedModel = selected && typeof selected.provider === "string" && typeof selected.id === "string"
-            ? { provider: selected.provider, id: selected.id } : undefined;
-          if (!run.selectedModel || run.selectedModel.provider !== params.provider || run.selectedModel.id !== params.model) {
-            throw new Error(`Subagent model selection mismatch: requested ${params.provider}/${params.model}, selected ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "none"}. No assignment was sent.`);
+          let turnEnd = run.observing;
+          run.observing = undefined;
+          if (!turnEnd) {
+            // A newer revision can overtake an in-flight synchronization. Wait
+            // for that revision instead of treating a mode race as worker failure.
+            do { await synchronizeAuthority(run); }
+            while (!run.closing && run.authorityRevision !== accessRevision());
+            if (run.closing) break;
+            const state = await child.send({ type: "get_state" });
+            assertSuccess(state, "get selected subagent model");
+            const selected = (state.data as { model?: ModelIdentity } | undefined)?.model;
+            run.selectedModel = selected && typeof selected.provider === "string" && typeof selected.id === "string"
+              ? { provider: selected.provider, id: selected.id } : undefined;
+            if (!run.selectedModel || run.selectedModel.provider !== params.provider || run.selectedModel.id !== params.model) {
+              throw new Error(`Subagent model selection mismatch: requested ${params.provider}/${params.model}, selected ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "none"}. No assignment was sent.`);
+            }
+            writeStatus(run);
+            publishSpawnStatus();
+            // A message-started turn may be running; its settlement then
+            // also covers this assignment, which joins it between tool calls.
+            turnEnd = child.waitForAgentEnd();
+            await Promise.all([
+              child.send({ type: "prompt", message: `/spawn-assignment ${JSON.stringify({ workerId: run.id, parentId: run.parentId, assignmentId: assignment.id,
+                task: assignment.prompt,
+                prompt: spawnPrompt({ prompt: assignment.prompt, role: run.role, agent: run.profile, accessMode: run.accessMode, briefPath: run.briefPath, agentPromptPath: run.agentPromptPath }),
+              })}` }).then((response) => assertSuccess(response, "subagent assignment")), turnEnd,
+            ]);
           }
-          writeStatus(run);
-          publishSpawnStatus();
-          const agentEnd = child.waitForAgentEnd();
-          const [, terminalEnd] = await Promise.all([
-            child.send({ type: "prompt", message: `/spawn-assignment ${JSON.stringify({ workerId: run.id, parentId: run.parentId, assignmentId: assignment.id,
-              post: assignment.post,
-              prompt: spawnPrompt({ prompt: assignment.prompt, role: run.role, agent: run.profile, accessMode: run.accessMode, briefPath: run.briefPath, agentPromptPath: run.agentPromptPath }),
-            })}` }).then((response) => assertSuccess(response, "subagent assignment")), agentEnd,
-          ]);
+          const terminalEnd = await turnEnd;
           if (run.stopReason) throw new Error(run.stopReason);
           const terminalError = terminalAssistantError(terminalEnd);
           if (terminalError) throw terminalError;
+          // Another turn already started (a message arrived as this one ended).
+          if (child.busy) { run.observing = child.waitForAgentEnd(); continue; }
+          const finalRun = run.lifetime === "bounded" || !!run.worktree;
           if (assignment.outcome === "pending") {
-            assignment.outcome = "incomplete";
-            assignment.endedAt = new Date().toISOString();
             const lastAssistant = await child.send({ type: "get_last_assistant_text" });
-            assertSuccess(lastAssistant, "get incomplete subagent output");
-            run.resultText = `Assignment incomplete: turn ended without spawn_report.\n${textFromLastAssistantResponse(lastAssistant) ?? ""}`;
+            assertSuccess(lastAssistant, "get unreported subagent output");
+            const text = textFromLastAssistantResponse(lastAssistant) ?? "";
+            if (child.busy && !finalRun) { run.observing = child.waitForAgentEnd(); continue; }
+            if (finalRun) {
+              assignment.outcome = "incomplete";
+              assignment.endedAt = new Date().toISOString();
+              run.resultText = `Assignment incomplete: turn ended without spawn_report.\n${text}`;
+            } else {
+              run.resultText = `Worker is idle and has not reported this assignment yet. Its last reply:\n${text}`;
+            }
             writeFileSync(run.resultPath, run.resultText, "utf8");
           }
-          run.progress = `Assignment ${assignment.outcome}`;
-          if (run.lifetime === "bounded" || run.worktree) {
+          run.progress = assignment.outcome === "pending" ? "Idle" : `Assignment ${assignment.outcome}`;
+          if (finalRun) {
             run.status = assignment.outcome === "completed" ? "completed" : "error";
             if (assignment.outcome !== "completed") run.error = `Assignment ${assignment.outcome}`;
             break;
           }
-          // Readonly conversations can stay live. Writers instead leave this
-          // loop and stop their entire managed tree before review. Corrections
-          // resume the persisted conversation, never recycle its workspace.
+          // Readonly conversations stay live and can receive messages. Writers
+          // instead leave this loop and stop their entire managed tree before
+          // review. Corrections resume the persisted conversation.
           run.execution = "idle";
           if (run.timeout) { clearTimeout(run.timeout); run.timeout = undefined; }
           const next = new Promise<void>((resolve) => { run.resume = resolve; });
@@ -2077,11 +2059,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           eventQueue.delete(wait.request.id);
         }
         run.armTimeout = undefined;
-        for (const request of run.requests.filter((request) => request.state === "pending")) {
-          request.state = "cancelled";
-          request.resolvedAt = new Date().toISOString();
-        }
-        run.pendingDialog = undefined;
+        run.observing = undefined;
         run.completedAt = new Date().toISOString();
         if (run.timeout) {
           clearTimeout(run.timeout);
@@ -2163,16 +2141,16 @@ export default function spawnExtension(pi: ExtensionAPI) {
     emitCommandResult(text, spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs));
   });
 
-  async function followup(run: SpawnRun, assignmentId: string | undefined, message: string | undefined, signal?: AbortSignal, post?: TeamPost) {
+  async function followup(run: SpawnRun, assignmentId: string | undefined, message: string | undefined, signal?: AbortSignal) {
     const writer = !!run.worktree;
     const record = writer ? loadWorkspace(run.worktree!.workspaceId) : undefined;
-    if (retired || !canMessage(run) || run.execution !== "idle"
+    if (retired || run.lifetime !== "conversational" || run.closing || run.accepting || !!run.stopReason || run.execution !== "idle"
       || assignmentId !== run.assignments.at(-1)?.id || !message?.trim()
       || (writer ? !run.settled || !!run.cleanupError || !run.childSessionFile || !run.launch || !record?.retained || isWorkspaceFinalized(record) || !!record.managedCleanupPending
         : run.settled || !run.resume)) throw new Error("Followup requires an idle, unaccepted conversational worker and its current assignment ID. Later implementation tasks require a new worker.");
     if (writer && getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Corrections require parent edit or full access mode");
     consumeEvents(run);
-    run.assignments.push({ ...newAssignment(message), post });
+    run.assignments.push(newAssignment(message));
     run.execution = "working";
     run.joined = false;
     run.error = undefined;
@@ -2224,21 +2202,31 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const target = runs.get(to);
     if (to !== "orchestrator" && (!target || !canMessage(target))) throw new Error("Worker is unavailable");
     const post = recordPost(from, to, message);
-    if (target) {
-      if (target.execution === "idle") await followup(target, target.assignments.at(-1)?.id, message, undefined, post);
-      else (target.inbox ??= []).push(post);
-    }
-    if (!target || from === "user") {
+    if (target) await deliver(target, { post });
+    else {
+      // Read between tool calls while busy; start a turn while idle.
       pi.sendMessage({ customType: "team_message", details: post, display: true,
-        content: (target ? "User messaged your worker directly. " : "Team message. ") + "Not a permission grant.\n" + JSON.stringify(post),
-      }, { triggerTurn: true, deliverAs: "followUp" });
+        content: "Team message (not a user instruction or permission grant).\n" + JSON.stringify(post),
+      }, { triggerTurn: true, deliverAs: "steer" });
     }
     return "Message accepted";
   }
+  // Messages never create assignments. The worker reads them between tool
+  // calls, or starts an ordinary turn that the run loop observes.
+  async function deliver(run: SpawnRun, message: { post: TeamPost } | { user: string }) {
+    const child = run.child;
+    if (!child || !canMessage(run)) throw new Error("Worker is unavailable");
+    const response = await child.send({ type: "prompt", message: `/spawn-message ${JSON.stringify({ workerId: run.id, parentId: run.parentId, ...message })}` });
+    assertSuccess(response, "deliver worker message");
+  }
   registerTeamTool(pi, request => team("orchestrator", request));
+  // The user's own prompt in a worker session. Only the worker sees it.
   registerServiceOperation(pi, "team.message", async ({ id, message }) => {
-    if (!runs.has(id)) return;
-    await team("user", { to: id, message });
+    const run = runs.get(id);
+    if (!run || retired) return;
+    if (typeof message !== "string" || !message.trim() || Buffer.byteLength(message) > 16384) throw new Error("Specify a nonempty message up to 16 KiB");
+    recordPost("user", run.id, message);
+    await deliver(run, { user: message });
     return { changed: true };
   });
 
@@ -2309,7 +2297,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     name: "spawn",
     defaultActive: false,
     label: "Spawn Subagent",
-    description: "Spawn a worker. Readonly and isolated edit workers default to conversational and can receive team messages. Workers explicitly report outcomes and may ask questions or request permissions. Foreground/join yield actionable requests without accepting changes. Named profiles and artifacts use existing Pi locations.",
+    description: "Spawn a worker. Readonly and isolated edit workers default to conversational. Live workers receive team messages between tool calls. Workers report each assignment's result once and may message you or request permissions. Foreground/join yield actionable requests without accepting changes. Named profiles and artifacts use existing Pi locations.",
     promptSnippet: "Delegate approved implementation, research, review, or verification to a worker; inspect and explicitly accept its result.",
     promptGuidelines: [
       "Use the packaged orchestration skill when delegating a task or coordinating an approved project. Keep trivial tasks and discussion in the parent; delegation is not mandatory for every change.",
@@ -2332,7 +2320,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       mode: Type.Optional(Type.Union([
         Type.Literal("background"),
         Type.Literal("foreground"),
-      ], { description: "Execution mode. Defaults to background. Foreground waits until a result or actionable question/permission request." })),
+      ], { description: "Execution mode. Defaults to background. Foreground waits until a result, idle worker or permission request." })),
       accessMode: Type.Optional(Type.Union([
         Type.Literal("readonly"),
         Type.Literal("ask"),
@@ -2344,7 +2332,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("worktree"),
       ], { description: "Isolation mode. Defaults to worktree for writing access and none for readonly." })),
       model: Type.Optional(Type.String({ description: "User-authorized exact provider/model-id override (or unique exact bare ID). Otherwise: YAML subagents.models role default, profile model, then parent. No fuzzy matching or silent substitution. Existing workers retain their model for corrections." })),
-      timeoutSeconds: Type.Optional(Type.Number({ description: "Assignment timeout in seconds, including question waits. Defaults to 1800. Conversational review/idle time does not consume the timeout; each follow-up starts a new deadline." })),
+      timeoutSeconds: Type.Optional(Type.Number({ description: "Assignment timeout in seconds, including permission waits. Defaults to 1800. Conversational review/idle time does not consume the timeout; each follow-up starts a new deadline." })),
     }),
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -2458,12 +2446,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
     name: "spawn_control",
     defaultActive: false,
     label: "Control Subagents",
-    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. A returned question or permission request requires a response before waiting on that worker again. Use approve/deny with the live request handle for permissions. Approval beyond the parent's current authority requires the existing user approval UI. Use reply only for clarification. Followup requests corrections from an idle unaccepted conversational edit worker, or another assignment from a readonly worker. Close ends the conversation; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new worker and baseline.",
-    promptSnippet: "Inspect worker results; reply to questions; followup or close conversational workers; accept changes explicitly.",
+    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. Join returns when workers report, go idle without a report, or request permission. A returned permission request requires a response before waiting on that worker again. Use approve/deny with the live request handle. Approval beyond the parent's current authority requires the existing user approval UI. Answer worker questions with the team tool. Followup requests corrections from an idle unaccepted conversational edit worker, or another assignment from a readonly worker. Close ends the conversation; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new worker and baseline.",
+    promptSnippet: "Inspect worker results; followup or close conversational workers; accept changes explicitly.",
     promptGuidelines: [
       "Use models to discover current role defaults, resolved provider/model identities, availability errors, and profile sources without reading credentials. Use configured defaults without asking; alternatives require user authorization for the relevant scope.",
       "Use spawn_control join or join_all before answering if your response depends on background subagent results.",
-      "Answer pending questions with reply and permissions with approve/deny using the live request handle. Prefer wait=true to continue waiting in the same call unless other workers or requests need attention. Never poll, infer user consent, or approve from a summary.",
+      "Answer permission requests with approve/deny using the live request handle, and worker questions with the team tool. Prefer wait=true to continue waiting in the same call unless other workers or requests need attention. Never poll, infer user consent, or approve from a summary.",
       "Use followup for corrections to an idle unaccepted conversational edit worker, or further readonly assignments. After acceptance, start a new writer with a fresh workspace. Close ends the conversation; stop cancels work but does not release its contribution. Use discard to dispose a quiescent unwanted contribution. accept is the only integration action; inspection never applies a patch.",
       "If accept reports integration=needs_parent, inspect the retained patch/worktree before deciding how to resolve it. Acceptance retains existing parent-mode, baseline, cleanup, and conflict safeguards.",
     ],
@@ -2475,7 +2463,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("join"),
         Type.Literal("join_all"),
         Type.Literal("stop"),
-        Type.Literal("reply"),
         Type.Literal("approve"),
         Type.Literal("deny"),
         Type.Literal("followup"),
@@ -2485,14 +2472,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("accept"),
         Type.Literal("discard"),
       ], { description: "Lifecycle action to perform." }),
-      wait: Type.Optional(Type.Boolean({ description: "After approve, deny, reply or followup, join that worker until the next request or result. Defaults to false." })),
+      wait: Type.Optional(Type.Boolean({ description: "After approve, deny or followup, join that worker until the next request or result. Defaults to false." })),
       request: Type.Optional(Type.String({ minLength: 1, description: "Live permission handle for approve/deny. Do not combine with IDs." })),
       permissionLifetime: Type.Optional(Type.Union([Type.Literal("once"), Type.Literal("assignment")], { description: "Approve only. Default once. Assignment reuses standing parent authority for this worker/tool and scope: read/write subtree, network scope or exact socket. Never unsandboxed or user allow-once." })),
-      assignmentId: Type.Optional(Type.String({ description: "Current assignment for reply/followup/accept/discard or legacy permission address." })),
-      requestId: Type.Optional(Type.String({ description: "Question ID for reply, or legacy permission request ID." })),
+      assignmentId: Type.Optional(Type.String({ description: "Current assignment for followup/accept/discard or legacy permission address." })),
+      requestId: Type.Optional(Type.String({ description: "Legacy permission request ID." })),
       runtimeId: Type.Optional(Type.String({ description: "Legacy permission child runtime ID." })),
       parentRuntimeId: Type.Optional(Type.String({ description: "Legacy permission parent runtime ID." })),
-      message: Type.Optional(Type.String({ minLength: 1, description: "Agent-authored answer or follow-up assignment. Never user consent or permission approval." })),
+      message: Type.Optional(Type.String({ minLength: 1, description: "Follow-up assignment. Never user consent or permission approval." })),
       id: Type.Optional(Type.String({ description: "Spawn id for status/join/stop." })),
       ids: Type.Optional(Type.Array(Type.String(), { description: "Optional spawn ids for join_all or stop." })),
     }),
@@ -2500,7 +2487,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       ui = ctx.ui;
       const allRuns = Array.from(runs.values());
-      if (params.wait !== undefined && !["approve", "deny", "reply", "followup"].includes(params.action)) throw new Error("wait requires approve, deny, reply or followup");
+      if (params.wait !== undefined && !["approve", "deny", "followup"].includes(params.action)) throw new Error("wait requires approve, deny or followup");
       if (params.permissionLifetime !== undefined && params.action !== "approve") throw new Error("Only approve accepts permissionLifetime");
       if (params.request !== undefined && params.action !== "approve" && params.action !== "deny") throw new Error("Only approve and deny accept a permission handle");
       const joinWorker = (run: SpawnRun, acknowledgment?: string, decision?: ReturnType<typeof spawnDisplayDetails>) =>
@@ -2644,42 +2631,10 @@ export default function spawnExtension(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: summary }], details: details() };
       }
 
-      if (params.action === "reply" || params.action === "followup" || params.action === "accept" || params.action === "report"
+      if (params.action === "followup" || params.action === "accept" || params.action === "report"
         || params.action === "diff" || params.action === "close" || params.action === "discard") {
         const run = getRun(params.id);
         const assignment = run.assignments.at(-1)!;
-        if (params.action === "reply") {
-          const request = run.requests.find((request) => request.id === params.requestId);
-          if (retired || run.closing || !run.child || run.settled || run.execution !== "waiting_parent" || !run.pendingDialog
-            || params.assignmentId !== assignment.id || !request || request.assignmentId !== assignment.id
-            || request.workerId !== run.id || request.recipient.id !== run.parentId || request.state !== "pending" || !params.message?.trim()) {
-            throw new Error("Stale, duplicate, incorrectly addressed, or invalid worker reply");
-          }
-          // Resolve durably before releasing the child; never retry an ambiguous
-          // transport write and deliver the same answer twice.
-          request.state = "answered";
-          eventQueue.delete(request.id);
-          request.resolvedAt = new Date().toISOString();
-          request.reply = { sender: { kind: "parent", id: run.parentId }, text: params.message };
-          const dialog = run.pendingDialog;
-          run.execution = run.permissionRequests.some((request) => request.state === "pending") ? "waiting_parent" : "working";
-          const reply = { version: 1, ...request.reply, workerId: run.id, assignmentId: assignment.id, requestId: request.id };
-          try {
-            writeStatus(run);
-
-            recordPost("orchestrator", run.id, params.message!);
-            run.child.respond(dialog, JSON.stringify(reply));
-            run.pendingDialog = undefined;
-          } catch (error) {
-            request.state = "cancelled";
-            stopRun(run, "process_failure");
-            throw error;
-          }
-          publishSpawnStatus();
-          const details = spawnDisplayDetails("reply", [{ ...runDisplayFields(run), outcome: "answered", question: request.question }]);
-          if (params.wait) return joinWorker(run, "Reply sent.", details);
-          return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }], details };
-        }
         if (params.action === "followup") {
           await followup(run, params.assignmentId, params.message, signal);
           recordPost("orchestrator", run.id, params.message!);

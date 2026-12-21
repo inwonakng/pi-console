@@ -99,8 +99,8 @@ require("render-markdown").setup({
 			pi_orchestrator = {
 				pattern = "Orchestrator%s*$",
 				icon = "󰚩 ",
-				background = "PiAssistantHeader",
-				foreground = "PiAssistantHeader",
+				background = "PiOrchestratorHeader",
+				foreground = "PiOrchestratorHeader",
 			},
 			pi_instructions = {
 				pattern = "Instructions%s*$",

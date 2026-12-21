@@ -10,10 +10,10 @@ local html_preview = require("pi-integration.html-preview")
 
 local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
+	-- Each transcript is written from its own agent's view: Assistant is this
+	-- session's agent, and incoming messages name only their sender.
 	if role == "custom" and message.customType == "team_message" and type(message.details) == "table" then
-		local post = message.details
-		local label = require("pi-integration.team").label
-		return label(post.from, state and state.members) .. " to " .. label(post.to, state and state.members)
+		return require("pi-integration.team").label(message.details.from, state and state.members)
 	end
 	if role == "custom" and message.customType == "pi-handoff" then return "Handoff" end
 	if role == "custom" and message.customType == "pi-handoff-request" then return "Handoff request" end
@@ -168,6 +168,12 @@ function M.append_text_message(lines, message, text, has_body, state)
 		end
 	elseif message.customType == "team_message" and type(message.details) == "table" then
 		text = message.details.text or text
+	elseif message.customType == "spawn_assignment" then
+		-- Show the task itself; the standard worker instructions are context for the model.
+		local details = type(message.details) == "table" and message.details or {}
+		local context = message_utils.agent_context(text)
+		local assignment = context and message_utils.agent_payload_text(context.payload) or text
+		text = type(details.task) == "string" and details.task or assignment:match("\n## Task\n\n(.*)$") or assignment
 	elseif message.role == "custom" then
 		local context = message_utils.agent_context(text)
 		if context then text = message_utils.agent_payload_text(context.payload) or text end

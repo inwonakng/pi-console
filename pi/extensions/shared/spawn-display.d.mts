@@ -1,10 +1,10 @@
 type SpawnInteractionAction =
-  | "spawn" | "join" | "join_all" | "reply" | "approve" | "deny" | "followup"
+  | "spawn" | "join" | "join_all" | "approve" | "deny" | "followup"
   | "accept" | "stop" | "close" | "discard" | "status" | "list" | "report" | "diff" | "models" | "event";
 
 export type SpawnInteractionOutcome =
-  | "running" | "question" | "permission" | "completed" | "blocked" | "incomplete" | "failed" | "cancelled"
-  | "answered" | "approved" | "denied" | "accepted" | "stopped" | "closed" | "discarded";
+  | "running" | "idle" | "permission" | "completed" | "blocked" | "incomplete" | "failed" | "cancelled"
+  | "approved" | "denied" | "accepted" | "stopped" | "closed" | "discarded";
 
 export type SpawnInteractionRun = {
   runId: string;
@@ -16,8 +16,6 @@ export type SpawnInteractionRun = {
   outcome?: SpawnInteractionOutcome;
   /** Spawn only. Before child confirmation this is the requested identity. */
   model?: { provider: string; id: string; confirmed: boolean };
-  /** Reply only: text of the original question. The answer is in the result content. */
-  question?: string;
   /** Permission decision only. The optional action preview is model-safe text, never the private UI diff. */
   permission?: {
     tool: string;

@@ -78,6 +78,10 @@ local function indicator_columns(entry)
 	return table.concat(cells), spans
 end
 
+local function access_indicator(mode)
+	return statusline.status_indicators({ access_mode = mode })[1]
+end
+
 local function controller_label(entry)
 	if entry.connected == false then return "-" end
 	local label = type(entry.controller) == "table" and text(entry.controller.label) or ""
@@ -175,7 +179,7 @@ function M.open(config)
 		vim.api.nvim_buf_clear_namespace(list_buf, selection_ns, 0, -1)
 		local row = vim.api.nvim_win_get_cursor(list_win)[1]
 		local node = rows[row]
-		if not node or node.kind ~= "session" then return end
+		if not node or node.kind == "group" then return end
 		if rows[row - 1] == node then row = row - 1 end
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(list_buf, selection_ns, line - 1, 0, {
@@ -237,9 +241,16 @@ function M.open(config)
 				table.insert(lines, session_list.group_label(node))
 				highlight(row, 0, #lines[row], group_colors.highlight(node.id, nil, true) or "Title")
 			elseif node.kind == "subagent" then
-				table.insert(lines, session_list.subagent_label(node))
-				highlight(row, 0, #lines[row], "PiSubagent")
-				table.insert(stripes, { row = row - 1, group = node.group })
+				local worker_rows = session_list.worker_rows(node, { access = access_indicator, details = {
+					function(run) return vim.fn.fnamemodify(project(node.entry), ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
+					function(run) return run.selectedModel and text(run.selectedModel.id) or nil end,
+				} })
+				for offset, worker_row in ipairs(worker_rows) do
+					table.insert(lines, worker_row[1])
+					for _, span in ipairs(worker_row[2]) do highlight(row + offset - 1, span[1], span[2], span[3]) end
+					table.insert(stripes, { row = row + offset - 2, group = node.group })
+					rows[row + offset - 1] = node
+				end
 			else
 				local entry = node.entry
 				local prefix = " " .. session_list.session_prefix(node)

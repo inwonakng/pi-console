@@ -59,9 +59,9 @@ type SessionActivity = {
   turnOutcome?: ConversationSnapshot["execution"]["outcome"];
   subagentRuns: {
     runId: string; status: string; execution?: string; messageable?: boolean; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
-    slug?: string; title?: string; agent?: string; role?: string; selectedModel?: { provider: string; id: string }; progress?: string;
+    slug?: string; title?: string; agent?: string; role?: string; accessMode?: string; selectedModel?: { provider: string; id: string }; progress?: string;
     assignment?: { id: string; outcome?: string };
-    pendingRequests: { id: string; assignmentId: string; kind: "question" | "permission"; question?: string; tool?: string }[];
+    pendingRequests: { id: string; assignmentId: string; kind: "permission"; tool?: string }[];
     integration?: string; integrationReason?: string; error?: string; cleanupError?: string; hasPatch: boolean;
   }[];
 };
@@ -2952,13 +2952,10 @@ export class OwnedSession {
       if (typeof run.status !== "string") continue;
       const assignment = Array.isArray(run.assignments) ? run.assignments.at(-1) : undefined;
       const pendingRequests: SessionActivity["subagentRuns"][number]["pendingRequests"] = [];
-      for (const [kind, requests] of [["question", run.requests], ["permission", run.permissionRequests]] as const) {
-        for (const request of Array.isArray(requests) ? requests : []) {
-          if (!object(request) || request.state !== "pending" || typeof request.id !== "string" || typeof request.assignmentId !== "string") continue;
-          pendingRequests.push({ id: request.id, assignmentId: request.assignmentId, kind,
-            question: typeof request.question === "string" ? request.question : undefined,
-            tool: typeof request.tool === "string" ? request.tool : undefined });
-        }
+      for (const request of Array.isArray(run.permissionRequests) ? run.permissionRequests : []) {
+        if (!object(request) || request.state !== "pending" || typeof request.id !== "string" || typeof request.assignmentId !== "string") continue;
+        pendingRequests.push({ id: request.id, assignmentId: request.assignmentId, kind: "permission",
+          tool: typeof request.tool === "string" ? request.tool : undefined });
       }
       subagentRuns.push({ runId: run.runId, status: run.status, messageable: run.messageable === true,
         execution: typeof run.execution === "string" ? run.execution : undefined,
@@ -2974,6 +2971,7 @@ export class OwnedSession {
         title: typeof run.title === "string" ? run.title : undefined,
         agent: typeof run.agent === "string" ? run.agent : undefined,
         role: typeof run.role === "string" ? run.role : undefined,
+        accessMode: typeof run.accessMode === "string" ? run.accessMode : undefined,
         selectedModel: object(run.selectedModel) && typeof run.selectedModel.provider === "string" && typeof run.selectedModel.id === "string"
           ? { provider: run.selectedModel.provider, id: run.selectedModel.id } : undefined,
         progress: typeof run.progress === "string" ? run.progress : undefined });

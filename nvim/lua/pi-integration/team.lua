@@ -1,5 +1,7 @@
 local M = {}
 local messages = require("pi-integration.utils.message")
+local team_colors = require("pi-integration.team-colors")
+local ns = vim.api.nvim_create_namespace("pi-team-board")
 
 function M.label(id, members)
 	for _, run in ipairs(members or {}) do
@@ -29,12 +31,17 @@ function M.open(ctx, selected)
 	local function draw()
 		if not vim.api.nvim_win_is_valid(win) then return end
 		local follow = vim.api.nvim_win_get_cursor(win)[1] == vim.api.nvim_buf_line_count(buf)
-		local lines = {}
+		local lines, spans = {}, {}
 		rows = {}
 		for _, post in ipairs(posts) do
 			if not selected or selected == post.from or selected == post.to then
-				local heading = post.time:sub(12, 19) .. " UTC  " .. M.label(post.from, ctx.members) .. " to " .. M.label(post.to, ctx.members)
-				table.insert(lines, heading)
+				local time = post.time:sub(12, 19) .. " UTC  "
+				local from, to = M.label(post.from, ctx.members), M.label(post.to, ctx.members)
+				table.insert(lines, time .. from .. " → " .. to)
+				local first = #time + #from + #" → "
+				table.insert(spans, { #lines - 1, 0, #time, "Comment" })
+				table.insert(spans, { #lines - 1, #time, #time + #from, team_colors.group(post.from, ctx.members) or "PiSubagent" })
+				table.insert(spans, { #lines - 1, first, first + #to, team_colors.group(post.to, ctx.members) or "PiSubagent" })
 				vim.list_extend(lines, vim.split(post.text, "\n", { plain = true }))
 				table.insert(lines, "")
 				for i = #rows + 1, #lines do rows[i] = post end
@@ -44,6 +51,10 @@ function M.open(ctx, selected)
 		vim.bo[buf].modifiable, vim.bo[buf].readonly = true, false
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, #lines > 0 and lines or { "No messages" })
 		vim.bo[buf].modifiable, vim.bo[buf].readonly = false, true
+		vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+		for _, span in ipairs(spans) do
+			vim.api.nvim_buf_set_extmark(buf, ns, span[1], span[2], { end_col = span[3], hl_group = span[4] })
+		end
 		if follow then vim.api.nvim_win_set_cursor(win, { math.max(#lines, 1), 0 }) end
 	end
 	local function close() vim.api.nvim_win_close(win, true) end
@@ -57,13 +68,21 @@ function M.open(ctx, selected)
 			if run then selected = run.runId; draw() end
 		end)
 	end)
+	-- Open the worker the message involves (the sender for messages to the
+	-- orchestrator) in its own window. The session already shown stays put.
 	bind("<CR>", function()
 		local post = rows[vim.api.nvim_win_get_cursor(win)[1]]
 		if not post then return end
 		local id = post.to == "orchestrator" and post.from or post.to
-		for _, run in ipairs(ctx.members) do
-			if run.runId == id then close(); ctx.open(id); return end
+		if id == "orchestrator" then id = ctx.orchestrator_id end
+		if not id or id == ctx.current_id then return end
+		if id ~= ctx.orchestrator_id then
+			local member = false
+			for _, run in ipairs(ctx.members) do member = member or run.runId == id end
+			if not member then return end
 		end
+		close()
+		ctx.open(id)
 	end)
 	local query = { kind = "team", view = "transcript", offset = 0 }
 	local function poll()
@@ -103,8 +122,9 @@ function M.from_list(entry, worker)
 				stamp = function() return { revision = entry.runtime_revision } end,
 				current = function() return not connection.closed end })
 			M.open({ members = entry.subagent_runs, resources = resource, ui = { notify = vim.notify },
+				orchestrator_id = entry.session_id,
 				close = connection.close, open = function(id)
-					local opened, err = require("pi-integration.service-hosts").open({ host_id = entry.host_id, session_id = id })
+					local opened, err = require("pi-integration.service-hosts").open({ host_id = entry.host_id, session_id = id }, false)
 					if not opened then vim.notify(err) end
 				end }, worker and worker.runId)
 		end)

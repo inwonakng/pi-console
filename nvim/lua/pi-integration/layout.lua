@@ -154,7 +154,6 @@ end
 
 function M.open(ctx)
 	local state = ctx.state
-	if state.parent_session_id then return M.show_transcript(ctx) end
 	if buffer.window_matches(state.transcript_win, state.transcript_buf)
 		and (buffer.window_matches(state.input_win, state.input_buf)
 			or require("pi-integration.pending-picker").owns_window(state.input_win))
