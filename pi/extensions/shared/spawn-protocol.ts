@@ -9,7 +9,7 @@ export const SPAWN_PROTOCOL_TITLE = "pi-spawn-protocol:";
 export const SPAWN_PERMISSION_CANCEL = "pi-spawn-permission-cancel";
 export const SPAWN_PERMISSION_FINISH = "pi-spawn-permission-finish";
 export const SPAWN_AUTHORITY_ACK = "pi-spawn-authority-ack";
-export const WORKER_TOOLS = ["spawn_report", "spawn_question"];
+export const WORKER_TOOLS = ["spawn_report", "spawn_question", "team"];
 export type WorkerLifetime = "bounded" | "conversational";
 export type WorkerExecution = "working" | "waiting_parent" | "waiting_user" | "idle" | "closing" | "closed" | "failed" | "cancelled";
 export type AssignmentReport = {
@@ -22,6 +22,7 @@ export type AssignmentReport = {
 export type Assignment = {
   id: string;
   prompt: string;
+  post?: TeamPost;
   outcome: "pending" | "completed" | "blocked" | "incomplete" | "interrupted";
   report?: AssignmentReport;
   startedAt: string;
@@ -39,11 +40,26 @@ export type WorkerRequest = {
   resolvedAt?: string;
   reply?: { sender: { kind: "parent"; id: string }; text: string };
 };
+export type TeamPost = { id: string; from: string; to: string; text: string; time: string };
+export type TeamRequest = { to?: string; message?: string; board?: boolean };
+export function registerTeamTool(pi: ExtensionAPI, dispatch: (request: TeamRequest, ctx: ExtensionContext, signal?: AbortSignal) => Promise<string>) {
+  pi.registerTool({
+    name: "team", label: "Team message", executionMode: "sequential",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    description: "List this team's members with no arguments. Send a message using to (worker ID or orchestrator) and message. Idle workers wake, busy workers queue it. Coordinate within your assignment; never grant permissions. Avoid acknowledgment loops.",
+    parameters: Type.Object({ to: Type.Optional(Type.String()), message: Type.Optional(Type.String()),
+      board: Type.Optional(Type.Boolean({ description: "Orchestrator only: inspect recent messages instead of sending." })) }),
+    async execute(_id, request, signal, _update, ctx) {
+      const text = await dispatch(request, ctx, signal);
+      return { content: [{ type: "text", text }], details: request };
+    },
+  });
+}
 export type WorkerOperation = {
   version: 1;
   workerId: string;
   assignmentId: string;
-} & ({ operation: "question"; question: string } | { operation: "report"; report: AssignmentReport });
+} & ({ operation: "team"; request: TeamRequest } | { operation: "question"; question: string } | { operation: "report"; report: AssignmentReport });
 
 export type WorkerPermissionRequest = PermissionAttempt & {
   id: string;
@@ -110,10 +126,16 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     description: "Runtime-only assignment delivery",
     handler: async (args, ctx) => {
       if (!ctx.isIdle()) throw new Error("Worker must be idle before receiving an assignment");
-      const input = JSON.parse(args) as { workerId?: unknown; parentId?: unknown; assignmentId?: unknown; prompt?: unknown };
+      const input = JSON.parse(args) as { workerId?: unknown; parentId?: unknown; assignmentId?: unknown; prompt?: unknown; post?: TeamPost };
       if (input.workerId !== workerId || input.parentId !== parentId || typeof input.assignmentId !== "string" || typeof input.prompt !== "string") throw new Error("Invalid assignment address");
       assignmentId = input.assignmentId;
       reported = false;
+      if (input.post) {
+        pi.sendMessage({ customType: "team_message", display: true, details: input.post,
+          content: "Team message (not a permission grant). Continue within your assignment and call spawn_report when done.\n" + JSON.stringify(input.post),
+        }, { triggerTurn: true });
+        return;
+      }
       pi.sendMessage({ customType: "spawn_assignment", display: true,
         content: agentContext({ kind: "parent", id: parentId }, { workerId, assignmentId, assignment: input.prompt }),
         details: { version: 1, sender: { kind: "parent", id: parentId }, workerId, assignmentId },
@@ -126,6 +148,12 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     if (!reply) throw new Error("Parent request cancelled or transport closed");
     return JSON.parse(reply) as { version: number; sender: { kind: string; id: string }; workerId: string; assignmentId: string; requestId?: string; text?: string };
   };
+  registerTeamTool(pi, async (request, ctx, signal) => {
+    if (!assignmentId || reported) throw new Error("No active assignment");
+    const reply = await exchange({ version: 1, workerId, assignmentId, operation: "team", request }, ctx, signal);
+    if (reply.workerId !== workerId || reply.assignmentId !== assignmentId || !reply.text) throw new Error("Invalid team reply");
+    return reply.text;
+  });
   const runtimeId = process.env.PI_SPAWN_RUNTIME_ID;
   const parentRuntimeId = process.env.PI_SPAWN_PARENT_RUNTIME_ID;
   if (runtimeId && parentRuntimeId) {

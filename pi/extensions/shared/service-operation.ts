@@ -31,6 +31,7 @@ export type BundledOperation =
   | { operation: "bash.list"; payload: { offset?: number } }
   | { operation: "bash.status" | "bash.join" | "bash.stop"; payload: { jobId: string } }
   | { operation: "bash.cancel-wait"; payload: { invocationId: string } }
+  | { operation: "team.message"; payload: { id: string; message: string } }
   | { operation: "spawn.join"; payload: { id: string } }
   | { operation: "spawn.stop"; payload: { id: string } }
   | { operation: "title.generate"; payload: Record<string, never> };

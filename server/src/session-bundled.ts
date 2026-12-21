@@ -31,6 +31,7 @@ export type BundledOperation =
   | { operation: "bash.list"; payload: { offset?: number } }
   | { operation: "bash.status" | "bash.join" | "bash.stop"; payload: { jobId: string } }
   | { operation: "bash.cancel-wait"; payload: { invocationId: string } }
+  | { operation: "team.message"; payload: { id: string; message: string } }
   | { operation: "spawn.join"; payload: { id: string } }
   | { operation: "spawn.stop"; payload: { id: string } }
   | { operation: "title.generate"; payload: Record<string, never> };
@@ -42,7 +43,7 @@ export const BUNDLED_SOURCES = {
   "workspace.enter": "workspace.ts", "workspace.integrate": "workspace.ts", "workspace.discard": "workspace.ts", "workspace.revert": "workspace.ts", "workspace.undo": "workspace.ts",
   "side.open": "side.ts", "side.prompt": "side.ts", "side.draft": "side.ts", "side.reset": "side.ts", "side.abort": "side.ts", "side.select": "side.ts", "side.delete": "side.ts",
   "bash.list": "access-mode.ts", "bash.status": "access-mode.ts", "bash.join": "access-mode.ts", "bash.stop": "access-mode.ts", "bash.cancel-wait": "access-mode.ts",
-  "spawn.join": "spawn.ts", "spawn.stop": "spawn.ts", "title.generate": "auto-title.ts",
+  "team.message": "spawn.ts", "spawn.join": "spawn.ts", "spawn.stop": "spawn.ts", "title.generate": "auto-title.ts",
 } as const;
 export const OPERATION_RESULT = "pi-console-operation-result";
 export const operationCommand = (operation: BundledOperation["operation"]): string => `pi-console-${operation.replaceAll(".", "-")}`;

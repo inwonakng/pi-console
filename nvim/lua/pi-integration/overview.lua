@@ -270,12 +270,10 @@ function M.open(config)
 				rows[row + 1] = node
 				if focus_target and entry.id == focus_target.id then focused_row = row end
 			end
-			if node.kind ~= "subagent" then
-				rows[row] = node
-				table.insert(starts, row)
-				if not nearest_row or math.abs(row - view.lnum) < math.abs(nearest_row - view.lnum) then nearest_row = row end
-				if session_list.same(previous, node) then cursor = row end
-			end
+			rows[row] = node
+			table.insert(starts, row)
+			if not nearest_row or math.abs(row - view.lnum) < math.abs(nearest_row - view.lnum) then nearest_row = row end
+			if session_list.same(previous, node) then cursor = row end
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then

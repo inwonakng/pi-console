@@ -953,19 +953,22 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   swipe.append(stop, headingRow);
   entry.append(swipe);
   bindSessionDrag(headingRow, key, name, keys, stop, () => queueSessionStop(host, row));
-  const runs = online ? (row.live?.subagentRuns || []).filter(run => run.status === "running") : [];
+  const runs = online ? row.live?.subagentRuns || [] : [];
   if (!runs.length) return entry;
   const details = text("details", "", "subagent-runs");
   details.open = expandedSubagents.has(key);
   details.addEventListener("toggle", () => {
     if (details.open) expandedSubagents.add(key); else expandedSubagents.delete(key);
   });
-  details.append(text("summary", `${runs.length} active subagent${runs.length === 1 ? "" : "s"}`));
-  for (const run of runs) details.append(text("p", workerState(run)));
-  const inspect = text("a", "Inspect subagents and artifacts");
-  inspect.href = sessionRoute(host, row);
-  inspect.addEventListener("click", event => { event.preventDefault(); navigate(inspect.hash); });
-  details.append(inspect);
+  details.append(text("summary", runs.length + (runs.length === 1 ? " worker" : " workers")));
+  for (const run of runs) {
+    const link = text("a", workerLabel(run) + " · " + (run.execution || run.status), "team-link");
+    link.href = sessionRoute(host, row) + "/worker/" + run.runId;
+    details.append(link);
+  }
+  const board = text("a", "Team board", "team-link");
+  board.href = sessionRoute(host, row) + "/team";
+  details.append(board);
   entry.append(details);
   return entry;
 }
@@ -1272,7 +1275,7 @@ function backTo(hash) {
   else navigate(hash, true);
 }
 function route() {
-  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history))?$/.exec(location.hash);
+  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history|team|(?:team|worker)\/[\w-]{1,128}))?$/.exec(location.hash);
   const previousKey = activeKey, previousScreen = activeScreen;
   if (!match) {
     // Keep old single-host bookmarks usable, without implicitly resuming history.
@@ -1652,7 +1655,8 @@ function createConversation(host, row) {
   let transcriptKey = "", interactionKey = "";
   let following = true, savedScrollTop = 0;
   let viewedResponse, viewFrame;
-  const transcriptEntries = new Map(), assistantGroups = new Map(), activityGroups = new Map();
+  const transcriptCache = () => ({ transcriptEntries: new Map(), assistantGroups: new Map(), activityGroups: new Map() });
+  const mainTranscript = transcriptCache(), { activityGroups } = mainTranscript;
   let currentActivity;
   const answerDrafts = new Map(), submittedAnswers = new Set();
   const sessionNotifications = notifications.bindSession($("session-notifications"), $("session-notification-status"),
@@ -1855,7 +1859,7 @@ function createConversation(host, row) {
       }
       throw error;
     }
-    if (operation.startsWith("control.")) {
+    if (operation.startsWith("control.") || operation === "team.message") {
       receipt = await terminalReceipt(connection, "command.status", { serviceEpoch: envelope.serviceEpoch, commandId: envelope.id }, receipt);
     }
     $("command-status").textContent = `${operation}: ${receipt.status} (${receipt.id})`;
@@ -1994,6 +1998,7 @@ function createConversation(host, row) {
     renderHistoryControls();
     renderSettings();
     renderWorkers();
+    renderTeam();
     if (snapshot) renderInteractions();
     // Clone, fork and cross-workspace jumps can also ask for approval.
     if (screen === "history" && historyOperation && historyOperation.client === client && historyOperation.attachment === attachment
@@ -2283,10 +2288,104 @@ function createConversation(host, row) {
       }
     }
     for (const [artifact, label] of [["transcript", "transcript"], ["result", "report"], ["patch", "diff"]]) {
-      view.buttons[artifact] = button(label, () => read(artifact), !connected);
+      view.buttons[artifact] = button(label, () => artifact === "transcript" ? openTeam("worker/" + worker.runId) : read(artifact), !connected);
       actions.append(view.buttons[artifact]);
     }
     return view;
+  }
+  let teamView;
+  const members = () => owner?.subagentRuns || [];
+  const memberName = id => members().find(run => run.runId === id)?.slug || id;
+  const openTeam = (page = "team") => navigate(sessionRoute(host, row) + "/" + page);
+  $("team").onclick = () => openTeam();
+  $("team-parent").onclick = () => navigate(sessionRoute(host, row));
+  $("team-board").onclick = () => { if (teamView) openTeam("team/" + teamView.worker); };
+  $("team-send").onclick = () => {
+    if (!teamView || !sameContext(teamView.context)) return;
+    const id = teamView.worker;
+    if (!controlsCurrent()) return run(takeControl);
+    const message = window.prompt("Message " + memberName(id) + " (also shared with the orchestrator)");
+    if (message?.trim()) run(() => command("team.message", { id, message }));
+  };
+  $("team-filter").onchange = $("team-search").oninput = renderBoard;
+  function resetTeam() {
+    if (!teamView) return;
+    clearTimeout(teamView.timer);
+    teamView = undefined;
+    $("team-items").replaceChildren();
+    $("team-search").value = "";
+  }
+  function renderBoard() {
+    const filter = $("team-filter").value, query = $("team-search").value.toLowerCase();
+    const posts = teamView.posts.filter(post => (!filter || [post.from, post.to].includes(filter)) && post.text.toLowerCase().includes(query));
+    const target = $("team-log"), atEnd = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
+    $("team-state").textContent = posts.length + (posts.length === 1 ? " message" : " messages");
+    $("team-items").replaceChildren(...posts.map(post => {
+      const name = memberName(post.from) + " to " + memberName(post.to);
+      const id = post.to === "orchestrator" ? post.from : post.to;
+      const node = button("", () => openTeam("worker/" + id), false, "team-post");
+      node.append(text("span", new Date(post.time).toLocaleTimeString() + "  " + name), text("p", post.text));
+      return node;
+    }));
+    if (atEnd) target.scrollTop = target.scrollHeight;
+  }
+  async function readTeam(view) {
+    if (view !== teamView || !sameContext(view.context)) return;
+    try {
+      const query = view.worker ? { kind: "spawn", runId: view.worker, artifact: "transcript" } : { kind: "team" };
+      const { data } = await view.context.client.request("resource.read", { ...query, runtimeRevision: view.context.runtimeRevision,
+        view: "transcript", offset: view.offset, version: view.version });
+      if (view !== teamView || !sameContext(view.context)) return;
+      view.offset = data.end;
+      view.version = data.version;
+      if (data.text) {
+        for (const line of data.text.trimEnd().split("\n")) {
+          const record = JSON.parse(line);
+          if (!view.worker) view.posts.push(record);
+          else if (record.event?.type === "message_end") view.conversation.messages.push(record.event.message);
+        }
+        if (view.worker) renderTranscript(view);
+        else renderBoard();
+      }
+      view.timer = setTimeout(() => readTeam(view), data.nextOffset == null ? 2500 : 0);
+    } catch (error) {
+      if (view === teamView && sameContext(view.context)) {
+        $("team-state").textContent = error.message;
+        view.timer = setTimeout(() => readTeam(view), 5000);
+      }
+    }
+  }
+  function renderTeam() {
+    $("team").hidden = !members().length;
+    if ($("team-screen").hidden) return;
+    if (!connected || !snapshot) {
+      $("team-send").disabled = true;
+      $("team-state").textContent = "Waiting for session";
+      return;
+    }
+    if (teamView && !sameContext(teamView.context)) resetTeam();
+    const [page, id] = screen.split("/");
+    const worker = page === "worker" && id;
+    const member = members().find(run => run.runId === id);
+    $("team-actions").hidden = $("team-board").hidden = !worker;
+    $("team-filter").parentElement.hidden = !!worker;
+    $("team-title").textContent = worker ? memberName(id) : "Team board";
+    if (worker) {
+      $("team-state").textContent = member?.execution || "Unavailable";
+      $("team-send").disabled = !member?.messageable || busy;
+      $("team-send").textContent = controlsCurrent() ? "Message" : "Take control of parent";
+    }
+    const filter = $("team-filter");
+    if (!worker && (!teamView || filter.options.length !== members().length + 2)) {
+      const selected = teamView ? filter.value : id;
+      filter.replaceChildren(new Option("All messages", ""), new Option("Orchestrator", "orchestrator"),
+        ...members().map(run => new Option(memberName(run.runId), run.runId)));
+      filter.value = selected || "";
+    }
+    if (teamView) return;
+    teamView = { ...transcriptCache(), context: context(), worker, label: memberName(id), offset: 0, posts: [],
+      conversation: { messages: [], tools: [], omittedMessages: 0, hydrated: true } };
+    void readTeam(teamView);
   }
   function renderWorkers() {
     // Progress changes update metadata only. Artifact DOM, pagination closures
@@ -2541,18 +2640,22 @@ function createConversation(host, row) {
       return blockDetails(block.type || "Content", block, `${prefix}-${index}`);
     });
   }
-  function renderTranscript() {
-    if (element.hidden || $("chat-screen").hidden) return;
-    const conversation = snapshot.conversation;
-    const live = Boolean(host.connected && row.live && connected);
+  function renderTranscript(view) {
+    if (!view && (element.hidden || $("chat-screen").hidden)) return;
+    const conversation = view?.conversation || snapshot.conversation;
+    const live = Boolean(!view && host.connected && row.live && connected);
     const revisions = snapshot.conversationRevisions;
-    const key = JSON.stringify([snapshot.sessionId, snapshot.serviceEpoch, snapshot.runtimeRevision,
-      revisions.history, revisions.tools, revisions.activity, live, snapshot.handoffId]);
-    if (key === transcriptKey) return;
-    transcriptKey = key;
-    const target = $("transcript"), container = $("messages");
+    if (!view) {
+      const key = JSON.stringify([snapshot.sessionId, snapshot.serviceEpoch, snapshot.runtimeRevision,
+        revisions.history, revisions.tools, revisions.activity, live, snapshot.handoffId]);
+      if (key === transcriptKey) return;
+      transcriptKey = key;
+    }
+    const target = $(view ? "team-log" : "transcript"), container = $(view ? "team-items" : "messages");
+    const { transcriptEntries, assistantGroups, activityGroups } = view || mainTranscript;
+    const atEnd = view ? target.scrollHeight - target.clientHeight - target.scrollTop < 40 : following;
     let scrollTop, anchor, anchorTop;
-    if (!following) {
+    if (!atEnd) {
       scrollTop = target.scrollTop;
       const top = target.getBoundingClientRect().top;
       anchor = [...container.children].flatMap(node => node.dataset.role === "assistant" ? [...node.children].slice(1) : [node])
@@ -2711,6 +2814,11 @@ function createConversation(host, row) {
             article.append(details);
           } else {
             const content = message.content ?? message.output ?? message.text ?? message;
+            if (message.customType === "team_message" && message.details?.text) {
+              const { from, to, text: body } = message.details;
+              article.append(text("div", memberName(from) + " to " + memberName(to), "message-label"), ...contentNodes(body, key, true));
+              return article;
+            }
             const context = message.role === "custom" && agentContexts(spawnRecordText(content)).next().value;
             const label = message.customType === "pi-handoff-request" ? "Handoff request"
               : message.customType === "pi-handoff" ? "Handoff" : message.role;
@@ -2759,7 +2867,7 @@ function createConversation(host, row) {
         if (!node) {
           node = text("article", "", "message");
           node.dataset.role = "assistant";
-          node.append(text("div", "Pi", "message-label"));
+          node.append(text("div", view?.label || "Pi", "message-label"));
           assistantGroups.set(entry.key, node);
         }
         group = { node, count: 1 };
@@ -2807,9 +2915,10 @@ function createConversation(host, row) {
     roots.forEach((node, index) => {
       if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
     });
-    if (following) target.scrollTop = target.scrollHeight;
+    if (atEnd) target.scrollTop = target.scrollHeight;
     else if (anchor?.isConnected) target.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
     else target.scrollTop = scrollTop;
+    if (view) return;
     savedScrollTop = target.scrollTop;
     $("latest").hidden = following;
     updateActivityReturn();
@@ -3329,6 +3438,9 @@ function createConversation(host, row) {
       const chat = $("chat-screen");
       const wasChat = !element.hidden && !chat.hidden;
       const showChat = visible && nextScreen === "conversation";
+      const showTeam = visible && /^(team|worker)(\/|$)/.test(nextScreen);
+      $("team-screen").hidden = !showTeam;
+      if (!showTeam || screen !== nextScreen) resetTeam();
       if (wasChat && !showChat) savedScrollTop = $("transcript").scrollTop;
       if (!showChat) $("quick-panel").close();
       if (visible) screen = nextScreen;
@@ -3346,12 +3458,13 @@ function createConversation(host, row) {
     },
     show() {
       if (snapshot) renderSession();
-      $(screen === "conversation" ? "chat-screen" : `${screen}-screen`).focus({ preventScroll: true });
+      $(!$("team-screen").hidden ? "team-screen" : screen === "conversation" ? "chat-screen" : `${screen}-screen`).focus({ preventScroll: true });
       if (screen === "history") void refreshHistory();
     },
     dispose(cause = "session_disposed") {
       clearControlIntent();
       disposed = true;
+      resetTeam();
       sessionNotifications.dispose();
       headerNotifications.dispose();
       ++connectionAttempt;

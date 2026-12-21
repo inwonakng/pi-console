@@ -187,6 +187,14 @@ label { font-size: 12px; color: var(--muted); }
 .conversation, .chat-screen, .options-screen, .history-screen { height: 100%; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .chat-screen, .options-screen, .history-screen { flex: 1; }
 .chat-screen { position: relative; }
+.team-tools { display:flex; align-items:center; gap:8px; padding:8px 12px; border-block:1px solid var(--border); }
+.team-tools > :first-child { flex:1; min-width:0; }
+.team-tools input { min-width:0; width:45%; }
+.team-post, .subagent-runs .team-link { display:block; width:100%; text-align:left; color:inherit; padding:10px; border:0; border-bottom:1px solid var(--border); background:transparent; overflow-wrap:anywhere; }
+.team-post:hover, .team-link:hover { color:var(--accent); }
+.team-post span { display:block; color:var(--accent); font:12px monospace; margin-bottom:6px; }
+.team-post p { white-space:pre-wrap; margin:0; }
+[data-id="team-log"] { flex:1; min-height:0; }
 .screen-header { position: relative; flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--border); }
 .screen-header > h2 { font-size: 16px; }
 .session-heading { flex: 1; min-width: 0; line-height: 1.4; }

@@ -11,6 +11,11 @@ local spawn_interaction = require("pi-integration.spawn-interaction")
 
 local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
+	if role == "custom" and message.customType == "team_message" and type(message.details) == "table" then
+		local post = message.details
+		local label = require("pi-integration.team").label
+		return label(post.from, state and state.members) .. " to " .. label(post.to, state and state.members)
+	end
 	if role == "custom" and message.customType == "pi-handoff" then return "Handoff" end
 	if role == "custom" and message.customType == "pi-handoff-request" then return "Handoff request" end
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
@@ -166,6 +171,8 @@ function M.append_text_message(lines, message, text, has_body, state)
 			for i, line in ipairs(quoted) do quoted[i] = "> " .. line end
 			text = text .. "\n\n**Handoff instructions**\n\n" .. table.concat(quoted, "\n")
 		end
+	elseif message.customType == "team_message" and type(message.details) == "table" then
+		text = message.details.text or text
 	elseif message.role == "custom" then
 		local context = message_utils.agent_context(text)
 		if context then text = message_utils.agent_payload_text(context.payload) or text end

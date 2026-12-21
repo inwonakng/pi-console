@@ -27,6 +27,7 @@ M.specs = {
 		{ lhs = "<leader>pT", action = "retitle", desc = "Generate session title" },
 		{ lhs = "<leader>pl", action = "show_logs", desc = "Show Pi logs" },
 		{ lhs = "<leader>pL", action = "reset_layout", desc = "Reset Pi layout in current tab" },
+		{ lhs = "<leader>pB", action = "show_team", desc = "Team board" },
 		{ lhs = "<leader>pS", action = "pick_spawn", desc = "Show subagents" },
 		{ lhs = "<leader>pj", action = "pick_jobs", desc = "Show Bash jobs" },
 		{ lhs = "<leader>ps", action = "toggle_side", desc = "Open/hide side chat" },

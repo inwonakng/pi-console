@@ -207,7 +207,7 @@ function M.new()
 						}
 						table.insert(nodes, node)
 						if node.expanded then
-							for _, run in ipairs(running) do table.insert(nodes, { kind = "subagent", run = run, group = section.name }) end
+							for _, run in ipairs(running) do table.insert(nodes, { kind = "subagent", key = entry.id .. "/" .. run.runId, entry = entry, run = run, group = section.name }) end
 						end
 					end
 				end
@@ -256,8 +256,13 @@ function M.new()
 		map("<C-n>", function() navigation.move(vim.v.count1) end, "Next group or session")
 		map("<C-p>", function() navigation.move(-vim.v.count1) end, "Previous group or session")
 		map("<Tab>", toggle, "Expand/collapse group or subagents")
+		map("b", function()
+			local node = selected()
+			if node and node.entry then require("pi-integration.team").from_list(node.entry, node.run, true) end
+		end, "Team board")
 		map("<CR>", function()
 			local node = selected()
+			if node and node.run then return require("pi-integration.team").from_list(node.entry, node.run) end
 			if node and node.kind == "group" then return toggle() end
 			local entry = session()
 			if not entry then return end

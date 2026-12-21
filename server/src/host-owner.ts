@@ -57,7 +57,7 @@ type SessionActivity = {
   unresolvedCommands: number;
   turnOutcome?: ConversationSnapshot["execution"]["outcome"];
   subagentRuns: {
-    runId: string; status: string; execution?: string; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
+    runId: string; status: string; execution?: string; messageable?: boolean; writerOwned: boolean; readyForReview: boolean; quiescent: boolean;
     slug?: string; title?: string; agent?: string; role?: string; selectedModel?: { provider: string; id: string }; progress?: string;
     assignment?: { id: string; outcome?: string };
     pendingRequests: { id: string; assignmentId: string; kind: "question" | "permission"; question?: string; tool?: string }[];
@@ -2838,7 +2838,7 @@ export class OwnedSession {
             tool: typeof request.tool === "string" ? request.tool : undefined });
         }
       }
-      subagentRuns.push({ runId: run.runId, status: run.status,
+      subagentRuns.push({ runId: run.runId, status: run.status, messageable: run.messageable === true,
         execution: typeof run.execution === "string" ? run.execution : undefined,
         writerOwned: run.writerOwned === true, readyForReview: run.readyForReview === true, quiescent: run.quiescent === true,
         hasPatch: typeof run.patchPath === "string" && run.patchPath !== "",

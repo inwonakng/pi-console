@@ -39,6 +39,8 @@ Call `spawn_control` with `action=models` to discover bundled, personal, and tru
 
 Prefer `researcher` for investigation, `reviewer` for independent review, `verifier` for checking claims, and `worker` for approved implementation. Profiles supply defaults, not implementation approval. Use readonly access for investigation/review. Use edit access and worktree isolation for changes, with parent edit/full authority. Ask and full writing workers also require worktree isolation; full requires parent full authority. Do not broaden access to avoid a denial. Readonly workers can still need permission for network or other operations; readonly cannot acquire repository writes.
 
+Use conversational workers (the default for readonly and isolated edit) when teammates need to exchange findings. Give each a clear scope. A reviewer can send corrections directly to the implementer with `team`. Keep design decisions and acceptance with the parent. Check the latest assignment and diff before accepting, since a peer message can restart work.
+
 Use bounded lifetime for one assignment. Bounded workers can ask questions and request permissions but close after reporting and cleanup. Use conversational lifetime for repeated readonly assignments or isolated edit corrections before acceptance. Other access/isolation combinations do not support conversational lifetime. Lifetime is independent of role, model, and foreground/background execution. Waiting/idle conversations do not consume model calls; assignments still have deadlines, including clarification waits.
 
 ### Write the assignment

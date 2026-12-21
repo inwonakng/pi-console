@@ -6,7 +6,6 @@ local message_utils = require("pi-integration.utils.message")
 local M = {}
 
 local artifact_types = {
-	{ key = "transcript", label = "transcript" },
 	{ key = "result", label = "report", filetype = "markdown" },
 	{ key = "patch", label = "diff", filetype = "diff" },
 }
@@ -136,12 +135,7 @@ local function select_artifact(ctx, run)
 		local function return_to_picker() select_artifact(ctx, run) end
 		local query = { kind = "spawn", runId = run.runId, artifact = choice.key }
 		local title = message_utils.subagent_title(run) .. " · " .. choice.label
-		if choice.key == "transcript" then
-			require("pi-integration.spawn-transcript").open(vim.tbl_extend("force", ctx, { on_dismiss = return_to_picker }),
-				nil, title, query, nil, run)
-		else
-			ctx.resources.open(query, title, choice.filetype, nil, return_to_picker)
-		end
+		ctx.resources.open(query, title, choice.filetype, nil, return_to_picker)
 	end)
 end
 

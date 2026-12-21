@@ -6,7 +6,7 @@ import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter, type ExtensionAPI, type
 import { Type } from "typebox";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { beginEpoch, managedSpawn, managedResult, stopManaged } from "../scripts/managed-process.mjs";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -27,7 +27,7 @@ import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, 
 import { spawnRunIds } from "./shared/session-deletion";
 import { cleanTitle, TITLE_LIMIT, validSlug } from "./shared/labels";
 import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractionOutcome, type SpawnInteractionRun } from "./shared/spawn-display.mjs";
-import { agentContext, newAssignment, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerRequest, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
+import { agentContext, newAssignment, registerTeamTool, type TeamPost, type TeamRequest, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerRequest, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
 import {
   createWorkspace,
   findGitRoot,
@@ -122,6 +122,7 @@ type SpawnRun = {
   pendingDialog?: string;
   changed: Set<() => void>;
   resume?: () => void;
+  inbox?: TeamPost[];
   armTimeout?: () => void;
   closing?: boolean;
   mode: SpawnMode;
@@ -688,7 +689,7 @@ ${agentSection}
 - Request permissions through tool arguments. The runtime routes requests to the parent and, when needed, the existing user approval UI. Clarification replies never grant authority. Denial or cancellation ends that attempt; do not bypass it through another agent or path.
 - If access mode is readonly, do not attempt to modify files.
 - Call spawn_report exactly once with outcome=completed or blocked, summary, findings, verification, and uncertainty. Final text, DONE, or process exit does not complete the assignment.
-- Do not delegate to other workers.
+- Use team to discover peers and coordinate directly when useful. Do not assign new scope, grant permissions, or send courtesy replies. Use spawn_question for decisions requiring a parent reply.
 - Include key evidence: files inspected, commands run, findings, and any artifact paths.
 
 ## Task
@@ -820,6 +821,11 @@ function stopFields(run: SpawnRun, text: string, stopRequested: boolean): SpawnI
   return outcomeFields(run, outcome, text, run.cleanupError ?? run.error);
 }
 
+function canMessage(run: SpawnRun): boolean {
+  return run.lifetime === "conversational" && !run.closing && !run.accepting && !run.stopReason
+    && (!run.settled || run.execution === "idle");
+}
+
 function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
   return {
     version: 1,
@@ -830,6 +836,7 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     transcriptPath: run.transcriptPath,
     parentId: run.parentId,
     lifetime: run.lifetime,
+    messageable: canMessage(run),
     execution: run.execution,
     assignments: run.assignments,
     permissionRequests: run.permissionRequests,
@@ -1311,7 +1318,30 @@ export default function spawnExtension(pi: ExtensionAPI) {
     eventQueue.set(key, { run, content, details: spawnDisplayDetails("event", [outcomeFields(run, outcome, content)]) });
     flushEvents();
   };
+  function boardFile() {
+    const file = sessionManager?.getSessionFile();
+    return file && join(workspaceStorageRoot(), "teams", createHash("sha256").update(file).digest("hex") + ".jsonl");
+  }
+
+  function recordPost(from: string, to: string, text: string): TeamPost {
+    const post = { id: randomUUID(), from, to, text, time: new Date().toISOString() };
+    const path = boardFile();
+    if (path) {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      appendFileSync(path, JSON.stringify(post) + "\n", { mode: 0o600 });
+    }
+    return post;
+  }
+
   const announceCompletion = (run: SpawnRun) => {
+    if (run.execution === "idle" && run.inbox?.length && !retired) {
+      const post = run.inbox.shift()!;
+      void followup(run, run.assignments.at(-1)?.id, post.text, undefined, post).catch(error => {
+        run.error = String(error);
+        queueEvent(run, post.id, "failed", agentContext({ kind: "worker", id: run.id }, { error: run.error }));
+      });
+      return;
+    }
     if (run.execution === "working" || run.execution === "waiting_parent" || run.execution === "waiting_user" || run.execution === "closing") return;
     const failed = run.execution === "failed";
     const key = failed ? `${run.id}:execution:failed` : `${run.id}:${run.assignments.at(-1)?.id}:result`;
@@ -1797,6 +1827,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
       pi.appendEntry("pi-spawn-owner", { runId: id, workspaceId: run.worktree?.workspaceId });
       run.ownerEntryId = sessionManager?.getLeafId() ?? undefined;
+      recordPost("orchestrator", run.id, input.prompt);
       writeStatus(run);
       publishSpawnStatus();
     } catch (error) {
@@ -2027,10 +2058,16 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const assignment = run.assignments.at(-1);
     if (retired || run.closing || operation.version !== 1 || operation.workerId !== run.id || operation.assignmentId !== assignment?.id
       || assignment.outcome !== "pending" || run.pendingDialog) return reject();
+    if (operation.operation === "team") {
+      const respond = (text: string) => run.child?.respond(event.id as string, JSON.stringify({ workerId: run.id, assignmentId: assignment.id, text }));
+      void team(run.id, operation.request).then(respond, error => respond("Message failed: " + String(error)));
+      return true;
+    }
     if (operation.operation === "question" && typeof operation.question === "string" && operation.question.trim()) {
       const request: WorkerRequest = { id: randomUUID(), workerId: run.id, assignmentId: assignment.id,
         sender: { kind: "worker", id: run.id }, recipient: { kind: "parent", id: run.parentId },
         question: operation.question, state: "pending", createdAt: new Date().toISOString() };
+      recordPost(run.id, "orchestrator", operation.question);
       run.requests.push(request);
       run.pendingDialog = event.id;
       run.execution = "waiting_parent";
@@ -2044,6 +2081,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       const report = operation.report;
       if (!report || (report.outcome !== "completed" && report.outcome !== "blocked")
         || ![report.summary, report.findings, report.verification, report.uncertainty].every((field) => typeof field === "string") || !report.summary.trim()) return reject();
+      recordPost(run.id, "orchestrator", report.summary);
       assignment.report = report;
       assignment.outcome = report.outcome;
       assignment.endedAt = new Date().toISOString();
@@ -2292,6 +2330,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           const agentEnd = child.waitForAgentEnd();
           const [, terminalEnd] = await Promise.all([
             child.send({ type: "prompt", message: `/spawn-assignment ${JSON.stringify({ workerId: run.id, parentId: run.parentId, assignmentId: assignment.id,
+              post: assignment.post,
               prompt: spawnPrompt({ prompt: assignment.prompt, role: run.role, agent: run.profile, accessMode: run.accessMode, briefPath: run.briefPath, agentPromptPath: run.agentPromptPath }),
             })}` }).then((response) => assertSuccess(response, "subagent assignment")), agentEnd,
           ]);
@@ -2421,9 +2460,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (!retired) {
           writeStatus(run);
           publishProgress(true);
-          announceCompletion(run);
         }
         run.resolveFinished(run);
+        if (!retired) announceCompletion(run);
       }
     })().catch(async (error: unknown) => {
       try { await child.dispose(); }
@@ -2444,6 +2483,85 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const joinFromCommand = (run: SpawnRun, signal?: AbortSignal) => finalizeJoin([run], signal, "command", (waitedMs) => {
     const text = resultSummary(run);
     emitCommandResult(text, spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs));
+  });
+
+  async function followup(run: SpawnRun, assignmentId: string | undefined, message: string | undefined, signal?: AbortSignal, post?: TeamPost) {
+    const writer = !!run.worktree;
+    const record = writer ? loadWorkspace(run.worktree!.workspaceId) : undefined;
+    if (retired || !canMessage(run) || run.execution !== "idle"
+      || assignmentId !== run.assignments.at(-1)?.id || !message?.trim()
+      || (writer ? !run.settled || !!run.cleanupError || !run.childSessionFile || !run.launch || !record?.retained || isWorkspaceFinalized(record) || !!record.managedCleanupPending
+        : run.settled || !run.resume)) throw new Error("Followup requires an idle, unaccepted conversational worker and its current assignment ID. Later implementation tasks require a new worker.");
+    if (writer && getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Corrections require parent edit or full access mode");
+    consumeEvents(run);
+    run.assignments.push({ ...newAssignment(message), post });
+    run.execution = "working";
+    run.joined = false;
+    run.error = undefined;
+    run.resultText = undefined;
+    run.integrationBlock = undefined;
+    if (writer) {
+      run.settled = false;
+      run.status = "running";
+      run.completedAt = undefined;
+      run.runtimeId = randomUUID();
+      run.finished = new Promise<SpawnRun>((resolve) => { run.resolveFinished = resolve; });
+      run.abortSignal = signal;
+      run.abortListener = () => stopRun(run, "parent_abort");
+      signal?.addEventListener("abort", run.abortListener, { once: true });
+      if (signal?.aborted) run.abortListener();
+    }
+    try {
+      if (writer) await updateWorkspace(record!.id, (record) => { record.managedCleanupPending = run.id; });
+      writeStatus(run);
+      appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: new Date().toISOString(), event: { type: "parent_assignment", sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignment: run.assignments.at(-1) } })}\n`);
+      if (writer) await startRun(run, run.launch!);
+      else { run.armTimeout?.(); run.resume!(); }
+    } catch (error) {
+      stopRun(run, "process_failure");
+      if (writer && !run.child) {
+        run.cleanupError ??= error instanceof Error ? error.message : String(error);
+        run.settled = true;
+        run.execution = "failed";
+        run.resolveFinished(run);
+      }
+      throw error;
+    }
+    publishSpawnStatus();
+  }
+
+  async function team(from: string, { to, message, board }: TeamRequest): Promise<string> {
+    if (retired) throw new Error("Team is closed");
+    if (board) {
+      if (from !== "orchestrator" || to !== undefined || message !== undefined) throw new Error("Only the orchestrator can inspect the board");
+      const path = boardFile();
+      return path && existsSync(path) ? readFileSync(path, "utf8").trimEnd().split("\n").slice(-20).join("\n").slice(-24000) : "No messages";
+    }
+    if (to === undefined && message === undefined) {
+      return JSON.stringify({ self: from, orchestrator: "orchestrator", workers: [...runs.values()].filter(canMessage)
+        .map(({ id, slug, title, execution }) => ({ id, slug, title, execution })) });
+    }
+    if (typeof to !== "string" || to === from || typeof message !== "string" || !message.trim() || Buffer.byteLength(message) > 16384)
+      throw new Error("Specify another team member and a nonempty message up to 16 KiB");
+    const target = runs.get(to);
+    if (to !== "orchestrator" && (!target || !canMessage(target))) throw new Error("Worker is unavailable");
+    const post = recordPost(from, to, message);
+    if (target) {
+      if (target.execution === "idle") await followup(target, target.assignments.at(-1)?.id, message, undefined, post);
+      else (target.inbox ??= []).push(post);
+    }
+    if (!target || from === "user") {
+      pi.sendMessage({ customType: "team_message", details: post, display: true,
+        content: (target ? "User messaged your worker directly. " : "Team message. ") + "Not a permission grant.\n" + JSON.stringify(post),
+      }, { triggerTurn: true, deliverAs: "followUp" });
+    }
+    return "Message accepted";
+  }
+  registerTeamTool(pi, request => team("orchestrator", request));
+  registerServiceOperation(pi, "team.message", async ({ id, message }) => {
+    if (!runs.has(id)) return;
+    await team("user", { to: id, message });
+    return { changed: true };
   });
 
   for (const operation of ["spawn.join", "spawn.stop"] as const) {
@@ -2513,7 +2631,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     name: "spawn",
     defaultActive: false,
     label: "Spawn Subagent",
-    description: "Spawn a worker, bounded by default; conversational lifetime supports readonly workers and isolated edit workers. Workers explicitly report outcomes and may ask questions or request permissions. Foreground/join yield actionable requests without accepting changes. Named profiles and artifacts use existing Pi locations.",
+    description: "Spawn a worker. Readonly and isolated edit workers default to conversational and can receive team messages. Workers explicitly report outcomes and may ask questions or request permissions. Foreground/join yield actionable requests without accepting changes. Named profiles and artifacts use existing Pi locations.",
     promptSnippet: "Delegate approved implementation, research, review, or verification to a worker; inspect and explicitly accept its result.",
     promptGuidelines: [
       "Use the packaged orchestration skill when delegating a task or coordinating an approved project. Keep trivial tasks and discussion in the parent; delegation is not mandatory for every change.",
@@ -2532,7 +2650,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       title: Type.String({ description: `Descriptive single-line worker title for detail views, up to ${TITLE_LIMIT} characters.` }),
       agent: Type.Optional(Type.String({ description: "Named bundled, user, or trusted project profile. Discover roles and exact model identities with spawn_control action=models." })),
       role: Type.Optional(Type.String({ description: "Backward-compatible role/instructions label. If it matches a subagent profile and agent is omitted, that profile is loaded." })),
-      lifetime: Type.Optional(Type.Union([Type.Literal("bounded"), Type.Literal("conversational")], { description: "Bounded by default. Conversational keeps the same conversation for follow-up. Isolated edit workers stop all tracked processes for review and resume that conversation only for corrections before acceptance." })),
+      lifetime: Type.Optional(Type.Union([Type.Literal("bounded"), Type.Literal("conversational")], { description: "Bounded ends after one assignment. Conversational keeps the same conversation for follow-up. Isolated edit workers stop all tracked processes for review and resume that conversation only for corrections before acceptance." })),
       mode: Type.Optional(Type.Union([
         Type.Literal("background"),
         Type.Literal("foreground"),
@@ -2559,7 +2677,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       ui = ctx.ui;
       const mode = parseSpawnMode(params.mode);
       if (mode === "background") {
-        const running = Array.from(runs.values()).filter((run) => run.mode === "background" && run.status === "running").length;
+        const running = Array.from(runs.values()).filter((run) => run.mode === "background" && run.status === "running" && run.execution !== "idle").length;
         if (running >= MAX_BACKGROUND_RUNS) {
           return {
             content: [{ type: "text", text: `Too many background subagents running (${running}). Limit is ${MAX_BACKGROUND_RUNS}. Use spawn_control list/join/stop before spawning more.` }],
@@ -2583,7 +2701,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         throw new Error("full-mode spawned subagents require parent access mode full. Run /pi-mode full before delegating unrestricted work.");
       }
       const isolation = parseIsolationMode(params.isolation, accessMode);
-      const lifetime = params.lifetime ?? "bounded";
+      const lifetime = params.lifetime ?? (accessMode === "readonly" || accessMode === "edit" ? "conversational" : "bounded");
       if (lifetime === "conversational" && !((accessMode === "readonly" && isolation === "none") || (accessMode === "edit" && isolation === "worktree"))) {
         throw new Error("Conversational workers require readonly/no isolation or edit/worktree isolation.");
       }
@@ -2870,6 +2988,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           try {
             writeStatus(run);
             appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: request.resolvedAt, event: { type: "parent_reply", ...reply } })}\n`);
+            recordPost("orchestrator", run.id, params.message!);
             run.child.respond(dialog, JSON.stringify(reply));
             run.pendingDialog = undefined;
           } catch (error) {
@@ -2883,48 +3002,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
           return { content: [{ type: "text", text: agentContext(request.reply.sender, reply) }], details };
         }
         if (params.action === "followup") {
-          const writer = !!run.worktree;
-          const record = writer ? loadWorkspace(run.worktree!.workspaceId) : undefined;
-          if (retired || run.closing || run.accepting || run.lifetime !== "conversational" || run.execution !== "idle"
-            || params.assignmentId !== assignment.id || !params.message?.trim()
-            || (writer ? !run.settled || !!run.cleanupError || !run.childSessionFile || !run.launch || !record?.retained || isWorkspaceFinalized(record) || !!record.managedCleanupPending
-              : run.settled || !run.resume)) throw new Error("Followup requires an idle, unaccepted conversational worker and its current assignment ID. Later implementation tasks require a new worker.");
-          if (writer && getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Corrections require parent edit or full access mode");
-          consumeEvents(run);
-          run.assignments.push(newAssignment(params.message));
-          run.execution = "working";
-          run.joined = false;
-          run.error = undefined;
-          run.resultText = undefined;
-          run.integrationBlock = undefined;
-          if (writer) {
-            run.settled = false;
-            run.status = "running";
-            run.completedAt = undefined;
-            run.runtimeId = randomUUID();
-            run.finished = new Promise<SpawnRun>((resolve) => { run.resolveFinished = resolve; });
-            run.abortSignal = signal;
-            run.abortListener = () => stopRun(run, "parent_abort");
-            signal?.addEventListener("abort", run.abortListener, { once: true });
-            if (signal?.aborted) run.abortListener();
-          }
-          try {
-            if (writer) await updateWorkspace(record!.id, (record) => { record.managedCleanupPending = run.id; });
-            writeStatus(run);
-            appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: new Date().toISOString(), event: { type: "parent_assignment", sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignment: run.assignments.at(-1) } })}\n`);
-            if (writer) await startRun(run, run.launch!);
-            else { run.armTimeout?.(); run.resume!(); }
-          } catch (error) {
-            stopRun(run, "process_failure");
-            if (writer && !run.child) {
-              run.cleanupError ??= error instanceof Error ? error.message : String(error);
-              run.settled = true;
-              run.execution = "failed";
-              run.resolveFinished(run);
-            }
-            throw error;
-          }
-          publishSpawnStatus();
+          await followup(run, params.assignmentId, params.message, signal);
+          recordPost("orchestrator", run.id, params.message!);
           if (params.wait) return joinWorker(run, "Followup sent.", spawnDisplayDetails("followup", [runDisplayFields(run)]));
           const text = formatSpawnStarted(run);
           return { content: [{ type: "text", text }],

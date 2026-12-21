@@ -2763,6 +2763,16 @@ function M.pick_jobs()
 		current = function() return current(captured) end,
 		command = function(operation, payload, accepted, terminal) return command(operation, payload, accepted, captured, terminal) end })
 end
+function M.show_team(run, board)
+	if not attachment or not snapshot then notify("Attach to a session first."); return end
+	local captured = stamp()
+	local team = require("pi-integration.team")
+	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
+	team.open({ state = state, ui = { notify = notify }, resources = owner_resources(),
+		members = owner.subagentRuns or {}, send = function(id, message)
+			command("team.message", { id = id, message = message }, nil, captured)
+		end }, run, board ~= false)
+end
 function M.pick_spawn(run_id)
 	if not snapshot or not attachment then notify("Attach to a session first."); return end
 	local message_utils = require("pi-integration.utils.message")
@@ -2840,13 +2850,15 @@ function M.pick_spawn(run_id)
 		if not run or not same_context(captured) then return end
 		local details = describe_run(run)
 		table.insert(details, "Select Inspect to load the current task and full status.")
-		vim.ui.select({ "Artifacts", "Inspect", "Join", "Stop" }, {
+		vim.ui.select({ "Open session", "Team board", "Artifacts", "Inspect", "Join", "Stop" }, {
 			prompt = run_label(run),
 			preview_text = table.concat(details, "\n"), preview_filetype = "markdown",
 		}, function(action)
 			if not same_context(captured) then return end
 			local function return_to_actions() pick_actions(run) end
-			if action == "Artifacts" then require("pi-integration.spawn-artifacts").pick_run({ state = state, ui = { notify = notify },
+			if action == "Open session" then M.show_team(run, false)
+			elseif action == "Team board" then M.show_team(run, true)
+			elseif action == "Artifacts" then require("pi-integration.spawn-artifacts").pick_run({ state = state, ui = { notify = notify },
 				resources = owner_resources(), on_dismiss = return_to_actions }, run)
 			elseif action == "Inspect" then
 				local function show(lines)
@@ -3449,7 +3461,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
 	"rename_session", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
-	"pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
+	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
 	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode" }) do
 	local fn = M[name]

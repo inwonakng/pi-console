@@ -165,11 +165,9 @@ function M.open(config)
 				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "PiSubagent") end
 				if reveal and entry.id == reveal.id then focused_row = row end
 			end
-			if node.kind ~= "subagent" then
-				rows[row] = node
-				table.insert(starts, row)
-				if session_list.same(previous, node) then cursor = row end
-			end
+			rows[row] = node
+			table.insert(starts, row)
+			if session_list.same(previous, node) then cursor = row end
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then table.insert(lines, " No open or pinned sessions.") end

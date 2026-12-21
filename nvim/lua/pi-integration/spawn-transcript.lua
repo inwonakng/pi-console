@@ -141,6 +141,7 @@ local function load_snapshot(ctx, query, callback)
 				callback(snapshot, table.concat(parts))
 			end
 		end, function(error)
+			if ctx.close then ctx.close() end
 			ctx.ui.notify(error.message or "Could not read transcript")
 		end)
 	end
@@ -173,6 +174,7 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 
 	local state = {
 		subagent = subagent,
+		members = ctx.members,
 		show_nested_tools = false,
 		tool_outputs = {},
 		next_tool_output_id = 0,
@@ -217,11 +219,12 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		border = "rounded",
 		title = " " .. (ctx.resources and ("[" .. ctx.resources.label .. "] ") or "") .. (title or "Spawn transcript") .. " ",
 		title_pos = "left",
-		footer = query.kind == "spawn" and " r reload | gR raw | q back " or " r reload | gR raw | q close ",
+		footer = ctx.members and (ctx.send and subagent.messageable and " m message | b board | q back " or " b board | q back ") or query.kind == "spawn" and " r reload | gR raw | q back " or " r reload | gR raw | q close ",
 	})
 	state.transcript_win = win
 	owner.spawn_buf = buf
 	owner.spawn_win = win
+	if ctx.close then vim.api.nvim_create_autocmd("WinClosed", { pattern = tostring(win), once = true, callback = ctx.close }) end
 	vim.api.nvim_set_option_value("wrap", true, { win = win })
 	vim.api.nvim_set_option_value("number", false, { win = win })
 	vim.api.nvim_set_option_value("relativenumber", false, { win = win })
@@ -255,10 +258,24 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 	end
 	vim.keymap.set("n", "q", dismiss, { buffer = buf, silent = true, desc = "Close spawn transcript" })
 	vim.keymap.set("n", "<Esc>", dismiss, { buffer = buf, silent = true, desc = "Close spawn transcript" })
+	if ctx.members then
+		vim.keymap.set("n", "b", function()
+			local view = vim.tbl_extend("force", ctx, { close = false })
+			require("pi-integration.team").open(view, subagent, true)
+		end, { buffer = buf })
+		if ctx.send and subagent.messageable then
+			vim.keymap.set("n", "m", function()
+				vim.ui.input({ prompt = "Message worker (shared with orchestrator): " }, function(text)
+					if text and vim.trim(text) ~= "" then ctx.send(subagent.runId, text) end
+				end)
+			end, { buffer = buf })
+		end
+	end
 	vim.keymap.set("n", "gR", function()
 		ctx.resources.open(query, raw_title, "json", nil, ctx.on_dismiss)
 	end, { buffer = buf, silent = true, desc = "Open raw paged transcript" })
 	vim.keymap.set("n", "r", function()
+		if ctx.close then return ctx.ui.notify("This session refreshes automatically") end
 		local view = {
 			at_bottom = pi_transcript.is_at_bottom(transcript_ctx(state)),
 			saved = vim.api.nvim_win_call(win, vim.fn.winsaveview),
@@ -266,7 +283,7 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		M.open(ctx, path, title, query, nil, subagent, { view = view })
 	end, { buffer = buf, silent = true, desc = "Reload transcript, keeping the scroll position" })
 	if snapshot and snapshot.boundary ~= nil and snapshot.boundary ~= vim.NIL then
-		-- Check for records written after the snapshot until some appear or the float closes.
+		-- Tail complete records only, preserving the scroll position for readers.
 		local timer, busy = vim.uv.new_timer(), false
 		local function stop()
 			if not timer:is_closing() then timer:stop(); timer:close() end
@@ -280,13 +297,14 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 			ctx.resources.peek(probe, function(ok, page)
 				busy = false
 				if not ok then stop(); return end
-				if page.text == "" then return end
-				stop()
-				if buffer_utils.window_matches(win, buf) then
-					vim.api.nvim_win_set_config(win, { footer = {
-						{ " New activity: r to reload ", "WarningMsg" }, { "| gR raw | q back ", "FloatFooter" },
-					} })
-				end
+				probe.offset = page["end"]
+				if page.text == "" or not buffer_utils.window_matches(win, buf) then return end
+				local at_bottom = pi_transcript.is_at_bottom(transcript_ctx(state))
+				local saved = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+				contents = contents .. page.text
+				refresh()
+				if at_bottom then pi_transcript.scroll_to_bottom(transcript_ctx(state))
+				else vim.api.nvim_win_call(win, function() vim.fn.winrestview(saved) end) end
 			end)
 		end))
 	end

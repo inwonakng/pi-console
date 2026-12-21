@@ -24,7 +24,7 @@ export type ResourceContext = {
 
 type Artifact = "brief" | "result" | "transcript" | "status" | "agent_prompt" | "patch";
 type ReadInput = {
-  kind: "history" | "file" | "skill" | "output" | "spawn" | "bash-job";
+  kind: "team" | "history" | "file" | "skill" | "output" | "spawn" | "bash-job";
   jobId?: string;
   stream?: "stdout" | "stderr";
   path?: string;
@@ -74,10 +74,10 @@ function exact(value: unknown, keys: readonly string[]): value is Record<string,
 }
 function readInput(value: unknown): ReadInput {
   if (!exact(value, ["kind", "path", "runId", "artifact", "offset", "version", "view", "end", "jobId", "stream"])
-    || typeof value.kind !== "string" || !["history", "file", "skill", "output", "spawn", "bash-job"].includes(value.kind)
+    || typeof value.kind !== "string" || !["team", "history", "file", "skill", "output", "spawn", "bash-job"].includes(value.kind)
     || (value.path !== undefined && !pathString(value.path)) || !offset(value.offset)
     || (value.version !== undefined && (typeof value.version !== "string" || !/^[a-f0-9]{64}$/.test(value.version)))
-    || (value.view !== undefined && (value.view !== "transcript" || value.kind !== "spawn" || value.artifact !== "transcript"))
+    || (value.view !== undefined && (value.view !== "transcript" || value.kind !== "team" && (value.kind !== "spawn" || value.artifact !== "transcript")))
     || !offset(value.end) || (value.end !== undefined && value.view !== "transcript")
     || ((value.offset as number | undefined) ?? 0) > 0 && value.version === undefined) {
     refuse("resource_payload", "Invalid read payload or missing continuation version");
@@ -87,6 +87,8 @@ function readInput(value: unknown): ReadInput {
     if (value.path !== undefined || value.runId !== undefined || value.artifact !== undefined || value.view !== undefined
       || typeof value.jobId !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(value.jobId)
       || !["stdout", "stderr"].includes(String(value.stream))) refuse("resource_payload", "Bash reads need jobId and stream only");
+  } else if (value.kind === "team") {
+    if (value.path !== undefined || value.runId !== undefined || value.artifact !== undefined) refuse("resource_payload", "Team board is scoped to the session");
   } else if (value.kind === "spawn") {
     if (value.path !== undefined || !identifier(value.runId)
       || typeof value.artifact !== "string" || ![...Object.keys(ARTIFACTS), "patch"].includes(value.artifact)) refuse("resource_payload", "Spawn reads need runId and artifact only");
@@ -297,7 +299,7 @@ async function transcriptView(target: Target, input: ReadInput, check: () => voi
           let record: unknown;
           try { record = JSON.parse(text); }
           catch { refuse("resource_metadata", "Invalid JSONL record in transcript"); }
-          if (transcriptRecord(record)) {
+          if (input.kind === "team" || transcriptRecord(record)) {
             if (parts.length && viewSize + bytes.length + 1 > VIEW_BYTES) {
               nextOffset = recordStart;
               break scan;
@@ -621,6 +623,11 @@ export async function readResource(context: ResourceContext, input: unknown): Pr
     const provenance = new Provenance(context);
     let target: Target;
     switch (request.kind) {
+      case "team": {
+        const key = createHash("sha256").update(context.sessionFile).digest("hex");
+        target = { root: context.workspacesRoot, path: join(context.workspacesRoot, "teams", key + ".jsonl"), owned: true };
+        break;
+      }
       case "history":
         if (request.path !== undefined && request.path !== context.sessionFile) refuse("resource_denied", "History path must be the managed session file");
         target = { root: dirname(context.sessionFile), path: context.sessionFile, owned: true };
