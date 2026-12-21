@@ -1,3 +1,4 @@
+import { executionCwd } from "./execution-cwd";
 import { serviceUi } from "./service-ui";
 import { CURRENT_SESSION_VERSION, SessionManager, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync, rmSync, renameSync, chmodSync } from "node:fs";
@@ -24,7 +25,7 @@ function assertCloneAllowed(ctx: ExtensionCommandContext, entryId: string, isRun
   if (getPendingWorkspaceId() !== undefined || getExpectedWorkspaceMissing() !== undefined) {
     throw new Error("Resolve the pending or unavailable workspace before cloning session history.");
   }
-  if (workspaceForContext(ctx.cwd, sessionFile)) {
+  if (workspaceForContext(executionCwd(ctx), sessionFile)) {
     throw new Error("A workspace belongs to one conversation. Return to the origin checkout before cloning.");
   }
   return sessionFile;

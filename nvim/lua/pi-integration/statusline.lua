@@ -163,6 +163,9 @@ local function workspace_statusline_label(state)
 	local id = type(workspace.id) == "string" and workspace.id or ""
 	local hash = id:match("([%x]+)$")
 	if hash then
+		if type(workspace.externalProject) == "string" then
+			return workspace.externalProject .. ":" .. hash
+		end
 		return hash
 	end
 

@@ -1,3 +1,4 @@
+import { executionCwd } from "./shared/execution-cwd";
 import { serviceUi } from "./shared/service-ui";
 import { compactOrchestration } from "./shared/spawn-compaction";
 import { registerServiceOperation } from "./shared/service-operation";
@@ -2165,9 +2166,11 @@ export default function spawnExtension(pi: ExtensionAPI) {
       return undefined;
     };
 
+    const resourceCwd = runtimeContext && executionCwd(runtimeContext) !== runtimeContext.cwd ? runtimeContext.cwd : undefined;
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
       PI_SPAWN_AGENT: "1",
+      PI_SPAWN_EXECUTION_CWD: resourceCwd ? run.childCwd : undefined,
       PI_SPAWN_WORKER_ID: run.id,
       PI_SPAWN_PARENT_ID: run.parentId,
       PI_SPAWN_RUNTIME_ID: run.runtimeId,
@@ -2196,7 +2199,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         beginEpoch(childEnv.PI_CONSOLE_PROCESS_REGISTRY, childEnv.PI_CONSOLE_OWNER_EPOCH);
       }
       child = new PiRpcChild(argv, {
-        cwd: run.childCwd,
+        cwd: resourceCwd ?? run.childCwd,
         env: childEnv,
         onDialog: (event) => {
           try { return handleWorkerDialog(run, event); }
@@ -2592,14 +2595,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
         // Existing commands may have a writable ancestor (for example /tmp)
         // covering the not-yet-created child tree, despite denying current trees.
-        assertRepositoryIdle([...repositoryWriteRoots(ctx.cwd), canonicalPath(join(workspaceStorageRoot(), "trees"))]);
+        assertRepositoryIdle([...repositoryWriteRoots(executionCwd(ctx)), canonicalPath(join(workspaceStorageRoot(), "trees"))]);
       }
       if (isolation === "worktree") {
         if (getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Isolated workers require parent edit or full access mode");
-        if (!findGitRoot(ctx.cwd)) {
+        if (!findGitRoot(executionCwd(ctx))) {
           throw new Error("Isolated writing subagents require a Git repository. Use read-only subagents; the parent applies edits directly.");
         }
-        const parentWorkspace = workspaceForContext(ctx.cwd, ctx.sessionManager.getSessionFile());
+        const parentWorkspace = workspaceForContext(executionCwd(ctx), ctx.sessionManager.getSessionFile());
         if (!parentWorkspace) {
           throw new Error("Isolated writing subagents require an active parent task workspace. Call workspace with action=enter first.");
         }
@@ -2630,7 +2633,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         isolation,
         mode,
         lifetime,
-        cwd: ctx.cwd,
+        cwd: executionCwd(ctx),
         parentSessionFile: ctx.sessionManager.getSessionFile(),
         signal,
       });
@@ -2789,7 +2792,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             permissionWaits.delete(request.id);
             wait.cancellation.abort();
           } else {
-            const authorityCwd = request.permission.kind === "unsandboxed" ? request.cwd : ctx.cwd;
+            const authorityCwd = request.permission.kind === "unsandboxed" ? request.cwd : executionCwd(ctx);
             const covered = hasPermission(request.permission, authorityCwd);
             if (!covered) {
               run.execution = "waiting_user";
@@ -2836,7 +2839,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (lifetime === "assignment") {
           const assignment = run.assignments.at(-1)!;
           const grants = delegations.get(assignment) ?? [];
-          grants.push({ source: request, revision: wait.authorization!.coveredRevision!, authorityCwd: ctx.cwd });
+          grants.push({ source: request, revision: wait.authorization!.coveredRevision!, authorityCwd: executionCwd(ctx) });
           delegations.set(assignment, grants);
         }
         const summary = "Permission " + request.id + ": " + request.state + (request.state === "approved" ? " (" + lifetime + ")" : "") + ".";

@@ -1,3 +1,4 @@
+import { executionCwd } from "./shared/execution-cwd";
 import { serviceUi } from "./shared/service-ui";
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
@@ -581,9 +582,9 @@ export default function historyExtension(pi: ExtensionAPI) {
 	};
 	const unsubscribe = registerCheckpointEnrollment((ctx, path) => {
 		if (!runtimeActive) return;
-		const workspace = workspaceForContext(ctx.cwd, ctx.sessionManager.getSessionFile());
+		const workspace = workspaceForContext(executionCwd(ctx), ctx.sessionManager.getSessionFile());
 		if (workspace?.kind !== "task" || !sameSessionFile(workspace.sourceSessionFile, ctx.sessionManager.getSessionFile())) return;
-		const normalized = normalizePath(workspace.worktreePath, ctx.cwd, path);
+		const normalized = normalizePath(workspace.worktreePath, executionCwd(ctx), path);
 		if (normalized === undefined || isHistoryIgnoredPath(normalized)) return;
 		// Capture before the first authorized filesystem operation, even when the
 		// edit is a no-op or a later syscall fails. Denied calls never reach here.
@@ -597,12 +598,12 @@ export default function historyExtension(pi: ExtensionAPI) {
 	const unsubscribeBash = registerBashFileChanges((ctx, changes) => {
 		if (!runtimeActive || !turn) return;
 		try {
-			const workspace = workspaceForContext(ctx.cwd, ctx.sessionManager.getSessionFile());
+			const workspace = workspaceForContext(executionCwd(ctx), ctx.sessionManager.getSessionFile());
 			if (workspace?.kind !== "task" || workspace.id !== turn.workspaceId
 				|| !sameSessionFile(workspace.sourceSessionFile, ctx.sessionManager.getSessionFile())) return;
 			const enrolled = enrolledPaths(ctx, workspace.id);
 			for (const change of changes) {
-				const normalized = normalizeLiteralPath(turn.root, ctx.cwd, change.canonicalPath);
+				const normalized = normalizeLiteralPath(turn.root, executionCwd(ctx), change.canonicalPath);
 				// A Bash repository can contain the task workspace, rather than being
 				// rooted at it. An unavailable-coverage marker must still block this turn.
 				if (normalized === undefined) {
@@ -638,16 +639,16 @@ export default function historyExtension(pi: ExtensionAPI) {
 
 	pi.on("turn_start", (_event, ctx) => {
 		turn = undefined;
-		const workspace = workspaceForContext(ctx.cwd, ctx.sessionManager.getSessionFile());
+		const workspace = workspaceForContext(executionCwd(ctx), ctx.sessionManager.getSessionFile());
 		if (workspace?.kind !== "task" || !sameSessionFile(workspace.sourceSessionFile, ctx.sessionManager.getSessionFile())
 			|| !existsSync(workspace.worktreePath)) return;
 		turn = {
 			baseEntryId: ctx.sessionManager.getLeafId(), workspaceId: workspace.id,
-			cwd: ctx.cwd, root: workspace.worktreePath, files: new Map(),
+			cwd: executionCwd(ctx), root: workspace.worktreePath, files: new Map(),
 		};
 		// Old Bash enrollment can cover paths above cwd. Do not re-read them
 		// after authority narrows; a partial baseline cannot support a rewind.
-		if (!canReadHistoryRoot(turn.root, ctx.cwd)) {
+		if (!canReadHistoryRoot(turn.root, executionCwd(ctx))) {
 			const reason = "workspace root is not readable under the current history observation policy";
 			turn.files.set(".", { before: { kind: "unsupported", reason }, unavailable: reason });
 			return;
@@ -667,7 +668,7 @@ export default function historyExtension(pi: ExtensionAPI) {
 		if (!turn) {
 			return;
 		}
-		const rootReadable = canReadHistoryRoot(turn.root, ctx.cwd);
+		const rootReadable = canReadHistoryRoot(turn.root, executionCwd(ctx));
 		const readFailure = "workspace root is no longer readable under the current history observation policy";
 		if (!rootReadable) {
 			turn.files.set(".", { before: { kind: "unsupported", reason: readFailure }, unavailable: readFailure });

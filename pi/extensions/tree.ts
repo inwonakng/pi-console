@@ -1,3 +1,4 @@
+import { executionCwd } from "./shared/execution-cwd";
 import { readFileSync } from "node:fs";
 import { serviceUi } from "./shared/service-ui";
 import { registerServiceOperation, type OperationData } from "./shared/service-operation";
@@ -124,7 +125,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			const targetPosition = (entry.type === "message" && entry.message.role === "user")
 				|| entry.type === "custom_message" ? entry.parentId : entry.id;
 			const location = locationForEntry(ctx, targetPosition);
-			if (summarize && location.cwd !== ctx.cwd) {
+			if (summarize && location.cwd !== executionCwd(ctx)) {
 				ctx.ui.notify("Cross-workspace branch summaries are not supported; jump without summary instead.", "warning");
 				return;
 			}
@@ -136,7 +137,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 				nextCtx.ui.notify(`Tree: moved to ${entryId}${summarize ? " with summary" : ""}.`, "info");
 			};
 			let moved: boolean;
-			if (location.cwd === ctx.cwd) {
+			if (location.cwd === executionCwd(ctx)) {
 				if (!ctx.sessionManager.getSessionFile()) throw new Error("Workspace switching requires a persisted session.");
 				if (!projectTrustReady()) throw new Error("Resolve project trust before switching workspaces");
 				moved = await withBashTransition(async () => {

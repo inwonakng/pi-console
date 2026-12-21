@@ -1,3 +1,4 @@
+import { executionContext } from "./shared/execution-cwd";
 import {
   createBashToolDefinition,
   createEditToolDefinition,
@@ -37,6 +38,7 @@ import {
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { loadExtensionSettings } from "./shared/extension-settings";
 import { workspaceToolBlock } from "./shared/workspace-policy";
+import { findGitRoot, loadWorkspace } from "./shared/workspace";
 import { bashJobs, initializeBashJobs, shutdownBashJobs, BashJobLaunchSchema, BashControlResultSchema, assertBashTransitionAllowed, reserveBashTransition, releaseBashTransition, type BashControlResult } from "./shared/bash-jobs";
 import { BashDelivery } from "./shared/bash-delivery";
 import { enrollCheckpointPath, reportBashFileChanges } from "./shared/checkpoint-enrollment";
@@ -146,7 +148,15 @@ function previewForTool(event: ToolCallEvent, ctx: ExtensionContext): { text: st
   return { text: jsonPreview(input), filetype: "json" };
 }
 
-function workspaceManagesApproval(input: Record<string, unknown>): boolean {
+function workspaceManagesApproval(input: Record<string, unknown>, ctx: ExtensionContext): boolean {
+  // Only external entry has its own permission. Keep normal ask-mode approval
+  // for the home checkout even when it is addressed explicitly.
+  if (input.action === "enter") {
+    if (typeof input.id === "string") return loadWorkspace(input.id)?.externalProject === true;
+    if (typeof input.projectDir !== "string") return false;
+    const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
+    return findGitRoot(resolveToolPath(input.projectDir, home)) !== findGitRoot(home);
+  }
   return input.action === "integrate" || input.action === "discard" || input.action === "revert";
 }
 
@@ -329,6 +339,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   };
   const defaultEdit = createEditToolDefinition(process.cwd());
   pi.registerTool({ ...defaultEdit, async execute(id, params, signal, update, ctx) {
+    ctx = executionContext(ctx);
     params.path = canonicalPath(resolveToolPath(params.path, ctx.cwd));
     const guard = mutationGuard(ctx, "edit", params, signal);
     try {
@@ -341,6 +352,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   } });
   const defaultWrite = createWriteToolDefinition(process.cwd());
   pi.registerTool({ ...defaultWrite, async execute(id, params, signal, update, ctx) {
+    ctx = executionContext(ctx);
     params.path = canonicalPath(resolveToolPath(params.path, ctx.cwd));
     const guard = mutationGuard(ctx, "write", params, signal);
     try {
@@ -403,6 +415,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
       "Denied access is not task completion. A sandbox-blocked command may have partially executed and written files, even when its exit code is zero. Inspect partial output and state, then request needed access with an appropriate continuation. Do not blindly rerun. Permissions are requested through tool arguments, not the question tool.",
     ],
     async execute(id, params, signal, onUpdate, ctx) {
+      ctx = executionContext(ctx);
       if (params.background) {
         const launch = await bashJobs(ctx).start(params.command, ctx.cwd, params.timeout, signal,
           async ({ admissionSignal, lifetimeSignal, hooks, onBlocked, onDiagnostic }) => {
@@ -471,6 +484,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (event, ctx) => {
+    ctx = executionContext(ctx);
     delivery?.dispose();
     delivery = undefined;
     await shutdownBashJobs();
@@ -501,7 +515,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     if (mode === "full" || event.toolName === "bash" || event.toolName === "codemode") return undefined;
 
     const input = event.input as Record<string, unknown>;
-    if (event.toolName === "workspace" && workspaceManagesApproval(input)) {
+    if (event.toolName === "workspace" && workspaceManagesApproval(input, ctx)) {
       return mode === "readonly"
         ? { block: true, reason: `Tool "workspace" is blocked in readonly mode (${String(input.action)} mutates the workspace).` }
         : undefined;
@@ -558,6 +572,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     }
   };
   pi.on("tool_call", async (event, ctx) => {
+    ctx = executionContext(ctx);
     const generation = accessGeneration();
     const runtimeGeneration = accessRuntimeGeneration();
     const input = event.input as Record<string, unknown>;

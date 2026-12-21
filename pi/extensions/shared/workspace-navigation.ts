@@ -1,7 +1,9 @@
+import { executionCwd, withExecutionCwd } from "./execution-cwd";
+import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import type { ExtensionCommandContext, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
-import { existsSync } from "node:fs";
 import { assertManagedResources } from "../../scripts/managed-process.mjs";
-import { assertHistoryWorkspaceAvailable, beginWorkspaceContinuation, clearWorkspaceContinuation, getWorkspaceContinuation, getWorkspaceTransitionError, getPendingWorkspaceId, loadWorkspace, setExpectedWorkspaceMissing, setPendingWorkspace, setWorkspaceTransitionError, sameSessionFile, workspaceDisplayState, WORKSPACE_CONTINUATION_STATUS, type WorkspaceRecord } from "./workspace";
+import { assertHistoryWorkspaceAvailable, beginWorkspaceContinuation, clearWorkspaceContinuation, getWorkspaceContinuation, getWorkspaceTransitionError, getPendingWorkspaceId, isWorkspaceFinalized, loadWorkspace, workspaceForContext, setExpectedWorkspaceMissing, setPendingWorkspace, setWorkspaceTransitionError, sameSessionFile, workspaceDisplayState, WORKSPACE_CONTINUATION_STATUS, type WorkspaceRecord } from "./workspace";
 import { hasRunningSubagents, subagentHistoryBlockReason, withSubagentWorkspaceRestore } from "./subagent-state";
 import { prepareProjectTrust, projectTrustReady } from "./project-trust";
 import { modelReady, preserveModelForSwitch } from "./model-readiness";
@@ -10,7 +12,17 @@ import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 const LOCATION_ENTRY = "pi-workspace-location";
 const CURSOR_ENTRY = "pi-workspace-cursor";
 
-export function workspaceCwdNotice(cwd: string): string {
+export function workspaceCwdNotice(ctx: ExtensionContext): string {
+  const cwd = executionCwd(ctx);
+  if (cwd !== ctx.cwd) {
+    const record = workspaceForContext(cwd);
+    if (!record) throw new Error("External workspace is unavailable.");
+    const file = join(record.worktreePath, "AGENTS.md");
+    const instructions = lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : "";
+    return [`Current working directory: ${JSON.stringify(cwd)}`,
+      `External workspace for ${JSON.stringify(record.destinationRoot)}. Home project instructions apply only to home project files.`,
+      instructions && `AGENTS.md applies only within this worktree:\n${instructions}`].filter(Boolean).join("\n");
+  }
   return `Current working directory: ${JSON.stringify(cwd)}`;
 }
 
@@ -46,13 +58,31 @@ export function locationForEntry(ctx: ExtensionContext, entryId: string | null):
   return { cwd };
 }
 
+// Return to the most recently visited unfinished task on this branch. Never
+// use the integration destination as the session's fallback directory.
+export function returnLocation(ctx: ExtensionContext, departing: string): Location {
+  for (const entry of ctx.sessionManager.getBranch().toReversed()) {
+    if (entry.type !== "custom" || entry.customType !== LOCATION_ENTRY) continue;
+    const id = (entry.data as { workspaceId?: string })?.workspaceId;
+    if (!id) break;
+    if (id === departing) continue;
+    const workspace = loadWorkspace(id);
+    if (workspace?.kind === "task" && workspace.retained && !isWorkspaceFinalized(workspace)
+      && (workspace.lifecycle === "active" || workspace.lifecycle === "retained")
+      && sameSessionFile(workspace.sourceSessionFile, ctx.sessionManager.getSessionFile()) && existsSync(workspace.workspaceCwd)) {
+      return { cwd: workspace.workspaceCwd, workspace };
+    }
+  }
+  return locationForEntry(ctx, null);
+}
+
 export function activeLocation(ctx: ExtensionContext): Location {
   return locationForEntry(ctx, ctx.sessionManager.getLeafId());
 }
 
 export function publishWorkspaceState(ctx: ExtensionContext): void {
   const state = {
-    ...workspaceDisplayState(ctx.cwd, ctx.sessionManager.getSessionFile()),
+    ...workspaceDisplayState(executionCwd(ctx), ctx.sessionManager.getSessionFile()),
     transitionPending: getPendingWorkspaceId() !== undefined,
     transitionError: getWorkspaceTransitionError(ctx.sessionManager.getSessionFile()),
   };
@@ -77,8 +107,11 @@ export async function moveToLocation(
   const file = ctx.sessionManager.getSessionFile();
   if (!file) throw new Error("Workspace switching requires a persisted session.");
   const pendingWorkspaceId = getPendingWorkspaceId();
-  const ownsPending = (ctx.cwd !== cwd || options.reload === true) && !pendingWorkspaceId;
-  const previousCwd = ctx.cwd;
+  const previousCwd = executionCwd(ctx);
+  const ownsPending = (previousCwd !== cwd || options.reload === true) && !pendingWorkspaceId;
+  const target = workspaceForContext(cwd, file);
+  const resourceCwd = target?.externalProject ? ctx.sessionManager.getHeader()?.cwd : cwd;
+  if (!resourceCwd) throw new Error("Missing session home directory.");
   const continuation = options.continueWith ? getWorkspaceContinuation(file) ?? beginWorkspaceContinuation(file) : undefined;
   let currentCtx = ctx;
   let continueArrival: (() => Promise<void>) | undefined;
@@ -130,7 +163,7 @@ export async function moveToLocation(
       if (!sendMessage) throw new Error("The switched session cannot resume the agent.");
       continuation.phase = "starting";
       publishWorkspaceState(nextCtx);
-      const content = `${options.continueWith}\n${workspaceCwdNotice(nextCtx.cwd)}`;
+      const content = `${options.continueWith}\n${workspaceCwdNotice(nextCtx)}`;
       continueArrival = async () => {
         await sendMessage({ customType: "workspace-continuation", content, display: false }, { triggerTurn: true });
         // A pre-start abort can finish without agent_start. Never clear a newer handoff.
@@ -155,29 +188,29 @@ export async function moveToLocation(
   };
   try {
     setWorkspaceTransitionError(file, undefined);
-    if (ctx.cwd !== cwd || options.reload) assertManagedResources();
+    if (previousCwd !== cwd || options.reload) assertManagedResources();
     if (leafId !== null && !options.reload && !ctx.sessionManager.getEntry(leafId)) throw new Error(`Unknown session entry: ${leafId}`);
     assertHistoryWorkspaceAvailable(cwd);
     if (!existsSync(cwd)) throw new Error(`Working directory is unavailable: ${cwd}`);
-    if ((ctx.cwd !== cwd || options.reload) && ctx.mode !== "rpc"
-      && (ctx.cwd !== cwd || ctx.sessionManager.getHeader()?.cwd !== ctx.cwd)) {
+    if ((previousCwd !== cwd || options.reload) && ctx.mode !== "rpc"
+      && (previousCwd !== cwd || ctx.sessionManager.getHeader()?.cwd !== previousCwd)) {
       throw new Error("Changing the workspace cwd requires Pi RPC mode; this Pi host does not forward cwdOverride.");
     }
-    if ((ctx.cwd !== cwd || options.reload) && hasRunningSubagents()) {
+    if ((previousCwd !== cwd || options.reload) && hasRunningSubagents()) {
       throw new Error("Wait for running subagents before switching workspaces; replacing Pi's runtime would abort them.");
     }
     // Restore preserves history and reloads persisted subagent ownership.
     validateRestore();
-    if ((ctx.cwd !== cwd || options.reload || options.navigateTo) && !options.restore) {
+    if ((previousCwd !== cwd || options.reload || options.navigateTo) && !options.restore) {
       const blocked = subagentHistoryBlockReason();
       if (blocked) throw new Error(blocked);
     }
     if (!projectTrustReady()) throw new Error("Resolve project trust before switching workspaces");
-    if (ctx.cwd !== cwd || options.reload) await prepareProjectTrust(ctx, cwd);
+    if (previousCwd !== cwd || options.reload) await prepareProjectTrust(ctx, resourceCwd);
     assertBashTransitionAllowed();
     const moved = await withBashTransition(async () => {
       publishWorkspaceState(ctx);
-      if (ctx.cwd === cwd && !options.reload) {
+      if (previousCwd === cwd && !options.reload) {
         await arrival(ctx);
         return true;
       }
@@ -189,13 +222,15 @@ export async function moveToLocation(
       // through Pi's session_before_switch hook for this replacement only.
       validateRestore();
       assertHistoryWorkspaceAvailable(cwd);
-      const switchRuntime = () => switchWithCwd(file, {
-        cwdOverride: cwd,
+      const replace = () => switchWithCwd(file, {
+        cwdOverride: resourceCwd,
         withSession: async (nextCtx) => {
           arrived = true;
           await arrival(nextCtx, nextCtx.sendMessage.bind(nextCtx));
         },
       });
+      const switchRuntime = resourceCwd === cwd ? replace
+        : () => withExecutionCwd({ previous: ctx.sessionManager, file, cwd }, replace);
       const result = options.restore
         ? await withSubagentWorkspaceRestore(file, leafId, switchRuntime)
         : await switchRuntime();

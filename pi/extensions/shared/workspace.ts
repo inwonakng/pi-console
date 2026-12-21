@@ -56,6 +56,7 @@ export type WorkspaceRecord = {
   label: string;
   lifecycle: WorkspaceLifecycle;
   destinationRoot: string;
+  externalProject?: boolean;
   destinationCwd: string;
   relativeCwd: string;
   worktreePath: string;
@@ -101,6 +102,7 @@ export type WorkspaceDisplayState = {
   cwd: string;
   directory: string;
   project: string;
+  externalProject?: string;
   sessionFile?: string;
   lifecycle: WorkspaceLifecycle | "local" | "external";
   localCheckout: boolean;
@@ -548,6 +550,7 @@ function piResourcePaths(root: string, worktree: string, relativeCwd: string): {
 
 export function createWorkspace(input: {
   kind: WorkspaceKind;
+  externalProject?: boolean;
   destinationCwd: string;
   sourceSessionFile?: string;
   parentWorkspaceId?: string;
@@ -622,6 +625,7 @@ export function createWorkspace(input: {
     version: 1,
     id,
     kind: input.kind,
+    externalProject: input.externalProject,
     label: input.label ?? `${input.kind}-${id.slice(-8)}`,
     lifecycle: "active",
     destinationRoot,
@@ -1670,6 +1674,7 @@ export function workspaceDisplayState(cwd: string, sessionFile?: string): Worksp
       kind: record.kind,
       baselineTree: record.kind === "task" ? record.baselineTree : undefined,
       name: basename(record.worktreePath),
+      externalProject: record.externalProject ? basename(record.destinationRoot) : undefined,
       branch: branchAt(record.worktreePath),
       path: record.worktreePath,
       cwd: canonicalPath(cwd),

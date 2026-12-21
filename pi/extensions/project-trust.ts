@@ -1,3 +1,4 @@
+import { executionCwd } from "./shared/execution-cwd";
 import { serviceUi } from "./shared/service-ui";
 import { hasTrustRequiringProjectResources, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -21,7 +22,7 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
     default: false,
   });
   const publish = (ctx: ExtensionContext, state: "pending" | "ready" | "restart" | "error", error?: string) => {
-    ctx.ui.setStatus(STATUS, JSON.stringify({ state, error, cwd: ctx.cwd, sessionFile: ctx.sessionManager.getSessionFile() }));
+    ctx.ui.setStatus(STATUS, JSON.stringify({ state, error, cwd: executionCwd(ctx), sessionFile: ctx.sessionManager.getSessionFile() }));
   };
 
   pi.on("project_trust", (event) => {

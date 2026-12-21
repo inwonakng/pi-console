@@ -1,3 +1,4 @@
+import { executionCwd } from "./execution-cwd";
 import type { ExtensionContext, ExtensionUIDialogOptions, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 
@@ -37,7 +38,7 @@ export function startServiceRuntime(ctx: ExtensionContext): void {
   previous?.lifetime.abort();
   const ui = ctx.ui;
   const id = randomUUID();
-  const metadata = { runtimeId: id, sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile(), cwd: ctx.cwd };
+  const metadata = { runtimeId: id, sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile(), cwd: executionCwd(ctx) };
   const runtime: Runtime = {
     id, manager: ctx.sessionManager, lifetime: new AbortController(),
     publish: (state) => ui.setStatus(SERVICE_RUNTIME_STATUS, JSON.stringify({ ...metadata, state })),

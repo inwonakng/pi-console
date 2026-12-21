@@ -1,3 +1,6 @@
+import { executionCwd, executionContext } from "./shared/execution-cwd";
+import { getAccessMode } from "./shared/access-state";
+import { resolveToolPath } from "./shared/paths";
 import { serviceUi } from "./shared/service-ui";
 import { assertBashTransitionAllowed, withBashTransition } from "./shared/bash-jobs";
 import { registerServiceOperation } from "./shared/service-operation";
@@ -28,7 +31,7 @@ import { getInteractionMode } from "./shared/interaction-mode";
 import { notifyPiWorkspaceIntegration } from "./shared/notifications";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { loadExtensionSettings } from "./shared/extension-settings";
-import { activeLocation, moveToLocation, publishWorkspaceState, workspaceCwdNotice } from "./shared/workspace-navigation";
+import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, workspaceCwdNotice } from "./shared/workspace-navigation";
 import {
   createWorkspace,
   createRevertWorkspace,
@@ -219,11 +222,11 @@ function publishWorkspaceContinuation(ctx: ExtensionContext, workspaceId: string
 }
 
 function taskForCurrentContext(ctx: ExtensionContext): WorkspaceRecord | undefined {
-  const active = workspaceForContext(ctx.cwd, sessionFile(ctx));
+  const active = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
   return active?.kind === "task" && sameSessionFile(active.sourceSessionFile, sessionFile(ctx)) ? active : undefined;
 }
 
-function returnPending(record: WorkspaceRecord | undefined): record is WorkspaceRecord {
+function returnPending(record: WorkspaceRecord | undefined): boolean {
   return record?.kind === "task"
     && (record.lifecycle === "integration_pending" || record.lifecycle === "discard_pending");
 }
@@ -238,7 +241,7 @@ function checkRequestedIgnoredFiles(record: WorkspaceRecord, paths: string[] | u
 }
 
 function formatStatus(ctx: ExtensionContext): string {
-  const state = workspaceDisplayState(ctx.cwd, sessionFile(ctx));
+  const state = workspaceDisplayState(executionCwd(ctx), sessionFile(ctx));
   const lines = [
     `Workspace: ${displayLabel(state)}`,
     `- lifecycle: ${state.lifecycle}`,
@@ -260,8 +263,8 @@ function formatStatus(ctx: ExtensionContext): string {
 }
 
 async function statusWithRepositories(ctx: ExtensionContext, record?: WorkspaceRecord): Promise<string> {
-  const roots = [...new Set((record ? [record.worktreePath, record.destinationRoot] : [findGitRoot(ctx.cwd) ?? ctx.cwd]).map(canonicalPath))];
-  const authorizations = await Promise.all(roots.map((scope) => requestPermission(ctx, { kind: "read", scope }, "workspace",
+  const roots = [...new Set((record ? [record.worktreePath, record.destinationRoot] : [findGitRoot(executionCwd(ctx)) ?? executionCwd(ctx)]).map(canonicalPath))];
+  const authorizations = await Promise.all(roots.map((scope) => requestPermission(executionContext(ctx), { kind: "read", scope }, "workspace",
     { text: `Inspect repository status outside the command sandbox: ${scope}`, filetype: "text" }, () => {})));
   return withBashIdle(async () => {
     for (const authorization of authorizations) await authorization.validate();
@@ -337,22 +340,21 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const record = loadWorkspace(envWorkspaceId);
       const missing = !record || !record.retained || !existsSync(record.worktreePath);
       setExpectedWorkspaceMissing(missing ? envWorkspaceId : undefined);
-    } else {
+    } else if (!process.env.PI_SPAWN_EXECUTION_CWD) {
       setExpectedWorkspaceMissing(undefined);
       try {
         const location = activeLocation(ctx);
         const pendingId = getPendingWorkspaceId();
-        const recoveringReturn = (event.reason === "startup" || event.reason === "resume")
-          && returnPending(location.workspace)
+        if ((event.reason === "startup" || event.reason === "resume")
+          && location.workspace && returnPending(location.workspace)
           && sameSessionFile(location.workspace.sourceSessionFile, sessionFile(ctx))
-          && location.cwd === ctx.cwd;
-        if (recoveringReturn && (!pendingId || pendingId === location.workspace.id)) {
+          && location.cwd === executionCwd(ctx) && (!pendingId || pendingId === location.workspace.id)) {
           const workspaceId = location.workspace.id;
           publishWorkspaceContinuation(ctx, workspaceId);
           // A restore switch emits session_start before its replacement callback returns.
           // Defer the return so it does not start a nested session replacement.
           setTimeout(() => queueCommand(pi, `/pi-workspace-return ${workspaceId}`), 0);
-        } else if (!pendingId && location.cwd !== ctx.cwd) {
+        } else if (!pendingId && location.cwd !== executionCwd(ctx)) {
           setPendingWorkspace(location.workspace?.id ?? "restore");
           queueCommand(pi, "/pi-workspace-restore");
         }
@@ -372,7 +374,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_before_fork", (_event, ctx) => {
-    if (!workspaceForContext(ctx.cwd, sessionFile(ctx))) return;
+    if (!workspaceForContext(executionCwd(ctx), sessionFile(ctx))) return;
     ctx.ui.notify("A workspace belongs to one conversation. Use the tree for another branch, or return to the origin checkout before forking.", "warning");
     return { cancel: true };
   });
@@ -387,7 +389,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
     // Keep the global context file and the project's own: ancestors of the
     // repository (or of a non-Git cwd) differ between an origin and its worktree.
-    const root = toolDirectory?.gitRoot;
+    const root = executionCwd(ctx) === ctx.cwd ? toolDirectory?.gitRoot : findGitRoot(ctx.cwd);
     const agentDir = canonicalPath(getAgentDir());
     const project = canonicalPath(root ?? ctx.cwd);
     options.contextFiles = options.contextFiles.filter((file) => {
@@ -417,10 +419,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     // Compaction or a mode change during a run can bypass before_agent_start.
     const messages = event.messages;
     const last = messages.findLast(message => message.role === "custom" && message.customType === "workspace-continuation");
-    const notice = workspaceCwdNotice(ctx.cwd);
+    const notice = workspaceCwdNotice(ctx);
     const hasLocation = last?.role === "custom" && typeof last.content === "string" && last.content.endsWith(notice);
     const initial = messages.length;
-    if (!hasLocation && (last || ctx.cwd !== ctx.sessionManager.getHeader()?.cwd)) {
+    if (!hasLocation && (last || executionCwd(ctx) !== ctx.sessionManager.getHeader()?.cwd)) {
       messages.push({ role: "custom", customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice });
     }
     if (toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
@@ -434,8 +436,18 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", (event, ctx) => {
-    return workspaceToolBlock(event.toolName, event.input as Record<string, unknown>, ctx);
+    return workspaceToolBlock(event.toolName, event.input as Record<string, unknown>, executionContext(ctx));
   });
+
+  const approveProject = async (ctx: ExtensionContext, root: string) => {
+    const key = `workspace-project:${ctx.sessionManager.getSessionId()}:${root}`;
+    if (getAccessMode() === "readonly") throw new Error("Workspace entry is blocked in readonly mode.");
+    if (getAccessMode() === "full" || loadSessionSetting(ctx, key) === true) return;
+    const approved = await confirmDestructive(ctx, "Enter an external project?",
+      `Allow workspaces for ${root} in this conversation? Pi will read this repository and create a Git worktree. Integration follows your integration mode.`, undefined, true);
+    if (!approved || ctx.signal?.aborted || getAccessMode() === "readonly") throw new Error("External project entry was not approved.");
+    saveSessionSetting(pi, key, true);
+  };
 
   const enterWorkspace = async (args: string, ctx: ExtensionCommandContext) => {
       const file = sessionFile(ctx);
@@ -489,7 +501,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       try {
         await ctx.waitForIdle();
         const location = activeLocation(ctx);
-        if (location.cwd !== ctx.cwd) {
+        if (location.cwd !== executionCwd(ctx)) {
           const moved = await moveToLocation(ctx, location.cwd, ctx.sessionManager.getLeafId(), {
             saveCursor: false,
             restore: true,
@@ -529,22 +541,25 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         await ctx.waitForIdle();
         const lifecycle = record.lifecycle === "discard_pending" ? "discarded" : "integrated";
-        const moved = await moveToLocation(ctx, record.destinationCwd, ctx.sessionManager.getLeafId(), {
+        const target = returnLocation(ctx, id);
+        const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), {
+          workspaceId: target.workspace?.id,
+          workspaceLabel: target.workspace?.label,
           markLocation: true,
           continueWith: lifecycle === "integrated"
-            ? "Report the integration result, then continue any remaining work in the origin checkout."
+            ? "Report the integration result, then continue any remaining work in the previous location."
             : "Report that the workspace was discarded and continue only if work remains.",
           onArrival: async (nextCtx) => {
             const cleaned = await removeWorkspace(id, lifecycle);
             setPendingWorkspace(undefined);
             publishWorkspaceState(nextCtx);
             nextCtx.ui.notify(cleaned.lifecycle === "cleanup_failed"
-              ? `Returned to the origin checkout, but cleanup failed: ${cleaned.integrationReason ?? cleaned.worktreePath}`
-              : `${lifecycle === "integrated" ? "Integrated" : "Discarded"} ${record.label} and returned to the origin checkout.`,
+              ? `Returned to the previous location, but cleanup failed: ${cleaned.integrationReason ?? cleaned.worktreePath}`
+              : `${lifecycle === "integrated" ? "Integrated" : "Discarded"} ${record.label} and returned to the previous location.`,
               cleaned.lifecycle === "cleanup_failed" ? "warning" : "info");
           },
         });
-        if (!moved) throw new Error("Return to the origin checkout was cancelled; the workspace was retained.");
+        if (!moved) throw new Error("Return to the previous location was cancelled; the workspace was retained.");
         return moved;
       } catch (error) {
         const pendingContinuation = getWorkspaceContinuation(file);
@@ -579,7 +594,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   pi.registerCommand("pi-workspace-review", {
     description: "Review the current session's workspace diff",
     handler: async (_args, ctx) => {
-      const record = workspaceForContext(ctx.cwd, sessionFile(ctx));
+      const record = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (!record) {
         ctx.ui.notify("No workspace is available for the current session.", "warning");
         return;
@@ -638,7 +653,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           return;
         }
         publishWorkspaceState(ctx);
-        ctx.ui.notify(await statusWithRepositories(ctx, record ?? workspaceForContext(ctx.cwd, sessionFile(ctx))), "info");
+        ctx.ui.notify(await statusWithRepositories(ctx, record ?? workspaceForContext(executionCwd(ctx), sessionFile(ctx))), "info");
         return;
       }
       if (action === "list" && extra.length === 0) {
@@ -653,7 +668,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     },
   });
 
-  type WorkspaceParams = { action: WorkspaceAction; id?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; reason?: string };
+  type WorkspaceParams = { action: WorkspaceAction; id?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; reason?: string };
   type Move = (action: "enter" | "return", id: string) => Promise<void>;
   let executeWorkspace: (callId: string, params: WorkspaceParams, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext, move?: Move) => Promise<{ content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean; cleanupAttempted?: boolean }>;
   const registerWorkspaceTool = (available: boolean, guidance: string[]) => pi.registerTool({
@@ -664,6 +679,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/session IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup.",
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
     promptGuidelines: [
+      "Before editing a different Git repository, use workspace action=enter projectDir=<absolute checkout path> instead of writing directly. Use projectDir or id to switch between unfinished tasks. Integrate each separately; integration or discard returns to the previous unfinished task or session home.",
       "Before making implementation changes with edit or write inside the git repository containing the current session cwd, call workspace with action=enter as the only tool call in that assistant response, unless the current session is already in an associated workspace. Ignored context files (AGENTS.md, CLAUDE.md) and the project .pi directory are carried over automatically and integrated like selected ignored files; installed .pi packages are shared, not integrated. To edit other existing ignored files, provide their paths relative to the original cwd in ignoredFiles on the first enter call; those files are copied and later integrated. Wait for the cwd switch before using more tools.",
       "Temporary probes, scripts, and generated artifacts may be created under $TMPDIR without entering a workspace; keep them outside the repository and remove them when finished.",
       "Call workspace with action=status when the expected workspace is missing, its lifecycle is unclear, or sandboxed git status reports unexpected files. Status inspects the host view after sandbox cleanup; sandbox protection placeholders are not evidence that real files appeared in the checkout.",
@@ -678,7 +694,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       action: StringEnum(WORKSPACE_ACTIONS, { description: "Workspace lifecycle action." }),
-      id: Type.Optional(Type.String({ description: "Workspace id for enter, status, integration, or discard; undo and revert require the original integration's workspace id. Enter creates a new task workspace unless an id is specified." })),
+      projectDir: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id. Git checkout path (relative to the session home or absolute). Switch to its retained task workspace or create one at its root." })),
+      id: Type.Optional(Type.String({ description: "Workspace id for enter, status, integration, or discard; undo and revert require the original integration's workspace id." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List only: zero-based offset (default 0). Use nextOffset from the previous page." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
       ignoredFiles: Type.Optional(Type.Array(Type.String(), { description: "Paths relative to the original cwd. Enter: copy existing ignored files or reserve absent paths. Integrate: select newly created ignored files absent from the origin. Selected files are copied separately, never committed." })),
@@ -689,12 +706,15 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     execute: executeWorkspace = async (_toolCallId, params, signal, _onUpdate, ctx, move: Move | undefined = undefined): ReturnType<typeof executeWorkspace> => {
       const action = params.action as WorkspaceAction;
+      if (params.projectDir !== undefined && (action !== "enter" || params.id !== undefined || !params.projectDir.trim() || params.projectDir.includes("\0"))) {
+        throw new Error("projectDir requires action=enter, a valid directory, and no id.");
+      }
       if (action === "status") {
-        const record = params.id ? loadWorkspace(params.id) : workspaceForContext(ctx.cwd, sessionFile(ctx));
+        const record = params.id ? loadWorkspace(params.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
         if (params.id && !record) throw new Error(`Unknown workspace: ${params.id}`);
         const text = await statusWithRepositories(ctx, record);
         publishWorkspaceState(ctx);
-        return { content: [{ type: "text", text }], details: record ?? workspaceDisplayState(ctx.cwd, sessionFile(ctx)) };
+        return { content: [{ type: "text", text }], details: record ?? workspaceDisplayState(executionCwd(ctx), sessionFile(ctx)) };
       }
       if (action === "list") {
         const { text, details } = workspaceList(params.offset, params.limit);
@@ -717,13 +737,13 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!params.id || !params.reason?.trim() || params.reason.includes("\0") || Buffer.byteLength(params.reason) > 8192) {
           throw new Error("Undo requires the recorded integration's workspace id and a reason (maximum 8 KiB, no NUL bytes).");
         }
-        const preview = await previewWorkspaceUndo(params.id, ctx.cwd, signal);
+        const preview = await previewWorkspaceUndo(params.id, executionCwd(ctx), signal);
         const target = loadWorkspace(params.id)!;
         const prompt = `Remove ${target.integrationCommit!.oid} from ${preview.branch}?${target.integrationCommit!.undo ? "\nResume the interrupted undo." : ""}\n\nAffected paths:\n${preview.files.map(path => JSON.stringify(path)).join("\n")}\n\nReason: ${params.reason}\n\nWorking files stay unchanged; the commit's changes become unstaged (new files become untracked). Unrelated staging is preserved. Ignored-file updates are not restored. Reflogs, saved refs and artifacts may retain the commit.\n\nRemote-tracking refs may be stale. Confirm that this commit has not been pushed or shared.`;
         const confirmed = await confirmDestructive(ctx, "Remove local integration commit?", prompt, params.approved, true);
         if (!confirmed) return { content: [{ type: "text", text: `Commit undo was not approved; no branch or index changes were made.${getInteractionMode(ctx) === "noninteractive" ? `\n\n${prompt}` : ""}` }], details: undefined };
         assertBashTransitionAllowed();
-        const record = await undoWorkspaceIntegration({ id: params.id, cwd: ctx.cwd, reason: params.reason, expected: preview }, signal);
+        const record = await undoWorkspaceIntegration({ id: params.id, cwd: executionCwd(ctx), reason: params.reason, expected: preview }, signal);
         publishWorkspaceState(ctx);
         return { content: [{ type: "text", text: `Removed ${record.integrationCommit!.oid} from ${preview.branch}. Working files were left unchanged and unrelated staging preserved. The removed commit may remain in reflogs, saved refs and artifacts.\n\n${formatWorkspaceRecord(record)}` }], details: record };
       }
@@ -732,7 +752,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const source = sessionFile(ctx);
         if (!source) throw new Error("Revert requires a persisted Pi session.");
         const record = await createRevertWorkspace({ workspaceId: params.id, reason: params.reason,
-          destinationCwd: ctx.cwd, sourceSessionFile: source }, signal);
+          destinationCwd: executionCwd(ctx), sourceSessionFile: source }, signal);
         if (!record.reverts?.prepared) return {
           content: [{ type: "text", text: `Revert was not prepared; the destination was not changed. Inspect or discard the retained workspace.\n${formatWorkspaceRecord(record)}` }],
           details: record,
@@ -743,44 +763,50 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: `Prepared reversal of ${record.reverts.commit}. Review and verify before integrating; integration creates a new commit, never rewrites history. Ignored-file changes from the original integration are not reversed.\n\n${formatWorkspaceRecord(record)}\n\nCwd switch queued; wait before using repository tools.` }], details: record, terminate: true };
       }
       if (action === "enter") {
-        const active = taskForCurrentContext(ctx);
-        const unrelated = workspaceForContext(ctx.cwd, sessionFile(ctx));
-        if (unrelated && !active) throw new Error(`This worktree belongs to a different conversation: ${unrelated.id}`);
-        if (active && existsSync(active.worktreePath)) {
-          checkRequestedIgnoredFiles(active, params.ignoredFiles);
-          if (isWorkspaceFinalized(active)) {
-            throw new Error(
-              `Workspace ${active.id} has a finalized contribution and is retained only for cleanup; it cannot be re-entered.`,
-            );
-          }
-          publishWorkspaceState(ctx);
-          return {
-            content: [{ type: "text", text: `Already in task workspace.\n${formatWorkspaceRecord(active)}` }],
-            details: active,
-          };
-        }
         const source = sessionFile(ctx);
         if (!source) throw new Error("Task workspaces require a persisted Pi session.");
-        let record = params.id ? loadWorkspace(params.id) : undefined;
-        if (record && record.kind !== "task") {
-          throw new Error(`Workspace ${record.id} is a child workspace; resume it through spawn_control.`);
+        const active = taskForCurrentContext(ctx);
+        if (process.env.PI_SPAWN_AGENT || (!active && workspaceForContext(executionCwd(ctx), source))) {
+          throw new Error("Assigned workers and unrelated worktrees cannot enter task workspaces.");
         }
-        if (record && !sameSessionFile(record.sourceSessionFile, source)) throw new Error(`Workspace ${record.id} belongs to a different conversation.`);
-        if (record) checkRequestedIgnoredFiles(record, params.ignoredFiles);
-        if (record && isWorkspaceFinalized(record)) {
-          throw new Error(
-            `Workspace ${record.id} has a finalized contribution and is retained only for cleanup; it cannot be re-entered.`,
-          );
+        const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
+        const homeRoot = findGitRoot(home);
+        let destinationCwd = home;
+        let record = params.id ? loadWorkspace(params.id) : active;
+        if (params.id && !record) throw new Error(`Unknown task workspace: ${params.id}`);
+        if (params.projectDir !== undefined) {
+          const requested = canonicalPath(resolveToolPath(params.projectDir, home));
+          const root = findGitRoot(requested);
+          if (!root || workspaceForContext(requested) || pathInside(workspaceStorageRoot(), requested)) {
+            throw new Error("projectDir must identify a Git checkout outside managed worktrees.");
+          }
+          destinationCwd = root === homeRoot ? home : root;
+          record = taskWorkspacesForSession(source).find(item => item.destinationRoot === root && !isWorkspaceFinalized(item));
         }
+        if (record) {
+          if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) {
+            throw new Error(`Workspace ${record.id} is not a task owned by this conversation.`);
+          }
+          if (!record.retained || isWorkspaceFinalized(record) || returnPending(record)) {
+            throw new Error(`Workspace ${record.id} cannot be re-entered.`);
+          }
+          checkRequestedIgnoredFiles(record, params.ignoredFiles);
+          if (active?.id === record.id && existsSync(record.worktreePath)) {
+            publishWorkspaceState(ctx);
+            return { content: [{ type: "text", text: `Already in task workspace.\n${formatWorkspaceRecord(record)}` }], details: record };
+          }
+        }
+        const destinationRoot = record?.destinationRoot ?? findGitRoot(destinationCwd);
+        if (!destinationRoot) throw new Error("A Git checkout is required for workspace entry.");
+        const externalProject = record?.externalProject || destinationRoot !== homeRoot;
+        if (externalProject) await approveProject(ctx, destinationRoot);
         if (!record) {
-          if (params.id) {
-            throw new Error(`Unknown task workspace: ${params.id}`);
+          if (findGitRoot(destinationCwd) !== destinationRoot || canonicalPath(destinationRoot) !== destinationRoot) {
+            throw new Error("Project checkout changed during workspace entry. Retry with its current path.");
           }
           record = createWorkspace({
-            kind: "task",
-            destinationCwd: ctx.cwd,
-            sourceSessionFile: source,
-            ignoredFiles: params.ignoredFiles,
+            kind: "task", destinationCwd, sourceSessionFile: source, ignoredFiles: params.ignoredFiles,
+            externalProject: externalProject || undefined,
           });
         }
         if (!existsSync(record.worktreePath)) {
@@ -800,7 +826,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         };
       }
 
-      let selected = params.id ? loadWorkspace(params.id) : workspaceForContext(ctx.cwd, sessionFile(ctx));
+      let selected = params.id ? loadWorkspace(params.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (!selected) {
         throw new Error(`No workspace available for action=${action}.`);
       }
@@ -914,7 +940,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: "Workspace discard was not approved." }], details: prepared };
       }
       assertBashTransitionAllowed();
-      const active = workspaceForContext(ctx.cwd, sessionFile(ctx));
+      const active = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (prepared.kind === "task" && active?.id === prepared.id) {
         await withBashTransition(async () => {
           await updateWorkspace(prepared.id, (current) => {
@@ -949,11 +975,11 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   let toolDirectory: { cwd: string; active?: WorkspaceRecord; gitRoot?: string; autoCommit: boolean } | undefined;
   function refreshWorkspaceTool(ctx: ExtensionContext, reuseDirectory = false): void {
     // Tree navigation restores branch settings, but does not change the runtime's directory.
-    if (!reuseDirectory || toolDirectory?.cwd !== ctx.cwd) {
+    if (!reuseDirectory || toolDirectory?.cwd !== executionCwd(ctx)) {
       toolDirectory = {
-        cwd: ctx.cwd,
-        active: workspaceForContext(ctx.cwd, sessionFile(ctx)),
-        gitRoot: findGitRoot(ctx.cwd),
+        cwd: executionCwd(ctx),
+        active: workspaceForContext(executionCwd(ctx), sessionFile(ctx)),
+        gitRoot: findGitRoot(executionCwd(ctx)),
         autoCommit: loadExtensionSettings().workspace?.["auto-commit"] === true,
       };
     }
@@ -982,7 +1008,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     registerServiceOperation(pi, operation, async (payload, ctx) => {
       if (!ctx.isIdle() || hasRunningSubagents()) return;
       const action = operation.slice("workspace.".length) as "enter" | "integrate" | "discard" | "revert" | "undo";
-      const selected = payload.id ? loadWorkspace(payload.id) : workspaceForContext(ctx.cwd, sessionFile(ctx));
+      const selected = payload.id ? loadWorkspace(payload.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (payload.id && !selected) return;
       if (selected && (selected.kind !== "task" || action !== "revert" && action !== "undo" && !sameSessionFile(selected.sourceSessionFile, sessionFile(ctx)))) return;
       let moved = false;

@@ -1,3 +1,4 @@
+import { executionCwd } from "./execution-cwd";
 import { closeSync, existsSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -17,7 +18,8 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   const source = ctx.sessionManager;
   const sourceFile = source.getSessionFile();
   const leaf = source.getLeafId();
-  const { cwd, model, thinkingLevel } = ctx;
+  const cwd = executionCwd(ctx);
+  const { model, thinkingLevel } = ctx;
   const sourceSessionId = source.getSessionId();
   const refuse = (message: string) => { ctx.ui.notify(message, "error"); return undefined; };
   if (lifetime.aborted) return;
@@ -40,7 +42,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   if (lifetime.aborted) return;
   const branch = source.getBranch();
   const originalIndex = branch.findIndex(entry => entry.id === leaf);
-  if (ctx.cwd !== cwd || source.getSessionFile() !== sourceFile || originalIndex === -1) {
+  if (executionCwd(ctx) !== cwd || source.getSessionFile() !== sourceFile || originalIndex === -1) {
     return refuse("The source conversation changed while writing the handoff. No session was created.");
   }
   const requestIndex = branch.findIndex((entry, index) => index > originalIndex && entry.type === "custom_message"
@@ -92,6 +94,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
 }
 
 function workspaceHandoffBlock(record: WorkspaceRecord, source: string): string | undefined {
+  if (record.externalProject) return "Return to the home project before handing off an external workspace.";
   if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) return "Only the session that owns a task workspace can hand it off.";
   if (!record.retained || isWorkspaceFinalized(record) || !["active", "retained"].includes(record.lifecycle)) return "Finish the workspace transition before handing off.";
   if (retainedChildWorkspaces(record.id).length) return "Resolve child workspaces before handing off.";
@@ -100,7 +103,7 @@ function workspaceHandoffBlock(record: WorkspaceRecord, source: string): string 
 /** The host has durably registered the successor before requesting this step. */
 export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, workspaceId: string, successor: string) {
   const source = ctx.sessionManager.getSessionFile();
-  const workspace = workspaceForContext(ctx.cwd, source);
+  const workspace = workspaceForContext(executionCwd(ctx), source);
   if (!source || workspace?.id !== workspaceId) throw new Error("Workspace changed during handoff.");
   const reason = workspaceHandoffBlock(workspace, source) ?? treeBlockReason();
   if (reason) throw new Error(reason);
