@@ -789,7 +789,7 @@ function overviewSections() {
   const byGroup = new Map([...groupNames(), ungrouped].map(name => [name, []]));
   for (const host of overviewHosts()) {
     for (const row of overviewRows(host)) {
-      if (row.archived || !(row.live || row.pinned)) continue;
+      if (row.parentSessionId || row.archived || !(row.live || row.pinned)) continue;
       byGroup.get(groupOf(row))?.push({ host, row, key: keyOf(host, row) });
     }
   }
@@ -953,7 +953,7 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   swipe.append(stop, headingRow);
   entry.append(swipe);
   bindSessionDrag(headingRow, key, name, keys, stop, () => queueSessionStop(host, row));
-  const runs = online ? row.live?.subagentRuns || [] : [];
+  const runs = online ? teamMembers(host, row.id) : [];
   if (!runs.length) return entry;
   const details = text("details", "", "subagent-runs");
   details.open = expandedSubagents.has(key);
@@ -963,7 +963,7 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   details.append(text("summary", runs.length + (runs.length === 1 ? " worker" : " workers")));
   for (const run of runs) {
     const link = text("a", workerLabel(run) + " · " + (run.execution || run.status), "team-link");
-    link.href = sessionRoute(host, row) + "/worker/" + run.runId;
+    link.href = sessionRoute(host, { id: run.runId });
     details.append(link);
   }
   const board = text("a", "Team board", "team-link");
@@ -999,7 +999,7 @@ async function openHistorySession(host, row) {
 function renderHistory() {
   const query = $("history-search").value.toLowerCase(), filter = $("history-host").value;
   const sources = filter ? hosts.filter(host => host.key === filter) : uniqueHosts();
-  const entries = sources.flatMap(host => (host.historyRows || host.sessions).filter(row => matchesSession(host, row, query)).map(row => ({ host, row })));
+  const entries = sources.flatMap(host => (host.historyRows || host.sessions).filter(row => !row.parentSessionId && matchesSession(host, row, query)).map(row => ({ host, row })));
   $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
@@ -1275,7 +1275,7 @@ function backTo(hash) {
   else navigate(hash, true);
 }
 function route() {
-  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history|team|(?:team|worker)\/[\w-]{1,128}))?$/.exec(location.hash);
+  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history|team))?$/.exec(location.hash);
   const previousKey = activeKey, previousScreen = activeScreen;
   if (!match) {
     // Keep old single-host bookmarks usable, without implicitly resuming history.
@@ -1294,7 +1294,7 @@ function route() {
   if (!conversation) {
     const host = hosts.find(host => host.connected && host.hello.hostId === match[1]);
     const row = host?.sessions.find(row => row.id === match[2]);
-    if (!host || !row?.live) {
+    if (!host || !row?.live && !row?.parentSessionId) {
       activeKey = null; activeScreen = "overview"; renderScreens();
       if (!connecting) notice(!host ? "This host is unavailable. Reconnect it from Overview."
         : "This session is stopped or unavailable. Open History to resume it explicitly.");
@@ -1606,6 +1606,13 @@ window.addEventListener("pageshow", () => {
 });
 void perform(connectAll);
 
+function teamMembers(host, parentId) {
+  const runs = host.sessions.find(row => row.id === parentId)?.live?.subagentRuns || [];
+  const byId = new Map(runs.map(run => [run.runId, run]));
+  return host.sessions.filter(row => row.parentSessionId === parentId)
+    .map(row => byId.get(row.id) || { runId: row.id, slug: row.name, status: row.live?.status || "Stopped" });
+}
+
 function createConversation(host, row) {
   const element = document.getElementById("conversation-template").content.firstElementChild.cloneNode(true);
   const panelId = "session-" + requestId();
@@ -1655,8 +1662,7 @@ function createConversation(host, row) {
   let transcriptKey = "", interactionKey = "";
   let following = true, savedScrollTop = 0;
   let viewedResponse, viewFrame;
-  const transcriptCache = () => ({ transcriptEntries: new Map(), assistantGroups: new Map(), activityGroups: new Map() });
-  const mainTranscript = transcriptCache(), { activityGroups } = mainTranscript;
+  const transcriptEntries = new Map(), assistantGroups = new Map(), activityGroups = new Map();
   let currentActivity;
   const answerDrafts = new Map(), submittedAnswers = new Set();
   const sessionNotifications = notifications.bindSession($("session-notifications"), $("session-notification-status"),
@@ -1921,12 +1927,12 @@ function createConversation(host, row) {
   }
   function scheduleRefresh() {
     dirty = true;
-    if (refreshTimer || refreshing || !host.connected || !row.live || !connected || !selectedId) return;
+    if (refreshTimer || refreshing || !host.connected || !attachable() || !connected || !selectedId) return;
     refreshTimer = setTimeout(refresh, 100);
   }
   async function refresh() {
     refreshTimer = null;
-    if (!host.connected || !row.live || !connected || !selectedId || refreshing) return;
+    if (!host.connected || !attachable() || !connected || !selectedId || refreshing) return;
     const captured = context();
     refreshing = true;
     dirty = false;
@@ -1984,7 +1990,7 @@ function createConversation(host, row) {
     const ready = owner?.phase === "ready";
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
     // Draft edits are local; sending still requires the current grant.
-    $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
+    $("prompt").disabled = !!row.parentSessionId || !(controlled && ready) && !(row.live && controlIntent);
     renderSend(controlled, ready);
     $("composer-hint").textContent = navigator.onLine === false ? "Offline. Recovery resumes when online."
       : !row.live && host.connected ? "Session stopped. Resume it from History."
@@ -2287,25 +2293,30 @@ function createConversation(host, row) {
         if (current() && ticket === selection) output.replaceChildren(text("p", error.message));
       }
     }
-    for (const [artifact, label] of [["transcript", "transcript"], ["result", "report"], ["patch", "diff"]]) {
-      view.buttons[artifact] = button(label, () => artifact === "transcript" ? openTeam("worker/" + worker.runId) : read(artifact), !connected);
+    actions.append(button("Open session", () => openWorker(worker.runId), !connected));
+    for (const [artifact, label] of [["result", "report"], ["patch", "diff"]]) {
+      view.buttons[artifact] = button(label, () => read(artifact), !connected);
       actions.append(view.buttons[artifact]);
     }
     return view;
   }
   let teamView;
-  const members = () => owner?.subagentRuns || [];
+  const parentId = row.parentSessionId;
+  if (parentId) {
+    $("composer").hidden = $("session-group").hidden = true;
+    bookmark.remove();
+    $("team-actions").hidden = false;
+  }
+  const members = () => teamMembers(host, parentId || selectedId);
   const memberName = id => members().find(run => run.runId === id)?.slug || id;
-  const openTeam = (page = "team") => navigate(sessionRoute(host, row) + "/" + page);
-  $("team").onclick = () => openTeam();
+  const openWorker = id => navigate(sessionRoute(host, { id }));
+  $("team").onclick = () => navigate(sessionRoute(host, row) + "/team");
   $("team-parent").onclick = () => navigate(sessionRoute(host, row));
-  $("team-board").onclick = () => { if (teamView) openTeam("team/" + teamView.worker); };
+  $("worker-parent").onclick = () => openWorker(parentId);
   $("team-send").onclick = () => {
-    if (!teamView || !sameContext(teamView.context)) return;
-    const id = teamView.worker;
-    if (!controlsCurrent()) return run(takeControl);
-    const message = window.prompt("Message " + memberName(id) + " (also shared with the orchestrator)");
-    if (message?.trim()) run(() => command("team.message", { id, message }));
+    if (!parentId || !controlsCurrent()) return;
+    const message = window.prompt("Message " + memberName(selectedId) + " (also shared with the orchestrator)");
+    if (message?.trim()) run(() => command("team.message", { id: selectedId, message }));
   };
   $("team-filter").onchange = $("team-search").oninput = renderBoard;
   function resetTeam() {
@@ -2316,6 +2327,7 @@ function createConversation(host, row) {
     $("team-search").value = "";
   }
   function renderBoard() {
+    if (!teamView) return;
     const filter = $("team-filter").value, query = $("team-search").value.toLowerCase();
     const posts = teamView.posts.filter(post => (!filter || [post.from, post.to].includes(filter)) && post.text.toLowerCase().includes(query));
     const target = $("team-log"), atEnd = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
@@ -2323,7 +2335,7 @@ function createConversation(host, row) {
     $("team-items").replaceChildren(...posts.map(post => {
       const name = memberName(post.from) + " to " + memberName(post.to);
       const id = post.to === "orchestrator" ? post.from : post.to;
-      const node = button("", () => openTeam("worker/" + id), false, "team-post");
+      const node = button("", () => openWorker(id), false, "team-post");
       node.append(text("span", new Date(post.time).toLocaleTimeString() + "  " + name), text("p", post.text));
       return node;
     }));
@@ -2332,8 +2344,7 @@ function createConversation(host, row) {
   async function readTeam(view) {
     if (view !== teamView || !sameContext(view.context)) return;
     try {
-      const query = view.worker ? { kind: "spawn", runId: view.worker, artifact: "transcript" } : { kind: "team" };
-      const { data } = await view.context.client.request("resource.read", { ...query, runtimeRevision: view.context.runtimeRevision,
+      const { data } = await view.context.client.request("resource.read", { kind: "team", runtimeRevision: view.context.runtimeRevision,
         view: "transcript", offset: view.offset, version: view.version });
       if (view !== teamView || !sameContext(view.context)) return;
       view.offset = data.end;
@@ -2341,11 +2352,9 @@ function createConversation(host, row) {
       if (data.text) {
         for (const line of data.text.trimEnd().split("\n")) {
           const record = JSON.parse(line);
-          if (!view.worker) view.posts.push(record);
-          else if (record.event?.type === "message_end") view.conversation.messages.push(record.event.message);
+          view.posts.push(record);
         }
-        if (view.worker) renderTranscript(view);
-        else renderBoard();
+        renderBoard();
       }
       view.timer = setTimeout(() => readTeam(view), data.nextOffset == null ? 2500 : 0);
     } catch (error) {
@@ -2356,35 +2365,24 @@ function createConversation(host, row) {
     }
   }
   function renderTeam() {
-    $("team").hidden = !members().length;
-    if ($("team-screen").hidden) return;
-    if (!connected || !snapshot) {
-      $("team-send").disabled = true;
-      $("team-state").textContent = "Waiting for session";
-      return;
+    $("team").hidden = !parentId && !members().length;
+    if (parentId) {
+      const messageable = members().some(run => run.runId === selectedId && run.messageable);
+      if (!messageable) $("take-control").hidden = true;
+      $("team-send").disabled = !controlsCurrent() || busy || !messageable;
+      $("options").hidden = $("history").hidden = $("quick-badge").hidden = $("abort").hidden = true;
     }
+    if ($("team-screen").hidden || !connected || !snapshot) return;
     if (teamView && !sameContext(teamView.context)) resetTeam();
-    const [page, id] = screen.split("/");
-    const worker = page === "worker" && id;
-    const member = members().find(run => run.runId === id);
-    $("team-actions").hidden = $("team-board").hidden = !worker;
-    $("team-filter").parentElement.hidden = !!worker;
-    $("team-title").textContent = worker ? memberName(id) : "Team board";
-    if (worker) {
-      $("team-state").textContent = member?.execution || "Unavailable";
-      $("team-send").disabled = !member?.messageable || busy;
-      $("team-send").textContent = controlsCurrent() ? "Message" : "Take control of parent";
-    }
     const filter = $("team-filter");
-    if (!worker && (!teamView || filter.options.length !== members().length + 2)) {
-      const selected = teamView ? filter.value : id;
+    if (!teamView || filter.options.length !== members().length + 2) {
+      const selected = teamView ? filter.value : parentId && selectedId;
       filter.replaceChildren(new Option("All messages", ""), new Option("Orchestrator", "orchestrator"),
         ...members().map(run => new Option(memberName(run.runId), run.runId)));
       filter.value = selected || "";
     }
     if (teamView) return;
-    teamView = { ...transcriptCache(), context: context(), worker, label: memberName(id), offset: 0, posts: [],
-      conversation: { messages: [], tools: [], omittedMessages: 0, hydrated: true } };
+    teamView = { context: context(), offset: 0, posts: [] };
     void readTeam(teamView);
   }
   function renderWorkers() {
@@ -2425,15 +2423,9 @@ function createConversation(host, row) {
   $("messages").addEventListener("click", event => {
     const target = event.target.closest("button[data-open-subagent]");
     if (!target) return;
-    const view = host.connected && row.live && connected && workerViews.get(target.dataset.openSubagent);
-    if (!view) {
-      notice(`${target.dataset.label} is not in the current Subagents list.`);
-      return;
-    }
-    navigate(`${sessionRoute(host, row)}/options`);
-    view.details.open = true;
-    view.summary.focus({ preventScroll: true });
-    view.summary.scrollIntoView({ block: "nearest" });
+    const id = target.dataset.openSubagent;
+    if (members().some(run => run.runId === id)) openWorker(id);
+    else notice(`${target.dataset.label} is not in this team.`);
   });
   function settingsKey() {
     const model = snapshot?.piState?.model;
@@ -2640,22 +2632,18 @@ function createConversation(host, row) {
       return blockDetails(block.type || "Content", block, `${prefix}-${index}`);
     });
   }
-  function renderTranscript(view) {
-    if (!view && (element.hidden || $("chat-screen").hidden)) return;
-    const conversation = view?.conversation || snapshot.conversation;
-    const live = Boolean(!view && host.connected && row.live && connected);
+  function renderTranscript() {
+    if (element.hidden || $("chat-screen").hidden) return;
+    const conversation = snapshot.conversation;
+    const live = Boolean(host.connected && row.live && connected);
     const revisions = snapshot.conversationRevisions;
-    if (!view) {
-      const key = JSON.stringify([snapshot.sessionId, snapshot.serviceEpoch, snapshot.runtimeRevision,
-        revisions.history, revisions.tools, revisions.activity, live, snapshot.handoffId]);
-      if (key === transcriptKey) return;
-      transcriptKey = key;
-    }
-    const target = $(view ? "team-log" : "transcript"), container = $(view ? "team-items" : "messages");
-    const { transcriptEntries, assistantGroups, activityGroups } = view || mainTranscript;
-    const atEnd = view ? target.scrollHeight - target.clientHeight - target.scrollTop < 40 : following;
+    const key = JSON.stringify([snapshot.sessionId, snapshot.serviceEpoch, snapshot.runtimeRevision,
+      revisions.history, revisions.tools, revisions.activity, live, snapshot.handoffId]);
+    if (key === transcriptKey) return;
+    transcriptKey = key;
+    const target = $("transcript"), container = $("messages");
     let scrollTop, anchor, anchorTop;
-    if (!atEnd) {
+    if (!following) {
       scrollTop = target.scrollTop;
       const top = target.getBoundingClientRect().top;
       anchor = [...container.children].flatMap(node => node.dataset.role === "assistant" ? [...node.children].slice(1) : [node])
@@ -2867,7 +2855,7 @@ function createConversation(host, row) {
         if (!node) {
           node = text("article", "", "message");
           node.dataset.role = "assistant";
-          node.append(text("div", view?.label || "Pi", "message-label"));
+          node.append(text("div", parentId ? memberName(selectedId) : "Pi", "message-label"));
           assistantGroups.set(entry.key, node);
         }
         group = { node, count: 1 };
@@ -2915,10 +2903,9 @@ function createConversation(host, row) {
     roots.forEach((node, index) => {
       if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
     });
-    if (atEnd) target.scrollTop = target.scrollHeight;
+    if (following) target.scrollTop = target.scrollHeight;
     else if (anchor?.isConnected) target.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
     else target.scrollTop = scrollTop;
-    if (view) return;
     savedScrollTop = target.scrollTop;
     $("latest").hidden = following;
     updateActivityReturn();
@@ -3296,22 +3283,23 @@ function createConversation(host, row) {
       }
     });
   }, 5000);
+  function attachable() { return row.live || parentId && host.sessions.some(item => item.id === selectedId); }
   function reconnect(automatic = false) {
     if (reconnectPromise) return reconnectPromise;
     if (disposed || pageLeaving || connected || busy || !registered(host) || !host.connected
-      || (automatic && (!canRecover() || !recoveryAllowed || recovery.blocked || host.recovery.blocked || !row.live))) return Promise.resolve();
+      || (automatic && (!canRecover() || !recoveryAllowed || recovery.blocked || host.recovery.blocked || !attachable()))) return Promise.resolve();
     if (!automatic) { recoveryAllowed = true; recovery.blocked = false; recovery.due = 0; }
     const attempt = ++connectionAttempt, target = host, hostClient = host.client;
     const current = () => !disposed && !pageLeaving && connectionAttempt === attempt && host === target
       && registered(target) && host.connected && host.client === hostClient
-      && (!automatic || (canRecover() && recoveryAllowed && !recovery.blocked && !host.recovery.blocked && row.live));
+      && (!automatic || (canRecover() && recoveryAllowed && !recovery.blocked && !host.recovery.blocked && attachable()));
     reconnectPromise = (async () => {
       let next;
       try {
         const summaries = await hostClient.request("sessions.subscribe");
         if (!current() || !setSummaries(target, summaries) || !current()) return;
         const currentRow = target.sessions.find(item => item.id === selectedId);
-        if (!currentRow?.live) {
+        if (!currentRow?.live && !currentRow?.parentSessionId) {
           recoveryAllowed = false;
           if (!automatic) notice("This session is stopped. Open History to resume it explicitly.");
           return;
@@ -3322,14 +3310,14 @@ function createConversation(host, row) {
         grant = null;
         attachment = null;
         const nextHello = await next.connect(channel, target.stream, identity);
-        if (!current() || next.closed || !row.live) { next.close(undefined, "session_disposed"); return; }
+        if (!current() || next.closed || !attachable()) { next.close(undefined, "session_disposed"); return; }
         if (controlIntent && (controlIntent.hostId !== nextHello.hostId || controlIntent.serviceEpoch !== nextHello.serviceEpoch)) clearControlIntent();
         hello = nextHello;
         const baseline = nextHello.capabilities.includes("snapshot.resume") && snapshot?.serviceEpoch === nextHello.serviceEpoch
           ? snapshot : null;
         const query = snapshotQuery(baseline, nextHello);
         const value = await next.request("attach", { sessionId: selectedId, label: controllerLabel, ...query });
-        if (!current() || next.closed || !row.live) { next.close(undefined, "session_disposed"); return; }
+        if (!current() || next.closed || !attachable()) { next.close(undefined, "session_disposed"); return; }
         attachment = value.attachmentId;
         streamSequence = value.snapshot.sequence;
         authoritySequence = 0;
@@ -3360,7 +3348,7 @@ function createConversation(host, row) {
   }
   function recover(check) {
     if (recoverPromise) return recoverPromise;
-    if (disposed || !recoveryAllowed || !registered(host) || host.recovery.blocked || recovery.blocked || !canRecover() || !row.live) return;
+    if (disposed || !recoveryAllowed || !registered(host) || host.recovery.blocked || recovery.blocked || !canRecover() || !attachable()) return;
     recoverPromise = (async () => {
       if (connected && host.connected && hello.serviceEpoch !== host.hello.serviceEpoch) {
         clearControlIntent();
@@ -3417,7 +3405,7 @@ function createConversation(host, row) {
       updateGroupLabel($("session-group"), row);
       renderOrganization();
       observeControlOwner();
-      if (!row.live) {
+      if (!attachable()) {
         clearControlIntent();
         recoveryAllowed = false;
         if (reconnectPromise && !connected) {
@@ -3437,8 +3425,9 @@ function createConversation(host, row) {
     setScreen(visible, nextScreen) {
       const chat = $("chat-screen");
       const wasChat = !element.hidden && !chat.hidden;
+      if (parentId && nextScreen !== "team") nextScreen = "conversation";
       const showChat = visible && nextScreen === "conversation";
-      const showTeam = visible && /^(team|worker)(\/|$)/.test(nextScreen);
+      const showTeam = visible && nextScreen === "team";
       $("team-screen").hidden = !showTeam;
       if (!showTeam || screen !== nextScreen) resetTeam();
       if (wasChat && !showChat) savedScrollTop = $("transcript").scrollTop;

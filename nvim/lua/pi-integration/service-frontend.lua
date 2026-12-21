@@ -290,7 +290,7 @@ local function control_current()
 end
 local function can_kill_session()
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
-	return control_current() and owner and not owner.provisional and owner.phase ~= "stopped" and owner.phase ~= "failed"
+	return control_current() and owner and not owner.parentSessionId and not owner.provisional and owner.phase ~= "stopped" and owner.phase ~= "failed"
 		and owner.phase ~= "stopping" and hello and vim.tbl_contains(hello.capabilities or {}, "session.kill")
 end
 local function stamp()
@@ -465,7 +465,7 @@ local function owner_resources()
 	resource.review = function(id, pinned) open_workspace_review(id, pinned) end
 	resource.edit = function(query, title, filetype, anchor) open_owner_file(resource, query, title, filetype, anchor) end
 	resource.pick_spawn = function(run_id)
-		if resource.current() then M.pick_spawn(run_id)
+		if resource.current() then M.open_member(run_id)
 		else notify("Session context changed; reopen the subagent interaction.", vim.log.levels.WARN) end
 	end
 	return resource
@@ -717,6 +717,14 @@ local function update_status_state()
 	local pi_state = owner and owner.piState or {}
 	state.session_name = pi_state.sessionName ~= "" and pi_state.sessionName or nil
 	state.session_id = session_id
+	local parent_id = owner and owner.parentSessionId
+	if owner and state.parent_session_id ~= parent_id then
+		state.parent_session_id = parent_id
+		if parent_id and buffer.window_matches(state.input_win, state.input_buf) and buffer.window_matches(state.transcript_win, state.transcript_buf) then
+			vim.api.nvim_win_close(state.input_win, true)
+			state.input_win = nil
+		end
+	end
 	state.session_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
 	state.host_name = current_owner_label()
 	state.pinned = session_pinned()
@@ -1289,6 +1297,7 @@ check_selection = function(intent)
 			local row
 			for _, entry in ipairs(value.sessions or {}) do if entry.id == session_id then row = entry; break end end
 			if row and not row.archived and not row.deleted then
+				if row.parentSessionId and not row.live then attach(session_id); return end
 				if row.live then
 					-- An active attachment keeps its grant across startup phases. A stopped
 					-- owner can be replaced before the next worker advances the revision.
@@ -1636,6 +1645,7 @@ function M.select_owner(target, id, resume, cwd, group)
 		local saved = owner_states[owner_key()] or {}
 		unresolved, feedback = saved.unresolved or {}, saved.feedback or {}
 		pending_host, pending_host_select = saved.pending_host, false
+		state.parent_session_id = nil
 		session_id, selected_cwd, selection_intent = id, cwd, resume and "resume" or nil
 		state.new_session_group = group
 		snapshot, pending_settings = nil, settings
@@ -1879,6 +1889,7 @@ ctx.ui.resume_history_send = function()
 	submit_input(text(held.buf))
 end
 function M.submit_prompt(original)
+	if state.parent_session_id then return M.message_worker() end
 	original = original or text(state.input_buf)
 	local trimmed = vim.trim(original)
 	if trimmed == "" then return end
@@ -2320,6 +2331,7 @@ function M.new_session()
 	end)
 end
 function M.assign_group()
+	if state.parent_session_id then return notify("Manage the group on the orchestrator session.") end
 	if not session_id then return notify("Wait for the session to be created first", vim.log.levels.WARN) end
 	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
 	require("pi-integration.session-list").assign_group({ host_id = M.config.expected_host, session_id = session_id,
@@ -2763,17 +2775,28 @@ function M.pick_jobs()
 		current = function() return current(captured) end,
 		command = function(operation, payload, accepted, terminal) return command(operation, payload, accepted, captured, terminal) end })
 end
-function M.show_team(run, board)
+function M.open_member(id)
+	if not hello then return notify("Connect to the session host first.") end
+	local ok, err = require("pi-integration.service-hosts").open({ host_id = hello.hostId, session_id = id })
+	if not ok then notify(err) end
+end
+function M.message_worker()
+	if not state.parent_session_id or not attachment then return notify("Select a managed worker session first.") end
+	if not control_current() then return notify("Use :PiControl before messaging this worker.") end
+	local captured, id = stamp(), session_id
+	vim.ui.input({ prompt = "Message worker (shared with orchestrator): " }, function(message)
+		if message and vim.trim(message) ~= "" then command("team.message", { id = id, message = message }, nil, captured) end
+	end)
+end
+function M.show_team(run)
 	if not attachment or not snapshot then notify("Attach to a session first."); return end
-	local captured = stamp()
-	local team = require("pi-integration.team")
-	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
-	team.open({ state = state, ui = { notify = notify }, resources = owner_resources(),
-		members = owner.subagentRuns or {}, send = function(id, message)
-			command("team.message", { id = id, message = message }, nil, captured)
-		end }, run, board ~= false)
+	local host = require("pi-integration.service-hosts")
+	local members = host.team_members(hello.hostId, state.parent_session_id or session_id)
+	require("pi-integration.team").open({ members = members, resources = owner_resources(), ui = { notify = notify },
+		open = M.open_member }, run and run.runId or state.parent_session_id and session_id)
 end
 function M.pick_spawn(run_id)
+	if state.parent_session_id then return M.open_member(state.parent_session_id) end
 	if not snapshot or not attachment then notify("Attach to a session first."); return end
 	local message_utils = require("pi-integration.utils.message")
 	local function run_model(run)
@@ -2838,7 +2861,7 @@ function M.pick_spawn(run_id)
 			{ "settled", "Cleanup finished" }, { "integration", "Integration" },
 			{ "integrationReason", "Integration details" }, { "agentSource", "Agent source" }, { "agentProfilePath", "Agent profile" },
 			{ "parentSessionFile", "Parent session file" }, { "statusPath", "Status file" },
-			{ "briefPath", "Brief" }, { "resultPath", "Result" }, { "transcriptPath", "Transcript" },
+			{ "briefPath", "Brief" }, { "resultPath", "Result" },
 			{ "agentPromptPath", "Agent prompt" }, { "worktreePath", "Worktree" }, { "patchPath", "Recovery patch" } })
 		fields(lines, run.integrationBlock, { { "integration", "Integration blocked" }, { "reason", "Reason" } })
 		if run.prompt ~= assignment.prompt then fields(lines, run, { { "prompt", "Original task" } }) end
@@ -2856,8 +2879,8 @@ function M.pick_spawn(run_id)
 		}, function(action)
 			if not same_context(captured) then return end
 			local function return_to_actions() pick_actions(run) end
-			if action == "Open session" then M.show_team(run, false)
-			elseif action == "Team board" then M.show_team(run, true)
+			if action == "Open session" then M.open_member(run.runId)
+			elseif action == "Team board" then M.show_team(run)
 			elseif action == "Artifacts" then require("pi-integration.spawn-artifacts").pick_run({ state = state, ui = { notify = notify },
 				resources = owner_resources(), on_dismiss = return_to_actions }, run)
 			elseif action == "Inspect" then
@@ -2900,6 +2923,7 @@ function M.toggle_notifications()
 end
 function M.retitle() command("title.generate", {}) end
 function M.toggle_pin()
+	if state.parent_session_id then return notify("Pin the orchestrator session instead.") end
 	local identity = M.config.expected_host
 	if not identity or not session_id then notify("Session has no host identity yet", vim.log.levels.WARN); return end
 	local hosts = require("pi-integration.service-hosts")
@@ -3122,7 +3146,10 @@ function M.pick_command()
 end
 function M.refresh_messages() refresh(true) end
 function M.reset_layout() layout.reset(ctx) end
-function M.show_input() layout.show_input(ctx) end
+function M.show_input()
+	if state.parent_session_id then return M.message_worker() end
+	layout.show_input(ctx)
+end
 function M.show_transcript() layout.show_transcript(ctx) end
 function M.show_help()
 	require("pi-integration.help").toggle(ctx)
@@ -3131,7 +3158,7 @@ function M.open_transcript_item()
 	transcript.open_item_under_cursor(ctx, owner_resources())
 end
 function M.show_owner_transcript()
-	require("pi-integration.spawn-transcript").open({ state = state, ui = { notify = notify }, window = { parent = state.transcript_win }, resources = owner_resources() }, nil, "History (all branches)", { kind = "history" })
+	require("pi-integration.history-transcript").open({ state = state, ui = { notify = notify }, window = { parent = state.transcript_win }, resources = owner_resources() }, nil, "History (all branches)", { kind = "history" })
 end
 function M.show_drafts()
 	local values = { { value = local_snapshot(), current = true } }
@@ -3251,7 +3278,7 @@ function M.setup(config)
 end
 local function follow_resumed_selection()
 	if not session_id or pending_host or not frontend_focused or session_status == "checking" or session_status == "attaching" then return end
-	local stopped = snapshot and (snapshot.phase == "stopped" or snapshot.phase == "failed")
+	local stopped = snapshot and not snapshot.parentSessionId and (snapshot.phase == "stopped" or snapshot.phase == "failed")
 	if job and hello and (not attachment or stopped) and not resume_check then
 		local captured = stamp()
 		resume_check = captured
@@ -3461,7 +3488,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
 	"rename_session", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
-	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
+	"show_team", "message_worker", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
 	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode" }) do
 	local fn = M[name]

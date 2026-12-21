@@ -25,6 +25,8 @@ export type PiProcessOptions = {
   environment: NodeJS.ProcessEnv;
   provider?: string;
   model?: string;
+  assignment?: { environment: NodeJS.ProcessEnv; tools?: string[]; promptFile?: string };
+  privateEvent?: (event: PiEvent, reply: (value?: string) => void) => boolean;
   /** Fixed, unsaved owner-side workspace cleanup helper; never client-selected. */
   savedSessionHelper?: boolean;
   /** Fixed unsaved model-discovery helper with normal provider initialization. */
@@ -75,10 +77,13 @@ export class PiProcess {
     }
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);
+    if (options.assignment?.tools?.length) args.push("--tools", options.assignment.tools.join(","));
+    if (options.assignment?.promptFile) args.push("--append-system-prompt", options.assignment.promptFile);
     const env = { ...options.environment };
     for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "PI_CONSOLE_OVERVIEW", "PI_CONSOLE_SIDEBAR", "PI_CONSOLE_SESSION", "PI_CONSOLE_RESTART_FILE",
       "PI_SIDE_AGENT", "PI_SPAWN_AGENT", "PI_SPAWN_ACCESS_MODE", "PI_WORKSPACE_ID", "PI_SUBAGENT_NAME", "PI_INTERACTION_MODE"]) delete env[key];
     for (const key of Object.keys(env)) if (key.startsWith("REX_")) delete env[key];
+    Object.assign(env, options.assignment?.environment);
     env.PI_CONSOLE_SERVICE = "1";
     env.PI_CONSOLE_SESSION_FILE = "file" in options.session ? options.session.file : "";
     env.PI_WORKSPACE_ROOT = options.workspaceRoot;
@@ -273,6 +278,11 @@ export class PiProcess {
       else request.reject(new PiCommandError("rejected", record.error));
       return;
     }
+    if (this.options.privateEvent?.(record, value => {
+      if (record.type !== "extension_ui_request" || this.stopping || this.exited) return;
+      void this.write({ type: "extension_ui_response", id: record.id, ...(value === undefined ? { cancelled: true } : { value }) })
+        .catch(error => this.fail(error));
+    })) return;
     this.interactions.apply(record);
     this.options.onEvent(record);
   }

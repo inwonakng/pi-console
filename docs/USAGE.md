@@ -583,6 +583,19 @@ Preserve any existing tool choices. A trusted project's `.pi/settings.json` can
 disable these tools with `-spawn`, `-spawn_control`, and `-workspace`.
 Tool selection is separate from permissions.
 
+Workers are sessions under their orchestrator, not separate groups or pins.
+Expand the orchestrator in the overview and open a worker to see its own
+conversation. In Neovim, use `<leader>pS` in a worker to return to its parent.
+Open the team board with `b` in the overview or `<leader>pB` in a session.
+The board starts filtered to the selected worker; use `f` to change the filter
+and `/` to search. On the web, select **Team**.
+
+Workers have no prompt composer. Take control of a conversational worker and
+use `<leader>pmw` or **Message** to send a note. The orchestrator receives a
+copy. Messages do not grant permissions. The `team` tool lets teammates send
+addressed messages; busy workers queue them and idle workers resume. Closed
+workers remain readable but cannot receive messages.
+
 For ignored files, `workspace action=enter ignoredFiles=[...]` copies existing
 ignored files into the worktree or reserves paths that do not exist yet. Newly
 created ignored files can instead be selected with `ignoredFiles` on

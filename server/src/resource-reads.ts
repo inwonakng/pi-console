@@ -22,7 +22,7 @@ export type ResourceContext = {
   check: () => void;
 };
 
-type Artifact = "brief" | "result" | "transcript" | "status" | "agent_prompt" | "patch";
+type Artifact = "brief" | "result" | "status" | "agent_prompt" | "patch";
 type ReadInput = {
   kind: "team" | "history" | "file" | "skill" | "output" | "spawn" | "bash-job";
   jobId?: string;
@@ -45,12 +45,11 @@ const RECORD_BYTES = 16 * 1024 * 1024;
 const VIEW_BYTES = 4 * 1024 * 1024;
 const SCAN_BYTES = 256 * 1024 * 1024;
 const DIRECTORY_ENTRIES = 10_000;
-const RUNS = 256;
 const SCAN_FILES = 128;
 const ANCESTORS = 16;
 const PAGE_SIZE = 128;
 const ARTIFACTS: Record<Exclude<Artifact, "patch">, string> = {
-  brief: "brief.md", result: "result.md", transcript: "transcript.jsonl", status: "status.json", agent_prompt: "subagent-prompt.md",
+  brief: "brief.md", result: "result.md", status: "status.json", agent_prompt: "subagent-prompt.md",
 };
 let active = 0;
 
@@ -77,7 +76,7 @@ function readInput(value: unknown): ReadInput {
     || typeof value.kind !== "string" || !["team", "history", "file", "skill", "output", "spawn", "bash-job"].includes(value.kind)
     || (value.path !== undefined && !pathString(value.path)) || !offset(value.offset)
     || (value.version !== undefined && (typeof value.version !== "string" || !/^[a-f0-9]{64}$/.test(value.version)))
-    || (value.view !== undefined && (value.view !== "transcript" || value.kind !== "team" && (value.kind !== "spawn" || value.artifact !== "transcript")))
+    || (value.view !== undefined && (value.view !== "transcript" || value.kind !== "team"))
     || !offset(value.end) || (value.end !== undefined && value.view !== "transcript")
     || ((value.offset as number | undefined) ?? 0) > 0 && value.version === undefined) {
     refuse("resource_payload", "Invalid read payload or missing continuation version");
@@ -248,16 +247,7 @@ async function chunk(target: Target, input: ReadInput, check: () => void): Promi
       offset: start, nextOffset: !pendingTail && start + length < size ? start + length : null, version, size };
   } finally { await opened.file.close(); }
 }
-// Match spawn-transcript.read_messages: streaming message snapshots and protocol
-// chatter are never rendered. Keep permission entries and all inspectable tools.
-function transcriptRecord(record: unknown): boolean {
-  if (!object(record)) return false;
-  if (["message", "compaction", "branch_summary"].includes(String(record.type))) return true;
-  if (record.type === "custom" && record.customType === "pi-permission-history") return true;
-  const event = object(record.event) ? record.event : undefined;
-  return !!event && ["entry_appended", "message_end", "tool_execution_start", "tool_execution_update",
-    "tool_execution_end", "agent_end", "agent_settled", "child_exit"].includes(String(event.type));
-}
+
 async function transcriptView(target: Target, input: ReadInput, check: () => void): Promise<TextChunk> {
   const opened = await openTarget(target, check, true);
   try {
@@ -299,7 +289,7 @@ async function transcriptView(target: Target, input: ReadInput, check: () => voi
           let record: unknown;
           try { record = JSON.parse(text); }
           catch { refuse("resource_metadata", "Invalid JSONL record in transcript"); }
-          if (input.kind === "team" || transcriptRecord(record)) {
+          if (object(record) && typeof record.from === "string" && typeof record.to === "string" && typeof record.text === "string" && typeof record.time === "string") {
             if (parts.length && viewSize + bytes.length + 1 > VIEW_BYTES) {
               nextOffset = recordStart;
               break scan;
@@ -530,7 +520,7 @@ async function directoryEntries(target: Target, check: () => void, include?: (en
   entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   return { path, entries };
 }
-async function authorizeOutput(context: ResourceContext, path: string, provenance: Provenance): Promise<Target> {
+async function authorizeOutput(context: ResourceContext, path: string): Promise<Target> {
   if (!isAbsolute(path)) refuse("resource_denied", "Output references must be absolute");
   const target = { root: context.tempRoot, path, owned: true };
   await canonical(target, context.check);
@@ -538,18 +528,7 @@ async function authorizeOutput(context: ResourceContext, path: string, provenanc
   const budget = { bytes: 0, files: 0 };
   const visit = (record: unknown): boolean => outputReference(record, path);
   if (await scanJsonl({ root: dirname(context.sessionFile), path: context.sessionFile }, budget, context.check, visit)) return target;
-  let runs: Awaited<ReturnType<typeof directoryEntries>>;
-  try { runs = await directoryEntries({ root: context.workspacesRoot, path: join(context.workspacesRoot, "runs") }, context.check); }
-  catch (error) { if (missing(error)) refuse("resource_denied", "Output has no managed fullOutputPath reference"); throw error; }
-  const candidates = runs.entries.filter((entry) => entry.isDirectory() && identifier(entry.name));
-  if (candidates.length > RUNS) refuse("resource_oversize", "Output discovery exceeds 256 run limit");
-  for (const entry of candidates) {
-    context.check();
-    if (!await provenance.run(entry.name)) continue;
-    try {
-      if (await scanJsonl({ root: context.workspacesRoot, path: join(context.workspacesRoot, "runs", entry.name, "transcript.jsonl") }, budget, context.check, visit)) return target;
-    } catch (error) { if (!missing(error)) throw error; }
-  }
+
   refuse("resource_denied", "Output has no managed fullOutputPath reference");
 }
 
@@ -639,7 +618,7 @@ export async function readResource(context: ResourceContext, input: unknown): Pr
         if (!context.skillPaths.includes(request.path!)) refuse("resource_denied", "Skill is not in the discovered skill allowlist");
         target = { root: dirname(request.path!), path: request.path! };
         break;
-      case "output": target = await authorizeOutput(context, request.path!, provenance); break;
+      case "output": target = await authorizeOutput(context, request.path!); break;
       case "bash-job": target = await bashJobTarget(context, request.jobId!, request.stream!); break;
       case "spawn": {
         const status = await provenance.run(request.runId!);

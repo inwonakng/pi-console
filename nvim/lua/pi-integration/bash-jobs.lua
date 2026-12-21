@@ -37,17 +37,17 @@ function M.open(options)
 		if pending[job.jobId] then table.insert(lines, "Waiting (observational): " .. pending[job.jobId]) end
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 		resources.qualify(buf, "Bash " .. job.jobId)
-		require("pi-integration.floats").close_window(state.spawn_win)
+		require("pi-integration.floats").close_window(state.job_win)
 		local width = math.max(1, math.min(100, vim.o.columns - 4))
 		local height = math.max(1, math.min(#lines, vim.o.lines - 6))
 		local win = vim.api.nvim_open_win(buf, true, { relative = "editor", style = "minimal", border = "rounded",
 			width = width, height = height, row = math.max(0, math.floor((vim.o.lines - height) / 2)),
 			col = math.max(0, math.floor((vim.o.columns - width) / 2)), title = " Bash jobs [" .. resources.label .. "] " })
-		state.spawn_win, state.spawn_buf = win, buf
+		state.job_win, state.job_buf = win, buf
 		vim.wo[win].wrap = true
 		local function close()
 			if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
-			if state.spawn_win == win then state.spawn_win, state.spawn_buf = nil, nil end
+			if state.job_win == win then state.job_win, state.job_buf = nil, nil end
 		end
 		local function refresh()
 			invoke("bash.status", { jobId = job.jobId }, function(result)

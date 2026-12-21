@@ -421,6 +421,22 @@ function M.organize(payload, entry, on_success)
 	return true
 end
 
+function M.team_members(identity, parent_id)
+	local host = M.find(identity)
+	local runs, members = {}, {}
+	for _, row in ipairs(host and host.rows or {}) do
+		if row.id == parent_id and row.live then
+			for _, run in ipairs(row.live.subagentRuns or {}) do runs[run.runId] = run end
+		end
+	end
+	for _, row in ipairs(host and host.rows or {}) do
+		if row.parentSessionId == parent_id then
+			table.insert(members, runs[row.id] or { runId = row.id, slug = row.name, status = row.live and row.live.status or "Stopped" })
+		end
+	end
+	return members
+end
+
 local function list_entries(attachments)
 	attachments = attachments or {}
 	local owners, entries = known_hosts(), {}
@@ -428,7 +444,7 @@ local function list_entries(attachments)
 	for _, identity in ipairs(identities) do
 		local host = owners[identity]
 		for _, row in ipairs(host.rows) do
-			if not row.archived and (row.live or row.pinned) then
+			if not row.parentSessionId and not row.archived and (row.live or row.pinned) then
 				local id = vim.json.encode({ identity, row.id })
 				local live, focused = host.connected and row.live or {}
 				for _, pane in ipairs(attachments) do
@@ -436,7 +452,7 @@ local function list_entries(attachments)
 						focused = math.max(focused or 0, pane.last_focused_at or 0)
 					end
 				end
-				local members = live.subagentRuns or {}
+				local members = M.team_members(identity, row.id)
 				table.insert(entries, { id = id, host_id = identity, session_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
 					group = row.group, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
@@ -838,7 +854,7 @@ function M.history_picker(identity, opts)
 				elseif not ok then notify(host_label(host) .. ": " .. result.message)
 				else
 					for _, row in ipairs(result.sessions) do
-						if not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.session_ids or opts.session_ids[row.id])
+						if not row.parentSessionId and not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.session_ids or opts.session_ids[row.id])
 							and (not group_name or (row.group or "Ungrouped") == group_name) then
 							table.insert(rows, row); owners[row] = owner
 						end
@@ -893,7 +909,7 @@ function M.maybe_prompt_archive(identity)
 		local cutoff, stale, count = os.date("!%Y-%m-%dT%H:%M:%S", now - days * 86400), {}, 0
 		for _, row in ipairs(result.sessions) do
 			local timestamp = row.lastActivityAt or row.createdAt
-			if not row.deleted and not row.archived and not row.live and type(timestamp) == "string" and timestamp < cutoff then
+			if not row.parentSessionId and not row.deleted and not row.archived and not row.live and type(timestamp) == "string" and timestamp < cutoff then
 				stale[row.id], count = true, count + 1
 			end
 		end
@@ -1101,7 +1117,7 @@ local function group_host_key(group)
 	local newest, key
 	for _, host in pairs(known_hosts()) do
 		for _, row in ipairs(host.rows) do
-			if (row.group or "Ungrouped") == group and directories.newer_session(row, newest) then
+			if not row.parentSessionId and (row.group or "Ungrouped") == group and directories.newer_session(row, newest) then
 				newest, key = row, host.key
 			end
 		end

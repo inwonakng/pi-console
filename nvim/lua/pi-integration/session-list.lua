@@ -258,11 +258,11 @@ function M.new()
 		map("<Tab>", toggle, "Expand/collapse group or subagents")
 		map("b", function()
 			local node = selected()
-			if node and node.entry then require("pi-integration.team").from_list(node.entry, node.run, true) end
+			if node and node.entry then require("pi-integration.team").from_list(node.entry, node.run) end
 		end, "Team board")
 		map("<CR>", function()
 			local node = selected()
-			if node and node.run then return require("pi-integration.team").from_list(node.entry, node.run) end
+			if node and node.run then return report(runtime.open({ host_id = node.entry.host_id, session_id = node.run.runId })) end
 			if node and node.kind == "group" then return toggle() end
 			local entry = session()
 			if not entry then return end

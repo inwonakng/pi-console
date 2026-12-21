@@ -4,8 +4,7 @@ import { compactOrchestration } from "./shared/spawn-compaction";
 import { registerServiceOperation } from "./shared/service-operation";
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { beginEpoch, managedSpawn, managedResult, stopManaged } from "../scripts/managed-process.mjs";
+
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -61,10 +60,7 @@ const BUNDLED_AGENTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../
 
 type RpcEvent = Record<string, unknown>;
 
-type PendingRequest = {
-  resolve: (event: RpcEvent) => void;
-  reject: (error: Error) => void;
-};
+
 
 type SubagentProfile = {
   name: string;
@@ -140,11 +136,11 @@ type SpawnRun = {
   progress?: string;
   runDir: string;
   briefPath: string;
-  transcriptPath: string;
+
   resultPath: string;
   statusPath: string;
   agentPromptPath?: string;
-  child?: PiRpcChild;
+  child?: AssignmentChannel;
   childCwd: string;
   parentSessionFile?: string;
   ownerEntryId?: string;
@@ -170,212 +166,62 @@ type SpawnRun = {
   resolveFinished: (run: SpawnRun) => void;
 };
 
-class PiRpcChild {
-  private proc: ChildProcessWithoutNullStreams;
-  private pending = new Map<string, PendingRequest>();
-  private nextId = 0;
-  private stdoutBuffer = "";
-  private stderrBuffer = "";
-  private ended = false;
-  private agentEndResolver: ((event: RpcEvent) => void) | undefined;
-  private agentEndRejecter: ((error: Error) => void) | undefined;
-  private lastAgentEnd: RpcEvent | undefined;
-  private killTimer: NodeJS.Timeout | undefined;
-  private readonly closed: Promise<void>;
+// The host owns the Pi session. Only assignment traffic crosses this channel.
+class AssignmentChannel {
+  private turn?: { resolve(event: RpcEvent): void; reject(error: Error): void };
   private closing?: Promise<void>;
 
-  constructor(
-    argv: string[],
-    options: { cwd: string; env: NodeJS.ProcessEnv; onEvent: (event: RpcEvent) => void; onDialog: (event: RpcEvent) => boolean },
-  ) {
-    this.proc = managedSpawn(argv[0], argv.slice(1), {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+  constructor(private readonly ui: ExtensionUIContext, private readonly sessionId: string,
+    private readonly runtimeId: string, private readonly receive: (event: RpcEvent) => void) {}
 
-    this.closed = new Promise((resolve, reject) => {
-      this.proc.once("error", reject);
-      this.proc.once("close", () => {
-        try {
-          if (managedResult(this.proc)?.managedUnresolved) reject(new Error("Spawned managed work remains unresolved"));
-          else resolve();
-        } catch (error) { reject(error); }
-      });
-    });
-    void this.closed.catch(() => undefined);
-
-    this.proc.stdout.setEncoding("utf8");
-    this.proc.stderr.setEncoding("utf8");
-    this.proc.stdout.on("data", (chunk: string) => {
-      this.stdoutBuffer += chunk;
-      this.drainLines(this.stdoutBuffer, (remaining) => {
-        this.stdoutBuffer = remaining;
-      }, (line) => this.handleStdoutLine(line, options.onEvent, options.onDialog));
-    });
-
-    this.proc.stderr.on("data", (chunk: string) => {
-      this.stderrBuffer += chunk;
-      this.drainLines(this.stderrBuffer, (remaining) => {
-        this.stderrBuffer = remaining;
-      }, (line) => {
-        options.onEvent({ type: "child_stderr", text: line });
-      });
-    });
-
-    this.proc.stdin.on("error", (error) => {
-      this.rejectAll(error);
-      this.agentEndRejecter?.(error);
-    });
-    this.proc.on("error", (error) => {
-      this.rejectAll(error);
-      this.agentEndRejecter?.(error);
-    });
-
-    this.proc.on("exit", (code, signal) => {
-      this.ended = true;
-      if (this.killTimer) {
-        clearTimeout(this.killTimer);
-        this.killTimer = undefined;
-      }
-      const error = new Error(`spawned pi exited before completion: code=${code ?? "null"} signal=${signal ?? "null"}`);
-      this.rejectAll(error);
-      this.agentEndRejecter?.(error);
-      options.onEvent({ type: "child_exit", code, signal });
-    });
+  private async request(action: string, fields: RpcEvent = {}): Promise<RpcEvent> {
+    const input = { action, sessionId: this.sessionId, runtimeId: this.runtimeId, ...fields };
+    const raw = await this.ui.input("pi-console-worker:" + JSON.stringify(input));
+    if (!raw) throw new Error("Worker service disconnected");
+    const { error, result } = JSON.parse(raw);
+    if (error) throw new Error(error);
+    return result;
   }
 
-  abort(): void { void this.dispose().catch(() => undefined); }
-
-  dispose(): Promise<void> {
-    if (this.closing) return this.closing;
-    this.closing = (async () => {
-      if (!this.ended) {
-        // EOF lets the child's session_shutdown stop owned Bash jobs, persist
-        // final metadata and release leases before its supervisor seals the tree.
-        this.proc.stdin.end();
-        this.killTimer = setTimeout(() => {
-          if (this.ended) return;
-          if (!stopManaged(this.proc)) {
-            this.proc.kill("SIGTERM");
-            this.killTimer = setTimeout(() => { if (!this.ended) this.proc.kill("SIGKILL"); }, 5000);
-          }
-        }, 20000);
-      }
-      try { await this.closed; }
-      finally { if (this.killTimer) clearTimeout(this.killTimer); }
-    })();
-    return this.closing;
+  async open(launch: RpcEvent): Promise<void> {
+    await this.request("open", { launch });
+    void this.listen().catch(error => this.failed(error));
   }
 
-  send(command: RpcEvent): Promise<RpcEvent> {
-    if (this.ended) {
-      return Promise.reject(new Error("spawned pi process already exited"));
+  private async listen(): Promise<void> {
+    for (;;) {
+      const event = await this.request("next");
+      if (event.type === "child_exit") throw new Error(String(event.error ?? "Worker stopped"));
+      if (event.type === "agent_settled") {
+        this.turn?.resolve(event);
+        this.turn = undefined;
+      } else this.receive(event);
     }
-    const id = `spawn-${++this.nextId}`;
-    command.id = id;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.proc.stdin.write(`${JSON.stringify(command)}\n`, (error) => {
-        if (error) {
-          this.pending.delete(id);
-          reject(error);
-        }
-      });
-    });
+  }
+
+  private failed(error: Error): void {
+    this.turn?.reject(error);
+    this.turn = undefined;
+    if (!this.closing) this.receive({ type: "child_exit", error: error.message });
+  }
+
+  async send(command: RpcEvent): Promise<RpcEvent> {
+    const response = await this.request("call", { command });
+    if (response.authority) this.receive(response.authority as RpcEvent);
+    return response;
   }
 
   respond(id: string, value?: string): void {
-    if (this.ended) throw new Error("Child process has exited");
-    this.proc.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id, ...(value === undefined ? { cancelled: true } : { value }) })}\n`);
+    void this.request("reply", { id, value }).catch(error => this.failed(error));
   }
 
   waitForAgentEnd(): Promise<RpcEvent> {
-    return new Promise((resolve, reject) => {
-      this.agentEndResolver = resolve;
-      this.agentEndRejecter = reject;
-    });
+    return new Promise((resolve, reject) => { this.turn = { resolve, reject }; });
   }
 
-  private drainLines(
-    buffer: string,
-    setRemaining: (value: string) => void,
-    onLine: (line: string) => void,
-  ): void {
-    while (true) {
-      const index = buffer.indexOf("\n");
-      if (index === -1) {
-        setRemaining(buffer);
-        return;
-      }
-      let line = buffer.slice(0, index);
-      buffer = buffer.slice(index + 1);
-      if (line.endsWith("\r")) {
-        line = line.slice(0, -1);
-      }
-      if (line !== "") {
-        onLine(line);
-      }
-    }
-  }
-
-  private handleStdoutLine(line: string, onEvent: (event: RpcEvent) => void, onDialog: (event: RpcEvent) => boolean): void {
-    let event: RpcEvent;
-    try {
-      event = JSON.parse(line) as RpcEvent;
-    } catch (error) {
-      onEvent({ type: "child_bad_json", line, error: String(error) });
-      return;
-    }
-
-    onEvent(event);
-
-    if (event.type === "response" && typeof event.id === "string") {
-      const pending = this.pending.get(event.id);
-      if (pending) {
-        this.pending.delete(event.id);
-        pending.resolve(event);
-      }
-      return;
-    }
-
-    if (event.type === "extension_ui_request" && typeof event.id === "string") {
-      if (!onDialog(event)) this.handleExtensionUiRequest(event);
-      return;
-    }
-
-    if (event.type === "agent_end") {
-      this.lastAgentEnd = event;
-      return;
-    }
-    if (event.type === "agent_settled") {
-      this.agentEndResolver?.(this.lastAgentEnd ?? event);
-      this.agentEndResolver = undefined;
-      this.agentEndRejecter = undefined;
-      this.lastAgentEnd = undefined;
-    }
-  }
-
-  private handleExtensionUiRequest(event: RpcEvent): void {
-    const id = event.id;
-    if (typeof id !== "string") {
-      return;
-    }
-    const method = event.method;
-    const response: RpcEvent = { type: "extension_ui_response", id };
-    if (method === "confirm") {
-      response.confirmed = false;
-    } else {
-      response.cancelled = true;
-    }
-    this.proc.stdin.write(`${JSON.stringify(response)}\n`);
-  }
-
-  private rejectAll(error: Error): void {
-    for (const pending of this.pending.values()) {
-      pending.reject(error);
-    }
-    this.pending.clear();
+  abort(): void { void this.dispose().catch(() => undefined); }
+  dispose(): Promise<void> {
+    return this.closing ??= this.request("stop").then(() => undefined);
   }
 }
 
@@ -437,29 +283,7 @@ function pathBasename(path: unknown): string | undefined {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-function previewToolArgs(toolName: unknown, args: unknown): string {
-  if (typeof toolName !== "string" || typeof args !== "object" || args === null) {
-    return "";
-  }
-  const input = args as Record<string, unknown>;
-  if (toolName === "read") {
-    const path = pathBasename(input.path);
-    return path ? ` ${path}` : "";
-  }
-  if (toolName === "bash") {
-    const command = compactOneLine(input.command, 72);
-    return command ? ` ${command}` : "";
-  }
-  if (toolName === "web_fetch") {
-    const url = compactOneLine(input.url, 72);
-    return url ? ` ${url}` : "";
-  }
-  if (toolName === "web_search") {
-    const query = compactOneLine(input.query, 72);
-    return query ? ` ${query}` : "";
-  }
-  return "";
-}
+
 
 function parseCsv(value: string | undefined): string[] | undefined {
   const items = value?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
@@ -833,7 +657,7 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     status: run.status,
     progress: run.progress ?? null,
     resultPath: run.resultPath,
-    transcriptPath: run.transcriptPath,
+
     parentId: run.parentId,
     lifetime: run.lifetime,
     messageable: canMessage(run),
@@ -926,7 +750,7 @@ function resultSummary(run: SpawnRun): string {
   const patchLine = worktree?.patchPath ? `\n- Patch: ${worktree.patchPath}` : "";
   const worktreeLine = worktree?.retained && worktree.path ? `\n- Worktree: ${worktree.path}` : "";
   const integrationLine = formatIntegrationLine(worktree);
-  return `${agentContext({ kind: "worker", id: run.id }, { assignmentId: run.assignments.at(-1)?.id, execution: run.execution, outcome: run.assignments.at(-1)?.outcome, output: resultText })}${integrationLine}\n\nArtifacts:\n- Brief: ${run.briefPath}\n- Result: ${run.resultPath}\n- Transcript: ${run.transcriptPath}\n- Status: ${run.statusPath}${agentPromptLine}${patchLine}${worktreeLine}`;
+  return `${agentContext({ kind: "worker", id: run.id }, { assignmentId: run.assignments.at(-1)?.id, execution: run.execution, outcome: run.assignments.at(-1)?.outcome, output: resultText })}${integrationLine}\n\nArtifacts:\n- Brief: ${run.briefPath}\n- Result: ${run.resultPath}\n- Status: ${run.statusPath}${agentPromptLine}${patchLine}${worktreeLine}`;
 }
 
 function formatIntegrationLine(worktree: WorktreeInfo | undefined): string {
@@ -1012,7 +836,7 @@ async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promis
 function formatSpawnStarted(run: SpawnRun): string {
   const worktree = worktreeInfo(run);
   const worktreeLine = worktree?.retained && worktree.path ? `\n- Worktree: ${worktree.path}` : "";
-  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- transcript: ${run.transcriptPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle requests before waiting again.`;
+  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle requests before waiting again.`;
 }
 
 function runHasError(run: SpawnRun): boolean {
@@ -1158,7 +982,7 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
     progress: typeof data.progress === "string" ? data.progress : undefined,
     runDir,
     briefPath,
-    transcriptPath: join(runDir, "transcript.jsonl"),
+
     resultPath: join(runDir, "result.md"),
     statusPath,
     agentPromptPath: existsSync(join(runDir, "subagent-prompt.md")) ? join(runDir, "subagent-prompt.md") : undefined,
@@ -1263,7 +1087,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }] };
   });
   let sessionManager: ExtensionContext["sessionManager"] | undefined;
-  let ui: Pick<ExtensionUIContext, "notify" | "setStatus"> | undefined;
+  let ui: ExtensionUIContext | undefined;
 
   const spawnStatusPayload = () => {
     const allRuns = Array.from(runs.values()).map(run => statusJson(run));
@@ -1747,13 +1571,13 @@ export default function spawnExtension(pi: ExtensionAPI) {
     parentSessionFile?: string;
     signal?: AbortSignal;
   }): SpawnRun => {
-    const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
+    const id = randomUUID();
     const spawnRoot = join(workspaceStorageRoot(), "runs");
     const runDir = join(spawnRoot, id);
     mkdirSync(runDir, { recursive: true });
 
     const briefPath = join(runDir, "brief.md");
-    const transcriptPath = join(runDir, "transcript.jsonl");
+
     const resultPath = join(runDir, "result.md");
     const statusPath = join(runDir, "status.json");
     const agentPromptPath = input.profile ? join(runDir, "subagent-prompt.md") : undefined;
@@ -1788,7 +1612,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       startedAt: new Date().toISOString(),
       runDir,
       briefPath,
-      transcriptPath,
+
       resultPath,
       statusPath,
       agentPromptPath,
@@ -1915,7 +1739,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     eventQueue.delete(request.id);
     // Audit before releasing the worker. Audit is never read as authority.
     writeStatus(run);
-    appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: request.resolvedAt, event: { type: "permission_decision", ...request } })}\n`);
+
     permissionResponse(wait, request.state === "approved");
   };
   const permissionResponse = (wait: PermissionWait, allowed: boolean) => {
@@ -2097,176 +1921,34 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const startRun = async (run: SpawnRun, params: { model: string; provider: string; timeoutSeconds?: number }) => {
     if (retired) throw new Error("Cannot launch subagent from a retired runtime");
     run.launch = params;
-    const binary = process.env.PI_BINARY || "pi";
-    const argv = [binary, "--mode", "rpc", "-e", resolve(dirname(fileURLToPath(import.meta.url)), ".."), "--session-dir", join(run.runDir, "sessions"), "--model", params.model];
-    if (params.provider) {
-      argv.push("--provider", params.provider);
-    }
-    if (run.childSessionFile) argv.push("--session", run.childSessionFile);
-    if (run.profile?.tools && run.profile.tools.length > 0) {
-      argv.push("--tools", [...new Set([...run.profile.tools.filter((name) => name !== "spawn" && name !== "spawn_control"), ...(run.profile.tools.includes("bash") ? ["bash_control"] : []), ...WORKER_TOOLS])].join(","));
-    }
-    if (run.agentPromptPath) {
-      argv.push("--append-system-prompt", run.agentPromptPath);
-    }
-
-    const label = runLabel(run);
-    let assistantPreview = "";
-    let progressPublishTimer: NodeJS.Timeout | undefined;
-    let lastProgressPublishAt = 0;
-    const childActivityFailure = (error: unknown) => {
-      // Process callbacks cannot throw into the owner's event loop. Retain
-      // the failure and finish disposal before allowing history changes.
-      run.cleanupError ??= `Could not record child activity: ${error instanceof Error ? error.message : String(error)}`;
-      run.child?.abort();
-    };
-    const publishProgress = (immediate = false) => {
-      if (immediate) {
-        if (progressPublishTimer) {
-          clearTimeout(progressPublishTimer);
-          progressPublishTimer = undefined;
-        }
-        lastProgressPublishAt = Date.now();
-        publishSpawnStatus();
-        return;
-      }
-      if (progressPublishTimer) {
-        return;
-      }
-      const now = Date.now();
-      const delay = Math.max(0, 250 - (now - lastProgressPublishAt));
-      progressPublishTimer = setTimeout(() => {
-        progressPublishTimer = undefined;
-        if (retired || runs.get(run.id) !== run) return;
-        lastProgressPublishAt = Date.now();
-        try {
-          if (run.status === "running" && !run.settled && !run.closing) writeStatus(run);
-          publishSpawnStatus();
-        } catch (error) { childActivityFailure(error); }
-      }, delay);
-    };
-    const transcript = (event: RpcEvent) => {
-      // Streaming deltas are ~80% of the bytes and never rendered; message_end
-      // records the complete message. Progress still sees them via onEvent.
-      if (event.type === "message_update") return;
-      if (event.type === "extension_ui_request" && event.method === "input"
-        && typeof event.title === "string" && event.title.startsWith(SPAWN_PROTOCOL_TITLE)) {
-        // The child RPC frame may carry a user-only diff. Never persist it in
-        // run artifacts, which agents can inspect independently of that file.
-        try {
-          const { userPreview: _privatePreview, ...operation } = JSON.parse(event.title.slice(SPAWN_PROTOCOL_TITLE.length));
-          if (["permission", "permission_execute", "permission_recheck"].includes(operation.operation)) {
-            // Raw protocol frames are not a model-preview channel, including
-            // frames from older workers that used preview for private diffs.
-            const attempt = operation.attempt;
-            event = { ...event, title: SPAWN_PROTOCOL_TITLE + JSON.stringify({ version: operation.version,
-              operation: operation.operation, workerId: operation.workerId, assignmentId: operation.assignmentId,
-              runtimeId: operation.runtimeId, parentRuntimeId: operation.parentRuntimeId, attemptId: operation.attemptId,
-              requestId: operation.requestId, executionId: operation.executionId,
-              attempt: attempt && { permission: attempt.permission, tool: attempt.tool, cwd: attempt.cwd, remember: attempt.remember },
-            }) };
-          } else event = { ...event, title: SPAWN_PROTOCOL_TITLE + JSON.stringify(operation) };
-        } catch { event = { ...event, title: SPAWN_PROTOCOL_TITLE + "[invalid frame omitted]" }; }
-      }
-      appendFileSync(run.transcriptPath, `${JSON.stringify({ version: 1, sender: { kind: "worker", id: run.id }, assignmentId: run.assignments.at(-1)?.id, timestamp: new Date().toISOString(), event })}\n`, "utf8");
-    };
-    const summarizeChildEvent = (event: RpcEvent): string | undefined => {
-      if (event.type === "agent_start") {
-        return `${label} ${run.id} started (${run.accessMode}).`;
-      }
-      if (event.type === "turn_start") {
-        return `${label} thinking…`;
-      }
-      if (event.type === "tool_execution_start") {
-        const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
-        return `${label} running ${toolName}${previewToolArgs(toolName, event.args)}.`;
-      }
-      if (event.type === "tool_execution_end") {
-        const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
-        return `${label} completed ${toolName}.`;
-      }
-      if (event.type === "message_update") {
-        const update = event.assistantMessageEvent as { type?: unknown; delta?: unknown } | undefined;
-        if (update?.type === "text_delta" && typeof update.delta === "string") {
-          assistantPreview = compactOneLine(`${assistantPreview}${update.delta}`, 120);
-          if (assistantPreview) {
-            return `${label} writing final report: ${assistantPreview}`;
-          }
-        }
-      }
-      if (event.type === "child_stderr") {
-        const text = compactOneLine(event.text, 120);
-        return text ? `${label} stderr: ${text}` : undefined;
-      }
-      if (event.type === "child_exit") {
-        return `${label} process exited: code=${String(event.code ?? "null")} signal=${String(event.signal ?? "null")}.`;
-      }
-      return undefined;
-    };
-
+    if (!ui) throw new Error("Workers require a pi-console service session");
     const resourceCwd = runtimeContext && executionCwd(runtimeContext) !== runtimeContext.cwd ? runtimeContext.cwd : undefined;
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      PI_SPAWN_AGENT: "1",
-      PI_SPAWN_EXECUTION_CWD: resourceCwd ? run.childCwd : undefined,
-      PI_SPAWN_WORKER_ID: run.id,
-      PI_SPAWN_PARENT_ID: run.parentId,
-      PI_SPAWN_RUNTIME_ID: run.runtimeId,
-      PI_SPAWN_PARENT_RUNTIME_ID: parentRuntimeId,
-      PI_SPAWN_ACCESS_MODE: run.accessMode,
-      PI_INTERACTION_MODE: "noninteractive",
-      PI_SUBAGENT_NAME: run.profile?.name ?? run.requestedAgent ?? run.role ?? "",
-      PI_WORKSPACE_ID: run.worktree?.workspaceId ?? "",
-      PI_CONSOLE_SESSION_FILE: "",
-    };
-    if (process.env.PI_CODING_AGENT_DIR) {
-      childEnv.PI_CODING_AGENT_DIR = process.env.PI_CODING_AGENT_DIR;
-    }
-
-    let child: PiRpcChild;
+    const tools = run.profile?.tools;
+    let child: AssignmentChannel;
     try {
       if (run.stopReason) throw new Error(`Subagent aborted before launch: ${run.stopReason}.`);
       if (run.worktree) {
         const record = loadWorkspace(run.worktree.workspaceId);
         if (!record?.retained || isWorkspaceFinalized(record) || record.managedCleanupPending !== run.id) throw new Error("Child workspace is not writable for this revision");
       }
-      if (run.worktree && (!childEnv.PI_CONSOLE_PROCESS_REGISTRY || !childEnv.PI_CONSOLE_OWNER_EPOCH)) {
-        childEnv.PI_CONSOLE_PROCESS_REGISTRY = join(run.runDir, "processes.sqlite");
-        childEnv.PI_CONSOLE_OWNER_EPOCH = randomUUID();
-        delete childEnv.PI_CONSOLE_PROCESS_JOB;
-        beginEpoch(childEnv.PI_CONSOLE_PROCESS_REGISTRY, childEnv.PI_CONSOLE_OWNER_EPOCH);
-      }
-      child = new PiRpcChild(argv, {
-        cwd: resourceCwd ?? run.childCwd,
-        env: childEnv,
-        onDialog: (event) => {
-          try { return handleWorkerDialog(run, event); }
-          catch (error) {
-            run.cleanupError ??= `Worker protocol failed: ${error instanceof Error ? error.message : String(error)}`;
-            stopRun(run, "process_failure");
-            return true;
-          }
-        },
-        onEvent: (event) => {
-          try {
-            transcript(event);
-            acknowledgeAuthority(run, event);
-            cancelWorkerPermission(run, event);
-            // Failed authority synchronization fences admission; it must not
-            // cancel the worker or an execution admitted under an older mode.
-            if (event.type === "extension_error" && event.extensionPath !== "command:spawn-authority" && !run.closing) {
-              run.error = `Worker extension failed: ${String(event.error ?? event.message ?? "unknown error")}`;
-              stopRun(run, "process_failure");
-            }
-            if (event.type === "child_exit" && run.execution === "idle" && !run.closing) stopRun(run, "process_failure");
-            const progress = summarizeChildEvent(event);
-            if (run.status === "running" && progress && progress !== run.progress) {
-              run.progress = progress;
-              publishProgress();
-            }
-          } catch (error) { childActivityFailure(error); }
-        },
+      child = new AssignmentChannel(ui, run.id, run.runtimeId!, event => {
+        if (retired || child !== run.child) return;
+        if (event.type === "child_exit" || event.type === "extension_error" && event.extensionPath !== "command:spawn-authority") {
+          run.error = String(event.error ?? event.message ?? "Worker disconnected");
+          stopRun(run, "process_failure");
+        } else if (event.method === "input") {
+          if (!handleWorkerDialog(run, event)) child.respond(String(event.id));
+        } else {
+          acknowledgeAuthority(run, event);
+          cancelWorkerPermission(run, event);
+        }
       });
+      await child.open({ id: run.id, runtimeId: run.runtimeId, parentRuntimeId, cwd: resourceCwd ?? run.childCwd,
+        executionCwd: resourceCwd ? run.childCwd : undefined, model: params.model, provider: params.provider,
+        accessMode: run.accessMode, workspaceId: run.worktree?.workspaceId ?? "", name: run.slug ?? runLabel(run),
+        profile: !!run.agentPromptPath, resume: !!run.childSessionFile,
+        tools: tools?.length ? [...new Set([...tools.filter(name => name !== "spawn" && name !== "spawn_control"),
+          ...(tools.includes("bash") ? ["bash_control"] : []), ...WORKER_TOOLS])] : undefined });
     } catch (error) {
       run.status = run.stopReason ? "aborted" : "error";
       run.error = `Subagent was not launched: ${error instanceof Error ? error.message : String(error)}`;
@@ -2422,7 +2104,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
               });
             }
           } catch {
-            // A terminated child may not be able to report its session path; run artifacts still retain its session directory.
+            // A terminated worker cannot be resumed for corrections without confirmed session identity.
           }
         }
         try {
@@ -2442,10 +2124,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (run.worktree && !run.integrationBlock && run.status !== "completed") {
           run.integrationBlock = { integration: "needs_parent", reason: `subagent status is ${run.status}` };
         }
-        if (progressPublishTimer) {
-          clearTimeout(progressPublishTimer);
-          progressPublishTimer = undefined;
-        }
         // dispose was awaited before capture; failed cleanup remains persisted
         // and blocks every later join and shared workspace mutation.
         run.settled = true;
@@ -2459,7 +2137,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         // already restored by a replacement runtime or publish to its UI.
         if (!retired) {
           writeStatus(run);
-          publishProgress(true);
+          publishSpawnStatus();
         }
         run.resolveFinished(run);
         if (!retired) announceCompletion(run);
@@ -2514,7 +2192,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     try {
       if (writer) await updateWorkspace(record!.id, (record) => { record.managedCleanupPending = run.id; });
       writeStatus(run);
-      appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: new Date().toISOString(), event: { type: "parent_assignment", sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignment: run.assignments.at(-1) } })}\n`);
+
       if (writer) await startRun(run, run.launch!);
       else { run.armTimeout?.(); run.resume!(); }
     } catch (error) {
@@ -2671,6 +2349,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if (retired) throw new Error("Cannot launch subagent from a retired runtime");
+      if (process.env.PI_CONSOLE_SERVICE !== "1" || ctx.mode !== "rpc") throw new Error("Workers require a pi-console service session");
       if (!validSlug(params.slug)) throw new Error("Invalid spawn slug: use 1–4 lowercase words of letters or numbers joined by single hyphens.");
       const title = typeof params.title === "string" ? cleanTitle(params.title) : "";
       if (!title) throw new Error("Invalid spawn title: provide a non-empty descriptive title.");
@@ -2987,7 +2666,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           const reply = { version: 1, ...request.reply, workerId: run.id, assignmentId: assignment.id, requestId: request.id };
           try {
             writeStatus(run);
-            appendFileSync(run.transcriptPath, `${JSON.stringify({ timestamp: request.resolvedAt, event: { type: "parent_reply", ...reply } })}\n`);
+
             recordPost("orchestrator", run.id, params.message!);
             run.child.respond(dialog, JSON.stringify(reply));
             run.pendingDialog = undefined;

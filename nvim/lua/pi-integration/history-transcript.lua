@@ -19,7 +19,6 @@ local function read_messages(contents)
 	local messages, permissions = {}, {}
 	for _, line in ipairs(vim.split(contents or "", "\n", { plain = true })) do
 		local record = decode_json(line)
-		local event = type(record) == "table" and record.event or nil
 		if type(record) == "table" and require("pi-integration.permission-output").add_record(messages, permissions, record) then
 			-- Decision entries update the row at the original request.
 		elseif type(record) == "table" and record.type == "message" and type(record.message) == "table" then
@@ -29,16 +28,6 @@ local function read_messages(contents)
 		elseif type(record) == "table" and (record.type == "compaction" or record.type == "branch_summary") then
 			table.insert(messages, { role = "assistant", syntheticSummary = true,
 				content = { { type = "text", text = record.type .. ": " .. tostring(record.summary or "") } } })
-		elseif type(event) == "table" then
-			if event.type == "entry_appended" and type(event.entry) == "table" then
-				require("pi-integration.permission-output").add_record(messages, permissions, event.entry)
-			elseif event.type == "message_end" and type(event.message) == "table" then
-				table.insert(messages, event.message)
-			elseif event.type == "tool_execution_start" or event.type == "tool_execution_update"
-				or event.type == "tool_execution_end" or event.type == "agent_end" or event.type == "agent_settled"
-				or event.type == "child_exit" then
-				table.insert(messages, event)
-			end
 		end
 	end
 	return messages
@@ -124,57 +113,19 @@ local function open_item(ctx, state, parent_win)
 	return false
 end
 
--- Read every page up to the file size seen by the first page. Records appended
--- while loading stay out of this snapshot.
-local function load_snapshot(ctx, query, callback)
-	local parts, snapshot = {}, nil
-	local function fetch(offset)
-		local payload = vim.tbl_extend("force", query, { view = "transcript", offset = offset })
-		if snapshot then payload.version, payload["end"] = snapshot.version, snapshot.size end
-		ctx.resources.read(payload, function(page)
-			snapshot = snapshot or { version = page.version, size = page.size, path = page.path }
-			table.insert(parts, page.text)
-			if page.nextOffset ~= nil and page.nextOffset ~= vim.NIL then
-				fetch(page.nextOffset)
-			else
-				snapshot.boundary = page["end"]
-				callback(snapshot, table.concat(parts))
-			end
-		end, function(error)
-			if ctx.close then ctx.close() end
-			ctx.ui.notify(error.message or "Could not read transcript")
-		end)
-	end
-	fetch(0)
-end
-
-function M.open(ctx, path, title, query, contents, subagent, opts)
-	assert(ctx.resources, "Session resources required")
+function M.open(ctx, path, title, query, contents, opts)
+	local raw_title = title .. " (raw)"
 	opts = opts or {}
-	query = query or { kind = "spawn", runId = path and path:match("/runs/([^/]+)/"), artifact = "transcript" }
-	local raw_title = (title or "Transcript") .. " (raw)"
 	if not contents then
-		if query.kind == "spawn" and query.artifact == "transcript" then
-			load_snapshot(ctx, query, function(snapshot, text)
-				M.open(ctx, snapshot.path, title, query, text, subagent, { snapshot = snapshot, view = opts.view })
-			end)
-		else
-			ctx.resources.document(query, function(text, page)
-				M.open(ctx, page.path, title, query, text, subagent, { view = opts.view })
-			end)
-		end
+		ctx.resources.document(query, function(text, page) M.open(ctx, page.path, title, query, text, opts) end)
 		return
 	end
-	local snapshot = opts.snapshot
-
 	local owner = ctx.state
-	floats.close_window(owner.spawn_win)
-	owner.spawn_win = nil
-	owner.spawn_buf = nil
+	floats.close_window(owner.history_win)
+	owner.history_win = nil
+	owner.history_buf = nil
 
 	local state = {
-		subagent = subagent,
-		members = ctx.members,
 		show_nested_tools = false,
 		tool_outputs = {},
 		next_tool_output_id = 0,
@@ -217,14 +168,13 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		col = col,
 		style = "minimal",
 		border = "rounded",
-		title = " " .. (ctx.resources and ("[" .. ctx.resources.label .. "] ") or "") .. (title or "Spawn transcript") .. " ",
+		title = " " .. (ctx.resources and ("[" .. ctx.resources.label .. "] ") or "") .. (title or "History") .. " ",
 		title_pos = "left",
-		footer = ctx.members and (ctx.send and subagent.messageable and " m message | b board | q back " or " b board | q back ") or query.kind == "spawn" and " r reload | gR raw | q back " or " r reload | gR raw | q close ",
+		footer = " r reload | gR raw | q close ",
 	})
 	state.transcript_win = win
-	owner.spawn_buf = buf
-	owner.spawn_win = win
-	if ctx.close then vim.api.nvim_create_autocmd("WinClosed", { pattern = tostring(win), once = true, callback = ctx.close }) end
+	owner.history_buf = buf
+	owner.history_win = win
 	vim.api.nvim_set_option_value("wrap", true, { win = win })
 	vim.api.nvim_set_option_value("number", false, { win = win })
 	vim.api.nvim_set_option_value("relativenumber", false, { win = win })
@@ -241,12 +191,12 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 
 	local close_win = function()
 		if buffer_utils.window_matches(win, buf) then floats.close_window(win) end
-		if owner.spawn_win == win then owner.spawn_win = nil end
-		if owner.spawn_buf == buf then owner.spawn_buf = nil end
+		if owner.history_win == win then owner.history_win = nil end
+		if owner.history_buf == buf then owner.history_buf = nil end
 	end
 	floats.close_on_win_leave(buf, close_win, { win = win, parent = ctx.window and ctx.window.parent or owner.transcript_win,
 		on_dismiss = function()
-			if owner.spawn_win == win then owner.spawn_win, owner.spawn_buf = nil, nil end
+			if owner.history_win == win then owner.history_win, owner.history_buf = nil, nil end
 			if not ctx.resources.current() then return end
 			ctx.resources.select()
 			if ctx.on_dismiss then ctx.on_dismiss() end
@@ -256,58 +206,18 @@ function M.open(ctx, path, title, query, contents, subagent, opts)
 		ctx.resources.select()
 		floats.dismiss_window(win)
 	end
-	vim.keymap.set("n", "q", dismiss, { buffer = buf, silent = true, desc = "Close spawn transcript" })
-	vim.keymap.set("n", "<Esc>", dismiss, { buffer = buf, silent = true, desc = "Close spawn transcript" })
-	if ctx.members then
-		vim.keymap.set("n", "b", function()
-			local view = vim.tbl_extend("force", ctx, { close = false })
-			require("pi-integration.team").open(view, subagent, true)
-		end, { buffer = buf })
-		if ctx.send and subagent.messageable then
-			vim.keymap.set("n", "m", function()
-				vim.ui.input({ prompt = "Message worker (shared with orchestrator): " }, function(text)
-					if text and vim.trim(text) ~= "" then ctx.send(subagent.runId, text) end
-				end)
-			end, { buffer = buf })
-		end
-	end
+	vim.keymap.set("n", "q", dismiss, { buffer = buf, silent = true, desc = "Close history transcript" })
+	vim.keymap.set("n", "<Esc>", dismiss, { buffer = buf, silent = true, desc = "Close history transcript" })
 	vim.keymap.set("n", "gR", function()
 		ctx.resources.open(query, raw_title, "json", nil, ctx.on_dismiss)
 	end, { buffer = buf, silent = true, desc = "Open raw paged transcript" })
 	vim.keymap.set("n", "r", function()
-		if ctx.close then return ctx.ui.notify("This session refreshes automatically") end
 		local view = {
 			at_bottom = pi_transcript.is_at_bottom(transcript_ctx(state)),
 			saved = vim.api.nvim_win_call(win, vim.fn.winsaveview),
 		}
-		M.open(ctx, path, title, query, nil, subagent, { view = view })
+		M.open(ctx, path, title, query, nil, { view = view })
 	end, { buffer = buf, silent = true, desc = "Reload transcript, keeping the scroll position" })
-	if snapshot and snapshot.boundary ~= nil and snapshot.boundary ~= vim.NIL then
-		-- Tail complete records only, preserving the scroll position for readers.
-		local timer, busy = vim.uv.new_timer(), false
-		local function stop()
-			if not timer:is_closing() then timer:stop(); timer:close() end
-		end
-		vim.api.nvim_create_autocmd("WinClosed", { pattern = tostring(win), once = true, callback = stop })
-		local probe = vim.tbl_extend("force", query, { view = "transcript", offset = snapshot.boundary, version = snapshot.version })
-		timer:start(3000, 3000, vim.schedule_wrap(function()
-			if busy or timer:is_closing() then return end
-			if not buffer_utils.window_matches(win, buf) then stop(); return end
-			busy = true
-			ctx.resources.peek(probe, function(ok, page)
-				busy = false
-				if not ok then stop(); return end
-				probe.offset = page["end"]
-				if page.text == "" or not buffer_utils.window_matches(win, buf) then return end
-				local at_bottom = pi_transcript.is_at_bottom(transcript_ctx(state))
-				local saved = vim.api.nvim_win_call(win, vim.fn.winsaveview)
-				contents = contents .. page.text
-				refresh()
-				if at_bottom then pi_transcript.scroll_to_bottom(transcript_ctx(state))
-				else vim.api.nvim_win_call(win, function() vim.fn.winrestview(saved) end) end
-			end)
-		end))
-	end
 	vim.keymap.set("n", "<CR>", function()
 		if activity.toggle_html_source() then return end
 		if not require("pi-integration.utils.markdown-links").follow((owner.workspace or {}).cwd, ctx.resources) then

@@ -383,7 +383,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (!identifier(p.sessionId) || typeof p.label !== "string") throw new CommandError("invalid_command", "Invalid attachment");
             // A reattaching frontend names the snapshot it still holds and receives only changed sections.
             const known = snapshotCursor(p.known);
-            const target = owner.lookup(p.sessionId);
+            const target = owner.attachmentTarget(p.sessionId);
             if (!target) throw new CommandError("session_unavailable", "Session is not live; reconnect to restore a suspended session, or explicitly reopen it");
             detach();
             session = target;

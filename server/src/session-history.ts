@@ -6,7 +6,7 @@ import { CommandError } from "./session-commands.js";
 import { readResource, type ResourceContext } from "./resource-reads.js";
 
 /** Best-effort saved-history fallback. Complex projections remain worker-owned. */
-export async function savedHistoryPreview(context: ResourceContext): Promise<FrontendHistory | undefined> {
+export async function savedHistoryPreview(context: ResourceContext, workerHistory = false): Promise<FrontendHistory | undefined> {
   let page = await readResource(context, { kind: "history" });
   const version = page.version;
   let text = page.text;
@@ -26,9 +26,9 @@ export async function savedHistoryPreview(context: ResourceContext): Promise<Fro
     const entry: unknown = JSON.parse(line);
     if (!object(entry)) return;
     if (entry.type === "session") continue;
-    // Only ordinary messages and inert metadata. Compaction, context edits and
-    // custom-message projection belong to the worker, including future types.
-    if (!["message", "thinking_level_change", "model_change", "usage", "custom", "label", "session_info"].includes(String(entry.type))) return;
+    // Closed workers have no runtime to project their history. Preserve the
+    // selected branch, including directed messages and compaction boundaries.
+    if (!workerHistory && !["message", "thinking_level_change", "model_change", "usage", "custom", "label", "session_info"].includes(String(entry.type))) return;
     if (typeof entry.id !== "string" || entries.has(entry.id)
       || entry.parentId !== null && typeof entry.parentId !== "string") return;
     entries.set(entry.id, entry);
@@ -43,7 +43,13 @@ export async function savedHistoryPreview(context: ResourceContext): Promise<Fro
     if (seen.size % 128 === 0) { await yieldTurn(); context.check(); }
     const entry = entries.get(leaf);
     if (!entry) return;
-    if (entry.type === "message") {
+    if (entry.type === "custom_message" && entry.display !== false) {
+      entry.message = { role: "custom", customType: entry.customType, content: entry.content, details: entry.details,
+        display: true, timestamp: Date.parse(String(entry.timestamp)) };
+    } else if (entry.type === "compaction" || entry.type === "branch_summary") {
+      entry.message = { role: "custom", customType: entry.type, content: entry.summary, display: true, timestamp: Date.parse(String(entry.timestamp)) };
+    }
+    if (entry.type === "message" || entry.message) {
       if (!object(entry.message) || typeof entry.message.role !== "string") return;
       const { message, key } = historyMessage(entry.message as PiMessage);
       messages.push(message);

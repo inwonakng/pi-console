@@ -13,7 +13,7 @@ import { validEffectiveTitle } from "./session-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, leastUsedGroupColor, openStorage, privateDirectory, privateJson,
   readManagedMetadata, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
 export type { CatalogSession, Channel } from "./catalog-storage.js";
-export type CatalogSummary = Pick<CatalogSession, "id" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived">;
+export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -117,8 +117,8 @@ export class SessionCatalog {
   list(): CatalogSession[] { return this.listSessions(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listSessions(false).map(({ id, cwd, name, lastFailure, createdAt, group, pinned, archived }) =>
-      ({ id, cwd, name, lastFailure, createdAt, group, pinned, archived }));
+    return this.listSessions(false).map(({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived }) =>
+      ({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived }));
   }
 
   listGroups(): { name: string; color?: string }[] {
@@ -223,6 +223,7 @@ export class SessionCatalog {
         if (command.action === "assign" || command.action === "pin") {
           const session = this.findMetadata(command.sessionId);
           if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
+          if (session.parentSessionId) throw new CommandError("invalid_command", "Workers belong to their orchestrator");
           if (command.action === "assign") {
             if (command.group !== null) this.addGroup(command.group);
             if (session.group === (command.group ?? undefined)) return;
@@ -255,14 +256,16 @@ export class SessionCatalog {
     });
   }
 
-  async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true; group?: string }, admission?: () => void): Promise<CatalogSession> {
+  async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true; group?: string }, admission?: () => void,
+    worker?: { id: string; parentSessionId: string; name: string }): Promise<CatalogSession> {
     if (!isAbsolute(cwd)) throw new Error("Session cwd must be an absolute host directory");
     return this.serial(async () => {
       await this.storageCapacity(4096, false);
       const directory = await realpath(cwd);
       if (!(await lstat(directory)).isDirectory()) throw new Error("Session cwd must be a host directory");
-      const id = randomUUID();
-      const session: CatalogSession = { id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
+      const id = worker?.id ?? randomUUID();
+      if (worker && this.findMetadata(id)) throw new Error("Worker session already registered");
+      const session: CatalogSession = { ...worker, id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
         group: host?.group, ...(host?.provisional ? { provisional: true } : {}) };
       const file = await open(join(this.root, "sessions", `${id}.jsonl`), "wx", 0o600);
       try {
@@ -335,7 +338,7 @@ export class SessionCatalog {
     name = name?.trim() || undefined;
     await this.serial(() => {
       const session = this.get(id);
-      if (session.name === name || session.deleted) return;
+      if (session.parentSessionId || session.name === name || session.deleted) return;
       this.transaction(() => {
         session.name = name;
         this.updateSession(session);
@@ -367,7 +370,7 @@ export class SessionCatalog {
       await this.serial(() => {
         const current = this.getMetadata(session.id);
         if (current.deleted || current.ownerEpoch !== undefined) return;
-        const titleChanged = current.name !== metadata.name;
+        const titleChanged = !current.parentSessionId && current.name !== metadata.name;
         const activityChanged = !(Date.parse(metadata.lastActivityAt) <= Date.parse(current.lastActivityAt ?? current.createdAt));
         if (!titleChanged && !activityChanged) return;
         this.transaction(() => {

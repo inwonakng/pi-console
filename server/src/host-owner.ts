@@ -1,5 +1,6 @@
 import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./session-history.js";
 import { lstat, open } from "node:fs/promises";
+import { WorkerSession, workerLaunch, WORKER_REQUEST } from "./worker-session.js";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { tmpdir } from "node:os";
@@ -65,6 +66,7 @@ type SessionActivity = {
   }[];
 };
 export type OwnedSessionState = SessionActivity & {
+  parentSessionId?: string;
   sessionId: string;
   serviceEpoch: string;
   runtimeRevision: number;
@@ -281,11 +283,25 @@ export class HostOwner {
   /** Lookup never starts a worker or repeats trust/workspace initialization. */
   lookup(id: string): OwnedSession | undefined {
     const session = this.sessions.get(id);
-    return session && !session.finished ? session : undefined;
+    return session && (!session.finished || session.parentSessionId) ? session : undefined;
+  }
+
+  /** Attach saved workers without launching Pi or reviving assignment authority. */
+  attachmentTarget(id: string): OwnedSession | undefined {
+    const live = this.lookup(id);
+    if (live) return live;
+    const record = this.catalog.get(id);
+    if (!record.parentSessionId || record.deleted || record.ownerEpoch) return;
+    const parent = this.catalog.getMetadata(record.parentSessionId);
+    if (parent.deleted || parent.archived) return;
+    const saved = new OwnedSession(this.catalog, record, this.options, 0);
+    this.sessions.set(id, saved);
+    return saved;
   }
 
   private savedRecord(id: string): CatalogSession {
     const record = this.catalog.get(id);
+    if (record.parentSessionId) throw new CommandError("session_unavailable", "Manage the orchestrator instead");
     if (record.deleted) throw new CommandError("session_unavailable", "Session was deleted; receipts and workspace recovery data remain available");
     if (record.ownerEpoch || this.sessions.get(id) && !this.sessions.get(id)!.finished) {
       throw new CommandError("session_busy", "Open conversations are protected. Use current control to explicitly stop the session before archiving/deleting it.");
@@ -398,6 +414,10 @@ export class HostOwner {
 
   /** Register synchronously, before any file checks, commits or child startup. */
   resume(id: string, recoverOnly = false): OwnedSession {
+    return this.openSession(id, recoverOnly);
+  }
+
+  private openSession(id: string, recoverOnly: boolean, assignment?: WorkerSession): OwnedSession {
     this.assertOpen();
     if (this.workspaceCleanupRunning) throw new CommandError("session_busy", "Workspace cleanup in progress; retry opening the session");
     this.catalog.assertExecutionAllowed();
@@ -405,20 +425,55 @@ export class HostOwner {
     const record = this.catalog.get(id);
     if (record.archived || record.deleted) throw new CommandError("session_unavailable", "Explicitly unarchive before resuming; deleted sessions cannot resume");
     const previous = this.sessions.get(id);
+    if (record.parentSessionId && !assignment) {
+      throw new CommandError("session_unavailable", "Only the orchestrator can start a worker");
+    }
     if (previous && !previous.finished) {
+      if (assignment) throw new Error("Worker already running");
       if (recoverOnly && (record.stopReason === "user" || !previous.recoverable)) throw new CommandError("session_unavailable", "Session is stopping or failed; explicitly reopen it after cleanup");
       return previous;
     }
     if (record.ownerEpoch) throw new Error("Session has unresolved ownership; recovery is required");
     if (recoverOnly && record.stopReason !== "service_shutdown") throw new CommandError("session_unavailable", "Session was not stopped by service shutdown; explicitly reopen it first");
+    if (assignment && previous) {
+      previous.resumeWorker(assignment);
+      return previous;
+    }
     const previousState = previous?.snapshot();
     const session = new OwnedSession(this.catalog, record, this.options, previousState?.runtimeRevision ?? 0, previousState?.sequence ?? 0, () => {
       if (this.savedMutations.size || this.workspaceCleanupRunning) throw new CommandError("session_busy", "Saved-session operation or workspace cleanup in progress; retry workspace changes explicitly after inspecting its outcome");
     }, (notification) => {
       if (!this.closing) this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, sessionId: id });
-    }, previous?.retainedTranscript());
+    }, previous?.retainedTranscript(), this, assignment);
     this.sessions.set(id, session);
     return session;
+  }
+
+  async workerRequest(parent: OwnedSession, input: unknown): Promise<unknown> {
+    if (!object(input) || this.sessions.get(parent.id) !== parent || parent.assignment) throw new Error("Invalid worker owner");
+    if (input.action === "open") {
+      const launch = workerLaunch(input.launch);
+      const check = () => {
+        if (!parent.recoverable || this.sessions.get(parent.id) !== parent || this.closing) throw new Error("Orchestrator is closing");
+      };
+      check();
+      const record = launch.resume ? this.catalog.get(launch.id) : await this.catalog.create(launch.cwd, undefined, check,
+        { id: launch.id, parentSessionId: parent.id, name: launch.name });
+      check();
+      if (record.parentSessionId !== parent.id) throw new Error("Worker belongs to another orchestrator");
+      const link = new WorkerSession(parent.id, launch);
+      const session = this.openSession(record.id, false, link);
+      try { await link.ready; } catch (error) { await session.stop(); throw error; }
+      return;
+    }
+    const session = typeof input.sessionId === "string" ? this.sessions.get(input.sessionId) : undefined;
+    if (!session?.assignment || session.assignment.parentId !== parent.id || session.assignment.launch.runtimeId !== input.runtimeId)
+      throw new Error("Unknown worker or stale assignment runtime");
+    return session.workerRequest(input);
+  }
+
+  async stopWorkers(parent: OwnedSession): Promise<void> {
+    await Promise.all([...this.sessions.values()].filter(child => child.assignment?.parentId === parent.id).map(child => child.stop()));
   }
 
   hostStatus(epoch: string, id: string): HostReceipt | { status: "unknown" } {
@@ -553,12 +608,12 @@ export class HostOwner {
       const protectedSessions = new Set<string>();
       const protectedCwds: string[] = [];
       for (const record of this.catalog.list()) {
-        const live = this.lookup(record.id);
-        if (live) {
+        const live = this.sessions.get(record.id);
+        if (live && !live.finished) {
           if (live.summary().phase !== "ready" || live.workspaceTransitionPending) return;
           protectedCwds.push(live.summary().cwd);
         }
-        if (live || Date.parse(record.lastActivityAt ?? record.createdAt) >= cutoff
+        if (live && !live.finished || Date.parse(record.lastActivityAt ?? record.createdAt) >= cutoff
           || record.acceptedQueue?.some(item => item.status !== "failed")) protectedSessions.add(this.catalog.sessionFile(record.id));
       }
       this.workspaceCleanupRunning = true;
@@ -724,17 +779,58 @@ export class OwnedSession {
   private restartReady?: { resolve: () => void; reject: (error: Error) => void };
   private done = false;
   private wake?: () => void;
-  private readonly running: Promise<void>;
+  private running: Promise<void>;
 
   constructor(private readonly catalog: SessionCatalog, private readonly record: CatalogSession, private readonly options: HostOwnerOptions & { environment: NodeJS.ProcessEnv }, revision: number, sequence = 0, private readonly assertSavedIdle: () => void = () => {},
     private readonly notify: (notification: DesktopNotification) => void = () => {},
-    private readonly previousTranscript?: { preview: FrontendHistory; version: string; piSessionId: string }) {
+    private readonly previousTranscript?: { preview: FrontendHistory; version: string; piSessionId: string },
+    private readonly host?: HostOwner, public assignment?: WorkerSession) {
     this.runtimeRevision = revision;
     this.sequence = sequence;
+    this.running = Promise.resolve().then(async () => {
+      if (!record.parentSessionId || assignment) return this.run();
+      await this.loadPreview();
+      if (this.preview) this.retain({ type: "history", ...this.preview });
+      else this.error = new Error("Saved worker history is unavailable");
+      this.phase = this.error ? "failed" : "stopped";
+      this.done = true;
+      this.changed();
+    });
+  }
+
+  // A quiescent writer has no process. Corrections reuse its session, including
+  // subscribers and history, but never the previous runtime's authority.
+  resumeWorker(assignment: WorkerSession): void {
+    if (!this.finished || this.cleanupError || !this.assignment || this.assignment.parentId !== assignment.parentId)
+      throw new Error("Worker is not available for corrections");
+    this.assignment = assignment;
+    this.control.revoke();
+    this.worker = undefined;
+    this.workerRevision = 0;
+    this.runtimeRevision++;
+    this.serviceStopping = this.stopRequested = this.done = false;
+    this.error = this.exit = undefined;
+    this.phase = "initializing";
     this.running = Promise.resolve().then(() => this.run());
+    this.changed();
+  }
+
+  async workerRequest(input: Record<string, unknown>): Promise<unknown> {
+    if (input.action === "stop") return this.stop();
+    if (!this.worker || !this.assignment) throw new Error("Worker has no runtime");
+    return this.assignment.request(input, this.worker);
+  }
+
+  private privateEvent(event: PiEvent, reply: (value?: string) => void): boolean {
+    if (this.assignment) return this.assignment.event(event, reply);
+    if (!this.host || event.type !== "extension_ui_request" || event.method !== "input" || !event.title.startsWith(WORKER_REQUEST)) return false;
+    void this.host.workerRequest(this, JSON.parse(event.title.slice(WORKER_REQUEST.length))).then(
+      result => reply(JSON.stringify({ result })), error => reply(JSON.stringify({ error: String(error) })));
+    return true;
   }
 
   get id(): string { return this.record.id; }
+  get parentSessionId(): string | undefined { return this.record.parentSessionId; }
   get name(): string | undefined { return this.conversation.sessionState?.sessionName; }
   get finished(): boolean { return this.done && !this.lifecyclePending; }
   get recoverable(): boolean { return !this.stopRequested && !this.error && !this.done; }
@@ -777,7 +873,7 @@ export class OwnedSession {
       const retained = this.previousTranscript;
       const preview = retained?.piSessionId === this.record.piSessionId && retained.version === version ? retained.preview
         : await savedHistoryPreview({ sessionFile, cwd: this.record.cwd, workspaceRoot: this.record.cwd,
-          workspacesRoot: join(this.catalog.root, "workspaces"), tempRoot: tmpdir(), skillPaths: [], liveOutputPaths: [], check });
+          workspacesRoot: join(this.catalog.root, "workspaces"), tempRoot: tmpdir(), skillPaths: [], liveOutputPaths: [], check }, !!this.parentSessionId);
       if (!preview || fingerprint(await lstat(sessionFile, { bigint: true })) !== version) return;
       check();
       this.preview = preview;
@@ -986,22 +1082,41 @@ export class OwnedSession {
    */
   async command(input: SessionCommand, admission?: () => void): Promise<CommandReceipt> {
     const command = sessionCommand(input);
+    if (this.parentSessionId && !command.operation.startsWith("control.") && command.operation !== "team.message")
+      throw new CommandError("session_unavailable", "Worker sessions accept only directed messages");
     if (command.sessionId !== this.id) return Promise.reject(new CommandError("invalid_command", "Command targets another session"));
     if (command.serviceEpoch !== this.catalog.epoch) return Promise.reject(new CommandError("stale_epoch", "Command belongs to another service epoch"));
+    if (this.parentSessionId) {
+      const parent = this.host?.lookup(this.parentSessionId);
+      if (!parent || command.operation === "team.message" && command.payload.id !== this.id) throw new CommandError("invalid_command", "Message must address the attached worker");
+      return parent.admitCommand(command, admission, this);
+    }
+    return this.admitCommand(command, admission);
+  }
+
+  // Serialize a worker intervention with other operations on the orchestrator.
+  // The viewer grant, command identity and receipt still belong to the worker.
+  private admitCommand(command: SessionCommand, admission?: () => void, sender: OwnedSession = this): Promise<CommandReceipt> {
     if (this.admitting >= 128) return Promise.reject(new CommandError("command_limit", "Service command admission limit exceeded"));
     this.admitting++;
     const task = this.admission.then(async () => {
       admission?.();
-      this.control.attached(command.attachmentId);
+      sender.control.attached(command.attachmentId);
       const fingerprint = commandFingerprint(command);
       const existing = this.catalog.commandRecord(command.serviceEpoch, command.id);
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new CommandError("command_conflict", "Command ID was used for a different mutation");
         return existing.receipt;
       }
-      this.control.authorize(command);
-      const recipient = this.control.snapshot();
-      const worker = this.commandRuntime(command.runtimeRevision);
+      sender.control.authorize(command);
+      const recipient = sender.control.snapshot();
+      if (sender !== this) {
+        if (command.runtimeRevision !== sender.runtimeRevision) throw new CommandError("stale_runtime", "Worker runtime changed");
+        if (!this.subagentRuns.some(run => run.runId === sender.id && run.messageable) && command.operation !== "control.release")
+          throw new CommandError("session_unavailable", "Worker is closed");
+      }
+      const revision = sender === this ? command.runtimeRevision : this.runtimeRevision;
+      const worker = this.commandRuntime(revision);
       if (this.bundled?.operation === "session.handoff" && !command.operation.startsWith("control.")
         && !command.operation.startsWith("interaction.")
         && !["turn.abort", "session.kill", "retry.abort", "shell.abort", "queue.release"].includes(command.operation)) {
@@ -1018,11 +1133,11 @@ export class OwnedSession {
       const rename = command.operation === "session.rename" ? this.prepareRename(command, worker) : undefined;
       if (this.bundled && contextOperation(this.bundled.operation) && ["prompt.submit", "queue.edit"].includes(command.operation)) throw new CommandError("session_busy", "History transition pending; retain text and review after arrival");
       if (isNative(command)) this.assertNativeReady(command);
-      const bundled = isBundled(command) ? this.prepareBundled(command, worker) : undefined;
+      const bundled = isBundled(command) ? this.prepareBundled({ ...command, runtimeRevision: revision }, worker) : undefined;
       if (command.operation === "session.restart") this.assertBashIdle();
       if ((command.operation === "session.restart" || command.operation === "session.kill") && this.lifecyclePending) throw new CommandError("session_busy", "Session lifecycle operation pending");
       if (command.operation === "interaction.respond" || command.operation === "interaction.cancel") this.interactionResponse(command);
-      const receipt: CommandReceipt = { id: command.id, sessionId: this.id, serviceEpoch: this.catalog.epoch,
+      const receipt: CommandReceipt = { id: command.id, sessionId: sender.id, serviceEpoch: this.catalog.epoch,
         runtimeRevision: command.runtimeRevision, operation: command.operation, status: "accepted" };
       if (isNative(command)) {
         if ("text" in command.payload) receipt.result = { submittedText: command.payload.text };
@@ -1052,14 +1167,14 @@ export class OwnedSession {
         else if (this.bundled) this.bundledInterrupt = bundled;
         else this.bundled = bundled;
       }
-      this.publish({ command: receipt, ...(this.bundled === bundled && busyOperation(bundled) ? { owner: this.ownerState() } : {}) });
+      sender.publish({ command: receipt, ...(this.bundled === bundled && busyOperation(bundled) ? { owner: sender.ownerState() } : {}) });
       // Control effects are ordered before the next admission. A lost takeover
       // acknowledgment can never cause a duplicate to steal control again.
       if (command.operation.startsWith("control.")) {
         let error: unknown;
-        try { this.commandRuntime(command.runtimeRevision); this.control.apply(command); }
+        try { this.commandRuntime(revision); sender.control.apply(command); }
         catch (failure) { error = failure; }
-        this.trackCommand(this.finishCommand(receipt, error));
+        this.trackCommand(sender.finishCommand(receipt, error));
       } else if (command.operation === "prompt.submit" || command.operation.startsWith("queue.")) {
         let error: unknown;
         try {
@@ -1088,7 +1203,7 @@ export class OwnedSession {
         this.lifecycle = this.executeLifecycle(command, receipt).catch((error: unknown) => this.commandFailure(error));
       } else if (command.operation === "workspace.review.save" || command.operation === "workspace.review.stage"
         || command.operation === "workspace.review.unstage" || command.operation === "workspace.review.restore") this.trackCommand(this.editReview(command, receipt, admission));
-      else if (bundled) this.trackCommand(this.executeBundled(receipt, bundled));
+      else if (bundled) this.trackCommand(this.executeBundled(receipt, bundled, sender));
       else if (isNative(command)) {
         this.nativePending++;
         const task = this.executeNative(command, receipt);
@@ -1104,6 +1219,7 @@ export class OwnedSession {
 
   /** Management admission shares ordering and receipts, but never touches controller grants. */
   manage(input: ManagementCommand, admission?: () => void): Promise<CommandReceipt> {
+    if (this.parentSessionId) throw new CommandError("session_unavailable", "Manage this worker through its orchestrator");
     const command = managementCommand(input);
     if (command.sessionId !== this.id) throw new CommandError("invalid_command", "Management targets another session");
     if (command.serviceEpoch !== this.catalog.epoch) throw new CommandError("stale_epoch", "Host service changed");
@@ -1494,7 +1610,7 @@ export class OwnedSession {
         runtimeId, sessionId: this.record.piSessionId, sessionFile: this.catalog.sessionFile(this.id), payload: command.payload })}` };
   }
 
-  private async executeBundled(receipt: CommandReceipt, flight: BundledFlight): Promise<void> {
+  private async executeBundled(receipt: CommandReceipt, flight: BundledFlight, sender: OwnedSession = this): Promise<void> {
     const outcome = structuredClone(receipt);
     const unconfirmed = flight.operation === "history.delete"
       ? "Pi couldn't confirm the deletion. Reopen the session and check the history tree before trying again."
@@ -1635,7 +1751,7 @@ export class OwnedSession {
         if (this.bundled === flight) this.bundled = undefined;
         if (this.bundledInterrupt === flight) this.bundledInterrupt = undefined;
         this.bashFlights.delete(flight.invocationId);
-        this.publish({ command: outcome, ...(busy ? { owner: this.ownerState() } : {}) });
+        sender.publish({ command: outcome, ...(busy ? { owner: sender.ownerState() } : {}) });
       });
       this.admission = completion.then(() => undefined, () => undefined);
       await completion;
@@ -1716,15 +1832,16 @@ export class OwnedSession {
   private async resourceRead(method: "resource.read" | "resource.complete", input: unknown, admission: () => void): Promise<unknown> {
     if (!object(input) || !Number.isSafeInteger(input.runtimeRevision)) throw new CommandError("invalid_command", "Missing resource context");
     const { runtimeRevision, ...payload } = input;
-    // Retained logs need no live process. Inspection never resumes/adopts jobs.
-    if (method === "resource.read" && payload.kind === "bash-job" && this.done) {
+    // Team records and retained logs need no runtime, including during review.
+    if (method === "resource.read" && (payload.kind === "team" || payload.kind === "bash-job" && this.done)) {
       const check = () => {
         admission(); this.catalog.assertExecutionAllowed();
-        if (Number(runtimeRevision) !== this.runtimeRevision || !this.done || this.catalog.get(this.id).deleted) throw new CommandError("stale_runtime", "Bash inspection context changed");
+        if (Number(runtimeRevision) !== this.runtimeRevision || this.catalog.get(this.id).deleted) throw new CommandError("stale_runtime", "Inspection context changed");
       };
       check();
-      await this.catalog.validateSessionFile(this.id);
-      const data = await readResource({ sessionFile: this.catalog.sessionFile(this.id), sessionId: this.record.piSessionId, cwd: this.record.cwd, workspaceRoot: this.record.cwd,
+      const ownerId = payload.kind === "team" ? this.record.parentSessionId ?? this.id : this.id;
+      await this.catalog.validateSessionFile(ownerId);
+      const data = await readResource({ sessionFile: this.catalog.sessionFile(ownerId), sessionId: this.record.piSessionId, cwd: this.record.cwd, workspaceRoot: this.record.cwd,
         workspacesRoot: join(this.catalog.root, "workspaces"), tempRoot: tmpdir(), skillPaths: [], liveOutputPaths: [], check }, payload);
       return { runtimeRevision, data };
     }
@@ -1858,7 +1975,7 @@ export class OwnedSession {
     const { provisional, lastFailure } = this.catalog.getMetadata(this.id);
     return { ...structuredClone({
       ...this.activity(interactions.pending.some((item) => !item.submitted)), sessionId: this.id, serviceEpoch: this.catalog.epoch, runtimeRevision: this.runtimeRevision,
-      phase: this.phase, provisional: provisional === true,
+      phase: this.phase, parentSessionId: this.record.parentSessionId, provisional: provisional === true,
       handoffId: this.bundled?.operation === "session.handoff" ? this.bundled.invocationId : undefined,
       trust: this.trust, workspace: this.workspace, piState: this.conversation.sessionState,
       controller: this.control.snapshot(), error: this.error?.message, lastFailure,
@@ -2223,7 +2340,9 @@ export class OwnedSession {
           binary: this.options.binary, appRoot: this.options.appRoot, cwd: header.cwd,
           sessionDirectory: join(this.catalog.root, "sessions"), workspaceRoot: join(this.catalog.root, "workspaces"),
           session: { file: this.catalog.sessionFile(this.id) }, environment: this.options.environment,
-          provider: this.options.provider, model: this.options.model,
+          provider: this.assignment?.launch.provider ?? this.options.provider, model: this.assignment?.launch.model ?? this.options.model,
+          assignment: this.assignment?.options(join(this.catalog.root, "workspaces")),
+          privateEvent: (event, reply) => this.privateEvent(event, reply),
           assertExecutionAllowed: () => this.catalog.assertExecutionAllowed(),
           onEvent: (event) => this.event(event),
           onDispatch: (command) => this.dispatch(command),
@@ -2259,6 +2378,7 @@ export class OwnedSession {
       this.checkRunning();
       if (!this.conversation.hydrated) throw new Error("Pi conversation did not reach a stable startup snapshot");
       this.phase = "ready";
+      this.assignment?.started();
       this.changed();
       this.restartReady?.resolve();
       this.restartReady = undefined;
@@ -2272,6 +2392,7 @@ export class OwnedSession {
       const describeFailure = () => workerFailure(this.error, { serviceEpoch: this.catalog.epoch,
         runtimeRevision: this.runtimeRevision, phase: this.phase }, this.exit);
       try {
+        if (!this.assignment) await this.host?.stopWorkers(this);
         if (this.worker) {
           this.exit = await this.worker.stop();
           this.syncRevision();
@@ -2312,6 +2433,7 @@ export class OwnedSession {
       this.previewGeneration++;
       this.phase = this.error ? "failed" : "stopped";
       this.done = true;
+      this.assignment?.end(this.error);
       this.changed();
     }
   }

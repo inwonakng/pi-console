@@ -1,5 +1,4 @@
 local M = {}
-local transcript = require("pi-integration.spawn-transcript")
 local messages = require("pi-integration.utils.message")
 
 function M.label(id, members)
@@ -9,17 +8,13 @@ function M.label(id, members)
 	return id == "orchestrator" and "Orchestrator" or id == "user" and "You" or messages.subagent_label({ runId = id })
 end
 
-function M.open(ctx, worker, board)
+function M.open(ctx, selected)
 	if not ctx.resources.current() then return end
 	if #ctx.members == 0 then
 		if ctx.close then ctx.close() end
 		return ctx.ui.notify("No workers in this session")
 	end
-	if not board then
-		return transcript.open(ctx, nil, messages.subagent_title(worker),
-			{ kind = "spawn", runId = worker.runId, artifact = "transcript" }, nil, worker)
-	end
-	local selected = worker and worker.runId or nil
+
 	local buf = vim.api.nvim_create_buf(false, true)
 	ctx.resources.qualify(buf, "Team board")
 	vim.bo[buf].bufhidden = "wipe"
@@ -67,7 +62,7 @@ function M.open(ctx, worker, board)
 		if not post then return end
 		local id = post.to == "orchestrator" and post.from or post.to
 		for _, run in ipairs(ctx.members) do
-			if run.runId == id then M.open(vim.tbl_extend("force", ctx, { close = false }), run, false); return end
+			if run.runId == id then close(); ctx.open(id); return end
 		end
 	end)
 	local query = { kind = "team", view = "transcript", offset = 0 }
@@ -88,9 +83,9 @@ end
 
 -- A standalone overview has no conversation attachment. Inspect with a viewer
 -- connection only; never take control away from the parent's editor.
-function M.from_list(entry, worker, board)
+function M.from_list(entry, worker)
 	local frontend = require("pi-integration.service-frontend")
-	if frontend.controls_session(entry) then return frontend.show_team(worker, board == true) end
+	if frontend.controls_session(entry) then return frontend.show_team(worker) end
 	if not entry.subagent_runs or #entry.subagent_runs == 0 then return vim.notify("No workers in this session") end
 	local host = require("pi-integration.service-hosts").find(entry.host_id)
 	if not host or not host.connected or not entry.live then return vim.notify("Session is unavailable") end
@@ -107,8 +102,11 @@ function M.from_list(entry, worker, board)
 				key = entry.id, request = connection.request, notify = vim.notify,
 				stamp = function() return { revision = entry.runtime_revision } end,
 				current = function() return not connection.closed end })
-			M.open({ state = state, members = entry.subagent_runs, resources = resource, ui = { notify = vim.notify },
-				close = connection.close }, worker, board)
+			M.open({ members = entry.subagent_runs, resources = resource, ui = { notify = vim.notify },
+				close = connection.close, open = function(id)
+					local opened, err = require("pi-integration.service-hosts").open({ host_id = entry.host_id, session_id = id })
+					if not opened then vim.notify(err) end
+				end }, worker and worker.runId)
 		end)
 	end)
 end

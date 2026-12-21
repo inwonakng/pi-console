@@ -13,6 +13,7 @@ export type Channel = "stable" | "dev";
 export type CatalogSession = {
   id: string;
   piSessionId: string;
+  parentSessionId?: string;
   cwd: string;
   createdAt: string;
   lastActivityAt?: string;
