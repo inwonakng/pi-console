@@ -63,7 +63,7 @@ current turn finishes. In the message editor, Ctrl+Enter saves; `:q` or `:q!`
 closes without submitting further changes.
 
 Consecutive thinking, tool, skill, and permission rows form one activity whose
-header summarizes changed files, subagents, failures, and steps. Press Enter on
+header summarizes changed files, failures, and steps. Press Enter on
 the header to expand or collapse it, or on an individual row to inspect its
 output. Activities stay collapsed unless you toggle them; a running item stays
 visible below the fold until it finishes.
@@ -94,7 +94,6 @@ history remains viewable. Resolve any child workspaces before handing off.
 
 Use `<leader>ps` or `:PiSide` to open the most recently used side chat for this
 main session, creating one if needed. Use the same key to hide it.
-Use `<leader>pS` to inspect subagents.
 It has a transcript float above an editable input float. Normal Vim editing,
 including Escape and macro recording, remains available. In normal mode,
 Ctrl+K focuses the transcript and Ctrl+J focuses the input. Ctrl+Enter sends.
@@ -253,14 +252,6 @@ Codemode's internal tools stay within its parent call rather than appearing as
 separate transcript entries. Its detail view shows JavaScript-highlighted source
 and wrapped output, reading Pi's full saved output when available. If that
 temporary file is unavailable, the view labels the truncated recorded fallback.
-
-</details>
-
-<details>
-<summary>Subagent transcript</summary>
-
-You can check what a subagent is doing without leaving the parent conversation.
-Use the subagent menu to open its transcript or send it instructions.
 
 </details>
 
@@ -585,7 +576,8 @@ Tool selection is separate from permissions.
 
 Workers are sessions under their orchestrator, not separate groups or pins.
 Expand the orchestrator in the overview and open a worker to see its own
-conversation. In Neovim, use `<leader>pS` in a worker to return to its parent.
+conversation. In Neovim, `<leader>pS` lists workers with session, board, join and
+stop actions; in a worker it returns to the parent.
 Open the team board with `b` in the overview or `<leader>pB` in a session.
 The board starts filtered to the selected worker; use `f` to change the filter
 and `/` to search. On the web, select **Team**.

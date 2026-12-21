@@ -2,7 +2,6 @@ local bash_job_output = require("pi-integration.bash-job-output")
 local floats = require("pi-integration.floats")
 local json = require("pi-integration.utils.json")
 local message_utils = require("pi-integration.utils.message")
-local spawn_interaction = require("pi-integration.spawn-interaction")
 local time_utils = require("pi-integration.utils.time")
 
 local M = {}
@@ -486,26 +485,6 @@ local function question_output(output)
 	return table.concat(lines, "\n"), "text"
 end
 
-local function agent_exchange_title(output)
-	if output.name == "spawn_question" then return "Question to orchestrator" end
-	if output.name == "spawn_report" then return "Assignment report" end
-	return nil
-end
-
-local function agent_output(output)
-	if not agent_exchange_title(output) then return nil end
-	local context = message_utils.agent_context(output.text)
-	local details = type(output.details) == "table" and output.details or {}
-	local args = type(output.args) == "table" and output.args or {}
-	local response = context and message_utils.agent_payload_text(context.payload) or nil
-	response = type(details.text) == "string" and details.text or response
-	local body = output.name == "spawn_question" and args.question
-		or message_utils.agent_payload_text({ report = args })
-	if type(body) ~= "string" then body = "Not recorded." end
-	return table.concat({ output.name == "spawn_question" and "Question" or "Assignment report", "", body,
-		"", "Orchestrator response", "", response or "Awaiting orchestrator response." }, "\n"), "text"
-end
-
 local function rendered_output(output)
 	if not output then
 		return "", "text"
@@ -518,8 +497,6 @@ local function rendered_output(output)
 	if output.is_error then
 		return output.text or "", "text"
 	end
-	local agent_text, agent_filetype = agent_output(output)
-	if agent_text then return agent_text, agent_filetype end
 	if output.name == "edit" then
 		local details = type(output.details) == "table" and output.details or {}
 		if type(details.patch) == "string" and details.patch ~= "" then
@@ -843,10 +820,6 @@ function M.summary_highlight(state, output_id)
 		return "PiToolWebQuote"
 	elseif is_todo_tool_name(output.name) then
 		return "PiTodoQuote"
-	elseif spawn_interaction.is_interaction(output.name) then
-		local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
-		if spawn_interaction.failed(output) or (call and call.execution_status == "interrupted") then return "DiagnosticError" end
-		if not spawn_interaction.inspection(output) then return "PiSubagentQuote" end
 	end
 	return "PiToolQuote"
 end
@@ -858,7 +831,6 @@ function M.summary_text(state, output_id)
 	end
 	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
 	local execution = call and call.execution_status
-	if spawn_interaction.is_interaction(output.name) then return spawn_interaction.summary(output, execution) end
 	local pending = execution == "running" or execution == "interrupted"
 	if not pending then
 		local job_summary = bash_job_output.summary(output, command_label, line_count_text)
@@ -867,8 +839,7 @@ function M.summary_text(state, output_id)
 	local rendered_text = pending and output.text or rendered_output(output)
 	local lines = line_count_text(rendered_text)
 	local line_label = lines == 1 and "1 line" or (tostring(lines) .. " lines")
-	local exchange_title = agent_exchange_title(output)
-	local label = exchange_title or ("Tool: " .. tostring(output.name or "tool"))
+	local label = "Tool: " .. tostring(output.name or "tool")
 	if pending then
 		if output.display and output.display.kind == "bash" and output.display.command then
 			label = "Bash: " .. command_label(output.display.command)
@@ -878,7 +849,6 @@ function M.summary_text(state, output_id)
 		local status = execution == "running" and "running" or "✗ interrupted"
 		return label .. " · " .. status .. (lines > 0 and (" · " .. line_label) or "")
 	end
-	if not output.is_error and exchange_title then return label .. " · " .. line_label end
 	if not output.is_error and is_todo_tool_name(output.name) then
 		local status = type(state.todo_status) == "string" and state.todo_status ~= "" and state.todo_status or nil
 		return "Todo: " .. (status or line_label)
@@ -978,9 +948,6 @@ function M.open_float(ctx, output_id, resolved)
 		return true
 	end
 	local call = output.tool_call_id and state.tool_calls and state.tool_calls[output.tool_call_id]
-	if spawn_interaction.is_interaction(output.name) then
-		return spawn_interaction.open_float(ctx, output, call and call.execution_status)
-	end
 	if ctx.resources and not resolved and type(output.details) == "table" and type(output.details.fullOutputPath) == "string" then
 		local captured = vim.deepcopy(output)
 		ctx.resources.document({ kind = "output", path = output.details.fullOutputPath }, function(text)
@@ -1011,7 +978,7 @@ function M.open_float(ctx, output_id, resolved)
 	vim.api.nvim_set_option_value("swapfile", false, { buf = buf })
 	local rendered_text, rendered_filetype, job = rendered_output(output)
 	if output.owner_full_text then rendered_text = output.owner_full_text end
-	if pending and output.name ~= "question" and not agent_exchange_title(output) then
+	if pending and output.name ~= "question" then
 		rendered_text, rendered_filetype, job = output.text, "text", nil
 	end
 	local full_output_note
@@ -1099,7 +1066,6 @@ function M.open_float(ctx, output_id, resolved)
 	end
 
 	local title = permission and ("Permission · " .. permission.status_label)
-		or agent_exchange_title(output)
 		or ("Tool: " .. tostring(output.name or "tool") .. (path and (" · " .. vim.fn.fnamemodify(path, ":t")) or ""))
 	local win = vim.api.nvim_open_win(buf, true, {
 		relative = "editor",
@@ -1116,7 +1082,6 @@ function M.open_float(ctx, output_id, resolved)
 
 	vim.api.nvim_set_option_value("winbar", " " .. execution_start_label(state, output), { win = win })
 	local wrap = output.name == "codemode" or output.name == "question" or output.name == "permission"
-		or agent_exchange_title(output) ~= nil or message_utils.agent_context(output.text) ~= nil
 	vim.api.nvim_set_option_value("wrap", wrap, { win = win })
 	if wrap then
 		vim.api.nvim_set_option_value("linebreak", true, { win = win })

@@ -3,7 +3,6 @@
 -- fold under the header; running children stay visible below the fold.
 local message_utils = require("pi-integration.utils.message")
 local tool_output = require("pi-integration.tool-output")
-local spawn_interaction = require("pi-integration.spawn-interaction")
 
 local M = {}
 
@@ -19,7 +18,6 @@ local function tool_failed(state, output)
 	local status = type(output.details) == "table" and output.details.status or nil
 	local call = tool_call(state, output)
 	return tool_output.failed(output) or (call and call.execution_status == "interrupted")
-		or (spawn_interaction.is_interaction(output.name) and spawn_interaction.failed(output))
 		or status == "error" or status == "failed" or status == "aborted"
 end
 
@@ -40,7 +38,7 @@ local function plural(count, word)
 end
 
 local function summary(state, activity)
-	local files, paths, agents, failures = {}, {}, 0, 0
+	local files, paths, failures = {}, {}, 0
 	for _, child in ipairs(activity.children) do
 		if child.kind == "tool" then
 			local output = state.tool_outputs[child.output_id]
@@ -55,9 +53,6 @@ local function summary(state, activity)
 						files[path] = true
 						table.insert(paths, path)
 					end
-				elseif output.name == "spawn" then
-					local runs = type(output.details) == "table" and output.details.runs
-					agents = agents + (type(runs) == "table" and math.max(#runs, 1) or 1)
 				end
 			end
 		elseif child.kind == "skill" then
@@ -82,9 +77,6 @@ local function summary(state, activity)
 		end
 		local more = #paths > 2 and (" +" .. (#paths - 2)) or ""
 		add(tool_output.summary_icon("edit") .. " " .. table.concat(names, ", ") .. more, "PiActivityFiles")
-	end
-	if agents > 0 then
-		add(tool_output.summary_icon("spawn") .. " " .. plural(agents, "agent"), "PiActivityAgents")
 	end
 	if failures > 0 then
 		add("✗ " .. failures .. " failed", "DiagnosticError")

@@ -100,7 +100,7 @@ function M.new(options)
 	end
 	function resource.open_readonly(query, title, filetype, anchor, on_dismiss)
 		resource.read(query, function(page)
-			require("pi-integration.spawn-artifacts").open_resource({ state = options.state, ui = { notify = options.notify },
+			require("pi-integration.resource-viewer").open({ state = options.state, ui = { notify = options.notify },
 				window = { parent = options.state.transcript_win }, resources = resource, on_dismiss = on_dismiss }, query, title, filetype, page, anchor)
 		end)
 	end

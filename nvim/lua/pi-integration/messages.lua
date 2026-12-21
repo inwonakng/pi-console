@@ -7,7 +7,6 @@ local message_utils = require("pi-integration.utils.message")
 local time_utils = require("pi-integration.utils.time")
 local activity = require("pi-integration.activity")
 local html_preview = require("pi-integration.html-preview")
-local spawn_interaction = require("pi-integration.spawn-interaction")
 
 local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
@@ -22,9 +21,6 @@ local function message_role_title(message, state)
 	local sender = context and context.sender
 	if role == "custom" and type(sender) == "table" and (sender.kind == "parent" or sender.kind == "worker") then
 		return message_utils.agent_label(sender)
-	end
-	if role == "assistant" and state and state.subagent then
-		return message_utils.subagent_label(state.subagent)
 	end
 	if role == "toolResult" then
 		return "Tool"
@@ -109,8 +105,7 @@ end
 
 local function render_tool_summary(ctx, lines, items, message, ensure_assistant_block)
 	local name = message.toolName or "tool"
-	if not ctx.state.show_nested_tools and not spawn_interaction.is_interaction(name)
-		and pi_tool_output.is_codemode_child(ctx.state, message) then return false end
+	if not ctx.state.show_nested_tools and pi_tool_output.is_codemode_child(ctx.state, message) then return false end
 	local text = message_utils.extract_text(message) or ""
 	local tool_call_id = message_utils.tool_call_id(message)
 	if ensure_assistant_block and not has_tool_item(ctx.state, tool_call_id) then ensure_assistant_block() end
@@ -414,7 +409,6 @@ local function render_dependencies(state)
 		workspace_cwd = workspace.cwd,
 		todo_status = state.todo_status,
 		session_file = state.session_file,
-		subagent = state.subagent,
 	}
 end
 
@@ -644,14 +638,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 				appended, rendered_kind = true, "error"
 			end
 		elseif role == "custom" then
-			local name = message_utils.spawn_custom_tool_name(message)
-			if name and message.display ~= false then
-				ensure_assistant_block()
-				local output_id = pi_tool_output.store(ctx.state, name, message_utils.extract_text(message), nil, message.details)
-				appended = write_tool_output(ctx, lines, items, output_id)
-				if appended then table.insert(lines, "") end
-				rendered_kind = appended and "tool" or nil
-			elseif message.display == false then
+			if message.display == false then
 				appended = false
 			else
 				local text = message_utils.extract_text(message)

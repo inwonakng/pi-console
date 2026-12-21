@@ -100,7 +100,7 @@ function M.toggle(ctx)
 		"## Session views",
 		"",
 		"- Settings, model, thinking, and history apply to the attached session.",
-		"- Transcript Enter inspects thinking, tools, skills, artifacts, and file links; @ completion uses the session directory.",
+		"- Transcript Enter inspects thinking, tools, skills, and file links; @ completion uses the session directory.",
 		"- History, side conversation, and workspace review views use `<leader>?` for their own help.",
 		"- Paged text: n next, p first, r reload. Skill f reads the current skill file.",
 		"- Slash commands run on the session host through the shared prompt queue. TUI-only built-ins are unavailable through Pi RPC.",

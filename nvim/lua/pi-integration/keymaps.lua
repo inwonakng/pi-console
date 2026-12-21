@@ -29,7 +29,7 @@ M.specs = {
 		{ lhs = "<leader>pL", action = "reset_layout", desc = "Reset Pi layout in current tab" },
 		{ lhs = "<leader>pmw", action = "message_worker", desc = "Message managed worker" },
 		{ lhs = "<leader>pB", action = "show_team", desc = "Team board" },
-		{ lhs = "<leader>pS", action = "pick_spawn", desc = "Show subagents" },
+		{ lhs = "<leader>pS", action = "pick_spawn", desc = "Workers" },
 		{ lhs = "<leader>pj", action = "pick_jobs", desc = "Show Bash jobs" },
 		{ lhs = "<leader>ps", action = "toggle_side", desc = "Open/hide side chat" },
 		{ lhs = "<leader>pq", action = "pick_queue", desc = "View/edit queued messages" },

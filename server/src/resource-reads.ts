@@ -22,14 +22,11 @@ export type ResourceContext = {
   check: () => void;
 };
 
-type Artifact = "brief" | "result" | "status" | "agent_prompt" | "patch";
 type ReadInput = {
-  kind: "team" | "history" | "file" | "skill" | "output" | "spawn" | "bash-job";
+  kind: "team" | "history" | "file" | "skill" | "output" | "bash-job";
   jobId?: string;
   stream?: "stdout" | "stderr";
   path?: string;
-  runId?: string;
-  artifact?: Artifact;
   offset?: number;
   version?: string;
   view?: "transcript";
@@ -46,11 +43,7 @@ const VIEW_BYTES = 4 * 1024 * 1024;
 const SCAN_BYTES = 256 * 1024 * 1024;
 const DIRECTORY_ENTRIES = 10_000;
 const SCAN_FILES = 128;
-const ANCESTORS = 16;
 const PAGE_SIZE = 128;
-const ARTIFACTS: Record<Exclude<Artifact, "patch">, string> = {
-  brief: "brief.md", result: "result.md", status: "status.json", agent_prompt: "subagent-prompt.md",
-};
 let active = 0;
 
 function refuse(reason: string, message: string): never {
@@ -60,7 +53,6 @@ function refuse(reason: string, message: string): never {
   throw new CommandError(code, `${reason}: ${message}`);
 }
 function changed(): never { throw new CommandError("resource_conflict", "Resource changed; restart the read at offset 0"); }
-function identifier(value: unknown): value is string { return typeof value === "string" && /^[\w-]{1,128}$/.test(value); }
 function pathString(value: unknown, empty = false): value is string {
   return typeof value === "string" && (empty || value.length > 0) && Buffer.byteLength(value) <= 4096
     && !/[\u0000-\u001f\u007f]/.test(value) && !value.split(/[\\/]/).includes("..");
@@ -72,8 +64,8 @@ function exact(value: unknown, keys: readonly string[]): value is Record<string,
   return object(value) && Object.keys(value).every((key) => keys.includes(key));
 }
 function readInput(value: unknown): ReadInput {
-  if (!exact(value, ["kind", "path", "runId", "artifact", "offset", "version", "view", "end", "jobId", "stream"])
-    || typeof value.kind !== "string" || !["team", "history", "file", "skill", "output", "spawn", "bash-job"].includes(value.kind)
+  if (!exact(value, ["kind", "path", "offset", "version", "view", "end", "jobId", "stream"])
+    || typeof value.kind !== "string" || !["team", "history", "file", "skill", "output", "bash-job"].includes(value.kind)
     || (value.path !== undefined && !pathString(value.path)) || !offset(value.offset)
     || (value.version !== undefined && (typeof value.version !== "string" || !/^[a-f0-9]{64}$/.test(value.version)))
     || (value.view !== undefined && (value.view !== "transcript" || value.kind !== "team"))
@@ -83,15 +75,12 @@ function readInput(value: unknown): ReadInput {
   }
   if (value.kind !== "bash-job" && (value.jobId !== undefined || value.stream !== undefined)) refuse("resource_payload", "Job fields require a Bash job resource");
   if (value.kind === "bash-job") {
-    if (value.path !== undefined || value.runId !== undefined || value.artifact !== undefined || value.view !== undefined
+    if (value.path !== undefined || value.view !== undefined
       || typeof value.jobId !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(value.jobId)
       || !["stdout", "stderr"].includes(String(value.stream))) refuse("resource_payload", "Bash reads need jobId and stream only");
   } else if (value.kind === "team") {
-    if (value.path !== undefined || value.runId !== undefined || value.artifact !== undefined) refuse("resource_payload", "Team board is scoped to the session");
-  } else if (value.kind === "spawn") {
-    if (value.path !== undefined || !identifier(value.runId)
-      || typeof value.artifact !== "string" || ![...Object.keys(ARTIFACTS), "patch"].includes(value.artifact)) refuse("resource_payload", "Spawn reads need runId and artifact only");
-  } else if (value.runId !== undefined || value.artifact !== undefined || (value.kind !== "history" && value.path === undefined)) {
+    if (value.path !== undefined) refuse("resource_payload", "Team board is scoped to the session");
+  } else if (value.kind !== "history" && value.path === undefined) {
     refuse("resource_payload", "Invalid fields for resource kind");
   }
   return value as ReadInput;
@@ -339,88 +328,6 @@ export async function metadata(target: Target, check: () => void, budget: { byte
   } finally { await opened.file.close(); }
 }
 
-class Provenance {
-  private readonly runs = new Map<string, Promise<Record<string, unknown> | undefined>>();
-  private readonly metadataBudget = { bytes: 0 };
-  constructor(private readonly context: ResourceContext) {}
-
-  async run(id: string, ancestors: readonly string[] = []): Promise<Record<string, unknown> | undefined> {
-    this.context.check();
-    if (!identifier(id)) refuse("resource_denied", "Invalid run identifier");
-    if (ancestors.includes(id) || ancestors.length >= ANCESTORS) refuse("resource_provenance", "Run ancestry is cyclic or too deep");
-    let pending = this.runs.get(id);
-    if (!pending) {
-      pending = this.validateRun(id, [...ancestors, id]);
-      this.runs.set(id, pending);
-    }
-    return pending;
-  }
-
-  private async validateRun(id: string, ancestors: readonly string[]): Promise<Record<string, unknown> | undefined> {
-    const { context } = this;
-    let status: Record<string, unknown>;
-    const target = { root: context.workspacesRoot, path: join(context.workspacesRoot, "runs", id, "status.json") };
-    try {
-      try { status = await metadata(target, context.check, this.metadataBudget); }
-      catch (error) {
-        // Status is atomically replaced as the worker progresses. Retry that
-        // small provenance read once, never the growing transcript or all files.
-        if (!(error instanceof CommandError) || error.code !== "resource_conflict") throw error;
-        status = await metadata(target, context.check, this.metadataBudget);
-      }
-    } catch (error) { if (missing(error)) return; throw error; }
-    if (status.runId !== id || !pathString(status.parentSessionFile) || !isAbsolute(status.parentSessionFile)) return;
-    if (await this.sameSession(status.parentSessionFile, context.sessionFile)) return status;
-    const runsRoot = join(context.workspacesRoot, "runs");
-    const canonicalRuns = await realpath(runsRoot);
-    const parent = resolve(status.parentSessionFile);
-    const root = inside(resolve(runsRoot), parent) ? resolve(runsRoot) : canonicalRuns;
-    if (!inside(root, parent)) return;
-    const parts = relative(root, parent).split(sep);
-    if (parts.length < 3 || !identifier(parts[0]) || parts[1] !== "sessions" || !parent.endsWith(".jsonl")) return;
-    if (!await this.run(parts[0], ancestors)) return;
-    // A nested run's session parent must be an actual regular, user-owned file
-    // below that validated ancestor's sessions directory, not a frontend path.
-    const opened = await openTarget({ root: context.workspacesRoot, path: parent, owned: true }, context.check);
-    await opened.file.close();
-    return status;
-  }
-
-  async sameSession(left: string, right: string): Promise<boolean> {
-    if (!pathString(left) || !isAbsolute(left) || !pathString(right) || !isAbsolute(right)) return false;
-    // Only compare against the trusted session's spellings; never canonicalize
-    // an unrelated supplied parent and accidentally grant it session authority.
-    const managed = await canonical({ root: dirname(right), path: right }, this.context.check);
-    return resolve(left) === resolve(right) || resolve(left) === managed;
-  }
-
-  async patch(id: string, status: Record<string, unknown>): Promise<Target> {
-    const { context } = this;
-    const worktree = object(status.worktree) ? status.worktree : undefined;
-    const workspaceId = status.workspaceId ?? worktree?.workspaceId;
-    if (!identifier(workspaceId) || (worktree && worktree.workspaceId !== workspaceId)) {
-      refuse("resource_provenance", "Run has no validated patch workspace");
-    }
-    const expected = join(context.workspacesRoot, "artifacts", workspaceId, "result.patch");
-    let record: Record<string, unknown> | undefined;
-    try { record = await metadata({ root: context.workspacesRoot, path: join(context.workspacesRoot, "records", `${workspaceId}.json`) }, context.check, this.metadataBudget); }
-    catch (error) { if (!missing(error)) throw error; }
-    if (record) {
-      if (record.version !== 1 || record.id !== workspaceId || record.kind !== "child" || record.runId !== id
-        || typeof record.sourceSessionFile !== "string" || !await this.sameSession(record.sourceSessionFile, String(status.parentSessionFile))
-        || record.resultPatchPath !== expected) refuse("resource_provenance", "Patch workspace relation does not match this run");
-    } else {
-      // Deleted workspace records can leave generated recovery metadata in the
-      // same validated run. Require both published forms and the fixed filename.
-      if (!worktree || worktree.retained !== true || status.workspaceId !== workspaceId
-        || status.patchPath !== expected || worktree.patchPath !== expected || !workspaceId.startsWith("child-")
-        || !["completed", "failed", "aborted"].includes(String(status.status))) {
-        refuse("resource_provenance", "Retained patch provenance is uncertain");
-      }
-    }
-    return { root: context.workspacesRoot, path: expected, owned: true };
-  }
-}
 function missing(error: unknown): boolean { return error instanceof Error && "code" in error && error.code === "ENOENT"; }
 
 type ScanBudget = { bytes: number; files: number };
@@ -599,7 +506,6 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
 export async function readResource(context: ResourceContext, input: unknown): Promise<TextChunk> {
   return limited(context.check, async () => {
     const request = readInput(input);
-    const provenance = new Provenance(context);
     let target: Target;
     switch (request.kind) {
       case "team": {
@@ -620,13 +526,6 @@ export async function readResource(context: ResourceContext, input: unknown): Pr
         break;
       case "output": target = await authorizeOutput(context, request.path!); break;
       case "bash-job": target = await bashJobTarget(context, request.jobId!, request.stream!); break;
-      case "spawn": {
-        const status = await provenance.run(request.runId!);
-        if (!status) refuse("resource_denied", "Run does not belong to the managed conversation");
-        target = request.artifact === "patch" ? await provenance.patch(request.runId!, status)
-          : { root: context.workspacesRoot, path: join(context.workspacesRoot, "runs", request.runId!, ARTIFACTS[request.artifact! as Exclude<Artifact, "patch">]), owned: true };
-        break;
-      }
     }
     return request.view === "transcript" ? transcriptView(target, request, context.check) : chunk(target, request, context.check);
   });

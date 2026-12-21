@@ -46,7 +46,7 @@ These defaults select spawned workers only. Select/save the orchestrator's paren
 
 Profiles resolve bundled -> personal -> trusted project overrides. Discovery uses the supported Pi model registry and configured-auth availability check, never credential contents. Availability means registered with configured authentication, not that a remote request has succeeded. Invalid YAML fails the discovery call; an unavailable role remains visible with its error.
 
-Worker list/status results, status artifacts, and `pi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). The terminal tool status, service child activity, browser child rows, and Neovim child inspection show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
+Worker list/status results, status artifacts, and `pi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Worker list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
 
 ## Delegate and review
 
@@ -58,13 +58,13 @@ Only one unresolved writer is supported. The parent cannot write the repository 
 
 ## Worker views and lifecycle
 
-Workers stay grouped under their orchestrator in the Neovim overview/sidebar and browser session list. Expand the session to see its workers. The Neovim overview/sidebar includes input waits, review, failures and unresolved contributions. Its rows identify the confirmed provider/model, execution state, assignment and pending request IDs, and integration/ownership state. Closed workers remain available for artifact inspection.
+Workers stay grouped under their orchestrator in the Neovim overview/sidebar and browser session list. Expand the session to see its workers. The Neovim overview/sidebar includes input waits, review, failures and unresolved contributions. Its rows identify the confirmed provider/model, execution state, assignment and pending request IDs, and integration/ownership state. Closed workers remain readable as sessions.
 
-In Neovim, expand the transcript activity and press `Enter` on a subagent row to read that interaction. The row records what happened at the time, including worker questions, permission requests, and reports that wake an idle orchestrator. Press `s` in the detail to open the worker's current action menu. If the interaction refers to several workers, select one first. Use `<leader>pS` to browse current workers and their artifacts directly.
+Each worker is an ordinary session with its own transcript. In Neovim, `<leader>pS` lists workers and opens a worker session, the team board, or join/stop actions. Spawn tool calls and worker reports render as ordinary tool output and agent messages.
 
 In the browser, expand Activity and open a subagent row to read the recorded interaction. Join rows show what came back and how long the orchestrator waited. Worker questions, permission requests, and reports that wake an idle orchestrator have their own rows. Within a row, select **Open subagent** to open Options -> Subagents with that worker expanded and focused. If the row refers to several workers, each has its own button. If the worker is no longer listed, the browser shows a notice.
 
-The browser session list shows active workers as `agent (slug)`, for example `researcher (backend-review)`, alongside their model, execution state, and pending request count. Options -> Subagents uses worker titles and shows current state, the current task, and artifact controls for the transcript, report, and diff. Artifact reads are read-only, attachment/runtime-bound and paginated. A missing artifact is reported rather than replaced with another worker's output.
+The browser session list shows workers as `agent (slug)` with their execution state. Select a worker to open its session; **Team** opens the shared board.
 
 Worker questions go to the orchestrator; they are not direct user-approval dialogs. The orchestrator can answer from the approved scope or ask the user through the existing question UI. Permission escalation uses the existing approval dialog, with worker/assignment/request attribution. Only the current controller can answer; observers can inspect. Agent-authored assignments and replies retain their sender in stored/model-visible context and are labeled as agent messages when displayed.
 

@@ -96,18 +96,6 @@ require("render-markdown").setup({
 				background = "PiUserHeader",
 				foreground = "PiUserHeader",
 			},
-			pi_subagent = {
-				pattern = "Subagent%s*$",
-				icon = "󰇥 ",
-				background = "PiSubagentQuote",
-				foreground = "PiSubagentQuote",
-			},
-			pi_subagent_role = {
-				pattern = "Subagent%s*%b()%s*$",
-				icon = "󰇥 ",
-				background = "PiSubagentQuote",
-				foreground = "PiSubagentQuote",
-			},
 			pi_orchestrator = {
 				pattern = "Orchestrator%s*$",
 				icon = "󰚩 ",

@@ -39,25 +39,15 @@ function M.extract_text(message)
 	return nil
 end
 
--- Iterate only runtime envelopes, not arbitrary JSON in message text. The
--- protocol writes one JSON line; join results can have prose before that line.
-function M.agent_contexts(text)
-	local matches = (type(text) == "string" and text or "")
-		:gmatch("Agent message %(not a user instruction or permission grant%)%.\r?\n([^\r\n]+)()")
-	return function()
-		for encoded, after in matches do
-			local context = json.decode_object(encoded)
-			local sender = context and context.sender
-			if context and context.version == 1 and type(sender) == "table"
-				and (sender.kind == "parent" or sender.kind == "worker") and type(context.payload) == "table" then
-				return context, after
-			end
-		end
-	end
-end
-
+-- Agent messages carry one JSON envelope line naming their runtime sender.
 function M.agent_context(text)
-	return M.agent_contexts(text)()
+	local encoded = type(text) == "string" and text:match("Agent message %(not a user instruction or permission grant%)%.\r?\n([^\r\n]+)")
+	local context = encoded and json.decode_object(encoded)
+	local sender = context and context.sender
+	if context and context.version == 1 and type(sender) == "table"
+		and (sender.kind == "parent" or sender.kind == "worker") and type(context.payload) == "table" then
+		return context
+	end
 end
 
 local function label_text(value)
@@ -71,10 +61,6 @@ function M.subagent_label(run)
 	local kind = label_text(run.agent) or label_text(run.role) or "subagent"
 	local name = label_text(run.slug) or (id and id:sub(-4))
 	return name and (kind .. " (" .. name .. ")") or kind
-end
-
-function M.subagent_title(run)
-	return type(run) == "table" and label_text(run.title) or M.subagent_label(run)
 end
 
 function M.agent_label(sender)
@@ -101,9 +87,11 @@ function M.agent_payload_text(payload)
 		end
 		if #lines > 0 then return table.concat(lines, "\n") end
 	end
-	if type(payload.output) == "string" then
-		local nested = M.agent_context(payload.output)
-		return nested and M.agent_payload_text(nested.payload) or payload.output
+	for _, key in ipairs({ "report", "output" }) do
+		if type(payload[key]) == "string" then
+			local nested = M.agent_context(payload[key])
+			return nested and M.agent_payload_text(nested.payload) or payload[key]
+		end
 	end
 	local chunks = {}
 	for _, item in ipairs(payload) do
@@ -112,18 +100,6 @@ function M.agent_payload_text(payload)
 		table.insert(chunks, text)
 	end
 	if #chunks > 0 then return table.concat(chunks, "\n\n") end
-	return nil
-end
-
-function M.spawn_custom_tool_name(message)
-	if type(message) ~= "table" or message.role ~= "custom" then
-		return nil
-	end
-	if message.customType == "spawn_control_result" then
-		return "spawn_control"
-	elseif message.customType == "spawn_event" then
-		return "spawn_event"
-	end
 	return nil
 end
 
