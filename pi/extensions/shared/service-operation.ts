@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { serviceManaged, serviceRuntimeId } from "./service-ui";
 import type { BashControlResult } from "./bash-jobs";
 import { validPublicBundled } from "./bundled-payload.mjs";
+import { TEAM_DELIVERY_RESULT } from "./team.mjs";
 
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "full" } }
@@ -31,7 +32,7 @@ export type BundledOperation =
   | { operation: "bash.list"; payload: { offset?: number } }
   | { operation: "bash.status" | "bash.join" | "bash.stop"; payload: { jobId: string } }
   | { operation: "bash.cancel-wait"; payload: { invocationId: string } }
-  | { operation: "team.message"; payload: { id: string; message: string } }
+  | { operation: "team.deliver"; payload: Record<string, never> }
   | { operation: "spawn.join"; payload: { id: string } }
   | { operation: "spawn.stop"; payload: { id: string } }
   | { operation: "title.generate"; payload: Record<string, never> };
@@ -42,6 +43,7 @@ const exact = (p: Record<string, unknown>, keys: string[]) => Object.keys(p).len
 export function validBundled(operation: unknown, p: Record<string, unknown>): boolean {
   switch (operation) {
     case "session.handoff-finish":
+    case "team.deliver":
     case "spawn.cancel": return exact(p, []);
     case "bash.transition": return exact(p, ["action", "token"]) && ["acquire", "release"].includes(String(p.action))
       && typeof p.token === "string" && /^[\w-]{1,128}$/.test(p.token);
@@ -73,7 +75,8 @@ export function registerServiceOperation<O extends keyof Payloads>(pi: Extension
       sessionId: v.sessionId as string, sessionFile: v.sessionFile as string };
     // Capture the outgoing UI: runtime-changing handlers may dispose ctx.
     const ui = ctx.ui;
-    const reply = (result: Omit<OperationResult, keyof typeof identity>) => ui.setStatus(OPERATION_RESULT, JSON.stringify({ ...identity, ...result }));
+    const reply = (result: Omit<OperationResult, keyof typeof identity>) => ui.setStatus(operation === "team.deliver" ? TEAM_DELIVERY_RESULT : OPERATION_RESULT,
+      JSON.stringify({ ...identity, ...result }));
     if (serviceRuntimeId(ctx) !== v.runtimeId || ctx.sessionManager.getSessionId() !== v.sessionId || ctx.sessionManager.getSessionFile() !== v.sessionFile) {
       reply({ status: "failed", code: "stale_context" }); return;
     }

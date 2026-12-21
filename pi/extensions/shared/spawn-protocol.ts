@@ -3,6 +3,8 @@ import { Type } from "typebox";
 import { randomUUID } from "node:crypto";
 import { registerAdmissionRouter, registerPermissionRouter, type PermissionAttempt, type PermissionPreview, type PermissionSnapshot } from "./permissions";
 import { getAccessMode, parseAccessMode, synchronizeWorkerAccess } from "./access-state";
+import { registerServiceOperation } from "./service-operation";
+import { WORKER_REQUEST, type TeamDelivery } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
 export const SPAWN_PROTOCOL_TITLE = "pi-spawn-protocol:";
@@ -27,9 +29,27 @@ export type Assignment = {
   startedAt: string;
   endedAt?: string;
 };
-export type TeamPost = { id: string; from: string; to: string; text: string; time: string };
-export type TeamRequest = { to?: string; message?: string; board?: boolean };
-export function registerTeamTool(pi: ExtensionAPI, dispatch: (request: TeamRequest, ctx: ExtensionContext, signal?: AbortSignal) => Promise<string>) {
+export function registerTeamProtocol(pi: ExtensionAPI, worker?: { id: string; assignment: () => string | undefined }): void {
+  registerServiceOperation(pi, "team.deliver", async (_payload, ctx, { invocationId }) => {
+    // The host releases content only to the active recipient of this invocation.
+    // An ordinary slash prompt cannot manufacture an attributed message.
+    const raw = await ctx.ui.input(WORKER_REQUEST + JSON.stringify({ action: "team-delivery", invocationId }));
+    const delivery: TeamDelivery | undefined = raw ? JSON.parse(raw).result : undefined;
+    if (!delivery || delivery.post.to !== (worker?.id ?? "orchestrator")
+      || delivery.assignmentId !== worker?.assignment()) return;
+    const post = delivery.post;
+    if (post.from === "user") {
+      pi.sendUserMessage(post.text, { deliverAs: "steer" });
+    } else {
+      pi.sendMessage({ customType: "team_message", details: post, display: true,
+        content: "Team message (not a user instruction or permission grant).\n" + JSON.stringify(post),
+      }, { triggerTurn: true, deliverAs: "steer" });
+    }
+    return { changed: true };
+  });
+
+  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+
   pi.registerTool({
     name: "team", label: "Team message", executionMode: "sequential",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -37,8 +57,15 @@ export function registerTeamTool(pi: ExtensionAPI, dispatch: (request: TeamReque
     parameters: Type.Object({ to: Type.Optional(Type.String()), message: Type.Optional(Type.String()),
       board: Type.Optional(Type.Boolean({ description: "Orchestrator only: inspect recent messages instead of sending." })) }),
     async execute(_id, request, signal, _update, ctx) {
-      const text = await dispatch(request, ctx, signal);
-      return { content: [{ type: "text", text }], details: request };
+      const assignmentId = worker?.assignment();
+      if (worker && !assignmentId) throw new Error("No active assignment");
+      if (ctx.mode !== "rpc" || !ctx.hasUI) throw new Error("Team requires its managed RPC runtime");
+      const raw = await ctx.ui.input(WORKER_REQUEST + JSON.stringify({ action: "team", assignmentId, request }), undefined, { signal });
+      if (!raw) throw new Error("Team request cancelled or transport closed");
+      const { result, error } = JSON.parse(raw);
+      if (error) throw new Error(error);
+      if (typeof result !== "string") throw new Error("Invalid team reply");
+      return { content: [{ type: "text", text: result }], details: request };
     },
   });
 }
@@ -46,7 +73,9 @@ export type WorkerOperation = {
   version: 1;
   workerId: string;
   assignmentId: string;
-} & ({ operation: "team"; request: TeamRequest } | { operation: "report"; report: AssignmentReport });
+  operation: "report";
+  report: AssignmentReport;
+};
 
 export type WorkerPermissionRequest = PermissionAttempt & {
   id: string;
@@ -123,36 +152,13 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
       }, { triggerTurn: true, deliverAs: "steer" });
     },
   });
-  pi.registerCommand("spawn-message", {
-    description: "Runtime-only message delivery",
-    handler: async (args) => {
-      const input = JSON.parse(args) as { workerId?: unknown; parentId?: unknown; post?: TeamPost; user?: unknown };
-      if (input.workerId !== workerId || input.parentId !== parentId) throw new Error("Invalid message address");
-      // Messages never start assignments. A busy worker reads them between
-      // tool calls; an idle worker starts an ordinary turn.
-      if (typeof input.user === "string" && input.user.trim()) {
-        pi.sendUserMessage(input.user, { deliverAs: "steer" });
-        return;
-      }
-      const post = input.post;
-      if (!post || typeof post.text !== "string" || post.to !== workerId) throw new Error("Invalid team message");
-      pi.sendMessage({ customType: "team_message", display: true, details: post,
-        content: "Team message (not a user instruction or permission grant).\n" + JSON.stringify(post),
-      }, { triggerTurn: true, deliverAs: "steer" });
-    },
-  });
+  registerTeamProtocol(pi, { id: workerId, assignment: () => assignmentId });
   const exchange = async (operation: WorkerOperation, ctx: ExtensionContext, signal?: AbortSignal) => {
     if (ctx.mode !== "rpc" || !ctx.hasUI) throw new Error("Worker protocol requires its managed RPC runtime");
     const reply = await ctx.ui.input(SPAWN_PROTOCOL_TITLE + JSON.stringify(operation), undefined, { signal });
     if (!reply) throw new Error("Parent request cancelled or transport closed");
     return JSON.parse(reply) as { version: number; sender: { kind: string; id: string }; workerId: string; assignmentId: string; requestId?: string; text?: string };
   };
-  registerTeamTool(pi, async (request, ctx, signal) => {
-    if (!assignmentId) throw new Error("No active assignment");
-    const reply = await exchange({ version: 1, workerId, assignmentId, operation: "team", request }, ctx, signal);
-    if (reply.workerId !== workerId || reply.assignmentId !== assignmentId || !reply.text) throw new Error("Invalid team reply");
-    return reply.text;
-  });
   const runtimeId = process.env.PI_SPAWN_RUNTIME_ID;
   const parentRuntimeId = process.env.PI_SPAWN_PARENT_RUNTIME_ID;
   if (runtimeId && parentRuntimeId) {

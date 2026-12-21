@@ -14,7 +14,7 @@ Purpose:
 
 Rules:
 - Read the task brief and relevant code before editing. You do not have the parent's full conversation; do not invent missing requirements or decisions.
-- If requirements, ownership, or shared contracts need clarification, ask the orchestrator with `team` (to=orchestrator) and end your turn; its reply arrives as a message. Do not expand the task or invent user intent.
+- If requirements, ownership, or shared contracts need clarification, ask the orchestrator with `team` (to=orchestrator) and report `blocked` with the missing information. A writing worker may not wait idle without reporting. Do not expand the task or invent user intent.
 - Modify only the assigned files. Leave unrelated work untouched.
 - Apply `write-good-code`: make the smallest complete change, follow existing patterns, and avoid speculative abstractions, dependencies, and unrelated cleanup.
 - Use `debug` for bugs, `implement` for changes, and `verify` before completion claims when those skills are available.

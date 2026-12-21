@@ -7,6 +7,7 @@ import { validRenameTitle } from "./session-rename.js";
 import { validNative, type NativeOperation } from "./session-operations.js";
 import { validBundled, type BundledOperation } from "./session-bundled.js";
 import type { BashServiceResult } from "./session-bash.js";
+import { validTeamMessage } from "../../pi/extensions/shared/team.mjs";
 
 export type CommandErrorCode = "invalid_command" | "stale_epoch" | "stale_runtime" | "session_unavailable"
   | "attachment_closed" | "control_required" | "control_revoked" | "control_claimed"
@@ -33,6 +34,7 @@ export type SessionCommand = Envelope & (
     | { operation: "interaction.respond"; payload: { requestId: string; answer: { value: string } | { confirmed: boolean } } }
     | { operation: "interaction.cancel"; payload: { requestId: string } }
     | { operation: "prompt.submit"; payload: { text: string } }
+    | { operation: "team.message"; payload: { id: string; message: string } }
     | { operation: "session.rename"; payload: { title: string } }
     | { operation: "queue.edit"; payload: { itemId: string; expectedRevision: number; text: string } }
     | { operation: "queue.remove" | "queue.reserve"; payload: { itemId: string; expectedRevision: number } }
@@ -81,6 +83,7 @@ export function sessionCommand(value: unknown): SessionCommand {
     case "session.restart": case "session.kill": if (!exact(payload, ["confirmed"]) || payload.confirmed !== true) invalid(); break;
     case "interaction.cancel": if (!exact(payload, ["requestId"]) || !identifier(payload.requestId)) invalid(); break;
     case "prompt.submit": if (!exact(payload, ["text"]) || !validPromptText(payload.text)) invalid(); break;
+    case "team.message": if (!exact(payload, ["id", "message"]) || !identifier(payload.id) || !validTeamMessage(payload.message)) invalid(); break;
     case "workspace.review.save": if (!validReviewSave(payload)) invalid(); break;
     case "workspace.review.stage": case "workspace.review.unstage": case "workspace.review.restore":
       if (!validReviewAction(value.operation, payload)) invalid(); break;

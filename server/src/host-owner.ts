@@ -1,12 +1,13 @@
 import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./session-history.js";
 import { lstat, open } from "node:fs/promises";
-import { WorkerSession, workerLaunch, WORKER_REQUEST } from "./worker-session.js";
+import { WorkerSession, workerLaunch } from "./worker-session.js";
+import { TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, WORKER_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type TeamDelivery } from "../../pi/extensions/shared/team.mjs";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
-import { fingerprint, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
+import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
 import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt } from "./host-commands.js";
 import { inspectEpoch, SIDE_AGENT_LABEL } from "../../pi/scripts/managed-process.mjs";
 import { LINUX_SESSION_NETWORK_LABEL } from "../../pi/scripts/linux-session-network.mjs";
@@ -44,7 +45,8 @@ type HistoryFlight = {
   worker: PiProcess; revision: number; read: HistoryRead; message: string; requestId?: string;
   version?: number; terminalCurrent?: boolean; data?: HistoryData; error?: CommandError;
 };
-type SubagentCancellation = { runtimeId: string; message: string; requestId?: string; result?: OperationResult };
+type InterruptFlight = { runtimeId: string; message: string; requestId?: string; result?: OperationResult; team?: { claim: () => TeamDelivery; claimed: boolean } };
+type TeamRuntime = { worker: PiProcess; revision: number; check: () => void };
 type RenameFlight = {
   worker: PiProcess; revision: number; runtimeId: string; invocationId: string;
   message: string; dispatched: boolean; requestId?: string; result?: RenameResult;
@@ -449,19 +451,21 @@ export class HostOwner {
     return session;
   }
 
-  async workerRequest(parent: OwnedSession, input: unknown): Promise<unknown> {
-    if (!object(input) || this.sessions.get(parent.id) !== parent || parent.assignment) throw new Error("Invalid worker owner");
+  async workerRequest(parent: OwnedSession, process: PiProcess, input: Record<string, unknown>): Promise<unknown> {
+    if (this.sessions.get(parent.id) !== parent || parent.parentSessionId) throw new Error("Invalid worker owner");
     if (input.action === "open") {
       const launch = workerLaunch(input.launch);
+      const runtime = parent.teamRuntime(process);
       const check = () => {
-        if (!parent.recoverable || this.sessions.get(parent.id) !== parent || this.closing) throw new Error("Orchestrator is closing");
+        if (this.sessions.get(parent.id) !== parent || this.closing) throw new Error("Orchestrator is closing");
+        runtime.check();
       };
       check();
       const record = launch.resume ? this.catalog.get(launch.id) : await this.catalog.create(launch.cwd, undefined, check,
         { id: launch.id, parentSessionId: parent.id, name: launch.name });
       check();
       if (record.parentSessionId !== parent.id) throw new Error("Worker belongs to another orchestrator");
-      const link = new WorkerSession(parent.id, launch);
+      const link = new WorkerSession(parent.id, launch, check);
       const session = this.openSession(record.id, false, link);
       try { await link.ready; } catch (error) { await session.stop(); throw error; }
       return;
@@ -470,6 +474,87 @@ export class HostOwner {
     if (!session?.assignment || session.assignment.parentId !== parent.id || session.assignment.launch.runtimeId !== input.runtimeId)
       throw new Error("Unknown worker or stale assignment runtime");
     return session.workerRequest(input);
+  }
+
+  private teamMember(parent: OwnedSession, child: OwnedSession | undefined) {
+    const link = child?.assignment;
+    if (!child || !link || child.parentSessionId !== parent.id || link.parentId !== parent.id || this.sessions.get(child.id) !== child) {
+      throw new CommandError("session_unavailable", "Worker is unavailable");
+    }
+    const runtime = child.teamRuntime();
+    const assignmentId = link.assignmentId(runtime.worker);
+    const check = () => {
+      runtime.check();
+      link.checkParentRuntime();
+      if (child.assignment !== link || link.assignmentId(runtime.worker) !== assignmentId || !assignmentId) {
+        throw new CommandError("stale_runtime", "Worker assignment changed");
+      }
+      const run = parent.messageableWorker(link, assignmentId);
+      if (!run) throw new CommandError("session_unavailable", "Worker is unavailable");
+      return run;
+    };
+    return { runtime, assignmentId, run: check(), check };
+  }
+
+  private teamParent(parent: OwnedSession | undefined, process?: PiProcess) {
+    if (this.closing || !parent || parent.parentSessionId || this.sessions.get(parent.id) !== parent) {
+      throw new CommandError("session_unavailable", "Team is closed");
+    }
+    return parent.teamRuntime(process);
+  }
+
+  async teamRequest(sender: OwnedSession, process: PiProcess, input: Record<string, unknown>): Promise<string> {
+    const { assignmentId, request } = input;
+    if (Object.keys(input).some(key => !["action", "assignmentId", "request"].includes(key)) || !object(request)
+      || Object.keys(request).some(key => !["to", "message", "board"].includes(key))
+      || request.board !== undefined && typeof request.board !== "boolean") throw new Error("Invalid team request");
+    const parent = sender.parentSessionId ? this.sessions.get(sender.parentSessionId) : sender;
+    const runtime = this.teamParent(parent, sender === parent ? process : undefined);
+    const owner = parent!;
+    const member = sender === parent ? undefined : this.teamMember(owner, sender);
+    if (member ? member.runtime.worker !== process || assignmentId !== member.assignmentId : assignmentId !== undefined) {
+      throw new CommandError("stale_runtime", "Team request targets a replaced assignment or runtime");
+    }
+    const check = () => { runtime.check(); member?.check(); };
+    const { to, message, board } = request;
+    const from = member ? sender.id : "orchestrator";
+    const root = join(this.catalog.root, "workspaces");
+    const path = teamBoardPath(root, this.catalog.sessionFile(owner.id));
+    if (board) {
+      if (member || to !== undefined || message !== undefined) throw new Error("Only the orchestrator can inspect the board");
+      return readRecentTeamPosts(root, path, check);
+    }
+    if (to === undefined && message === undefined) {
+      const workers = [...this.sessions.values()].filter(child => child.parentSessionId === owner.id).flatMap(child => {
+        try {
+          const { run: { slug, title, execution } } = this.teamMember(owner, child);
+          return [{ id: child.id, slug: slug ?? null, title: title ?? null, execution }];
+        } catch (error) {
+          if (error instanceof CommandError) return [];
+          throw error;
+        }
+      });
+      return JSON.stringify({ self: from, orchestrator: "orchestrator", workers });
+    }
+    if (typeof to !== "string" || to === from || to === owner.id || !validTeamMessage(message)) {
+      throw new Error("Specify another team member and a nonempty message up to 16 KiB");
+    }
+    const target = to === "orchestrator" ? owner : this.sessions.get(to);
+    const recipient = target === owner ? undefined : this.teamMember(owner, target);
+    // Delivery doesn't enter either session's public mutation/join lane.
+    await target!.deliverTeamMessage(recipient?.runtime ?? runtime, () => { check(); recipient?.check(); },
+      () => ({ assignmentId: recipient?.assignmentId, post: recordTeamPost(path, from, to, message) }));
+    return "Message accepted";
+  }
+
+  prepareUserTeamMessage(child: OwnedSession, command: SessionCommand & { operation: "team.message" }, authorize: () => void): () => Promise<void> {
+    const parent = child.parentSessionId ? this.sessions.get(child.parentSessionId) : undefined;
+    const parentRuntime = this.teamParent(parent);
+    const target = this.teamMember(parent!, child);
+    const check = () => { authorize(); parentRuntime.check(); target.check(); };
+    const path = teamBoardPath(join(this.catalog.root, "workspaces"), this.catalog.sessionFile(parent!.id));
+    return () => child.deliverTeamMessage(target.runtime, check, () => ({ assignmentId: target.assignmentId,
+      post: recordTeamPost(path, "user", child.id, command.payload.message) }));
   }
 
   async stopWorkers(parent: OwnedSession): Promise<void> {
@@ -732,7 +817,7 @@ export class OwnedSession {
   // Observational job operations never occupy the mutation/join lane. Stop and
   // cancel have separate capacity so waiters cannot prevent their own release.
   private readonly bashFlights = new Map<string, BundledFlight>();
-  private readonly subagentCancellations = new Map<string, SubagentCancellation>();
+  private readonly interrupts = new Map<string, InterruptFlight>();
   // Delivery provenance is ephemeral, separate from durable accepted work. A
   // restart never revives a grant; explicit edits capture their own recipient.
   private readonly queueRecipients = new Map<string, Controller>();
@@ -746,6 +831,8 @@ export class OwnedSession {
   private mainEffectsAmbiguous = false;
   private readonly spawnRecipients = new Map<string, Controller | undefined>();
   private subagentRuns: SessionActivity["subagentRuns"] = [];
+  private teamRunRuntimes = new Map<string, string>();
+  private teamParentRuntimeId?: string;
   private readonly publications: string[] = [];
   private publishing = false;
   private admission: Promise<void> = Promise.resolve();
@@ -821,12 +908,47 @@ export class OwnedSession {
     return this.assignment.request(input, this.worker);
   }
 
-  private privateEvent(event: PiEvent, reply: (value?: string) => void): boolean {
-    if (this.assignment) return this.assignment.event(event, reply);
-    if (!this.host || event.type !== "extension_ui_request" || event.method !== "input" || !event.title.startsWith(WORKER_REQUEST)) return false;
-    void this.host.workerRequest(this, JSON.parse(event.title.slice(WORKER_REQUEST.length))).then(
-      result => reply(JSON.stringify({ result })), error => reply(JSON.stringify({ error: String(error) })));
-    return true;
+  private privateEvent(process: PiProcess, event: PiEvent, reply: (value?: string) => void): boolean {
+    if (process !== this.worker) return true;
+    const host = this.host;
+    if (host && event.type === "extension_ui_request" && event.method === "input" && event.title.startsWith(WORKER_REQUEST)) {
+      const handle = async () => {
+        const input: unknown = JSON.parse(event.title.slice(WORKER_REQUEST.length));
+        if (!object(input)) throw new Error("Invalid worker request");
+        if (input.action === "team") return host.teamRequest(this, process, input);
+        if (input.action === "team-delivery") {
+          const flight = typeof input.invocationId === "string" ? this.interrupts.get(input.invocationId) : undefined;
+          if (!flight?.requestId || flight.runtimeId !== process.interactionRuntime()?.id || !flight.team || flight.team.claimed) return;
+          flight.team.claimed = true;
+          return flight.team.claim();
+        }
+        return host.workerRequest(this, process, input);
+      };
+      void handle().then(result => reply(JSON.stringify({ result })), error => reply(JSON.stringify({ error: String(error) })));
+      return true;
+    }
+    return this.assignment?.event(event, reply) ?? false;
+  }
+
+  teamRuntime(worker = this.worker): TeamRuntime {
+    const revision = this.runtimeRevision;
+    const check = () => {
+      this.commandRuntime(revision, worker);
+      if (this.phase !== "ready" || !this.usableWorkspace() || this.aborting || this.workspaceTransitionPending
+        || this.bundled?.operation === "session.handoff") throw new CommandError("session_unavailable", "Team runtime is unavailable");
+    };
+    check();
+    return { worker: worker!, revision, check };
+  }
+
+  messageableWorker(link: WorkerSession, assignmentId: string): SessionActivity["subagentRuns"][number] | undefined {
+    const id = link.launch.id;
+    if (link.launch.parentRuntimeId !== this.teamParentRuntimeId || link.launch.runtimeId !== this.teamRunRuntimes.get(id)) return;
+    return this.subagentRuns.find(run => run.runId === id && run.messageable && !run.quiescent && run.assignment?.id === assignmentId);
+  }
+
+  deliverTeamMessage(runtime: TeamRuntime, check: () => void, claim: () => TeamDelivery): Promise<void> {
+    return this.interruptOperation(runtime.revision, runtime.worker, "team-deliver", "spawn.ts", {}, { check, claim });
   }
 
   get id(): string { return this.record.id; }
@@ -1086,9 +1208,13 @@ export class OwnedSession {
       throw new CommandError("session_unavailable", "Worker sessions accept only directed messages");
     if (command.sessionId !== this.id) return Promise.reject(new CommandError("invalid_command", "Command targets another session"));
     if (command.serviceEpoch !== this.catalog.epoch) return Promise.reject(new CommandError("stale_epoch", "Command belongs to another service epoch"));
+    if (command.operation === "team.message") {
+      if (!this.parentSessionId || command.payload.id !== this.id) throw new CommandError("invalid_command", "Message must address the attached worker");
+      return this.admitCommand(command, admission);
+    }
     if (this.parentSessionId) {
       const parent = this.host?.lookup(this.parentSessionId);
-      if (!parent || command.operation === "team.message" && command.payload.id !== this.id) throw new CommandError("invalid_command", "Message must address the attached worker");
+      if (!parent) throw new CommandError("session_unavailable", "Orchestrator is unavailable");
       return parent.admitCommand(command, admission, this);
     }
     return this.admitCommand(command, admission);
@@ -1117,6 +1243,13 @@ export class OwnedSession {
       }
       const revision = sender === this ? command.runtimeRevision : this.runtimeRevision;
       const worker = this.commandRuntime(revision);
+      const authorizeTeam = () => {
+        admission?.();
+        sender.control.authorize(command);
+        this.commandRuntime(revision, worker);
+      };
+      const teamDelivery = command.operation === "team.message" ? this.host?.prepareUserTeamMessage(this, command, authorizeTeam) : undefined;
+      if (command.operation === "team.message" && !teamDelivery) throw new CommandError("session_unavailable", "Team is unavailable");
       if (this.bundled?.operation === "session.handoff" && !command.operation.startsWith("control.")
         && !command.operation.startsWith("interaction.")
         && !["turn.abort", "session.kill", "retry.abort", "shell.abort", "queue.release"].includes(command.operation)) {
@@ -1148,7 +1281,8 @@ export class OwnedSession {
       const queue = this.prepareQueueCommand(command, receipt);
       try {
         await this.catalog.reserveCommand({ fingerprint, receipt }, queue, () => {
-          admission?.();
+          if (teamDelivery) authorizeTeam();
+          else admission?.();
           if (command.operation === "prompt.submit") this.assertPromptAllowed();
           if (isNative(command)) this.assertNativeTransitionAllowed(command);
         });
@@ -1201,6 +1335,9 @@ export class OwnedSession {
         // Not in commands: stop drains that set, so awaiting stop inside it
         // would wait for itself. The lifecycle receipt is finalized afterward.
         this.lifecycle = this.executeLifecycle(command, receipt).catch((error: unknown) => this.commandFailure(error));
+      } else if (teamDelivery) {
+        this.trackCommand(teamDelivery().then(() => { receipt.result = { changed: true }; return this.finishCommand(receipt); },
+          error => this.finishCommand(receipt, error)));
       } else if (command.operation === "workspace.review.save" || command.operation === "workspace.review.stage"
         || command.operation === "workspace.review.unstage" || command.operation === "workspace.review.restore") this.trackCommand(this.editReview(command, receipt, admission));
       else if (bundled) this.trackCommand(this.executeBundled(receipt, bundled, sender));
@@ -2186,9 +2323,9 @@ export class OwnedSession {
     return this.interruptOperation(revision, worker, "spawn-cancel", "spawn.ts", {});
   }
 
-  private async interruptOperation(revision: number, worker: PiProcess, suffix: "spawn-cancel" | "bash-interrupt" | "bash-transition", source: string,
-    payload: Record<string, unknown>): Promise<void> {
-    const guard = () => { this.commandRuntime(revision, worker); };
+  private async interruptOperation(revision: number, worker: PiProcess, suffix: "spawn-cancel" | "bash-interrupt" | "bash-transition" | "team-deliver", source: string,
+    payload: Record<string, unknown>, team?: { check: () => void; claim: () => TeamDelivery }): Promise<void> {
+    const guard = () => { this.commandRuntime(revision, worker); team?.check(); };
     // Startup already discovers this runtime's commands. On the normal Stop
     // path the first RPC write is the hold/abort handshake, not a discovery wait.
     if (this.interruptCommands?.worker !== worker || this.interruptCommands.revision !== revision) {
@@ -2196,7 +2333,7 @@ export class OwnedSession {
       if (discovery.command !== "get_commands") throw new Error("Unexpected interrupt command discovery response");
       this.interruptCommands = { worker, revision, commands: discovery.data.commands };
     }
-    const name = suffix === "bash-transition" ? BASH_TRANSITION_COMMAND : `pi-console-${suffix}`;
+    const name = suffix === "bash-transition" ? BASH_TRANSITION_COMMAND : suffix === "team-deliver" ? TEAM_DELIVER_COMMAND : `pi-console-${suffix}`;
     if (this.interruptCommands.commands.filter((command) => command.name === name
       && command.source === "extension" && command.sourceInfo?.path === join(this.options.appRoot, "pi", "extensions", source)).length !== 1) {
       throw new CommandError("unsupported_command", "Interrupt capability is missing or ambiguous");
@@ -2204,19 +2341,21 @@ export class OwnedSession {
     guard();
     const invocationId = randomUUID();
     const runtimeId = worker.interactionRuntime()!.id;
-    const flight: SubagentCancellation = { runtimeId, message: `/${name} ${JSON.stringify({ version: 1, invocationId,
-      runtimeId, sessionId: this.record.piSessionId, sessionFile: this.catalog.sessionFile(this.id), payload })}` };
-    this.subagentCancellations.set(invocationId, flight);
+    const flight: InterruptFlight = { runtimeId, message: `/${name} ${JSON.stringify({ version: 1, invocationId,
+      runtimeId, sessionId: this.record.piSessionId, sessionFile: this.catalog.sessionFile(this.id), payload })}`,
+      team: team && { claim: () => { guard(); return team.claim(); }, claimed: false } };
+    this.interrupts.set(invocationId, flight);
     try {
       const response = await worker.request({ type: "prompt", message: flight.message }, guard);
       if (suffix === "bash-transition" && flight.result?.status === "failed") {
         throw new CommandError("session_busy", "Bash transition was refused before application; join or stop active jobs and retry");
       }
+      if (team && flight.result?.status === "failed") throw new CommandError("session_unavailable", "Team delivery was refused");
       if (response.command !== "prompt" || response.data.disposition !== "handled"
-        || flight.result?.status !== "completed" || flight.result.data?.changed !== true) {
-        throw new Error("Interrupt operation did not confirm its outcome; inspect retained work before changing history");
+        || flight.result?.status !== "completed" || flight.result.data?.changed !== true || flight.team?.claimed === false) {
+        throw new Error(team ? "Team delivery did not confirm its outcome" : "Interrupt operation did not confirm its outcome; inspect retained work before changing history");
       }
-    } finally { this.subagentCancellations.delete(invocationId); }
+    } finally { this.interrupts.delete(invocationId); }
   }
 
   private async cancelMainInteractions(revision: number, worker: PiProcess): Promise<void> {
@@ -2342,7 +2481,7 @@ export class OwnedSession {
           session: { file: this.catalog.sessionFile(this.id) }, environment: this.options.environment,
           provider: this.assignment?.launch.provider ?? this.options.provider, model: this.assignment?.launch.model ?? this.options.model,
           assignment: this.assignment?.options(join(this.catalog.root, "workspaces")),
-          privateEvent: (event, reply) => this.privateEvent(event, reply),
+          privateEvent: (event, reply) => this.privateEvent(process, event, reply),
           assertExecutionAllowed: () => this.catalog.assertExecutionAllowed(),
           onEvent: (event) => this.event(event),
           onDispatch: (command) => this.dispatch(command),
@@ -2357,7 +2496,7 @@ export class OwnedSession {
           },
         };
         const workerStarted = performance.now();
-        this.worker = new PiProcess(workerOptions);
+        const process = this.worker = new PiProcess(workerOptions);
         this.changed();
         const restart = await this.initialize(this.worker);
         this.startupTimings.workerMs += performance.now() - workerStarted;
@@ -2586,15 +2725,17 @@ export class OwnedSession {
         }
       }
     }
-    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === OPERATION_RESULT) {
+    if (event.type === "extension_ui_request" && event.method === "setStatus" && [OPERATION_RESULT, TEAM_DELIVERY_RESULT].includes(event.statusKey)) {
       const result = operationResult(event.statusText);
-      const cancellation = this.subagentCancellations.get(result.invocationId);
-      if (cancellation) {
-        if (cancellation.result || result.runtimeId !== cancellation.runtimeId || result.sessionId !== this.record.piSessionId
-          || result.sessionFile !== this.catalog.sessionFile(this.id)) throw new Error("Unmatched subagent cancellation result");
-        cancellation.result = result;
+      const team = event.statusKey === TEAM_DELIVERY_RESULT;
+      const interrupt = this.interrupts.get(result.invocationId);
+      if (interrupt && !!interrupt.team === team) {
+        if (!interrupt.requestId || interrupt.result || result.runtimeId !== interrupt.runtimeId || result.sessionId !== this.record.piSessionId
+          || result.sessionFile !== this.catalog.sessionFile(this.id)) throw new Error("Unmatched interrupt result");
+        interrupt.result = result;
         return;
       }
+      if (team) return; // A direct slash prompt had no host delivery to claim.
       const flight = this.bashFlights.get(result.invocationId) ?? [this.bundled, this.bundledInterrupt].find((flight) => flight?.invocationId === result.invocationId);
       if (!flight?.dispatched || flight.result || result.invocationId !== flight.invocationId || result.runtimeId !== flight.runtimeId
         || result.sessionId !== this.record.piSessionId || result.sessionFile !== this.catalog.sessionFile(this.id)) throw new Error("Unmatched managed operation result");
@@ -2663,9 +2804,9 @@ export class OwnedSession {
   private dispatch(command: RpcCommand & { id: string }): void {
     const history = [...this.historyReads.values()].find(flight => command.type === "prompt" && command.message === flight.message);
     if (history) { history.requestId = command.id; return; }
-    const cancellation = [...this.subagentCancellations.values()].find((flight) => command.type === "prompt" && command.message === flight.message);
-    if (cancellation) {
-      cancellation.requestId = command.id;
+    const interrupt = [...this.interrupts.values()].find((flight) => command.type === "prompt" && command.message === flight.message);
+    if (interrupt) {
+      interrupt.requestId = command.id;
       return;
     }
     const flight = [this.bundled, this.bundledInterrupt, ...this.bashFlights.values()].find((flight) => flight?.dispatched && command.type === "prompt" && command.message === flight.message);
@@ -2713,7 +2854,7 @@ export class OwnedSession {
       }
       return;
     }
-    if ([...this.subagentCancellations.values()].some((flight) => response.id === flight.requestId)) return;
+    if ([...this.interrupts.values()].some((flight) => response.id === flight.requestId)) return;
     if (response.id === this.rename?.requestId || response.id === this.bundled?.requestId || response.id === this.bundledInterrupt?.requestId
       || [...this.bashFlights.values()].some(flight => flight.requestId === response.id)) return;
     // Prompt acceptance precedes its user events in Pi's stdout stream. Record
@@ -2944,9 +3085,11 @@ export class OwnedSession {
     if (!object(payload) || !Array.isArray(payload.runs)) return;
     const ids = new Set<string>();
     const subagentRuns: SessionActivity["subagentRuns"] = [];
+    const runRuntimes = new Map<string, string>();
     for (const run of payload.runs) {
       if (!object(run) || typeof run.runId !== "string") continue;
       ids.add(run.runId);
+      if (typeof run.runtimeId === "string") runRuntimes.set(run.runId, run.runtimeId);
       if (!this.spawnRecipients.has(run.runId)) this.spawnRecipients.set(run.runId,
         run.status === "running" && !this.conversation.idle && !this.mainEffectsAmbiguous ? this.turnRecipient ?? undefined : undefined);
       if (typeof run.status !== "string") continue;
@@ -2977,13 +3120,19 @@ export class OwnedSession {
         progress: typeof run.progress === "string" ? run.progress : undefined });
     }
     for (const id of this.spawnRecipients.keys()) if (!ids.has(id)) this.spawnRecipients.delete(id);
+    this.teamRunRuntimes = runRuntimes;
+    this.teamParentRuntimeId = typeof payload.parentRuntimeId === "string" ? payload.parentRuntimeId : undefined;
     if (isDeepStrictEqual(this.subagentRuns, subagentRuns)) return;
     this.subagentRuns = subagentRuns;
     this.changed();
   }
 
   private retain(change: ConversationChange): void {
-    if (change.type === "runtime_ended") this.subagentRuns = [];
+    if (change.type === "runtime_ended") {
+      this.subagentRuns = [];
+      this.teamRunRuntimes.clear();
+      this.teamParentRuntimeId = undefined;
+    }
     if (change.type === "history" || change.type === "invalidate_history" || change.type === "event"
       && ["message_start", "message_end", "entry_appended"].includes(change.event.type)) this.retainedHistory = undefined;
     if (change.type === "history") { this.preview = undefined; this.previewGeneration++; }

@@ -7,6 +7,7 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import ignore, { type Ignore } from "ignore";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
+import { teamBoardPath } from "../../pi/extensions/shared/team.mjs";
 
 export type ResourceContext = {
   sessionFile: string;
@@ -503,14 +504,32 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
   return candidates[0];
 }
 
+export async function readRecentTeamPosts(root: string, path: string, check: () => void): Promise<string> {
+  try {
+    return await limited(check, async () => {
+      const board = await openTarget({ root, path, owned: true }, check, true);
+      try {
+        const end = Number(board.stamp.size);
+        // The existing team tool returns at most 24,000 characters and 20 lines.
+        const start = Math.max(0, end - 96_000);
+        const tail = await readBytes(board, start, end - start, check);
+        await appended(board, check);
+        return tail.toString("utf8").trimEnd().split("\n").slice(-20).join("\n").slice(-24000);
+      } finally { await board.file.close(); }
+    });
+  } catch (error) {
+    if (error instanceof CommandError && error.code === "resource_unavailable" && error.message.startsWith("resource_missing:")) return "No messages";
+    throw error;
+  }
+}
+
 export async function readResource(context: ResourceContext, input: unknown): Promise<TextChunk> {
   return limited(context.check, async () => {
     const request = readInput(input);
     let target: Target;
     switch (request.kind) {
       case "team": {
-        const key = createHash("sha256").update(context.sessionFile).digest("hex");
-        target = { root: context.workspacesRoot, path: join(context.workspacesRoot, "teams", key + ".jsonl"), owned: true };
+        target = { root: context.workspacesRoot, path: teamBoardPath(context.workspacesRoot, context.sessionFile), owned: true };
         break;
       }
       case "history":

@@ -4,7 +4,6 @@ import type { PiProcess, PiProcessOptions } from "./pi-process.js";
 
 // Only the owning Pi process has this channel. Session subscribers see normal
 // conversation events, never assignment RPC, permission grants or dialog IDs.
-export const WORKER_REQUEST = "pi-console-worker:";
 export type WorkerLaunch = {
   id: string; runtimeId: string; parentRuntimeId: string; cwd: string; executionCwd?: string;
   model: string; provider: string; accessMode: string; workspaceId: string; name: string;
@@ -30,11 +29,16 @@ export class WorkerSession {
   private terminal?: unknown;
   private authority?: PiEvent;
   private stopped = false;
+  private assigned?: { process: PiProcess; id: string };
   started!: () => void;
   private failed!: (error: Error) => void;
   readonly ready = new Promise<void>((resolve, reject) => { this.started = resolve; this.failed = reject; });
 
-  constructor(readonly parentId: string, readonly launch: WorkerLaunch) {}
+  constructor(readonly parentId: string, readonly launch: WorkerLaunch, readonly checkParentRuntime: () => void) {}
+
+  assignmentId(process: PiProcess): string | undefined {
+    return !this.stopped && this.assigned?.process === process ? this.assigned.id : undefined;
+  }
 
   options(root: string): PiProcessOptions["assignment"] {
     const w = this.launch;
@@ -103,8 +107,14 @@ export class WorkerSession {
     const cmd = input.command;
     if (!object(cmd)) throw new Error("Invalid assignment command");
     if (cmd.type === "get_state" || cmd.type === "get_last_assistant_text") return process.request({ type: cmd.type });
-    if (cmd.type !== "prompt" || typeof cmd.message !== "string" || !/^\/spawn-(authority|assignment|message) /.test(cmd.message)) throw new Error("Invalid assignment command");
-    const result = await process.request({ type: "prompt", message: cmd.message });
+    if (cmd.type !== "prompt" || typeof cmd.message !== "string" || !/^\/spawn-(authority|assignment) /.test(cmd.message)) throw new Error("Invalid assignment command");
+    const assignment: unknown = cmd.message.startsWith("/spawn-assignment ") ? JSON.parse(cmd.message.slice("/spawn-assignment ".length)) : undefined;
+    const result = await process.request({ type: "prompt", message: cmd.message }, () => {
+      if (assignment === undefined) return;
+      if (!object(assignment) || assignment.workerId !== this.launch.id || typeof assignment.assignmentId !== "string" || !assignment.assignmentId)
+        throw new Error("Invalid assignment address");
+      this.assigned = { process, id: assignment.assignmentId };
+    });
     if (cmd.message.startsWith("/spawn-authority ")) {
       const authority = this.authority;
       this.authority = undefined;

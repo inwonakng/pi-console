@@ -30,8 +30,6 @@ export function validPublicBundled(operation, p) {
     case "bash.list": return Object.keys(p).every(key => key === "offset") && (p.offset === undefined || Number.isSafeInteger(p.offset) && Number(p.offset) >= 0);
     case "bash.status": case "bash.join": case "bash.stop": return exact(p, ["jobId"]) && typeof p.jobId === "string" && /^[A-Za-z0-9_-]{22}$/.test(p.jobId);
     case "bash.cancel-wait": return exact(p, ["invocationId"]) && entry(p.invocationId);
-    case "team.message": return exact(p, ["id", "message"]) && entry(p.id) && typeof p.message === "string"
-      && !!p.message.trim() && Buffer.byteLength(p.message) <= 16384;
     case "spawn.join": case "spawn.stop": return exact(p, ["id"]) && entry(p.id);
     default: return false;
   }
