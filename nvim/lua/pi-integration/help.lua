@@ -89,7 +89,6 @@ function M.toggle(ctx)
 		"- `:PiOffers` / `:PiDrafts` inspect effect offers and local drafts.",
 		"- `:PiDetach` / `:PiReconnect` detach or reconnect this frontend.",
 		"- `:PiKill` confirm stopping the session and closing its frontend; preserves history and local drafts.",
-		"- `:PiUpdate` install and restart all enabled hosts. Run `pi-console update pair` (dev: `pi-console-dev update pair`) on each machine once to enable remote updates.",
 		"- `:PiConsoleRestart` restart the frontend; installed dev uses the latest selected build.",
 		"- `:PiRestart` restart this conversation worker using the running server build; interrupts active work.",
 		"- `:PiHosts` attach, connect, retry, disconnect, edit, or forget hosts. Restart server applies the installed build on a chosen host/channel; force interruption requires separate confirmation, and saved sessions stay stopped. Last server restart inspects the latest outcome.",

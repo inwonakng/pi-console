@@ -3119,8 +3119,7 @@ function M.show_drafts()
 		end
 	end)
 end
-
-function M.restart_console(updated)
+function M.restart_console()
 	local path = M.config.restart_file
 	if not path or path == "" then notify("Launch through pi-console to relaunch the frontend."); return end
 	if restart_confirming then return end
@@ -3166,12 +3165,11 @@ function M.restart_console(updated)
 		end
 		local ok, err = pcall(function()
 			assert(vim.fn.writefile({ vim.json.encode(value) }, path) == 0, "Could not write restart handoff")
-			if updated == true then assert(vim.fn.writefile({}, path .. ".update") == 0, "Could not select updated frontend") end
 			restarting_frontend = true
 			vim.cmd("qall!")
 		end)
 		restart_confirming = false
-		if not ok then restarting_frontend = false; vim.fn.delete(path); vim.fn.delete(path .. ".update"); notify(tostring(err), vim.log.levels.ERROR) end
+		if not ok then restarting_frontend = false; vim.fn.delete(path); notify(tostring(err), vim.log.levels.ERROR) end
 	end
 	proceed()
 end
@@ -3237,9 +3235,6 @@ function M.open(restore)
 	vim.env.PI_CONSOLE_INITIAL_GROUP, vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
-	vim.api.nvim_create_user_command("PiUpdate", function()
-		require("pi-integration.update")(M.restart_console)
-	end, { desc = "Update and restart all enabled Pi Console hosts" })
 	if M.config.role ~= "conversation" then
 		publish_attachment()
 		local hosts = require("pi-integration.service-hosts")

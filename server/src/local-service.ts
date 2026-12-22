@@ -18,7 +18,6 @@ import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
 import { endpoint, serviceBuild } from "./service-paths.js";
 import { ServiceRestart } from "./service-restart.js";
-import { updateSession } from "./service-update.js";
 import { RexHost } from "./rex-host.js";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
@@ -126,7 +125,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local")): Promise<void> {
     const writer = new RecordWriter(socket);
     const pages = new SnapshotPages();
-    const update = updateSession(options, owner, restarts, connectionId, isRemote, buildId);
     let handshaken = false;
     let subscription: SessionSubscription | undefined;
     let session: OwnedSession | undefined;
@@ -398,9 +396,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             return;
           }
           case "detach": exact(p, []); detach(); result = {}; break;
-          case "service.update":
-            result = await update(record.id, p);
-            break;
           case "service.restart": {
             exact(p, ["id", "serviceEpoch", "hostId", "force", "confirmed"]);
             if (stopping) throw new CommandError("session_busy", "Service is stopping");

@@ -733,7 +733,9 @@ export class HostOwner {
     return this.workspaceCleanup;
   }
 
-  checkShutdown(force = false): void {
+  /** Administrative local shutdown. Fence all admissions synchronously after
+   * preflight, before awaiting any child. No frontend disconnect calls this. */
+  async shutdown(force = false): Promise<void> {
     this.assertOpen();
     if (this.hostAdmitting > (this.workspaceCleanup ? 1 : 0)) throw new CommandError("session_busy", "Host lifecycle admission is in progress; inspect and retry explicitly");
     if (!force) {
@@ -753,12 +755,6 @@ export class HostOwner {
         throw new CommandError("session_busy", "Commands or workers started by Pi sessions are still running or were never confirmed finished; stop refused");
       }
     }
-  }
-
-  /** Administrative local shutdown. Fence all admissions synchronously after
-   * preflight, before awaiting any child. No frontend disconnect calls this. */
-  async shutdown(force = false): Promise<void> {
-    this.checkShutdown(force);
     this.closing = true;
     for (const session of this.sessions.values()) if (session.parentSessionId) session.refreshTeamAvailability();
     const releases: (() => Promise<void>)[] = [];

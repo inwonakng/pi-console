@@ -21,7 +21,7 @@ function load(path, privateState) {
 }
 
 /** Read-only counterpart of frontend-store/service-hosts. Reload on every call. */
-export function readHostRegistry(channel, includeLocal = false) {
+export function readHostRegistry(channel) {
 	if (channel !== "stable" && channel !== "dev") throw new Error("Invalid frontend channel");
 	const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
@@ -40,9 +40,6 @@ export function readHostRegistry(channel, includeLocal = false) {
 		throw new Error("Invalid saved host identities");
 	}
 	if (!mapping(data) || data.version !== 1 || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
-	if (includeLocal && !data.hosts.some(host => mapping(host) && host.remote === undefined && host.root === undefined)) {
-		data.hosts.unshift({});
-	}
 	const seen = new Set();
 	return data.hosts.map((target) => {
 		if (!mapping(target)

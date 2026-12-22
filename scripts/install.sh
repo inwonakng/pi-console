@@ -322,7 +322,6 @@ install_progress 30 "Downloading $install_ref"
 git clone --quiet --depth 1 --branch "$install_ref" "$repository" "$source_dir"
 commit=$(git -C "$source_dir" rev-parse HEAD)
 valid_commit "$commit" || fail 'Git returned an invalid commit.'
-[ -z "${PI_CONSOLE_UPDATE_COMMIT-}" ] || [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] || fail 'Release changed during update.'
 [ -f "$source_dir/bin/pi-console" ] && [ -f "$source_dir/bin/pi-shell" ] \
     && [ -f "$source_dir/bin/channel-env.sh" ] || fail 'Selected ref does not contain the channel-aware launchers.'
 [ -f "$source_dir/scripts/build-runtime.sh" ] || fail 'Selected ref predates service packaging; select a release with F1 packaging.'
@@ -335,7 +334,7 @@ if [ "$mode" = full ] && [ -f "$source_dir/scripts/install-chrome.sh" ]; then
     fi
 fi
 rm -rf -- "$source_dir/.git"
-printf 'ref=%s\ncommit=%s\nsource=%s\nchannel=stable\nmode=%s\nbin_dir=%s\n' "$install_ref" "$commit" "$repository" "$mode" "$bin_dir" >"$source_dir/.pi-console-install"
+printf 'ref=%s\ncommit=%s\nsource=%s\nchannel=stable\nmode=%s\n' "$install_ref" "$commit" "$repository" "$mode" >"$source_dir/.pi-console-install"
 # Every activation gets a fresh immutable directory, including same-commit mode changes.
 release="$commit-$mode-${staging##*.}"
 

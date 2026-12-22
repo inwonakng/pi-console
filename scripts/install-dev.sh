@@ -4,9 +4,6 @@ set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 project_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
 . "$script_dir/_install-common.sh"
-if [ -n "${PI_CONSOLE_UPDATE_COMMIT-}" ]; then
-    project_root=${PI_CONSOLE_UPDATE_CHECKOUT:?Missing update checkout}
-fi
 bin_dir=${PI_CONSOLE_BIN_DIR:-"$HOME/.local/bin"}
 bin_dir=${bin_dir%/}
 mode=
@@ -108,18 +105,13 @@ done
 commit=$(git -C "$project_root" rev-parse HEAD)
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid checkout commit.'
 dirty=0
-changes=$(git --no-optional-locks -C "$project_root" status --porcelain)
-[ -z "$changes" ] || dirty=1
+[ -z "$(git --no-optional-locks -C "$project_root" status --porcelain)" ] || dirty=1
 install_progress 30 'Copying checkout snapshot'
 mkdir "$staging/source"
-if [ -n "${PI_CONSOLE_UPDATE_COMMIT-}" ]; then
-    [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] && [ "$dirty" = 0 ] || fail 'Checkout changed during update.'
-    # Never copy ignored files or working-tree edits into a coordinated update.
-    git -C "$project_root" archive -o "$staging/source.tar" "$commit" bin nvim pi server tmux rex scripts web
-else
-    tar -C "$project_root" --exclude=node_modules --exclude=dist --exclude=.DS_Store \
-        -cf "$staging/source.tar" bin nvim pi server tmux rex scripts web
-fi
+# Copy current sources (including uncommitted edits), never live dependencies/builds.
+# Extract only after tar succeeds; a failed source copy must not be activated.
+tar -C "$project_root" --exclude=node_modules --exclude=dist --exclude=.DS_Store \
+    -cf "$staging/source.tar" bin nvim pi server tmux rex scripts web
 tar -C "$staging/source" -xf "$staging/source.tar"
 install_progress 50 "Building $mode runtime"
 bash "$staging/source/scripts/build-runtime.sh"
@@ -129,8 +121,8 @@ if [ "$mode" = full ]; then
         printf '\nWarning: Headless Chrome setup failed: %s\nNeovim HTML previews can use Chrome or Chromium on PATH. Rerun the installer to retry.\n' "${chrome_output##*$'\n'}" >&3
     fi
 fi
-printf 'channel=dev\nref=checkout\ncommit=%s\ndirty=%s\nmode=%s\ncheckout=%s\nbin_dir=%s\n' \
-    "$commit" "$dirty" "$mode" "$project_root" "$bin_dir" >"$staging/source/.pi-console-install"
+printf 'channel=dev\nref=checkout\ncommit=%s\ndirty=%s\nmode=%s\ncheckout=%s\n' \
+    "$commit" "$dirty" "$mode" "$project_root" >"$staging/source/.pi-console-install"
 release="$commit-$mode-${staging##*.}"
 install_progress 90 'Activating runtime'
 mkdir -p "$install_root/versions" "$bin_dir"
