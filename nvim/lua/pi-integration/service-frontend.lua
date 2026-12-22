@@ -3235,6 +3235,18 @@ function M.open(restore)
 	vim.env.PI_CONSOLE_INITIAL_GROUP, vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
+	local update_buf
+	vim.api.nvim_create_user_command("PiUpdate", function()
+		if valid(update_buf) and vim.fn.jobwait({ vim.bo[update_buf].channel }, 0)[1] == -1 then
+			local win = vim.fn.bufwinid(update_buf)
+			if win ~= -1 then vim.api.nvim_set_current_win(win) else vim.cmd("sbuffer " .. update_buf) end
+		else
+			vim.cmd("botright 14new")
+			update_buf = vim.api.nvim_get_current_buf()
+			vim.fn.jobstart({ vim.fs.joinpath(vim.g.pi_console_root, "bin/pi-console"), "update" }, { term = true })
+		end
+		vim.cmd("startinsert")
+	end, { desc = "Update and restart all enabled Pi Console hosts" })
 	if M.config.role ~= "conversation" then
 		publish_attachment()
 		local hosts = require("pi-integration.service-hosts")

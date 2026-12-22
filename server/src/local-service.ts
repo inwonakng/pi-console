@@ -16,8 +16,9 @@ import { CommandError } from "./session-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
-import { endpoint, serviceBuild } from "./service-paths.js";
+import { endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceRestart } from "./service-restart.js";
+import { planInstall } from "./service-install.js";
 import { RexHost } from "./rex-host.js";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
@@ -72,6 +73,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   let startReady!: () => void, startFailed!: (error: unknown) => void;
   const ready = new Promise<void>((resolve, reject) => { startReady = resolve; startFailed = reject; });
   void ready.catch(() => undefined);
+  let installing = false;
   let stopping = false;
   let shutdownFailure: unknown;
   let cleanupTimer: NodeJS.Timeout | undefined;
@@ -126,6 +128,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     const writer = new RecordWriter(socket);
     const pages = new SnapshotPages();
     let handshaken = false;
+    let plan: Awaited<ReturnType<typeof planInstall>> | undefined;
+    let installedBuild: string | undefined;
     let subscription: SessionSubscription | undefined;
     let session: OwnedSession | undefined;
     let pending = 0, viewGeneration = 0;
@@ -396,9 +400,33 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             return;
           }
           case "detach": exact(p, []); detach(); result = {}; break;
+          case "service.install": {
+            exact(p, ["hostId", "serviceEpoch", "action", "confirmed"]);
+            if (p.hostId !== owner.hostId || p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Server changed");
+            const restart = await restarts.latest();
+            if (installing || stopping || restart?.status === "accepted") throw new CommandError("session_busy", "Install or restart pending");
+            owner.checkShutdown();
+            if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
+              plan = await planInstall(options.appRoot, options.channel);
+              result = plan.summary;
+            } else if (p.action === "install" && p.confirmed === true && plan && !installedBuild) {
+              // Consume this connection's preview before awaiting the installer.
+              const preview = plan;
+              plan = undefined;
+              installing = true;
+              try { installedBuild = await preview.install(); }
+              finally { installing = false; }
+              result = { buildId: installedBuild };
+            } else if (p.action === "ready" && p.confirmed === false && installedBuild) {
+              const { application } = await serviceInstallation(options.appRoot, options.channel);
+              if (await serviceBuild(application) !== installedBuild) throw new Error("Selected build changed. Check again.");
+              result = { buildId: installedBuild };
+            } else throw new CommandError("invalid_command", "Check first, then confirm installation on the same connection");
+            break;
+          }
           case "service.restart": {
             exact(p, ["id", "serviceEpoch", "hostId", "force", "confirmed"]);
-            if (stopping) throw new CommandError("session_busy", "Service is stopping");
+            if (installing || stopping) throw new CommandError("session_busy", "Service is installing or stopping");
             result = await restarts.request(p);
             break;
           }
@@ -413,6 +441,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "service.stop":
             exact(p, ["serviceEpoch", "force"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Service epoch changed");
+            if (installing) throw new CommandError("session_busy", "An installation is in progress");
             if (typeof p.force !== "boolean") throw new CommandError("invalid_command", "Stop requires an intentional force boolean");
             await shutdown(p.force); result = { stopped: true }; stopAfterReply = true; break;
           default: {

@@ -1,0 +1,124 @@
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { LocalClient } from "./local-client.js";
+import { object } from "./pi-records.js";
+import { defaultRoot } from "./service-paths.js";
+
+const channel = process.env.PI_CONSOLE_CHANNEL === "dev" ? "dev" : "stable";
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+
+async function connect(host: RegisteredHost) {
+  const { client, hello } = host.remote ? await LocalClient.openRemote(host.remote, channel)
+    : await LocalClient.open(host.root ?? defaultRoot(channel), channel);
+  const { hostId, serviceEpoch, capabilities } = hello;
+  if (typeof hostId !== "string" || typeof serviceEpoch !== "string" || host.hostId && host.hostId !== hostId) {
+    client.close(); throw new Error("Server identity changed. Check :PiHosts first.");
+  }
+  if (!Array.isArray(capabilities) || !capabilities.includes("service.install")) {
+    client.close(); throw new Error("Reinstall and restart this server manually to enable updates.");
+  }
+  const identity = { hostId, serviceEpoch };
+  return { client, identity, buildId: hello.buildId,
+    async install(action: "check" | "install" | "ready") {
+      const result = await client.request("service.install", { ...identity, action, confirmed: action === "install" });
+      if (!object(result)) throw new Error("Invalid update response");
+      return result;
+    } };
+}
+
+type Peer = Awaited<ReturnType<typeof connect>>;
+async function restart(host: RegisteredHost, peer: Peer, expected: string) {
+  const id = randomUUID();
+  const { hostId, serviceEpoch } = peer.identity;
+  const disconnected = (error: unknown) => ["service_disconnected", "websocket_closed", "ECONNRESET", "ENOENT", "ECONNREFUSED", "EPIPE"]
+    .includes((error as NodeJS.ErrnoException).code ?? "");
+  try { await peer.client.request("service.restart", { id, hostId, serviceEpoch, confirmed: true, force: false }); }
+  catch (error) { if (!disconnected(error)) throw error; }
+  peer.client.close();
+  // A lost acknowledgement is not permission to send another restart.
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    await delay(1000);
+    let next: Peer | undefined;
+    try {
+      next = await connect({ ...host, hostId });
+      const receipt = await next.client.request("service.restart.status", { id, serviceEpoch });
+      if (!object(receipt) || receipt.id !== id || receipt.serviceEpoch !== serviceEpoch) throw new Error("Unknown restart outcome");
+      if (receipt.status === "accepted") continue;
+      if (receipt.status === "failed" && object(receipt.error)) throw new Error(String(receipt.error.message));
+      if (receipt.status !== "completed" || !object(receipt.result) || next.identity.serviceEpoch === serviceEpoch
+        || receipt.result.serviceEpoch !== next.identity.serviceEpoch || receipt.result.buildId !== expected || next.buildId !== expected) {
+        throw new Error("Running server does not match the selected build");
+      }
+      return;
+    } catch (error) { if (!disconnected(error)) throw error; }
+    finally { next?.client.close(); }
+  }
+  throw new Error("Restart unconfirmed. Inspect Last server restart in :PiHosts.");
+}
+
+async function update() {
+  const hosts = readHostRegistry(channel, true);
+  for (const host of hosts) if (!host.enabled) console.log(`${host.alias}: disabled, excluded`);
+  const targets = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
+  if (!targets.length) throw new Error("No enabled hosts");
+  const peers = new Map<RegisteredHost, Peer>();
+  const builds = new Map<RegisteredHost, string>();
+  async function all(action: (host: RegisteredHost) => Promise<void>) {
+    const results = await Promise.allSettled(targets.map(action));
+    results.forEach((result, i) => {
+      if (result.status === "rejected") console.error(`${targets[i].alias}: ${message(result.reason)}`);
+    });
+    if (results.some(r => r.status === "rejected")) throw new Error("No restarts requested. Fix the problem and retry.");
+  }
+  try {
+    console.log(`Checking ${channel} hosts...`);
+    const revisions = new Set<string>();
+    await all(async host => {
+      const peer = await connect(host);
+      peers.set(host, peer);
+      const { commit, tag, installed, running } = await peer.install("check");
+      if (typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) || typeof tag !== "string"
+        || (channel === "dev" ? tag !== "" : !/^v\d+(\.\d+)+$/.test(tag))) throw new Error("Invalid update target");
+      revisions.add(`${tag ? tag + " " : ""}${commit}`);
+      console.log(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
+    });
+    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== targets.length) throw new Error("Duplicate server in :PiHosts");
+    if (revisions.size !== 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
+    console.log("Idle sessions will be saved and stopped. Active work won't be interrupted.");
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    const cancel = new AbortController();
+    terminal.once("close", () => cancel.abort());
+    try {
+      const names = targets.map(h => h.alias).join(", ");
+      const target = [...revisions][0].split(" ")[0].slice(0, channel === "dev" ? 10 : undefined);
+      const answer = await terminal.question(`Update and restart ${names} to ${target}? [y/N] `, { signal: cancel.signal });
+      if (!/^y(es)?$/i.test(answer.trim())) { console.log("Cancelled."); return; }
+    } finally { terminal.close(); }
+    await all(async host => {
+      console.log(`${host.alias}: installing...`);
+      const { buildId } = await peers.get(host)!.install("install");
+      if (typeof buildId !== "string") throw new Error("Missing installed build ID");
+      builds.set(host, buildId);
+      console.log(`${host.alias}: installed`);
+    });
+    await all(async host => {
+      const ready = await peers.get(host)!.install("ready");
+      if (ready.buildId !== builds.get(host)) throw new Error("Selected build changed");
+    });
+    for (const host of targets) {
+      console.log(`${host.alias}: restarting...`);
+      try { await restart(host, peers.get(host)!, builds.get(host)!); }
+      catch (error) { throw new Error(`${host.alias}: ${message(error)}. Some hosts may have restarted. Inspect and retry.`); }
+      console.log(`${host.alias}: restarted and verified`);
+    }
+    console.log("Relaunch open frontends to use the updated version.");
+  } finally { for (const peer of peers.values()) peer.client.close(); }
+}
+
+try {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Updates require an interactive terminal");
+  await update();
+} catch (error) { console.error(message(error)); process.exitCode = 1; }
