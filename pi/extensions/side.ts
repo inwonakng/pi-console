@@ -509,7 +509,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       const args = ["--mode", "rpc", "--session", g.file, "--no-approve", "--no-context-files", "--system-prompt", promptFile,
         "-e", join(dirname(fileURLToPath(import.meta.url)), "access-mode.ts"),
         "-e", join(dirname(fileURLToPath(import.meta.url)), "service.ts"),
-        "-e", "builtin:codemode", "-e", "builtin:tool-search", "--tools", "read,bash,bash_control,edit,write,grep,find,ls,codemode,tool_search"];
+        "-e", "builtin:codemode", "-e", "builtin:tool-search", "--tools", "read,bash,bash_control,edit,write,grep,find,ls,codemode,tool_search,web_search,web_fetch"];
       if (g.reference.source.model) args.push("--provider", g.reference.source.model.provider, "--model", g.reference.source.model.id);
       args.push("--thinking", g.reference.source.thinkingLevel);
       const child: SideRpc = new SideRpc(args, g.reference.source.cwd, (data) => event(g, child, data), (error) => {
