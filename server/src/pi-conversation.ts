@@ -605,7 +605,19 @@ export class PiConversation {
         this.unsettled = false;
         this.state.execution.running = false;
         break;
-      case "compaction_start": case "compaction_end": this.reserve("execution:compaction", event); this.state.execution.compaction = event; break;
+      case "compaction_start": case "compaction_end":
+        this.reserve("execution:compaction", event);
+        this.state.execution.compaction = event;
+        // History is reread only when idle, so a mid-run compaction would stay
+        // invisible until settlement. Mark it in place; the next history read
+        // replaces this provisional summary with Pi's projection.
+        if (event.type === "compaction_end" && event.result && !event.aborted) {
+          const { message, key } = historyMessage({ role: "compactionSummary", summary: event.result.summary,
+            tokensBefore: event.result.tokensBefore, timestamp: Date.now() });
+          this.append(message, key);
+          this.revisions.history++;
+        }
+        break;
       case "auto_retry_start": case "auto_retry_end":
         this.reserve("execution:retry", event);
         this.state.execution.retry = event;
