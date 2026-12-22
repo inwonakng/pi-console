@@ -25,7 +25,7 @@ import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, 
 import { spawnRunIds } from "./shared/session-deletion";
 import { cleanTitle, TITLE_LIMIT, validSlug } from "./shared/labels";
 import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractionOutcome, type SpawnInteractionRun } from "./shared/spawn-display.mjs";
-import { agentContext, newAssignment, registerTeamProtocol, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
+import { agentContext, newAssignment, registerTeamProtocol, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type AssignmentReport, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
 import { WORKER_REQUEST, teamBoardPath, recordTeamPost } from "./shared/team.mjs";
 import {
   createWorkspace,
@@ -735,24 +735,45 @@ function coversRequest(source: WorkerPermissionRequest, next: WorkerPermissionRe
   return kind === "unix-socket" && scope === target.scope;
 }
 
-function pendingRequestSummary(run: SpawnRun): string | undefined {
-  const permissions = run.permissionRequests.filter((request) => request.state === "pending");
-  if (!permissions.length) return;
-  return agentContext({ kind: "worker", id: run.id }, {
-    pendingPermissions: permissions.map(permissionSummary), waitingUser: run.execution === "waiting_user" || undefined,
-  });
+/** Plain report text for result.md and the result payload; the caller wraps it in one envelope. */
+function formatReport(report: AssignmentReport): string {
+  const parts = [`Outcome: ${report.outcome}`, report.summary];
+  for (const [label, value] of [["Findings", report.findings], ["Verification", report.verification], ["Uncertainty", report.uncertainty]]) {
+    if (value.trim()) parts.push(`${label}\n${value}`);
+  }
+  return parts.join("\n\n");
 }
 
-function resultSummary(run: SpawnRun): string {
-  const pending = pendingRequestSummary(run);
-  if (pending) return pending;
-  const resultText = run.resultText?.trim() || `Worker ${run.id}: execution=${run.execution}, assignment=${run.assignments.at(-1)?.outcome ?? "unknown"}.`;
+function pendingRequestPayload(run: SpawnRun): Record<string, unknown> | undefined {
+  const permissions = run.permissionRequests.filter((request) => request.state === "pending");
+  if (!permissions.length) return;
+  return { pendingPermissions: permissions.map(permissionSummary), waitingUser: run.execution === "waiting_user" || undefined };
+}
+
+function pendingRequestSummary(run: SpawnRun): string | undefined {
+  const pending = pendingRequestPayload(run);
+  return pending && agentContext({ kind: "worker", id: run.id }, pending);
+}
+
+/** Result payload and trailing artifact text; agent-authored text is embedded once, never as a nested envelope. */
+function resultParts(run: SpawnRun): { payload: Record<string, unknown>; suffix: string } {
+  const pending = pendingRequestPayload(run);
+  if (pending) return { payload: pending, suffix: "" };
+  const assignment = run.assignments.at(-1);
+  const output = run.resultText?.trim() || `Worker ${run.id}: execution=${run.execution}, assignment=${assignment?.outcome ?? "unknown"}.`;
   const agentPromptLine = run.agentPromptPath ? `\n- Subagent prompt: ${run.agentPromptPath}` : "";
   const worktree = worktreeInfo(run);
   const patchLine = worktree?.patchPath ? `\n- Patch: ${worktree.patchPath}` : "";
   const worktreeLine = worktree?.retained && worktree.path ? `\n- Worktree: ${worktree.path}` : "";
-  const integrationLine = formatIntegrationLine(worktree);
-  return `${agentContext({ kind: "worker", id: run.id }, { assignmentId: run.assignments.at(-1)?.id, execution: run.execution, outcome: run.assignments.at(-1)?.outcome, output: resultText })}${integrationLine}\n\nArtifacts:\n- Brief: ${run.briefPath}\n- Result: ${run.resultPath}\n- Status: ${run.statusPath}${agentPromptLine}${patchLine}${worktreeLine}`;
+  return {
+    payload: { assignmentId: assignment?.id, execution: run.execution, outcome: assignment?.outcome, output },
+    suffix: `${formatIntegrationLine(worktree)}\n\nArtifacts:\n- Brief: ${run.briefPath}\n- Result: ${run.resultPath}\n- Status: ${run.statusPath}${agentPromptLine}${patchLine}${worktreeLine}`,
+  };
+}
+
+function resultSummary(run: SpawnRun): string {
+  const { payload, suffix } = resultParts(run);
+  return `${agentContext({ kind: "worker", id: run.id }, payload)}${suffix}`;
 }
 
 function formatIntegrationLine(worktree: WorktreeInfo | undefined): string {
@@ -1143,11 +1164,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
     // messages do not notify the orchestrator again.
     const key = failed ? `${run.id}:execution:failed` : `${run.id}:${assignment?.id}:${assignment?.outcome === "pending" ? "idle" : "result"}`;
     if (!failed) eventQueue.delete(`${run.id}:${assignment?.id}:idle`);
-    queueEvent(run, key, waitOutcome(run), agentContext({ kind: "worker", id: run.id }, {
+    const { payload, suffix } = resultParts(run);
+    queueEvent(run, key, waitOutcome(run), `${agentContext({ kind: "worker", id: run.id }, {
       event: failed ? "execution_failure" : assignment?.outcome === "pending" ? "idle_without_report" : "assignment_result", runId: run.id,
-      assignmentId: run.assignments.at(-1)?.id, execution: run.execution, report: resultSummary(run),
+      ...payload,
       next: "Inspect with join/report/diff. Acceptance is explicit. Request corrections with followup before acceptance, or close the conversation. Discard explicitly disposes an unwanted contribution. Incomplete turns are not success.",
-    }));
+    })}${suffix}`);
   };
 
   pi.on("before_agent_start", (_event, ctx) => {
@@ -1855,7 +1877,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       assignment.report = report;
       assignment.outcome = report.outcome;
       assignment.endedAt = new Date().toISOString();
-      run.resultText = agentContext({ kind: "worker", id: run.id }, { assignmentId: assignment.id, report });
+      run.resultText = formatReport(report);
       writeFileSync(run.resultPath, run.resultText, "utf8");
       writeStatus(run);
       run.child?.respond(event.id, JSON.stringify({ version: 1, sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignmentId: assignment.id, text: "Report recorded." }));

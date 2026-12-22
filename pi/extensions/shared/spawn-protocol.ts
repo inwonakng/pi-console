@@ -259,7 +259,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
       const reply = await exchange({ version: 1, workerId, assignmentId, operation: "report", report }, ctx, signal);
       if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== parentId || reply.workerId !== workerId || reply.assignmentId !== assignmentId) throw new Error("Incorrect report acknowledgement");
       reported = true;
-      return { content: [{ type: "text", text: agentContext({ kind: "parent", id: parentId }, reply) }], details: reply, terminate: true };
+      return { content: [{ type: "text", text: agentContext({ kind: "parent", id: parentId }, { assignmentId, text: reply.text }) }], details: reply, terminate: true };
     },
   });
 }
