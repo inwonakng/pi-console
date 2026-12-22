@@ -2710,7 +2710,7 @@ function createConversation(host, row) {
               : message.customType === "pi-handoff" ? "Handoff" : message.role;
             if (!assistant) article.append(text("div", context ? (context.sender.kind === "parent" ? "Orchestrator"
               : workerLabel({ runId: context.sender.id })) : label, "message-label"));
-            article.append(...contentNodes((context && agentPayloadText(context.payload)) ?? content, key, true, startedAt, message.role === "assistant"));
+            article.append(...contentNodes((context ? agentPayloadText(context.payload) : undefined) ?? content, key, true, startedAt, message.role === "assistant"));
             if (message.role !== "assistant" && message.errorMessage) article.append(text("p", message.errorMessage));
           }
           return article;
