@@ -682,17 +682,28 @@ local function session_pinned()
 	end
 	return false
 end
+-- This session's row; with `organization`, the row that owns its group,
+-- which for a worker is its orchestrator's.
+local function session_row(rows, organization)
+	local row
+	for _, item in ipairs(rows or {}) do
+		if item.id == session_id then row = item break end
+	end
+	if not (organization and row and row.parentSessionId) then return row end
+	for _, item in ipairs(rows) do
+		if item.id == row.parentSessionId then return item end
+	end
+	return row
+end
 -- Group name plus its host color; the statusline redraws when either changes.
 local function session_group_display()
 	if not session_id then return nil end
 	local hosts = require("pi-integration.service-hosts")
 	local host = hosts.find(M.config.expected_host)
-	for _, row in ipairs(host and host.rows or {}) do
-		if row.id == session_id then
-			if not row.group then return { name = "Ungrouped" } end
-			return { name = row.group, color = hosts.group_color(row.group) }
-		end
-	end
+	local row = session_row(host and host.rows, true)
+	if not row then return nil end
+	if not row.group then return { name = "Ungrouped" } end
+	return { name = row.group, color = hosts.group_color(row.group) }
 end
 local function notification_status()
 	return require("pi-integration.service-hosts").notification_status(M.config.expected_host, session_id)
@@ -2219,13 +2230,8 @@ sync_new_session = function()
 	cancel_new_session()
 	pending.open(cwd)
 end
-local function session_row(rows)
-	for _, row in ipairs(rows or {}) do
-		if row.id == session_id then return row end
-	end
-end
 local function session_group(rows)
-	local row = session_row(rows)
+	local row = session_row(rows, true)
 	if row then return row.group end
 	return state.new_session_group
 end

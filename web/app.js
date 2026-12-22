@@ -134,6 +134,8 @@ function recoverConnections() {
 const expandedSubagents = new Set();
 const ungrouped = "Ungrouped", newGroupOption = "\n";
 const groupOf = row => row.group ?? ungrouped;
+// Workers have no group of their own; they show their orchestrator's.
+const organizationRow = (host, row) => row.parentSessionId && host.sessions.find(item => item.id === row.parentSessionId) || row;
 const layoutKey = `pi-console:${channel}:group-layout`, cacheKey = `pi-console:${channel}:group-discovery`;
 function readLocal(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -903,9 +905,10 @@ function sessionBell(enabled) {
   icon.querySelector("title").textContent = enabled ? "Notifications on" : "Notifications off";
   return icon;
 }
-function updateGroupLabel(label, row) {
-  label.textContent = groupOf(row);
-  setGroupColor(label, groupOf(row));
+function updateGroupLabel(label, host, row) {
+  const group = groupOf(organizationRow(host, row));
+  label.textContent = group;
+  setGroupColor(label, group);
 }
 function sessionLocation(host, directory) {
   return [host.alias, directory].filter(Boolean).join(" · ");
@@ -1461,6 +1464,7 @@ $("session-actions-create").addEventListener("click", () => {
 function sessionOrganizationIssue(host, row) {
   return !hostOnline(host) ? "Host offline. Reconnect before changing this session."
     : !row || row.archived ? "Session unavailable."
+    : row.parentSessionId ? "Workers use their orchestrator's group."
     : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
 }
 async function organizeSession(host, id, change) {
@@ -1630,7 +1634,7 @@ function createConversation(host, row) {
   $("handoff-label").htmlFor = $("handoff-instructions").id;
   const bookmark = sessionBookmark(row.pinned);
   $("session-meta").prepend(bookmark);
-  updateGroupLabel($("session-group"), row);
+  updateGroupLabel($("session-group"), host, row);
   $("session-title").textContent = sessionName(row);
   $("session-directory").textContent = sessionLocation(host, row.cwd);
   const selectedId = row.id;
@@ -1675,7 +1679,7 @@ function createConversation(host, row) {
     const issue = sessionOrganizationIssue(host, row);
     $("session-pin").setAttribute("aria-checked", String(Boolean(row.pinned)));
     $("session-pin").disabled = $("session-group-select").disabled = Boolean(issue);
-    fillGroupOptions($("session-group-select"), row.group ?? "", true);
+    fillGroupOptions($("session-group-select"), organizationRow(host, row).group ?? "", true);
     $("organization-status").textContent = issue;
   }
   function changeOrganization(change) {
@@ -2469,7 +2473,7 @@ function createConversation(host, row) {
     $("session-title").textContent = snapshot.piState?.sessionName || sessionName(currentRow);
     $("options-title").textContent = $("session-title").textContent;
     $("session-directory").textContent = sessionLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
-    updateGroupLabel($("session-group"), currentRow);
+    updateGroupLabel($("session-group"), host, currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
     renderTranscript();
     scheduleViewedResponse();
@@ -3091,9 +3095,9 @@ function createConversation(host, row) {
   function projectDirectory() { return row.live?.project || owner?.workspace?.project; }
   $("new-project").addEventListener("click", () => {
     const project = projectDirectory();
-    if (project) showCreate({ host, directory: project, group: groupOf(row) });
+    if (project) showCreate({ host, directory: project, group: groupOf(organizationRow(host, row)) });
   });
-  $("choose-directory").addEventListener("click", () => showCreate({ host, group: groupOf(row) }));
+  $("choose-directory").addEventListener("click", () => showCreate({ host, group: groupOf(organizationRow(host, row)) }));
   $("back").addEventListener("click", () => backTo(""));
   $("options").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/options`));
   $("options-back").addEventListener("click", () => backTo(sessionRoute(host, row)));
@@ -3299,7 +3303,7 @@ function createConversation(host, row) {
     syncRow(value) {
       row = value || { ...row, live: undefined };
       updateBookmark(bookmark, row.pinned);
-      updateGroupLabel($("session-group"), row);
+      updateGroupLabel($("session-group"), host, row);
       renderOrganization();
       observeControlOwner();
       if (!attachable()) {
