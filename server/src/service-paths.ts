@@ -15,6 +15,12 @@ export const reconcileCommand = (channel: Channel, root: string): string => serv
 export const applicationRoot = (): string => fileURLToPath(new URL("../../", import.meta.url));
 // Service profiles are HOME-based, independent of XDG_STATE_HOME; --root is explicit.
 export const defaultRoot = (channel: Channel): string => join(homedir(), ".local/state/pi-console/service", channel);
+// Managed snapshot names carry the full commit even on older servers. The
+// service build ID includes local paths and cannot be compared across hosts.
+export function snapshotCommit(appRoot: unknown): string | undefined {
+  if (typeof appRoot !== "string") return;
+  return appRoot.match(/\/versions\/([0-9a-f]{40})(?:-(?:full|server-only)-[a-zA-Z0-9]{6})?\/?$/)?.[1];
+}
 export async function serviceBuild(appRoot = applicationRoot()): Promise<string> {
   const root = await realpath(join(appRoot, "server/dist"));
   const hash = createHash("sha256").update(root);

@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
-import { defaultRoot } from "./service-paths.js";
+import { defaultRoot, snapshotCommit } from "./service-paths.js";
 
 const channel = process.env.PI_CONSOLE_CHANNEL === "dev" ? "dev" : "stable";
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
@@ -20,7 +20,7 @@ async function connect(host: RegisteredHost) {
     client.close(); throw new Error("Reinstall and restart this server manually to enable updates.");
   }
   const identity = { hostId, serviceEpoch };
-  return { client, identity, buildId: hello.buildId,
+  return { client, identity, buildId: hello.buildId, commit: snapshotCommit(hello.appRoot),
     async install(action: "check" | "install" | "ready") {
       const result = await client.request("service.install", { ...identity, action, confirmed: action === "install" });
       if (!object(result)) throw new Error("Invalid update response");
@@ -62,11 +62,12 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
 async function update() {
   const hosts = readHostRegistry(channel, true);
   for (const host of hosts) if (!host.enabled) console.log(`${host.alias}: disabled, excluded`);
-  const targets = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
-  if (!targets.length) throw new Error("No enabled hosts");
+  const enabled = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
+  if (!enabled.length) throw new Error("No enabled hosts");
+  const current = new Set<RegisteredHost>();
   const peers = new Map<RegisteredHost, Peer>();
   const builds = new Map<RegisteredHost, string>();
-  async function all(action: (host: RegisteredHost) => Promise<void>) {
+  async function all(targets: RegisteredHost[], action: (host: RegisteredHost) => Promise<void>) {
     const results = await Promise.allSettled(targets.map(action));
     results.forEach((result, i) => {
       if (result.status === "rejected") console.error(`${targets[i].alias}: ${message(result.reason)}`);
@@ -76,17 +77,24 @@ async function update() {
   try {
     console.log(`Checking ${channel} hosts...`);
     const revisions = new Set<string>();
-    await all(async host => {
+    await all(enabled, async host => {
       const peer = await connect(host);
       peers.set(host, peer);
-      const { commit, tag, installed, running } = await peer.install("check");
+      const { commit, tag, installed, running, upToDate } = await peer.install("check");
       if (typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) || typeof tag !== "string"
         || (channel === "dev" ? tag !== "" : !/^v\d+(\.\d+)+$/.test(tag))) throw new Error("Invalid update target");
       revisions.add(`${tag ? tag + " " : ""}${commit}`);
-      console.log(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
+      // Older installers mark dirty snapshots with a trailing '*'. Never
+      // decide to skip based on an abbreviated commit alone.
+      if (upToDate === true || (upToDate === undefined && peer.commit === commit && running === commit.slice(0, 10))) {
+        current.add(host);
+        console.log(`${host.alias}: already current (${commit.slice(0, 10)})`);
+      } else console.log(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
     });
-    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== targets.length) throw new Error("Duplicate server in :PiHosts");
+    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== enabled.length) throw new Error("Duplicate server in :PiHosts");
     if (revisions.size !== 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
+    const targets = enabled.filter(host => !current.has(host));
+    if (!targets.length) { console.log("All enabled hosts are up to date."); return; }
     console.log("Idle sessions will be saved and stopped. Active work won't be interrupted.");
     const terminal = createInterface({ input: process.stdin, output: process.stdout });
     const cancel = new AbortController();
@@ -97,14 +105,18 @@ async function update() {
       const answer = await terminal.question(`Update and restart ${names} to ${target}? [y/N] `, { signal: cancel.signal });
       if (!/^y(es)?$/i.test(answer.trim())) { console.log("Cancelled."); return; }
     } finally { terminal.close(); }
-    await all(async host => {
+    await all(targets, async host => {
       console.log(`${host.alias}: installing...`);
       const { buildId } = await peers.get(host)!.install("install");
       if (typeof buildId !== "string") throw new Error("Missing installed build ID");
       builds.set(host, buildId);
       console.log(`${host.alias}: installed`);
     });
-    await all(async host => {
+    await all(enabled, async host => {
+      if (current.has(host)) {
+        await peers.get(host)!.client.request("health");
+        return;
+      }
       const ready = await peers.get(host)!.install("ready");
       if (ready.buildId !== builds.get(host)) throw new Error("Selected build changed");
     });

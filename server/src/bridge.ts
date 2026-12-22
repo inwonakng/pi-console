@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { LocalClient } from "./local-client.js";
 import { BridgeControl } from "./bridge-control.js";
 import { MAX_REQUEST, records, RecordWriter, type RecordWriteOptions } from "./local-protocol.js";
-import { defaultRoot, requireNode } from "./service-paths.js";
+import { defaultRoot, requireNode, snapshotCommit } from "./service-paths.js";
 import { identifier } from "./host-commands.js";
 import { object } from "./pi-records.js";
 
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     if (expectedHost && opened.hello.hostId !== expectedHost) {
       throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching.");
     }
-    output({ type: "hello", result: opened.hello });
+    output({ type: "hello", result: { ...opened.hello, buildCommit: snapshotCommit(opened.hello.appRoot) } });
     ready = true;
     for (const record of queued) relay(record);
     queued.length = 0;

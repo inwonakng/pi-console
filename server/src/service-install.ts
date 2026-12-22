@@ -78,7 +78,8 @@ export async function planInstall(appRoot: string, channel: Channel) {
   if (!sha.test(commit)) throw new Error("Invalid upstream commit");
   const running = await marker(appRoot);
   return {
-    summary: { commit, tag, running: running.commit.slice(0, 10) + (running.dirty ? "*" : ""), installed: current.commit.slice(0, 10) },
+    summary: { commit, tag, upToDate: running.commit === commit && !running.dirty,
+      running: running.commit.slice(0, 10) + (running.dirty ? "*" : ""), installed: current.commit.slice(0, 10) },
     async install() {
       if (await realpath(application) !== selected) throw new Error("Selected installation changed. Check again.");
       if (checkout) {

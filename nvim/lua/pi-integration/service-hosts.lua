@@ -163,6 +163,40 @@ local function detach_frontend(host, reason)
 	local frontend = package.loaded["pi-integration.service-frontend"]
 	if frontend and frontend.host_disabled then frontend.host_disabled(host.host_id, M.target(host), reason) end
 end
+local update_buf
+local function updating()
+	return update_buf and vim.api.nvim_buf_is_valid(update_buf) and vim.fn.jobwait({ vim.bo[update_buf].channel }, 0)[1] == -1
+end
+function M.update_all()
+	if updating() then
+		local win = vim.fn.bufwinid(update_buf)
+		if win ~= -1 then vim.api.nvim_set_current_win(win) else vim.cmd("sbuffer " .. update_buf) end
+	else
+		vim.cmd("botright 14new")
+		update_buf = vim.api.nvim_get_current_buf()
+		vim.fn.jobstart({ vim.fs.joinpath(vim.g.pi_console_root, "bin/pi-console"), "update" }, { term = true })
+	end
+	vim.cmd("startinsert")
+end
+
+local function check_version(host)
+	local hello = host.hello
+	local commit = hello.buildCommit
+	local frontend = require("pi-integration.build-info").snapshot().commit
+	if not commit or frontend == "" or commit == frontend or host.warned_commit == commit then return end
+	host.warned_commit = commit
+	if updating() then return end
+	local warning = ("%s runs %s; this frontend runs %s."):format(host.alias, commit:sub(1, 10), frontend:sub(1, 10))
+	if not vim.tbl_contains(hello.capabilities, "service.install") then
+		notify(warning .. " Reinstall and restart this server manually to enable updates.")
+	elseif host.target.unsaved then
+		notify(warning .. " Save this host in :PiHosts to include it in :PiUpdate.")
+	else
+		vim.ui.select({ "Update all hosts", "Dismiss" }, { prompt = warning }, function(choice)
+			if choice == "Update all hosts" and host.connected and host.hello == hello then M.update_all() end
+		end)
+	end
+end
 local function connect(host)
 	if host.connection or host.connecting or host.retry_at and vim.uv.now() < host.retry_at then return end
 	host.connecting, host.error = true, nil
@@ -199,6 +233,7 @@ local function connect(host)
 					if host.connection ~= connection then return end
 					if ok and result.hostId == host.host_id and result.channel == channel and result.serviceEpoch == hello.serviceEpoch then
 						cache(host, result)
+						check_version(host)
 						M.maybe_prompt_archive(host.host_id)
 					else host.error = result.message or "Invalid session summaries"; host.retry_at = vim.uv.now() + 30000; stop(host) end
 				end)
@@ -245,7 +280,7 @@ function M.refresh()
 		for _, target in ipairs(desired) do
 			if target.key == explicit.key or explicit.remote and target.remote == explicit.remote then found = true end
 		end
-		if not found then table.insert(desired, explicit) end
+		if not found then explicit.unsaved = true; table.insert(desired, explicit) end
 	end
 	local retained = {}
 	for _, target in ipairs(desired) do

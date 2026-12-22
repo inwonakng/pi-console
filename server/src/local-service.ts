@@ -405,11 +405,16 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (p.hostId !== owner.hostId || p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Server changed");
             const restart = await restarts.latest();
             if (installing || stopping || restart?.status === "accepted") throw new CommandError("session_busy", "Install or restart pending");
-            owner.checkShutdown();
             if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
-              plan = await planInstall(options.appRoot, options.channel);
-              result = plan.summary;
-            } else if (p.action === "install" && p.confirmed === true && plan && !installedBuild) {
+              const preview = await planInstall(options.appRoot, options.channel);
+              // Already-current hosts keep working while other hosts catch up.
+              if (!preview.summary.upToDate) owner.checkShutdown();
+              plan = preview;
+              result = preview.summary;
+              break;
+            }
+            owner.checkShutdown();
+            if (p.action === "install" && p.confirmed === true && plan && !installedBuild) {
               // Consume this connection's preview before awaiting the installer.
               const preview = plan;
               plan = undefined;
