@@ -14,7 +14,7 @@ export type HostOptions = {
   models: (ModelIdentity & { contextWindow: number; thinkingLevels: ThinkingLevel[] })[];
   defaults: {
     accessMode?: "readonly" | "ask" | "edit" | "full";
-    integrationMode?: "ask" | "allowed";
+    integrationMode?: "ask" | "allowed" | "allowed-push";
     notificationsEnabled?: boolean;
     model?: ModelIdentity;
     thinkingLevel?: ThinkingLevel;
@@ -98,7 +98,7 @@ export async function readHostOptions(resources: HostResources, environment: Nod
     || !Array.isArray(value.commands) || value.commands.length > 10_000 || !value.commands.every(commandInfo)
     || Object.keys(value.defaults).some(key => !["accessMode", "integrationMode", "notificationsEnabled", "model", "thinkingLevel", "contextWindow", "modelStatus"].includes(key))
     || (value.defaults.accessMode !== undefined && (typeof value.defaults.accessMode !== "string" || !["readonly", "ask", "edit", "full"].includes(value.defaults.accessMode)))
-    || (value.defaults.integrationMode !== undefined && (typeof value.defaults.integrationMode !== "string" || !["ask", "allowed"].includes(value.defaults.integrationMode)))
+    || (value.defaults.integrationMode !== undefined && (typeof value.defaults.integrationMode !== "string" || !["ask", "allowed", "allowed-push"].includes(value.defaults.integrationMode)))
     || (value.defaults.notificationsEnabled !== undefined && typeof value.defaults.notificationsEnabled !== "boolean")
     || (value.defaults.model !== undefined && (!modelIdentity(value.defaults.model) || Object.keys(value.defaults.model).length !== 2))
     || (value.defaults.thinkingLevel !== undefined && (!value.defaults.model || !THINKING_LEVELS.includes(value.defaults.thinkingLevel as ThinkingLevel)))

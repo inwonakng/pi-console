@@ -27,7 +27,7 @@ import { pathInside as lexicalPathInside } from "./paths";
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 import { assertRepositoryIdle, historyCleanupWorktrees as historyCleanup } from "./subagent-state";
 import { commitDestination, prepareWorkspaceCommit, publishWorkspaceCommit, previewCommitUndo, prepareCommitUndo,
-  type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
+  fastForwardUpstream, pushIntegration, type PushPlan, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
 
 export type WorkspaceKind = "task" | "child";
 export type WorkspaceLifecycle =
@@ -438,6 +438,7 @@ export function formatIntegrationSummary(record: WorkspaceRecord): string {
   if (record.integrationCommit) {
     lines.push(`Commit (${record.integrationCommit.status}): ${record.integrationCommit.oid}`,
       record.integrationCommit.message.split("\n")[0]!);
+    if (record.integrationCommit.push) lines.push(record.integrationCommit.push.message);
   }
   if (record.integrationCommit?.undo) lines.push(`Undo (${record.integrationCommit.undo.status}): ${record.integrationCommit.undo.reason}`);
   if (record.reverts) lines.push(`Reverts: ${record.reverts.commit}\nReason: ${record.reverts.reason}`);
@@ -859,14 +860,24 @@ async function withWorkspaceLock<T>(id: string, fn: (record: WorkspaceRecord) =>
   if (destructive) assertBashTransitionAllowed();
   const initial = loadWorkspace(id);
   if (!initial) throw new Error(`Unknown workspace: ${id}`);
-  return withDestinationQueue(initial.destinationRoot, async () => {
+  return withDestinationLock(initial.destinationRoot, signal, async () => {
+    const record = loadWorkspace(id);
+    if (!record) throw new Error(`Workspace record disappeared: ${id}`);
+    return destructive ? withBashTransition(() => fn(record)) : fn(record);
+  });
+}
+
+export function syncWorkspaceDestination(root: string, signal: AbortSignal): Promise<void> {
+  return withDestinationLock(root, signal, () => withBashTransition(() => fastForwardUpstream(root, signal)));
+}
+
+async function withDestinationLock<T>(root: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  return withDestinationQueue(root, async () => {
     checkCancellation(signal);
-    const releaseLock = await acquireFilesystemLock(initial.destinationRoot, signal);
+    const releaseLock = await acquireFilesystemLock(root, signal);
     try {
       checkCancellation(signal);
-      const record = loadWorkspace(id);
-      if (!record) throw new Error(`Workspace record disappeared: ${id}`);
-      return destructive ? await withBashTransition(() => fn(record)) : await fn(record);
+      return await fn();
     } finally {
       releaseLock();
     }
@@ -1110,9 +1121,17 @@ export async function previewWorkspaceIntegration(id: string, signal?: AbortSign
   }, signal);
 }
 
-export async function integrateWorkspace(id: string, signal?: AbortSignal, options: { commitMessage?: string } = {}): Promise<WorkspaceRecord> {
+export async function integrateWorkspace(id: string, signal?: AbortSignal, options: { commitMessage?: string; push?: PushPlan } = {}): Promise<WorkspaceRecord> {
   return withWorkspaceLock(id, async (record) => {
     assertManagedCleanup(record);
+    const finish = async () => {
+      const commit = record.integrationCommit;
+      if (record.kind === "task" && options.push && commit?.status === "published" && !commit.push) {
+        commit.push = await pushIntegration(record.destinationRoot, commit, options.push, signal);
+        saveWorkspace(record);
+      }
+      return record;
+    };
     let applicationStarted = false;
     let destinationRef: string | undefined;
     try {
@@ -1129,7 +1148,10 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
       }
       // Resume only a recorded publication, never recompute/reapply a task delta
       // against files that may already contain it after an interrupted attempt.
-      if (record.integrationCommit) return await resumeWorkspaceCommit(record, signal);
+      if (record.integrationCommit) {
+        await resumeWorkspaceCommit(record, signal);
+        return finish();
+      }
       // Each tool result owns one attempt; previous results keep their pinned
       // revisions even when a retry fails before preparing a new comparison.
       delete record.integrationReview;
@@ -1234,7 +1256,7 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
       record.integrationReason = undefined;
       record.lifecycle = "integration_pending";
       saveWorkspace(record);
-      return record;
+      return finish();
     } catch (error) {
       if (signal?.aborted && !applicationStarted) throw error;
       const record = loadWorkspace(id);
@@ -1723,6 +1745,7 @@ export function formatWorkspaceRecord(record: WorkspaceRecord): string {
     `- baseline: ${record.baselineCommit}`,
     `- integration: ${record.integration}${record.integrationReason ? ` (${record.integrationReason})` : ""}`,
     ...(record.integrationCommit ? [`- commit (${record.integrationCommit.status}): ${record.integrationCommit.oid}`] : []),
+    ...(record.integrationCommit?.push ? [`- ${record.integrationCommit.push.message}`] : []),
     ...(record.integrationCommit?.undo ? [`- undo (${record.integrationCommit.undo.status}): ${record.integrationCommit.undo.reason}`] : []),
     ...(record.reverts ? [`- reverts: ${record.reverts.commit} (${record.reverts.reason})`] : []),
     `- result patch: ${record.resultPatchPath}`,

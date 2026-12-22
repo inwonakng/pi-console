@@ -6,9 +6,9 @@ import { TEAM_DELIVERY_RESULT } from "./team.mjs";
 
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "full" } }
-  | { operation: "integration.set"; payload: { mode: "ask" | "allowed" } }
+  | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
   | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "full")[] } }
-  | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed")[] } }
+  | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
   | { operation: "session.handoff-finish"; payload: Record<string, never> }
   | { operation: "session.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }

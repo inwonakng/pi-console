@@ -276,7 +276,9 @@ local function thinking_statusline_highlight(level)
 end
 
 local function integration_statusline_label(mode)
-	if mode == "allowed" then
+	if mode == "allowed-push" then
+		return "↑"
+	elseif mode == "allowed" then
 		return "✓"
 	elseif mode == "ask" then
 		return "?"
@@ -287,7 +289,7 @@ end
 local function integration_highlight_group(mode)
 	if mode == "ask" then
 		return "PiIntegrationAsk"
-	elseif mode == "allowed" then
+	elseif mode == "allowed" or mode == "allowed-push" then
 		return "PiIntegrationAllowed"
 	end
 	return "PiModeUnknown"

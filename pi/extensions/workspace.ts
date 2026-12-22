@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspaceToolBlock } from "./shared/workspace-policy";
+import { previewPush, type PushPlan } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { projectTrustReady } from "./shared/project-trust";
@@ -34,6 +35,7 @@ import { loadExtensionSettings } from "./shared/extension-settings";
 import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, workspaceCwdNotice } from "./shared/workspace-navigation";
 import {
   createWorkspace,
+  syncWorkspaceDestination,
   createRevertWorkspace,
   previewWorkspaceUndo,
   undoWorkspaceIntegration,
@@ -74,11 +76,12 @@ type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo"]);
 
 const REVIEW_ACTION = "Review / modify";
-const INTEGRATE_ACTION = "Integrate and return";
+const PUSH_ACTION = "Commit, push and return";
 const RETURN_ACTION = "Not yet — return to conversation";
 const INTEGRATION_ICONS: Record<IntegrationMode, string> = {
   ask: "?",
   allowed: "✓",
+  "allowed-push": "↑",
 };
 const INTEGRATION_SETTING = "integration";
 const REVIEW_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "../scripts/review-workspace.sh");
@@ -185,9 +188,11 @@ function displayLabel(state: WorkspaceDisplayState): string {
 const MODE_NOTICE = "pi-workspace-integration-mode";
 
 function integrationNotice() {
-  const content = getIntegrationMode() === "allowed"
-    ? "Integration mode: allowed. Task integration and workspace discard are pre-authorized."
-    : "Integration mode: ask. Task integration and workspace discard require confirmation.";
+  const content = {
+    ask: "Integration mode: ask. Task integration and workspace discard require confirmation.",
+    allowed: "Integration mode: allowed. Task integration and workspace discard are pre-authorized. Integration stays local.",
+    "allowed-push": "Integration mode: allowed-push. Task integration and discard are pre-authorized. Supply commitMessage; the workspace tool handles pushing to upstream.",
+  }[getIntegrationMode()];
   return { customType: MODE_NOTICE, content, display: false };
 }
 
@@ -307,7 +312,7 @@ async function confirmDestructive(
   approved: boolean | undefined,
   alwaysConfirm = false,
 ): Promise<boolean> {
-  if (!alwaysConfirm && getIntegrationMode() === "allowed") return true;
+  if (!alwaysConfirm && getIntegrationMode() !== "ask") return true;
   if (getInteractionMode(ctx) === "interactive") {
     const dialogTitle = ctx.mode === "rpc"
       ? JSON.stringify({ kind: "pi_confirmation", prompt: title, resumable: true })
@@ -444,7 +449,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (getAccessMode() === "readonly") throw new Error("Workspace entry is blocked in readonly mode.");
     if (getAccessMode() === "full" || loadSessionSetting(ctx, key) === true) return;
     const approved = await confirmDestructive(ctx, "Enter an external project?",
-      `Allow workspaces for ${root} in this conversation? Pi will read this repository and create a Git worktree. Integration follows your integration mode.`, undefined, true);
+      `Allow workspaces for ${root} in this conversation? Pi may fetch and fast-forward this checkout before creating a Git worktree. Integration and pushing follow your integration mode.`, undefined, true);
     if (!approved || ctx.signal?.aborted || getAccessMode() === "readonly") throw new Error("External project entry was not approved.");
     saveSessionSetting(pi, key, true);
   };
@@ -622,17 +627,18 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     setIntegrationMode(mode);
     if (changed) saveSessionSetting(pi, INTEGRATION_SETTING, mode);
     publishIntegrationMode(ctx);
+    refreshWorkspaceTool(ctx, true);
     return { mode: getIntegrationMode() };
   };
   registerServiceOperation(pi, "integration.set", ({ mode }, ctx) => applyIntegrationMode(mode, ctx));
   registerServiceOperation(pi, "integration.cycle", ({ modes }, ctx) => applyIntegrationMode(modes[(modes.indexOf(getIntegrationMode()) + 1) % modes.length]!, ctx));
 
   pi.registerCommand("pi-integration-mode", {
-    description: "Set approval mode for top-level workspace integration and workspace discard: /pi-integration-mode ask|allowed",
+    description: "Set workspace integration, push and discard policy: /pi-integration-mode ask|allowed|allowed-push",
     handler: async (args, ctx) => {
       const requestedMode = parseIntegrationMode(args);
       if (!requestedMode) {
-        ctx.ui.notify("Usage: /pi-integration-mode ask|allowed", "warning");
+        ctx.ui.notify("Usage: /pi-integration-mode ask|allowed|allowed-push", "warning");
         publishIntegrationMode(ctx);
         return;
       }
@@ -685,7 +691,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "Call workspace with action=status when the expected workspace is missing, its lifecycle is unclear, or sandboxed git status reports unexpected files. Status inspects the host view after sandbox cleanup; sandbox protection placeholders are not evidence that real files appeared in the checkout.",
       "To preserve newly created ignored files, provide ignoredFiles on action=integrate, with paths relative to the original cwd. They must be ignored in the worktree and absent from the origin. You may also reserve absent paths on the first enter call. Keep these files in the worktree; do not manually copy them into the origin before integration. They are copied outside the Git commit after the ignore rule is applied.",
       "Join running subagents, or stop them and wait for cleanup, before switching workspaces.",
-      "When integration commits are enabled, supply commitMessage describing what changed and why. Never push automatically.",
+      "When workspace integration commits are enabled, supply commitMessage describing what changed and why. Leave pushing to the workspace tool; never push separately on your own.",
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before integration, even when integration is pre-authorized. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
       "To remove an accidental local integration commit, use action=undo with its workspace id and a reason from the origin checkout. Undo requires explicit user confirmation even in allowed mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
       "Use action=revert only when the user explicitly wants a reversal commit retaining the original history. Review and verify the prepared reversal, then integrate it. Undo and revert do not restore included ignored-file updates; undo does not purge reflogs, saved refs or artifacts. Fix requests normally use a new corrective workspace and commit.",
@@ -801,8 +807,27 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const externalProject = record?.externalProject || destinationRoot !== homeRoot;
         if (externalProject) await approveProject(ctx, destinationRoot);
         if (!record) {
-          if (findGitRoot(destinationCwd) !== destinationRoot || canonicalPath(destinationRoot) !== destinationRoot) {
-            throw new Error("Project checkout changed during workspace entry. Retry with its current path.");
+          const checkCheckout = () => {
+            if (getAccessMode() === "readonly") throw new Error("Workspace entry is blocked in readonly mode.");
+            if (findGitRoot(destinationCwd) !== destinationRoot || canonicalPath(destinationRoot) !== destinationRoot) {
+              throw new Error("Project checkout changed during workspace entry. Retry with its current path.");
+            }
+          };
+          checkCheckout();
+          if (loadExtensionSettings().workspace?.["auto-pull"] !== false) {
+            const operationSignal = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
+            try {
+              await syncWorkspaceDestination(destinationRoot, operationSignal);
+            } catch (error) {
+              operationSignal.throwIfAborted();
+              const reason = error instanceof Error ? error.message : String(error);
+              const proceed = await confirmDestructive(ctx, "Continue with the local checkout?",
+                `Could not fast-forward ${destinationRoot}:\n${reason}\n\nCreate the workspace without syncing?`, undefined, true);
+              if (!proceed) return { content: [{ type: "text", text: `Workspace entry cancelled. ${reason}` }], details: undefined, terminate: true };
+            }
+            operationSignal.throwIfAborted();
+            assertBashTransitionAllowed();
+            checkCheckout();
           }
           record = createWorkspace({
             kind: "task", destinationCwd, sourceSessionFile: source, ignoredFiles: params.ignoredFiles,
@@ -842,26 +867,31 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           throw new Error(`Enter task workspace ${selected.id} before integrating it.`);
         }
         if (params.ignoredFiles?.length) selected = await includeNewIgnoredFiles(selected.id, params.ignoredFiles);
-        const shouldCommit = selected.integrationCommit !== undefined || selected.reverts !== undefined
+        const integrationMode = getIntegrationMode();
+        const shouldCommit = integrationMode === "allowed-push" || selected.integrationCommit !== undefined || selected.reverts !== undefined
           || loadExtensionSettings().workspace?.["auto-commit"] === true;
         let commitMessage = selected.integrationCommit?.message ?? (shouldCommit ? params.commitMessage : undefined);
         if (!commitMessage && selected.reverts) {
           commitMessage = `Revert ${selected.reverts.commit.slice(0, 12)}\n\n${selected.reverts.reason}`;
         }
+        const requestMessage = () => serviceUi(ctx).input(JSON.stringify({ kind: "pi_input", prompt: "Commit message: what changed and why?", resumable: true }), undefined, { signal: ctx.signal });
         if (shouldCommit && !commitMessage) {
           if (getInteractionMode(ctx) !== "interactive") throw new Error("Automatic integration commits require commitMessage; retain the workspace until one is provided.");
-          commitMessage = await serviceUi(ctx).input(JSON.stringify({ kind: "pi_input", prompt: "Commit message: what changed and why?", resumable: true }), undefined, { signal: ctx.signal });
+          commitMessage = await requestMessage();
           if (!commitMessage?.trim()) return { content: [{ type: "text", text: "No commit message supplied. Workspace retained without integration." }], details: selected, terminate: true };
         }
-        const integrationMode = getIntegrationMode();
-        let decision = integrationMode === "allowed" || params.approved === true
-          ? INTEGRATE_ACTION
-          : RETURN_ACTION;
+        const localAction = commitMessage ? "Commit and return" : "Integrate and return";
+        let decision = integrationMode !== "ask" || params.approved === true ? localAction : RETURN_ACTION;
+        let push: PushPlan | undefined;
         const operationSignal = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
         if (integrationMode === "ask" && getInteractionMode(ctx) === "interactive") {
           let firstPrompt = true;
           while (true) {
             const preview = await previewWorkspaceIntegration(selected.id, operationSignal);
+            const plan = previewPush(selected.destinationRoot, selected.integrationCommit);
+            const canPush = !("skip" in plan);
+            const pushNote = canPush ? `Push destination: ${plan.target.label}.` + (plan.ahead
+              ? ` Pushing also publishes ${plan.ahead} existing unpushed commit${plan.ahead === 1 ? "" : "s"}.` : "") : "";
             if (firstPrompt) {
               notifyPiWorkspaceIntegration(ctx);
               firstPrompt = false;
@@ -870,15 +900,24 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             decision = await serviceUi(ctx).select(
               JSON.stringify({
                 kind: "pi_compact_select", prompt, notify: false, resumable: true,
-                preview, preview_kind: "workspace_summary",
+                preview: pushNote ? `${pushNote}\n\n${preview}` : preview, preview_kind: "workspace_summary",
               }),
-              [INTEGRATE_ACTION, REVIEW_ACTION, RETURN_ACTION],
+              [localAction, ...(canPush ? [PUSH_ACTION] : []), REVIEW_ACTION, RETURN_ACTION],
               { signal: ctx.signal },
             ) ?? RETURN_ACTION;
-            if (decision === INTEGRATE_ACTION && await previewWorkspaceIntegration(selected.id, operationSignal) !== preview) {
+            if (decision === PUSH_ACTION) {
+              if (!canPush) decision = RETURN_ACTION;
+              else if (!shouldCommit) {
+                commitMessage = await requestMessage();
+                if (!commitMessage?.trim()) decision = RETURN_ACTION;
+              }
+            }
+            if ((decision === localAction || decision === PUSH_ACTION) && await previewWorkspaceIntegration(selected.id, operationSignal) !== preview) {
+              if (!shouldCommit) commitMessage = undefined;
               ctx.ui.notify("Workspace or destination changes updated the integration summary. Review the refreshed preview before integrating.", "warning");
               continue;
             }
+            if (decision === PUSH_ACTION) push = plan;
             if (decision !== REVIEW_ACTION) {
               break;
             }
@@ -888,15 +927,23 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             }
           }
         }
-        if (decision !== INTEGRATE_ACTION) {
+        if (decision !== localAction && decision !== PUSH_ACTION) {
           return {
             content: [{ type: "text", text: "Workspace retained without integration." }],
             details: selected,
             terminate: true,
           };
         }
+        if (integrationMode === "allowed-push") {
+          push = previewPush(selected.destinationRoot, selected.integrationCommit);
+          if (!("skip" in push) && push.ahead > 0 && !await confirmDestructive(ctx, "Push existing commits too?",
+            `Pushing to ${push.target.label} would publish ${push.ahead} existing unpushed commit${push.ahead === 1 ? "" : "s"} along with this integration. Decline to keep the integration local.`, undefined, true)) {
+            push = { skip: "Publishing existing commits was not approved." };
+          }
+        }
+        if (getIntegrationMode() !== integrationMode) throw new Error("Integration mode changed. Retry with the current settings.");
         assertBashTransitionAllowed();
-        const integrated = await integrateWorkspace(selected.id, operationSignal, { commitMessage });
+        const integrated = await integrateWorkspace(selected.id, operationSignal, { commitMessage, push });
         if (integrated.integration !== "applied" && integrated.integration !== "none") {
           return {
             content: [{
@@ -906,6 +953,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             details: integrated,
           };
         }
+        const result = integrated.integrationCommit?.push;
+        if (result) ctx.ui.notify(result.message, result.status === "pushed" ? "info" : "warning");
         publishWorkspaceContinuation(ctx, integrated.id);
         if (move) await move("return", integrated.id);
         else queueCommand(pi, `/pi-workspace-return ${integrated.id}`);
@@ -990,8 +1039,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       active?.kind === "child"
         ? "Reuse the assigned child workspace. Do not enter or integrate a task workspace; the parent integrates your changes through spawn_control."
         : "After completing and verifying changes in an active task workspace, call workspace with action=integrate. Direct edits outside a task workspace need no integration.",
-      autoCommit || active?.reverts || active?.integrationCommit
-        ? "Integration commits are enabled. Supply a descriptive commitMessage; commits remain local. Revert integrations always create a commit."
+      autoCommit || getIntegrationMode() === "allowed-push" || active?.reverts || active?.integrationCommit
+        ? "Workspace integration commits are enabled. Supply a descriptive commitMessage. Revert integrations always create a commit."
         : "Automatic integration commits are disabled by user configuration; normal integration applies changes uncommitted.",
       "The workspace tool enforces the current integration mode for task integration and discard. Follow the latest mode notice.",
     ];
@@ -1023,7 +1072,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         ? { changed: true, workspaceId: current.id, commit: current.integrationCommit.oid, status: "undone" } : undefined;
       const cleanupIncomplete = current?.lifecycle === "cleanup_failed" && (moved || result.cleanupAttempted === true);
       const changed = moved || current?.lifecycle === "discarded" || cleanupIncomplete && !current.retained;
-      const commitData = { commit: current?.integrationCommit?.oid, reverts: current?.reverts?.commit };
+      const commitData = { commit: current?.integrationCommit?.oid, reverts: current?.reverts?.commit, push: current?.integrationCommit?.push };
       if (cleanupIncomplete) {
         return { changed, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "cleanup_incomplete", ...commitData };
       }

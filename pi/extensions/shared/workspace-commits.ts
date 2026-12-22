@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -28,6 +29,7 @@ export type WorkspaceCommit = BranchIndexUpdate & {
   message: string;
   status: "prepared" | "published" | "undone";
   undo?: WorkspaceUndo;
+  push?: { status: "pushed" | "skipped" | "failed"; message: string };
 };
 
 function git(root: string, args: string[], index?: string, input?: Buffer): Buffer {
@@ -54,6 +56,91 @@ export function commitDestination(root: string): { head: string; branch: string 
     }
   }
   return { head, branch };
+}
+
+function upstream(root: string) {
+  const name = text(root, ["branch", "--show-current"]);
+  if (!name) return;
+  const branch = `refs/heads/${name}`;
+  const [tracking, remote, ref] = text(root, ["for-each-ref", "--count=1",
+    "--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)", branch]).split("\0");
+  if (!remote || remote === "." || !tracking?.startsWith("refs/remotes/") || !ref?.startsWith("refs/heads/")) return;
+  return { branch, tracking, remote, ref, label: `${remote}/${ref.slice("refs/heads/".length)}` };
+}
+
+const execGit = promisify(execFile);
+async function remoteGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
+  try {
+    const { stdout } = await execGit("git", ["-C", root, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, signal, timeout: 30_000,
+    });
+    return stdout.trim();
+  } catch {
+    signal?.throwIfAborted();
+    // Remote diagnostics can contain credentials embedded in URLs.
+    throw new Error(`git ${args[0]} failed. Check connectivity, Git credentials and upstream permissions.`);
+  }
+}
+
+export async function fastForwardUpstream(root: string, signal?: AbortSignal): Promise<void> {
+  const target = upstream(root);
+  if (!target) return;
+  const { head } = commitDestination(root);
+  await remoteGit(root, ["fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head",
+    "--refmap=", "--", target.remote, `${target.ref}:${target.tracking}`], signal);
+  signal?.throwIfAborted();
+  if (commitDestination(root).head !== head || !isDeepStrictEqual(upstream(root), target)) {
+    throw new Error("Checkout or upstream changed during fetch.");
+  }
+  const tip = text(root, ["rev-parse", "--verify", target.tracking]);
+  if (tip === head) return;
+  text(root, ["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", tip]);
+}
+
+export type PushPlan = { skip: string } | {
+  target: NonNullable<ReturnType<typeof upstream>>;
+  parent: string; tip: string; url: string; ahead: number;
+};
+
+/** Only the destination of the reviewed branch is eligible, never push.default or a push mirror. */
+export function previewPush(root: string, commit?: WorkspaceCommit): PushPlan {
+  try {
+    const target = upstream(root);
+    if (!target) return { skip: "No remote upstream configured." };
+    const { branch, head } = commitDestination(root);
+    const parent = commit?.parent ?? head;
+    if (target.branch !== branch || (commit && (commit.branch !== branch || ![parent, commit.oid].includes(head)))) {
+      return { skip: "Destination branch or HEAD changed." };
+    }
+    const url = text(root, ["remote", "get-url", "--", target.remote]);
+    if (!url || url.includes("\n") || text(root, ["remote", "get-url", "--push", "--all", "--", target.remote]) !== url
+      || text(root, ["config", "--bool", "--default", "false", "--get", `remote.${target.remote}.mirror`]) !== "false") {
+      return { skip: "Push must target a single, non-mirrored upstream URL." };
+    }
+    const tip = text(root, ["rev-parse", "--verify", target.tracking]);
+    const [behind, ahead] = text(root, ["rev-list", "--left-right", "--count", `${tip}...${parent}`]).split(/\s+/).map(Number);
+    if (behind !== 0 || !Number.isSafeInteger(ahead)) return { skip: `Cannot verify a fast-forward to ${target.label}.` };
+    return { target, parent, tip, url, ahead };
+  } catch {
+    return { skip: "Could not verify the upstream and outgoing commits." };
+  }
+}
+
+export async function pushIntegration(root: string, commit: WorkspaceCommit, plan: PushPlan, signal?: AbortSignal): Promise<NonNullable<WorkspaceCommit["push"]>> {
+  if ("skip" in plan) return { status: "skipped", message: `Push skipped: ${plan.skip}` };
+  const { target } = plan;
+  try {
+    const matchesReview = () => commitDestination(root).head === commit.oid && isDeepStrictEqual(previewPush(root, commit), plan);
+    const changed = { status: "skipped" as const, message: `Push skipped: branch or upstream changed. Check ${target.label} before pushing.` };
+    if (!matchesReview()) return changed;
+    // A stale tracking ref must not silently authorize publishing older commits.
+    const live = await remoteGit(root, ["ls-remote", "--refs", "--", target.remote, target.ref], signal);
+    if (live !== `${plan.tip}\t${target.ref}` || !matchesReview()) return changed;
+    await remoteGit(root, ["push", "--no-follow-tags", "--recurse-submodules=no", "--", target.remote, `${commit.oid}:${target.ref}`], signal);
+    return { status: "pushed", message: `Pushed to ${target.label}.` };
+  } catch {
+    return { status: "failed", message: `Push to ${target.label} failed or was interrupted. Local commit retained; check the remote before retrying.` };
+  }
 }
 
 function validateCommitMessage(message: string): string {
@@ -129,6 +216,7 @@ export function previewCommitUndo(root: string, commit: WorkspaceCommit): Worksp
   }
   const parents = text(root, ["rev-list", "--parents", "-n", "1", commit.oid]).split(" ");
   if (parents.length !== 2 || parents[1] !== commit.parent) throw new Error("Integration commit does not match its recorded parent.");
+  if (commit.push?.status === "pushed") throw new Error("Undo refused: this integration was pushed.");
   const remotes = text(root, ["for-each-ref", `--contains=${commit.oid}`, "--format=%(refname)", "refs/remotes/"]);
   if (remotes) throw new Error(`Undo refused: the commit is reachable from known remote-tracking refs:\n${remotes}`);
   const index = indexFingerprint(indexPath(root));

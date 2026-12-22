@@ -116,8 +116,8 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 			settings["integration-mode"] = {};
 			if (Object.hasOwn(integrationMode, "default")) {
 				const value = integrationMode.default;
-				if (value !== "ask" && value !== "allowed") {
-					throw new Error("integration-mode.default must be ask or allowed");
+				if (value !== "ask" && value !== "allowed" && value !== "allowed-push") {
+					throw new Error("integration-mode.default must be ask, allowed or allowed-push");
 				}
 				settings["integration-mode"].default = value;
 			}
@@ -125,11 +125,12 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 
 		if (Object.hasOwn(root, "workspace")) {
 			const workspace = requireMapping(root.workspace, "workspace");
-			requireKnownKeys(workspace, ["auto-commit"], "workspace");
+			requireKnownKeys(workspace, ["auto-commit", "auto-pull"], "workspace");
 			settings.workspace = {};
-			if (Object.hasOwn(workspace, "auto-commit")) {
-				if (typeof workspace["auto-commit"] !== "boolean") throw new Error("workspace.auto-commit must be a boolean");
-				settings.workspace["auto-commit"] = workspace["auto-commit"];
+			for (const key of ["auto-commit", "auto-pull"]) {
+				if (!Object.hasOwn(workspace, key)) continue;
+				if (typeof workspace[key] !== "boolean") throw new Error(`workspace.${key} must be a boolean`);
+				settings.workspace[key] = workspace[key];
 			}
 		}
 

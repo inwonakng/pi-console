@@ -16,9 +16,10 @@ export interface ExtensionSettings {
 	};
 	workspace?: {
 		"auto-commit"?: boolean;
+		"auto-pull"?: boolean;
 	};
 	"integration-mode"?: {
-		default?: "ask" | "allowed";
+		default?: "ask" | "allowed" | "allowed-push";
 	};
 	"access-mode"?: {
 		default?: "readonly" | "ask" | "edit" | "full";

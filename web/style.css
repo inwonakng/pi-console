@@ -354,6 +354,7 @@ fieldset:disabled .steps label { cursor: default; }
 [data-setting="access"][data-value="full"] { --setting-color: var(--green); }
 [data-setting="integration"][data-value="ask"] { --setting-color: var(--yellow); }
 [data-setting="integration"][data-value="allowed"] { --setting-color: var(--green); }
+[data-setting="integration"][data-value="allowed-push"] { --setting-color: var(--sky); }
 [data-setting="thinking"][data-value="off"] { --setting-color: var(--overlay0); }
 [data-setting="thinking"][data-value="minimal"] { --setting-color: var(--sky); }
 [data-setting="thinking"][data-value="low"] { --setting-color: var(--green); }

@@ -9,9 +9,9 @@ export const BASH_TRANSITION_COMMAND = "pi-console-bash-transition";
 
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "full" } }
-  | { operation: "integration.set"; payload: { mode: "ask" | "allowed" } }
+  | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
   | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "full")[] } }
-  | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed")[] } }
+  | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
   | { operation: "session.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }
   | { operation: "history.clone"; payload: { entryId: string } }

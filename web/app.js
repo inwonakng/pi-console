@@ -1705,7 +1705,7 @@ function createConversation(host, row) {
   // Each setting renders twice: full size in Session settings and compact in the header's quick panel.
   for (const [id, label, shortLabel, operation, kind, choices] of [
     ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
-    ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allowed"]]],
+    ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allow"], ["allowed-push", "Allow + push"]]],
     ["model", "Model", "Model", "model.set", "select", []],
     ["thinking", "Thinking level", "Think", "thinking.set", "steps", []],
   ]) {
@@ -2368,7 +2368,7 @@ function createConversation(host, row) {
     const values = {
       model: modelValue, thinking: state?.thinkingLevel,
       access: statuses["pi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
-      integration: statuses["pi-integration-mode"]?.match(/^Integration: (\w+)$/)?.[1],
+      integration: statuses["pi-integration-mode"]?.match(/^Integration: ([\w-]+)$/)?.[1],
     };
     // Not disabled while busy: dimming every control for each command round trip flickers.
     const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready";
@@ -2414,7 +2414,7 @@ function createConversation(host, row) {
       const part = $("quick-badge").querySelector(`[data-setting="${id}"]`);
       part.dataset.value = value;
       part.dataset.long = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : value || "--";
-      part.dataset.short = id === "integration" ? { ask: "⇄?", allowed: "⇄✓" }[value] ?? part.dataset.long
+      part.dataset.short = id === "integration" ? { ask: "⇄?", allowed: "⇄✓", "allowed-push": "⇄↑" }[value] ?? part.dataset.long
         : { readonly: "read", minimal: "min", medium: "med" }[value] ?? part.dataset.long;
     }
     $("quick-badge").hidden = Boolean(parentId) || !snapshot;

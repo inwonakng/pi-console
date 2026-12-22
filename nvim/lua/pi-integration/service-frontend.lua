@@ -1,6 +1,6 @@
 -- Attachments own UI/drafts only. Typed lifecycle requests execute on the owner.
 local M = { config = { access_modes = { "readonly", "ask", "edit", "full" },
-	integration_modes = { "ask", "allowed" } } }
+	integration_modes = { "ask", "allowed", "allowed-push" } } }
 local tree = require("pi-integration.tree")
 local layout = require("pi-integration.layout")
 local transcript = require("pi-integration.transcript")
@@ -764,7 +764,7 @@ local function update_status_state()
 	state.can_kill_session = not kill_pending and not not can_kill_session()
 	require("pi-integration.keymaps").update_kill({ state = state, actions = M, buffer = ctx.buffer })
 	state.access_mode = (statuses["pi-access-mode"] or ""):match("^Mode: (%w+)$") or defaults.accessMode
-	state.integration_mode = (statuses["pi-integration-mode"] or ""):match("^Integration: (%w+)$") or defaults.integrationMode
+	state.integration_mode = (statuses["pi-integration-mode"] or ""):match("^Integration: ([%w-]+)$") or defaults.integrationMode
 	state.notification_status = notification_status()
 	state.workspace = owner and owner.workspace or (not session_id and { localCheckout = true, cwd = selected_cwd } or nil)
 	local stats_key = state.workspace and state.workspace.id and table.concat({ tostring(session_id), tostring(current_revision()), state.workspace.id }, "/")
@@ -2485,7 +2485,7 @@ function M.set_access_mode(mode) setting("access.set", { mode = mode }) end
 function M.pick_access_mode() pick_setting("access.set", M.config.access_modes or { "readonly", "ask", "edit", "full" }, "Access mode") end
 function M.cycle_access_mode() cycle_setting("access.set", M.config.access_modes, state.access_mode) end
 function M.set_integration_mode(mode) setting("integration.set", { mode = mode }) end
-function M.pick_integration_mode() pick_setting("integration.set", M.config.integration_modes or { "ask", "allowed" }, "Integration mode") end
+function M.pick_integration_mode() pick_setting("integration.set", M.config.integration_modes or { "ask", "allowed", "allowed-push" }, "Integration mode") end
 function M.cycle_integration_mode() cycle_setting("integration.set", M.config.integration_modes, state.integration_mode) end
 local function host_options_current(context)
 	return context and hello and job and same_selection(context.captured)

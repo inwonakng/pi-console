@@ -1,6 +1,6 @@
-export type IntegrationMode = "ask" | "allowed";
+export type IntegrationMode = "ask" | "allowed" | "allowed-push";
 
-const INTEGRATION_MODES: IntegrationMode[] = ["ask", "allowed"];
+const INTEGRATION_MODES: IntegrationMode[] = ["ask", "allowed", "allowed-push"];
 
 export function parseIntegrationMode(input: string | undefined): IntegrationMode | undefined {
   if (!input) {

@@ -1033,7 +1033,7 @@ export class OwnedSession {
     const pendingInteractions = this.worker?.pendingInteractionCount ?? 0;
     return { ...this.activity(pendingInteractions > 0), sequence: this.sequence, phase: this.phase, runtimeRevision: this.runtimeRevision, controller: this.control.snapshot(), pendingInteractions,
       accessMode: this.conversation.status("pi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
-      integrationMode: this.conversation.status("pi-integration-mode")?.match(/^Integration: (\w+)$/)?.[1],
+      integrationMode: this.conversation.status("pi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
       cwd: this.workspace?.cwd ?? this.record.cwd,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,
       ...(state ? { piState: { isStreaming: state.isStreaming, isCompacting: state.isCompacting, pendingMessageCount: state.pendingMessageCount } } : {}) };

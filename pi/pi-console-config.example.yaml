@@ -19,13 +19,15 @@ notifications:
   default: enabled
 
 integration-mode:
-  # ask | allowed
+  # ask | allowed (local) | allowed-push (commit and push to upstream)
   default: ask
 
 workspace:
-  # Create one descriptive local commit per top-level integration. Never pushes.
+  # Fetch and fast-forward before creating a new task workspace.
+  auto-pull: true
+  # Create one descriptive commit per top-level integration.
   # Uses your Git identity; Git commit hooks are not run. Verify before integrating.
-  # Off by default. Reverts always create a new commit, even when this is off.
+  # Off by default. Reverts and allowed-push always commit, even when this is off.
   auto-commit: false
 
 access-mode:
