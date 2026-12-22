@@ -13,6 +13,7 @@ usage() {
     printf '       %s rex {setup|toggle|new|overview|sidebar} [BLOCK]\n' "${0##*/}" >&2
     printf '       [--cwd OWNER_PATH] [--root PATH | --remote HTTP_ORIGIN | --rex-host REX_HOST_ID]\n' >&2
     printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume} [OPTIONS]\n' "${0##*/}" >&2
+    printf '       %s update [pair]\n' "${0##*/}" >&2
     printf '       %s --version\n' "${0##*/}" >&2
     printf 'Local launches select the invocation directory; the first prompt or shell command creates a session.\n' >&2
     printf 'server enable [--path PATH] [--supervisor-dir DIR] enables login startup; Pi is discovered on PATH.\n' >&2
@@ -27,6 +28,10 @@ script_dir=$(dirname -- "$script_path")
 app_root=$(dirname -- "$script_dir")
 source "$script_dir/channel-env.sh"
 case "${1-}" in --help|-h) usage 0 ;; esac
+if [ "${1-}" = update ]; then
+    shift
+    exec node "$app_root/server/dist/update.js" "$@"
+fi
 if [ "${1-}" = server ]; then
     shift
     [ -f "$app_root/server/dist/cli.js" ] || { printf 'Service build missing. Rerun the installer, or in a source checkout: npm ci --prefix server && npm run build --prefix server\n' >&2; exit 1; }
@@ -191,5 +196,13 @@ while :; do
     fi
     # Consume the request before launching, so startup errors cannot turn a
     # single restart request into a relaunch loop.
+    if [ -f "$PI_CONSOLE_RESTART_FILE.update" ]; then
+        rm -- "$PI_CONSOLE_RESTART_FILE.update"
+        frontend_versions=$(dirname -- "$app_root")
+        [ "$(basename -- "$frontend_versions")" = versions ] || exit 1
+        frontend_selection="$(dirname -- "$frontend_versions")/current"
+    elif [ "$frontend_channel" = stable ]; then
+        frontend_selection=$app_root
+    fi
     mv -- "$PI_CONSOLE_RESTART_FILE" "$PI_CONSOLE_RESTART_FILE.restore"
 done

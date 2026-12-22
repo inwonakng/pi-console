@@ -6,4 +6,4 @@ export interface RegisteredHost {
 	remote?: string;
 	root?: string;
 }
-export function readHostRegistry(channel: "stable" | "dev"): RegisteredHost[];
+export function readHostRegistry(channel: "stable" | "dev", includeLocal?: boolean): RegisteredHost[];
