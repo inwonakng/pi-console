@@ -163,20 +163,58 @@ local function detach_frontend(host, reason)
 	local frontend = package.loaded["pi-integration.service-frontend"]
 	if frontend and frontend.host_disabled then frontend.host_disabled(host.host_id, M.target(host), reason) end
 end
-local update_buf
-local function updating()
-	return update_buf and vim.api.nvim_buf_is_valid(update_buf) and vim.fn.jobwait({ vim.bo[update_buf].channel }, 0)[1] == -1
+local update_job
+local function updated(commit)
+	local frontend = require("pi-integration.service-frontend")
+	if frontend.config.role == "conversation" then notify("Update complete. Relaunch open frontends to use the updated version."); return end
+	-- Updating remote hosts alone may not have installed a local frontend.
+	local root = require("pi-integration.build-info").snapshot().app_root
+	local versions = vim.fs.dirname(root)
+	local selected = vim.uv.fs_realpath(vim.fs.joinpath(vim.fs.dirname(versions), "current"))
+	if vim.fs.basename(versions) ~= "versions" or not selected or vim.fs.dirname(selected) ~= versions
+		or not vim.startswith(vim.fs.basename(selected), commit .. "-full-") then
+		notify("Hosts updated. Install the matching frontend locally before relaunching.")
+		return
+	end
+	frontend.restart_console(true)
 end
 function M.update_all()
-	if updating() then
-		local win = vim.fn.bufwinid(update_buf)
-		if win ~= -1 then vim.api.nvim_set_current_win(win) else vim.cmd("sbuffer " .. update_buf) end
-	else
-		vim.cmd("botright 14new")
-		update_buf = vim.api.nvim_get_current_buf()
-		vim.fn.jobstart({ vim.fs.joinpath(vim.g.pi_console_root, "bin/pi-console"), "update" }, { term = true })
-	end
-	vim.cmd("startinsert")
+	if update_job then notify("Update already in progress."); return end
+	local job, commit, failure
+	local logs = require("pi-integration.logs")
+	local consume = require("pi-integration.service-frames").new(function(event)
+		if event.type == "progress" then
+			logs.notify(event.message, vim.log.levels.INFO, { title = "Pi update" })
+		elseif event.type == "confirm" then
+			local answered = false
+			local function answer(choice)
+				if answered or update_job ~= job then return end
+				answered = true
+				vim.fn.chansend(job, choice == "Update and restart" and "yes\n" or "no\n")
+			end
+			vim.ui.select({ "Update and restart", "Cancel" }, {
+				prompt = event.prompt .. "\n" .. event.warning, pi_on_failure = answer,
+			}, answer)
+		elseif event.type == "updated" then commit = event.commit end
+	end, function(err)
+		failure = err
+		vim.fn.jobstop(job)
+	end)
+	job = vim.fn.jobstart({ "node", vim.fs.joinpath(vim.g.pi_console_root, "server/dist/update.js"), "--frontend" }, {
+		on_stdout = function(_, chunks) consume(chunks) end,
+		stderr_buffered = true,
+		on_stderr = function(_, lines)
+			local err = vim.trim(table.concat(lines, "\n"))
+			if err ~= "" then failure = err end
+		end,
+		on_exit = vim.schedule_wrap(function(_, code)
+			update_job = nil
+			if code ~= 0 then logs.notify(failure or "Update failed.", vim.log.levels.ERROR, { title = "Pi update" })
+			elseif commit then updated(commit) end
+		end),
+	})
+	if job <= 0 then notify("Could not start the updater."); return end
+	update_job = job
 end
 
 local function check_version(host)
@@ -185,7 +223,7 @@ local function check_version(host)
 	local frontend = require("pi-integration.build-info").snapshot().commit
 	if not commit or frontend == "" or commit == frontend or host.warned_commit == commit then return end
 	host.warned_commit = commit
-	if updating() then return end
+	if update_job then return end
 	local warning = ("%s runs %s; this frontend runs %s."):format(host.alias, commit:sub(1, 10), frontend:sub(1, 10))
 	if not vim.tbl_contains(hello.capabilities, "service.install") then
 		notify(warning .. " Reinstall and restart this server manually to enable updates.")

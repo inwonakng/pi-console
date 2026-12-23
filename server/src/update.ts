@@ -7,6 +7,10 @@ import { object } from "./pi-records.js";
 import { defaultRoot, snapshotCommit } from "./service-paths.js";
 
 const channel = process.env.PI_CONSOLE_CHANNEL === "dev" ? "dev" : "stable";
+const frontend = process.argv[2] === "--frontend";
+function progress(message: string) {
+  console.log(frontend ? JSON.stringify({ type: "progress", message }) : message);
+}
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
 async function connect(host: RegisteredHost) {
@@ -61,21 +65,22 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
 
 async function update() {
   const hosts = readHostRegistry(channel, true);
-  for (const host of hosts) if (!host.enabled) console.log(`${host.alias}: disabled, excluded`);
+  for (const host of hosts) if (!host.enabled) progress(`${host.alias}: disabled, excluded`);
   const enabled = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
   if (!enabled.length) throw new Error("No enabled hosts");
   const current = new Set<RegisteredHost>();
   const peers = new Map<RegisteredHost, Peer>();
   const builds = new Map<RegisteredHost, string>();
-  async function all(targets: RegisteredHost[], action: (host: RegisteredHost) => Promise<void>) {
+  async function all(targets: RegisteredHost[], action: (host: RegisteredHost) => Promise<void>,
+    failure = "No restarts requested. Fix the problem and retry.") {
     const results = await Promise.allSettled(targets.map(action));
     results.forEach((result, i) => {
       if (result.status === "rejected") console.error(`${targets[i].alias}: ${message(result.reason)}`);
     });
-    if (results.some(r => r.status === "rejected")) throw new Error("No restarts requested. Fix the problem and retry.");
+    if (results.some(r => r.status === "rejected")) throw new Error(failure);
   }
   try {
-    console.log(`Checking ${channel} hosts...`);
+    progress(`Checking ${channel} hosts...`);
     const revisions = new Set<string>();
     await all(enabled, async host => {
       const peer = await connect(host);
@@ -83,34 +88,38 @@ async function update() {
       const { commit, tag, installed, running, upToDate } = await peer.install("check");
       if (typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) || typeof tag !== "string"
         || (channel === "dev" ? tag !== "" : !/^v\d+(\.\d+)+$/.test(tag))) throw new Error("Invalid update target");
-      revisions.add(`${tag ? tag + " " : ""}${commit}`);
+      revisions.add(`${tag} ${commit}`);
       // Older installers mark dirty snapshots with a trailing '*'. Never
       // decide to skip based on an abbreviated commit alone.
       if (upToDate === true || (upToDate === undefined && peer.commit === commit && running === commit.slice(0, 10))) {
         current.add(host);
-        console.log(`${host.alias}: already current (${commit.slice(0, 10)})`);
-      } else console.log(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
+        progress(`${host.alias}: already current (${commit.slice(0, 10)})`);
+      } else progress(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
     });
     if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== enabled.length) throw new Error("Duplicate server in :PiHosts");
     if (revisions.size !== 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
     const targets = enabled.filter(host => !current.has(host));
-    if (!targets.length) { console.log("All enabled hosts are up to date."); return; }
-    console.log("Idle sessions will be saved and stopped. Active work won't be interrupted.");
-    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    if (!targets.length) { progress("All enabled hosts are up to date."); return; }
+    const warning = "Idle sessions will be saved and stopped. Active work won't be interrupted.";
+    const names = targets.map(h => h.alias).join(", ");
+    const [tag, commit] = [...revisions][0].split(" ");
+    const target = tag || commit.slice(0, 10);
+    const prompt = `Update and restart ${names} to ${target}?`;
+    if (frontend) console.log(JSON.stringify({ type: "confirm", prompt, warning }));
+    else console.log(warning);
+    const terminal = createInterface({ input: process.stdin, output: frontend ? undefined : process.stdout });
     const cancel = new AbortController();
     terminal.once("close", () => cancel.abort());
     try {
-      const names = targets.map(h => h.alias).join(", ");
-      const target = [...revisions][0].split(" ")[0].slice(0, channel === "dev" ? 10 : undefined);
-      const answer = await terminal.question(`Update and restart ${names} to ${target}? [y/N] `, { signal: cancel.signal });
-      if (!/^y(es)?$/i.test(answer.trim())) { console.log("Cancelled."); return; }
+      const answer = await terminal.question(frontend ? "" : `${prompt} [y/N] `, { signal: cancel.signal });
+      if (!/^y(es)?$/i.test(answer.trim())) { progress("Cancelled."); return; }
     } finally { terminal.close(); }
     await all(targets, async host => {
-      console.log(`${host.alias}: installing...`);
+      progress(`${host.alias}: installing...`);
       const { buildId } = await peers.get(host)!.install("install");
       if (typeof buildId !== "string") throw new Error("Missing installed build ID");
       builds.set(host, buildId);
-      console.log(`${host.alias}: installed`);
+      progress(`${host.alias}: installed`);
     });
     await all(enabled, async host => {
       if (current.has(host)) {
@@ -120,17 +129,17 @@ async function update() {
       const ready = await peers.get(host)!.install("ready");
       if (ready.buildId !== builds.get(host)) throw new Error("Selected build changed");
     });
-    for (const host of targets) {
-      console.log(`${host.alias}: restarting...`);
-      try { await restart(host, peers.get(host)!, builds.get(host)!); }
-      catch (error) { throw new Error(`${host.alias}: ${message(error)}. Some hosts may have restarted. Inspect and retry.`); }
-      console.log(`${host.alias}: restarted and verified`);
-    }
-    console.log("Relaunch open frontends to use the updated version.");
+    await all(targets, async host => {
+      progress(`${host.alias}: restarting...`);
+      await restart(host, peers.get(host)!, builds.get(host)!);
+      progress(`${host.alias}: restarted and verified`);
+    }, "Some hosts may have restarted. Inspect and retry.");
+    if (frontend) console.log(JSON.stringify({ type: "updated", commit }));
+    else console.log("Relaunch open frontends to use the updated version.");
   } finally { for (const peer of peers.values()) peer.client.close(); }
 }
 
 try {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Updates require an interactive terminal");
+  if (!frontend && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("Updates require an interactive terminal");
   await update();
 } catch (error) { console.error(message(error)); process.exitCode = 1; }

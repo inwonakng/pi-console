@@ -3119,10 +3119,11 @@ function M.show_drafts()
 		end
 	end)
 end
-function M.restart_console()
+function M.restart_console(after_update)
 	local path = M.config.restart_file
 	if not path or path == "" then notify("Launch through pi-console to relaunch the frontend."); return end
 	if restart_confirming then return end
+	if after_update == true then path = path .. ".updated" end
 	restart_confirming = true
 	local discarded = {}
 	local function proceed()
