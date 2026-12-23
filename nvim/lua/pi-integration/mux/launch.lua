@@ -2,7 +2,9 @@ local json = require("pi-integration.utils.json")
 local pending = {}
 
 return function(launch_window, launcher, target, session_id, cwd, group, options)
-	local args, env = { "bash", launcher }, {}
+	-- Run the launcher directly: Rex on macOS renames a leading bash to -bash,
+	-- then no longer recognizes the launcher and refuses to restore the window.
+	local args, env = { launcher }, {}
 	local draft = options and options.initial_draft_file
 	if draft then
 		env.PI_CONSOLE_INITIAL_DRAFT_FILE = draft

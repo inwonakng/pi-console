@@ -342,7 +342,11 @@ function M.publish_restore(argv)
 	last_restore = argv
 end
 
-function M.clear_restore() M.publish_restore(nil) end
+function M.clear_restore()
+	-- SIGTERM/SIGHUP means the terminal or machine is going down, which is when
+	-- Rex needs the record. Only forget it when the user quits.
+	if vim.v.dying == 0 then M.publish_restore(nil) end
+end
 
 local states = {
 	Working = "working", Busy = "working", Starting = "working", Connecting = "working", Reconnecting = "working",
