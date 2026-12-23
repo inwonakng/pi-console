@@ -33,8 +33,11 @@ end
 function M.default_cwd(rows, group)
 	local newest, matching
 	for _, row in ipairs(rows) do
-		if M.newer_session(row, newest) then newest = row end
-		if row.group == group and M.newer_session(row, matching) then matching = row end
+		-- Workers can run in temporary task worktrees.
+		if not row.parentSessionId then
+			if M.newer_session(row, newest) then newest = row end
+			if row.group == group and M.newer_session(row, matching) then matching = row end
+		end
 	end
 	return matching and matching.cwd or newest and newest.cwd or "~/"
 end

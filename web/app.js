@@ -1222,7 +1222,8 @@ function defaultDirectory(rows, group) {
     return createdAt > previousCreatedAt || (createdAt === previousCreatedAt && row.id < previous.id);
   };
   for (const row of rows) {
-    if (row.archived) continue;
+    // Workers can run in temporary task worktrees.
+    if (row.parentSessionId || row.archived) continue;
     if (later(row, newest)) newest = row;
     if (groupOf(row) === group && later(row, matching)) matching = row;
   }
