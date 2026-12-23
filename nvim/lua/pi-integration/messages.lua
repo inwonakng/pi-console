@@ -83,7 +83,7 @@ local function append_compaction_summary(lines, items, message, has_body)
 	if type(message.timestamp) == "string" and message.timestamp ~= "" then
 		table.insert(parts, time_utils.format_timestamp(message.timestamp))
 	end
-	vim.list_extend(lines, { "> " .. table.concat(parts, " · "), "" })
+	table.insert(lines, "> " .. table.concat(parts, " · "))
 	table.insert(items, {
 		kind = "compaction",
 		start_line = marker_line,
