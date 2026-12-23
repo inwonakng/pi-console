@@ -79,7 +79,7 @@ PI_CONSOLE_APP=~/.local/share/pi-console/current scripts/screenshots/screenshots
 Sessions, groups, titles and replies come from `scripts/screenshots/scenario.json`.
 A session's `turn` is `reply`, `working` (stays busy) or `approval` (waits on a
 file write). Useful variables: `SCREENSHOT_OUT` (output directory),
-`SCREENSHOT_FONT` (font family, default `JetBrainsMono Nerd Font`),
+`SCREENSHOT_FONT` (font family, default `BlexMono Nerd Font`),
 `SCREENSHOT_COLS`/`SCREENSHOT_ROWS`, `SCREENSHOT_TMUX_CONF` (use your own tmux
 look), and `SCREENSHOT_KEEP=1` to leave the demo running for inspection with
 `tmux -L pi-console-demo attach`. Ports 18443 and 18490 must be free

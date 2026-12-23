@@ -12,11 +12,11 @@ Unknown fields, nonprimitive enums and unknown operations refuse before admissio
 
 | Existing entrypoint | Typed owner operation / arguments |
 | --- | --- |
-| Main input, queue editor/removal | Existing `prompt.submit`, `queue.edit/remove/reserve/release`; unchanged non-slash application queue. |
+| Main input, queue editor/removal | Existing `prompt.submit`, `queue.edit/remove/reserve/release`; text in the application queue may be a slash command. |
 | Native follow-up | `followUp.submit {text}`. Nonempty/non-slash, at most 1 MiB; not application queue items. |
 | Model/thinking pickers | `model.set {provider, modelId}`, `thinking.set {level}`. Levels: off/minimal/low/medium/high/xhigh/max; effective state comes from Pi. |
 | Handoff | `session.handoff {instructions}` creates a detached session seeded with a briefing, leaves the source unchanged and returns the new session ID. |
-| Access/integration pickers and cycle shortcuts | `access.set {mode: readonly | ask | edit | full}`, `integration.set {mode: ask | allowed}`. `access.cycle` / `integration.cycle {modes}` advances owner state in the configured, validated order, without optimistic frontend state. |
+| Access/integration pickers and cycle shortcuts | `access.set {mode: readonly | ask | edit | full}`, `integration.set {mode: ask | allowed | allowed-push}`. `access.cycle` / `integration.cycle {modes}` advances owner state in the configured, validated order, without optimistic frontend state. |
 | Rename/retitle/notification shortcuts | Existing `session.rename {title}`; `title.generate {}`; `notifications.set {enabled}`. Notification settings remain session-owned; headless desktop delivery remains disabled. |
 | History/tree navigation | `history.navigate {entryId, summarize}`. Retains existing before-user/after-other-entry positions, summary restrictions, trust and workspace restoration. |
 | Fork/clone | `history.fork {entryId}` forks **before a user message**; `history.clone {entryId}` copies **through the selected entry**. Both are detached copies with new Pi/service IDs; neither repurposes the source handle. Only the initiating frontend selects the new session. |

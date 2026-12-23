@@ -118,6 +118,7 @@ install_lock="$install_root.install-lock"
 mkdir -- "$install_lock" 2>/dev/null || fail "Installer already running or stale lock: $install_lock (remove only after confirming no installer is running)."
 trap 'status=$?; rmdir -- "$install_lock" || status=$?; install_finish "$status"' EXIT
 legacy=no
+mode=$requested_mode
 marker="$install_root/.pi-console-install"
 if [ -d "$install_root" ] && [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
     # Older Neovim configurations stored plugins/parsers here before an
@@ -142,29 +143,21 @@ elif [ -d "$install_root" ]; then
             || fail 'Legacy installation is incomplete; leaving it unchanged.'
     else
         [ ! -L "$install_root/versions" ] && [ -d "$install_root/versions" ] || fail 'Invalid versions directory.'
-        for name in current; do
-            if [ -L "$install_root/$name" ]; then
-                link=$(readlink "$install_root/$name")
-                case "$link" in versions/*) valid_release "${link#versions/}" || fail "Invalid $name link." ;; *) fail "Unmanaged $name link." ;; esac
-                selected="$install_root/$link"
-                [ ! -L "$selected" ] && [ -d "$selected" ] \
-                    && [ ! -L "$selected/.pi-console-install" ] && [ -f "$selected/.pi-console-install" ] \
-                    && [ "$(value "$selected/.pi-console-install" source)" = "$repository" ] \
-                    || fail 'Invalid selected stable runtime.'
-            elif [ -e "$install_root/$name" ]; then
-                fail "Refusing unmanaged path: $install_root/$name"
-            fi
-        done
+        if [ -L "$install_root/current" ]; then
+            link=$(readlink "$install_root/current")
+            case "$link" in versions/*) valid_release "${link#versions/}" || fail 'Invalid current link.' ;; *) fail 'Unmanaged current link.' ;; esac
+            selected="$install_root/$link"
+            [ ! -L "$selected" ] && [ -d "$selected" ] \
+                && [ ! -L "$selected/.pi-console-install" ] && [ -f "$selected/.pi-console-install" ] \
+                && [ "$(value "$selected/.pi-console-install" source)" = "$repository" ] \
+                || fail 'Invalid selected stable runtime.'
+            mode=${mode:-$(value "$selected/.pi-console-install" mode)}
+        elif [ -e "$install_root/current" ]; then
+            fail "Refusing unmanaged path: $install_root/current"
+        fi
     fi
 fi
 
-mode=$requested_mode
-if [ -z "$mode" ] && [ "$legacy" = no ] && [ -L "$install_root/current" ]; then
-    selected_marker="$install_root/current/.pi-console-install"
-    [ ! -L "$selected_marker" ] && [ -f "$selected_marker" ] \
-        && [ "$(value "$selected_marker" source)" = "$repository" ] || fail 'Invalid selected release marker.'
-    mode=$(value "$selected_marker" mode)
-fi
 mode=${mode:-full}
 case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" ;; esac
 install_progress 10 'Checking prerequisites'
