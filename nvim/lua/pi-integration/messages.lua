@@ -136,17 +136,15 @@ local function append_thinking_summary(ctx, lines, items, text, key, streaming)
 	return true
 end
 
-local function append_skill_load_summaries(ctx, lines, items, loads, has_body, previous_kind, options)
+-- The caller must have an assistant block open.
+local function append_skill_load_summaries(ctx, lines, items, loads, previous_kind, options)
 	if type(loads) ~= "table" or #loads == 0 then
 		return false
 	end
 	options = options or {}
-	if options.current_message_started then
-		-- The caller already emitted the assistant heading for this trace-only turn.
-	elseif has_body and is_trace_like(previous_kind) then
-		remove_trailing_blank(lines)
-	else
-		add_message_separator(lines, has_body)
+	-- A new trace-only turn already has a blank line after its heading.
+	if not options.current_message_started then
+		ensure_trace_gap(lines, previous_kind)
 	end
 	for _, load in ipairs(loads) do
 		local output_id = pi_skills.store_load(ctx.state, load)
@@ -631,7 +629,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 				skill_loads_start_trace_turn = true
 			end
 			local previous_kind = rendered_kind or last_rendered_kind
-			if append_skill_load_summaries(ctx, lines, items, skill_loads, has_body, previous_kind, {
+			if append_skill_load_summaries(ctx, lines, items, skill_loads, previous_kind, {
 				current_message_started = skill_loads_start_trace_turn,
 			}) then
 				assistant_block_open = true
