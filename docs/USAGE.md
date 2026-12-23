@@ -137,6 +137,10 @@ otherwise it stays view-only. Mutations are never replayed.
 This requires launching through `pi-console`. Installed frontends restart into the
 latest installed release; source checkouts reload their own files.
 
+After an update, open installed frontends restart themselves once their host runs
+the newly installed build. Unsaved regular files and workspace file edits ask
+before being discarded; other unsent drafts stay available in `:PiDrafts`.
+
 To explicitly restart the selected Pi session, use `<leader>pR` or `:PiRestart`.
 To change the running service release, use `pi-console server restart`; active
 work refuses unless interruption is explicitly authorized. Check frontend identity

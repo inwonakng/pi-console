@@ -2079,6 +2079,7 @@ local function open_pending(item)
 	local remaining = item.tag and item.tag.deadline and item.tag.deadline - (seconds * 1000 + micros / 1000)
 	pending_seen[id] = true
 	if remaining and remaining <= 0 then return end
+	local answer_draft
 	local function answer(response)
 		local live = pending(id)
 		if not dialog_current(captured) or not live or pending_replies[id] then notify("Request or controller changed; no reply sent."); return end
@@ -2093,6 +2094,12 @@ local function open_pending(item)
 		local sent = command(cancel and "interaction.cancel" or "interaction.respond", cancel and { requestId = id }
 			or { requestId = id, answer = response }, function(ok, result)
 				if not ok and result.delivery == "not_sent" and dialog_current(captured) then pending_replies[id] = nil end
+				-- The submitted answer was received; its saved copy is no longer needed.
+				if not cancel and ok and result.status ~= "failed" and valid(answer_draft) then
+					drafts[answer_draft] = nil
+					vim.api.nvim_buf_delete(answer_draft, { force = true })
+					backup()
+				end
 				if ok and review_id and dialog_current(captured) then open_workspace_review(review_id) end
 			end, captured)
 		if not sent then pending_replies[id] = nil end
@@ -2126,6 +2133,7 @@ local function open_pending(item)
 				vim.bo[saved].buftype = "acwrite"
 				vim.api.nvim_buf_set_lines(saved, 0, -1, false, vim.split(contents, "\n", { plain = true }))
 				drafts[saved] = name
+				answer_draft = saved
 			end
 			backup()
 		end })
@@ -3117,10 +3125,10 @@ function M.restart_console()
 	local discarded = {}
 	local function proceed()
 		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-			-- Main and side input have dedicated restart restoration. Everything
-			-- else needs confirmation, including hidden drafts and ordinary files.
+			-- Main and side input are restored, and other drafts stay in :PiDrafts.
+			-- Ordinary files and workspace file edits need confirmation.
 			if buf ~= state.input_buf and buf ~= state.transcript_buf and buf ~= side_input_buf
-				and vim.bo[buf].modified
+				and vim.bo[buf].modified and (not drafts[buf] or vim.b[buf].pi_review_host)
 				and discarded[buf] ~= vim.api.nvim_buf_get_changedtick(buf) then
 				local name = vim.api.nvim_buf_get_name(buf)
 				if name == "" then name = "[No Name] (" .. buf .. ")" end
@@ -3144,6 +3152,7 @@ function M.restart_console()
 				return
 			end
 		end
+		if not backup() then restart_confirming = false; return end
 		local value = local_snapshot()
 		-- Recovery snapshots remain available via :PiDrafts, but a normal
 		-- restart must not reopen auxiliary buffers as recovered splits.

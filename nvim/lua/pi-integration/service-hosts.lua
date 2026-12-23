@@ -209,19 +209,17 @@ local function update_line(text, level)
 	end
 	if update_visible() then vim.api.nvim_win_set_cursor(update_win, { first + #lines, 0 }) end
 end
+-- Updating remote hosts alone may not have installed a local frontend.
+local function frontend_installed(commit)
+	local versions = vim.fs.dirname(require("pi-integration.build-info").snapshot().app_root)
+	local selected = vim.uv.fs_realpath(vim.fs.joinpath(vim.fs.dirname(versions), "current"))
+	return vim.fs.basename(versions) == "versions" and selected ~= nil and vim.fs.dirname(selected) == versions
+		and vim.startswith(vim.fs.basename(selected), commit .. "-full-")
+end
 -- Relaunch when possible; otherwise return what the user needs to do.
 local function relaunch_updated(commit)
-	local frontend = require("pi-integration.service-frontend")
-	if frontend.config.role == "conversation" then return "Update complete. Relaunch open frontends to use the updated version." end
-	-- Updating remote hosts alone may not have installed a local frontend.
-	local root = require("pi-integration.build-info").snapshot().app_root
-	local versions = vim.fs.dirname(root)
-	local selected = vim.uv.fs_realpath(vim.fs.joinpath(vim.fs.dirname(versions), "current"))
-	if vim.fs.basename(versions) ~= "versions" or not selected or vim.fs.dirname(selected) ~= versions
-		or not vim.startswith(vim.fs.basename(selected), commit .. "-full-") then
-		return "Hosts updated. Install the matching frontend locally before relaunching."
-	end
-	frontend.restart_console()
+	if not frontend_installed(commit) then return "Hosts updated. Install the matching frontend locally before relaunching." end
+	require("pi-integration.service-frontend").restart_console()
 end
 function M.update_all()
 	if update_job then show_update(); return end
@@ -279,6 +277,14 @@ local function check_version(host)
 	local commit = hello.buildCommit
 	local frontend = require("pi-integration.build-info").snapshot().commit
 	if not commit or frontend == "" or commit == frontend or host.warned_commit == commit then return end
+	if not update_job and frontend_installed(commit) then
+		-- Conversations wait for their own host to finish restarting.
+		local own_host = require("pi-integration.service-frontend").config.expected_host
+		if own_host and own_host ~= host.host_id then return end
+		host.warned_commit = commit
+		require("pi-integration.service-frontend").restart_console()
+		return
+	end
 	host.warned_commit = commit
 	if update_job then return end
 	local warning = ("%s runs %s; this frontend runs %s."):format(host.alias, commit:sub(1, 10), frontend:sub(1, 10))

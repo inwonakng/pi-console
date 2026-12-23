@@ -140,7 +140,7 @@ async function update() {
       progress(`${host.alias}: restarted and verified`);
     }, "Some hosts may have restarted. Inspect and retry.");
     if (frontend) console.log(JSON.stringify({ type: "updated", commit }));
-    else console.log("Relaunch open frontends to use the updated version.");
+    else console.log("Open installed frontends restart themselves when their host is ready.");
   } finally { for (const peer of peers.values()) peer.client.close(); }
 }
 
