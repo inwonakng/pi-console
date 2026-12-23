@@ -44,10 +44,9 @@ dev), including local root profiles. Saved host identity pins and the selected
 channel are validated before attachment. The browser cannot supply another endpoint
 or modify registrations; manage registrations through pi-console's Hosts picker.
 Existing non-browser clients remain available regardless of the web frontend
-setting. Confirmed server restart and read-only restart status are available on
-direct and registered-host streams. Stop and other service administration remain
-local-IPC-only. Anyone with access to these unauthenticated streams can also
-request a restart; use the same trusted-network restrictions as session control.
+setting. Anyone with access to direct or registered-host streams can request
+updates and restarts. Use the same trusted-network restrictions as session
+control. Service stop remains local-IPC-only.
 
 `client.js` uses the existing protocol-1 LF-delimited JSON records, including
 binary WebSocket frames. The listener embeds its channel in the served HTML; the
@@ -57,8 +56,13 @@ Session operations use the existing service protocol. Session links use
 
 ## Behavior
 
-The Settings popup contains Hosts, device notifications, and diagnostics. Hosts
-offers Restart server and Last restart for capable servers.
+The Settings popup contains Hosts, device notifications, and diagnostics.
+Update & Restart checks all enabled hosts and asks once before installing and
+restarting only those that need an update. Keep the page open until it finishes.
+The server serving the page restarts last. Save drafts before reloading to use
+the updated web UI.
+
+Hosts also offers Restart server and Last restart for individual servers.
 Restart applies the build already installed on the selected host/channel; it does
 not install updates or reload this browser page. Active work refuses normally. A
 separate force confirmation authorizes interrupting owned work, preserving history

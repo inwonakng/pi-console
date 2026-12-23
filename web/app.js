@@ -79,6 +79,7 @@ const sessionName = row => row?.name || row?.cwd?.split("/").filter(Boolean).pop
 const sessionKey = (hostId, sessionId) => `${hostId}/${sessionId}`;
 const sessionRoute = (host, row) => `#sessions/${host.hostId}/${row.id}`;
 let hosts = [], registryLoaded = false, conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
+let updating = false;
 let controllerLabel = "webui";
 let pageLeaving = false, recoveryTimer, recoveryCheck = false;
 const recoveryState = () => ({ attempt: 0, due: 0, blocked: false });
@@ -666,10 +667,82 @@ async function lastRestart(host) {
   host.restartMessage = restartMessage(await host.client.request("service.restart.status"));
   renderOverview();
 }
-async function restartHost(host, force = false) {
-  if (host.restarting || !host.connected) return;
+async function updateHosts() {
+  if (updating || connecting || hosts.some(host => host.restarting)) return;
+  updating = true;
+  const status = $("update-status");
+  const peers = [];
+  let currentHost;
+  renderOverview();
+  try {
+    status.textContent = "Checking enabled hosts...";
+    await connectAll();
+    const enabled = hosts.filter(registered);
+    if (!enabled.length) throw new Error("No enabled hosts.");
+    let target;
+    for (const host of enabled) {
+      currentHost = host;
+      status.textContent = `Checking ${host.alias}...`;
+      if (!hostOnline(host)) throw new Error(host.error || "Reconnect before updating.");
+      // A preview is single-use and tied to its socket, even if the user cancels.
+      const client = new ServiceClient(() => {}, connectionDiagnostics(host, "host"));
+      const peer = { host, client };
+      peers.push(peer);
+      const hello = await client.connect(channel, host.stream, host.hostId);
+      if (!hello.capabilities.includes("service.install") || !hello.capabilities.includes("service.restart")) {
+        throw new Error("Update and restart this server manually to enable web updates.");
+      }
+      const { hostId, serviceEpoch } = hello;
+      peer.install = action => client.request("service.install", { hostId, serviceEpoch, action, confirmed: action === "install" }, 600000);
+      const preview = await peer.install("check");
+      if (!/^[a-f0-9]{40}$/.test(preview.commit) || (channel === "dev" ? preview.tag !== "" : !/^v\d+(\.\d+)+$/.test(preview.tag))) {
+        throw new Error("Invalid update target.");
+      }
+      target ??= preview;
+      if (preview.commit !== target.commit || preview.tag !== target.tag) throw new Error("Hosts resolved different revisions. Check their upstreams.");
+      peer.current = preview.upToDate === true;
+    }
+    if (new Set(enabled.map(host => host.hostId)).size !== enabled.length) throw new Error("Duplicate server in Hosts.");
+    // Restart the web server last: it carries all the other hosts' connections.
+    const targets = peers.filter(peer => !peer.current).sort((a, b) => Number(a.host.key === "local") - Number(b.host.key === "local"));
+    if (!targets.length) { status.textContent = "All enabled hosts are up to date."; return; }
+    const version = target.tag || target.commit.slice(0, 10);
+    if (!confirm(`Update and restart ${targets.map(peer => peer.host.alias).join(", ")} to ${version} [${channel}]?\nIdle sessions will be saved and stopped. Active work won't be interrupted.`)) {
+      status.textContent = "Update cancelled.";
+      return;
+    }
+    for (const peer of targets) {
+      currentHost = peer.host;
+      status.textContent = `Installing ${version} on ${peer.host.alias}...`;
+      peer.buildId = (await peer.install("install")).buildId;
+      if (!peer.buildId || typeof peer.buildId !== "string") throw new Error("Missing installed build ID.");
+    }
+    status.textContent = "Checking restart readiness...";
+    for (const peer of peers) {
+      currentHost = peer.host;
+      if (peer.current) await peer.client.request("health");
+      else if ((await peer.install("ready")).buildId !== peer.buildId) throw new Error("Selected build changed.");
+    }
+    for (const { host, client, buildId } of targets) {
+      currentHost = host;
+      status.textContent = `Restarting ${host.alias}...`;
+      if (!hostOnline(host) || !sameOwner(host, client.hello)) throw new Error("Host changed before restart. Check again.");
+      await restartHost(host, false, buildId);
+    }
+    status.textContent = `Updated to ${version}. Save any drafts before reloading the page.`;
+    notice(status.textContent);
+  } catch (error) {
+    status.textContent = `${currentHost ? currentHost.alias + ": " : ""}${error.message}`;
+  } finally {
+    for (const peer of peers) peer.client.close();
+    updating = false;
+    renderOverview();
+  }
+}
+async function restartHost(host, force = false, expectedBuild) {
+  if (host.restarting || !host.connected) throw new Error("Host unavailable for restart.");
   const connection = host.client, hello = host.hello;
-  if (!confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias} [${channel}]?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved sessions stay stopped. Installation and frontend restart are separate.`)) return;
+  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias} [${channel}]?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved sessions stay stopped. Installation and frontend restart are separate.`)) return;
   if (!host.connected || host.client !== connection || host.hello.serviceEpoch !== hello.serviceEpoch) throw new Error("Host connection changed; select restart again.");
   const query = { id: requestId(), serviceEpoch: hello.serviceEpoch };
   host.restarting = true;
@@ -696,12 +769,17 @@ async function restartHost(host, force = false) {
       if (!receipt || receipt.status === "accepted") continue;
       host.restartMessage = restartMessage(receipt);
       if (receipt.status === "failed") {
+        if (expectedBuild) throw new Error(host.restartMessage);
         forceOffered = !force && receipt.error?.code === "session_busy" && host.hello.serviceEpoch === hello.serviceEpoch;
         return;
       }
       if (receipt.status === "completed" && receipt.result?.serviceEpoch === host.hello.serviceEpoch
         && receipt.result.buildId === host.hello.buildId) {
+        if (expectedBuild && (receipt.result.buildId !== expectedBuild || host.hello.serviceEpoch === hello.serviceEpoch)) {
+          throw new Error("Running server does not match the installed build.");
+        }
         host.restartMessage += " Saved sessions stay stopped until explicitly resumed.";
+        if (expectedBuild) return;
         await connectAll();
         notice(`${host.alias}: ${host.restartMessage}`);
         return;
@@ -819,6 +897,8 @@ function renderOverview() {
   $("connection-state").textContent = `${connected}/${visible.length} connected`;
   $("connection-state").className = connected ? "connected" : "";
   $("connect").textContent = hosts.length ? "Refresh hosts" : "Connect";
+  $("connect").disabled = connecting || updating;
+  $("update-hosts").disabled = updating || connecting || !connected || hosts.some(host => host.restarting);
   $("new-session").disabled = !connected;
   $("new-group").disabled = !visible.some(host => hostOnline(host) && host.hello.capabilities.includes("host.organize"));
   renderSessionActions();
@@ -834,7 +914,7 @@ function renderOverview() {
     const actions = text("div", "", "host-actions");
     if (!host.connected && !host.connecting && host.enabled !== false) actions.append(button("Reconnect", () => perform(() => connectHost(host)), navigator.onLine === false, "button quiet"));
     if (host.hello?.capabilities.includes("service.restart")) {
-      actions.append(button(host.restarting ? "Restarting..." : "Restart server", () => perform(() => restartHost(host)), !host.connected || host.restarting || navigator.onLine === false, "button quiet"));
+      actions.append(button(host.restarting ? "Restarting..." : "Restart server", () => perform(() => restartHost(host)), updating || !host.connected || host.restarting || navigator.onLine === false, "button quiet"));
       actions.append(button("Last restart", () => perform(() => lastRestart(host)), !host.connected || navigator.onLine === false, "button quiet"));
     }
     if (actions.childElementCount) node.append(actions);
@@ -1415,6 +1495,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
   }
 });
 $("connection-form").addEventListener("submit", event => { event.preventDefault(); perform(connectAll); });
+$("update-hosts").addEventListener("click", () => perform(updateHosts));
 $("new-session").addEventListener("click", () => showCreate());
 $("new-group").addEventListener("click", () => perform(async () => {
   const group = promptGroupName("New group on connected hosts");

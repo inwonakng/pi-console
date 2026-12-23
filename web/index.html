@@ -239,7 +239,8 @@
       <section class="app-setting" aria-labelledby="hosts-title">
         <h3 id="hosts-title">Hosts <span id="connection-state" role="status">Disconnected</span></h3>
         <div id="hosts" aria-label="Registered hosts"></div>
-        <form id="connection-form" class="connection-form"><span id="channel" aria-label="Server channel"></span><button id="connect" class="button quiet" type="submit">Connect</button></form>
+        <form id="connection-form" class="connection-form"><span id="channel" aria-label="Server channel"></span><button id="connect" class="button quiet" type="submit">Connect</button><button id="update-hosts" class="button" type="button" disabled>Update &amp; Restart</button></form>
+        <div id="update-status" class="host-message" role="status"></div>
       </section>
       <details id="overview-diagnostics" class="app-setting connection-diagnostics">
         <summary>Diagnostics</summary>

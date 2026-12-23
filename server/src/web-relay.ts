@@ -66,7 +66,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
           }
           const { endpoint: _endpoint, remoteEndpoint: _remoteEndpoint, ...publicHello } = hello;
           await send({ type: "response", id: record.id, success: true, result: { ...publicHello,
-            connectionId: diagnostics.connectionId, transport: "ws", capabilities: hello.capabilities.filter((cap) => cap !== "service.stop" && cap !== "service.install") } });
+            connectionId: diagnostics.connectionId, transport: "ws", capabilities: hello.capabilities.filter((cap) => cap !== "service.stop") } });
           handshaken = true;
           clearTimeout(deadline);
         } catch (error) {
@@ -77,7 +77,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
         }
         continue;
       }
-      if (record.method === "hello" || record.method === "service.install" || !REMOTE_METHODS.has(record.method)) {
+      if (record.method === "hello" || !REMOTE_METHODS.has(record.method)) {
         await reject(record.id, "unsupported_command", "Method is not available on remote transport"); continue;
       }
       if (pending.size >= 32 || pending.has(record.id)) {
