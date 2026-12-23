@@ -163,28 +163,78 @@ local function detach_frontend(host, reason)
 	local frontend = package.loaded["pi-integration.service-frontend"]
 	if frontend and frontend.host_disabled then frontend.host_disabled(host.host_id, M.target(host), reason) end
 end
-local update_job
-local function updated(commit)
+local update_job, update_buf, update_win
+local update_ns = vim.api.nvim_create_namespace("PiUpdate")
+local function update_visible() return update_win and vim.api.nvim_win_is_valid(update_win) end
+local function show_update()
+	if update_visible() then vim.api.nvim_set_current_win(update_win); return end
+	local width = math.max(1, math.min(90, vim.o.columns - 4))
+	local height = math.max(1, math.min(16, vim.o.lines - 4))
+	update_win = vim.api.nvim_open_win(update_buf, true, {
+		relative = "editor", width = width, height = height,
+		row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
+		col = math.max(0, math.floor((vim.o.columns - width) / 2) - 1),
+		style = "minimal", border = "rounded", title = " Pi update ", footer = " q hide ",
+		zindex = 45, -- Keep the confirmation picker above this window.
+	})
+	vim.wo[update_win].wrap, vim.wo[update_win].linebreak = true, true
+	vim.api.nvim_win_set_cursor(update_win, { vim.api.nvim_buf_line_count(update_buf), 0 })
+end
+local function reset_update()
+	if not update_buf or not vim.api.nvim_buf_is_valid(update_buf) then
+		update_buf = vim.api.nvim_create_buf(false, true)
+		vim.bo[update_buf].bufhidden = "hide"
+		for _, key in ipairs({ "q", "<Esc>" }) do
+			vim.keymap.set("n", key, function()
+				if update_visible() then vim.api.nvim_win_close(update_win, true) end
+			end, { buffer = update_buf, silent = true, desc = "Hide Pi update" })
+		end
+	end
+	vim.bo[update_buf].modifiable = true
+	vim.api.nvim_buf_set_lines(update_buf, 0, -1, false, {})
+	vim.bo[update_buf].modifiable = false
+end
+local function update_line(text, level)
+	require("pi-integration.logs").add(level, "Update: " .. text)
+	local lines = vim.split(text, "\n", { plain = true })
+	local first = vim.api.nvim_buf_line_count(update_buf)
+	if first == 1 and vim.api.nvim_buf_get_lines(update_buf, 0, 1, false)[1] == "" then first = 0 end
+	vim.bo[update_buf].modifiable = true
+	vim.api.nvim_buf_set_lines(update_buf, first, -1, false, lines)
+	vim.bo[update_buf].modifiable = false
+	if level == vim.log.levels.ERROR then
+		for row = first, first + #lines - 1 do
+			vim.api.nvim_buf_set_extmark(update_buf, update_ns, row, 0, { line_hl_group = "ErrorMsg" })
+		end
+	end
+	if update_visible() then vim.api.nvim_win_set_cursor(update_win, { first + #lines, 0 }) end
+end
+-- Relaunch when possible; otherwise return what the user needs to do.
+local function relaunch_updated(commit)
 	local frontend = require("pi-integration.service-frontend")
-	if frontend.config.role == "conversation" then notify("Update complete. Relaunch open frontends to use the updated version."); return end
+	if frontend.config.role == "conversation" then return "Update complete. Relaunch open frontends to use the updated version." end
 	-- Updating remote hosts alone may not have installed a local frontend.
 	local root = require("pi-integration.build-info").snapshot().app_root
 	local versions = vim.fs.dirname(root)
 	local selected = vim.uv.fs_realpath(vim.fs.joinpath(vim.fs.dirname(versions), "current"))
 	if vim.fs.basename(versions) ~= "versions" or not selected or vim.fs.dirname(selected) ~= versions
 		or not vim.startswith(vim.fs.basename(selected), commit .. "-full-") then
-		notify("Hosts updated. Install the matching frontend locally before relaunching.")
-		return
+		return "Hosts updated. Install the matching frontend locally before relaunching."
 	end
-	frontend.restart_console(true)
+	frontend.restart_console()
 end
 function M.update_all()
-	if update_job then notify("Update already in progress."); return end
-	local job, commit, failure
-	local logs = require("pi-integration.logs")
+	if update_job then show_update(); return end
+	local job, commit, last, last_level
+	reset_update()
+	show_update()
+	local function report(text, level)
+		last, last_level = text, level or vim.log.levels.INFO
+		update_line(last, last_level)
+	end
 	local consume = require("pi-integration.service-frames").new(function(event)
-		if event.type == "progress" then
-			logs.notify(event.message, vim.log.levels.INFO, { title = "Pi update" })
+		if event.type == "progress" then report(event.message)
+		elseif event.type == "error" then report(event.message, vim.log.levels.ERROR)
 		elseif event.type == "confirm" then
 			local answered = false
 			local function answer(choice)
@@ -197,7 +247,7 @@ function M.update_all()
 			}, answer)
 		elseif event.type == "updated" then commit = event.commit end
 	end, function(err)
-		failure = err
+		report(err, vim.log.levels.ERROR)
 		vim.fn.jobstop(job)
 	end)
 	job = vim.fn.jobstart({ "node", vim.fs.joinpath(vim.g.pi_console_root, "server/dist/update.js"), "--frontend" }, {
@@ -205,15 +255,22 @@ function M.update_all()
 		stderr_buffered = true,
 		on_stderr = function(_, lines)
 			local err = vim.trim(table.concat(lines, "\n"))
-			if err ~= "" then failure = err end
+			if err ~= "" then report(err, vim.log.levels.ERROR) end
 		end,
 		on_exit = vim.schedule_wrap(function(_, code)
 			update_job = nil
-			if code ~= 0 then logs.notify(failure or "Update failed.", vim.log.levels.ERROR, { title = "Pi update" })
-			elseif commit then updated(commit) end
+			if code ~= 0 then
+				if last_level ~= vim.log.levels.ERROR then report("Update failed.", vim.log.levels.ERROR) end
+			elseif commit then
+				local message = relaunch_updated(commit)
+				if not message then return end
+				report(message)
+			end
+			-- Hiding the window must not hide the outcome.
+			if last and not update_visible() then require("pi-integration.logs").display(last, last_level) end
 		end),
 	})
-	if job <= 0 then notify("Could not start the updater."); return end
+	if job <= 0 then report("Could not start the updater.", vim.log.levels.ERROR); return end
 	update_job = job
 end
 

@@ -130,14 +130,14 @@ A different main session has its own side chats. Stop side work before restartin
 
 ### Restarting
 
-Use `<leader>pR` or `:PiConsoleRestart` to restart only the frontend in the same
+Use `<leader>pr` or `:PiConsoleRestart` to restart only the frontend in the same
 terminal, retaining the selection, drafts and unresolved request IDs. Execution
 continues independently. Attach/reconnect automatically acquires control if unclaimed;
 otherwise it stays view-only. Mutations are never replayed.
-This requires launching through `pi-console`. To use a newly installed frontend,
-close and relaunch with `--resume ID`; the restart command keeps the old release.
+This requires launching through `pi-console`. Installed frontends restart into the
+latest installed release; source checkouts reload their own files.
 
-To explicitly restart the selected Pi session, use `<leader>pr` or `:PiRestart`.
+To explicitly restart the selected Pi session, use `<leader>pR` or `:PiRestart`.
 To change the running service release, use `pi-console server restart`; active
 work refuses unless interruption is explicitly authorized. Check frontend identity
 with `:PiConsoleVersion`, and service builds with `pi-console server status`.

@@ -135,8 +135,8 @@ The default installer requires a published release and never falls back to
 `main`. To deliberately install an unpublished candidate, use
 `bash scripts/install.sh --ref main` (or another branch/tag).
 
-Close and relaunch through `pi-console` or `pi-stable` to use the selected
-release. `:PiConsoleRestart` keeps the process's original release. Check the
+Use `:PiConsoleRestart` in an open frontend, or close and relaunch `pi-stable`,
+to use the selected release. Check the
 running build with `:PiConsoleVersion`, or the selected build with
 `pi-console --version`.
 The UI labels development builds with `DEV`; a star marks a checkout that was

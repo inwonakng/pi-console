@@ -11,6 +11,10 @@ const frontend = process.argv[2] === "--frontend";
 function progress(message: string) {
   console.log(frontend ? JSON.stringify({ type: "progress", message }) : message);
 }
+function reportError(message: string) {
+  if (frontend) console.log(JSON.stringify({ type: "error", message }));
+  else console.error(message);
+}
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
 async function connect(host: RegisteredHost) {
@@ -73,11 +77,12 @@ async function update() {
   const builds = new Map<RegisteredHost, string>();
   async function all(targets: RegisteredHost[], action: (host: RegisteredHost) => Promise<void>,
     failure = "No restarts requested. Fix the problem and retry.") {
-    const results = await Promise.allSettled(targets.map(action));
-    results.forEach((result, i) => {
-      if (result.status === "rejected") console.error(`${targets[i].alias}: ${message(result.reason)}`);
-    });
-    if (results.some(r => r.status === "rejected")) throw new Error(failure);
+    let failed = false;
+    await Promise.all(targets.map(async host => {
+      try { await action(host); }
+      catch (error) { failed = true; reportError(`${host.alias}: ${message(error)}`); }
+    }));
+    if (failed) throw new Error(failure);
   }
   try {
     progress(`Checking ${channel} hosts...`);
@@ -142,4 +147,4 @@ async function update() {
 try {
   if (!frontend && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("Updates require an interactive terminal");
   await update();
-} catch (error) { console.error(message(error)); process.exitCode = 1; }
+} catch (error) { reportError(message(error)); process.exitCode = 1; }

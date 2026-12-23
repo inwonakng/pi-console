@@ -148,15 +148,14 @@ restart_dir=$(mktemp -d "${TMPDIR:-/tmp}/pi-console-restart.XXXXXX")
 trap 'rm -rf -- "$restart_dir"' EXIT
 export PI_CONSOLE_RESTART_FILE="$restart_dir/request.json"
 
-# Installed dev frontends follow this installation's selection on restart.
-# Stable pins change only on an update handoff. Checkouts keep their own edits.
+# Installed frontends follow this installation's selection on restart.
+# Checkouts keep their own edits.
 frontend_channel=$PI_CONSOLE_CHANNEL
 frontend_selection=$app_root
 frontend_versions=
 if [ -f "$app_root/.pi-console-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
     frontend_versions=$(dirname -- "$app_root")
-    frontend_current="$(dirname -- "$frontend_versions")/current"
-    if [ "$frontend_channel" = dev ]; then frontend_selection=$frontend_current; fi
+    frontend_selection="$(dirname -- "$frontend_versions")/current"
 fi
 
 while :; do
@@ -192,15 +191,10 @@ while :; do
             printf 'pi-console: could not refresh tmux tabs after editor exit\n' >&2
         fi
     fi
-    if [ "$status" -ne 0 ]; then exit "$status"; fi
-    request=$PI_CONSOLE_RESTART_FILE
-    if [ -n "$frontend_versions" ] && [ -f "$request.updated" ]; then
-        request=$request.updated
-        if [ "$frontend_channel" = stable ]; then frontend_selection=$(realpath -- "$frontend_current"); fi
-    elif [ ! -f "$request" ]; then
-        exit 0
+    if [ "$status" -ne 0 ] || [ ! -f "$PI_CONSOLE_RESTART_FILE" ]; then
+        exit "$status"
     fi
     # Consume the request before launching, so startup errors cannot turn a
     # single restart request into a relaunch loop.
-    mv -- "$request" "$PI_CONSOLE_RESTART_FILE.restore"
+    mv -- "$PI_CONSOLE_RESTART_FILE" "$PI_CONSOLE_RESTART_FILE.restore"
 done
