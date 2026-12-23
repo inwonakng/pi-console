@@ -86,16 +86,18 @@ local function restore_input(picker)
 	vim.api.nvim_win_call(picker.win, function() vim.fn.winrestview(picker.view) end)
 end
 
+-- Close the open fzf picker, or only the one using `buf`.
+function M.close_fzf(buf)
+	local win = require("fzf-lua").win.__SELF()
+	if not win or buf and win.fzf_bufnr ~= buf then return end
+	-- The terminating fzf job must not close/refocus this pane a second time.
+	win:set_autoclose(false)
+	win:close()
+end
+
 local function close(picker)
 	local focused = vim.api.nvim_get_current_win()
-	if not picker.input then
-		local win = require("fzf-lua").win.__SELF()
-		if win and win.fzf_bufnr == picker.buf then
-			-- The terminating fzf job must not close/refocus this pane a second time.
-			win:set_autoclose(false)
-			win:close()
-		end
-	end
+	if not picker.input and picker.buf then M.close_fzf(picker.buf) end
 	if picker.question_win and vim.api.nvim_win_is_valid(picker.question_win) then
 		with_question_split(picker, function() vim.api.nvim_win_close(picker.question_win, true) end)
 	end

@@ -272,11 +272,19 @@ function M.update_all()
 	update_job = job
 end
 
+local function close_warning(host)
+	if host.warning_buf then require("pi-integration.pending-picker").close_fzf(host.warning_buf) end
+	host.warning_buf = nil
+end
 local function check_version(host)
 	local hello = host.hello
 	local commit = hello.buildCommit
 	local frontend = require("pi-integration.build-info").snapshot().commit
-	if not commit or frontend == "" or commit == frontend or host.warned_commit == commit then return end
+	if not commit or frontend == "" or host.warned_commit == commit then return end
+	-- The host changed builds, so an open warning is out of date.
+	close_warning(host)
+	host.warned_commit = nil
+	if commit == frontend then return end
 	if not update_job and frontend_installed(commit) then
 		-- Conversations wait for their own host to finish restarting.
 		local own_host = require("pi-integration.service-frontend").config.expected_host
@@ -293,8 +301,9 @@ local function check_version(host)
 	elseif host.target.unsaved then
 		notify(warning .. " Save this host in :PiHosts to include it in :PiUpdate.")
 	else
-		vim.ui.select({ "Update all hosts", "Dismiss" }, { prompt = warning }, function(choice)
-			if choice == "Update all hosts" and host.connected and host.hello == hello then M.update_all() end
+		vim.ui.select({ "Update all hosts", "Dismiss" }, { prompt = warning,
+			on_create = function(event) host.warning_buf = event.bufnr end }, function(choice)
+			if choice == "Update all hosts" and host.connected and host.hello.buildCommit == commit then M.update_all() end
 		end)
 	end
 end

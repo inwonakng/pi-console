@@ -3165,6 +3165,10 @@ function M.restart_console()
 		local ok, err = pcall(function()
 			assert(vim.fn.writefile({ vim.json.encode(value) }, path) == 0, "Could not write restart handoff")
 			restarting_frontend = true
+			-- Neovim does not exit while an fzf picker is running. Close a pending
+			-- Pi request first, so it is not answered by closing its picker.
+			close_approval()
+			pending_picker.close_fzf()
 			vim.cmd("qall!")
 		end)
 		restart_confirming = false
