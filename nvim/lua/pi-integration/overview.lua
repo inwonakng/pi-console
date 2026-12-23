@@ -1,5 +1,6 @@
 local help = require("pi-integration.help")
 local runtime = require("pi-integration.runtime")
+local hosts = require("pi-integration.service-hosts")
 local mux = require("pi-integration.mux")
 local session_list = require("pi-integration.session-list")
 local list_cursor = require("pi-integration.list-cursor")
@@ -28,22 +29,13 @@ local function column(value, width)
 	return value .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(value)))
 end
 
-local function project(entry)
-	if type(entry.project) == "string" and entry.project ~= "" then
-		return entry.project
-	end
-	return type(entry.directory) == "string" and entry.directory ~= "" and entry.directory or entry.cwd
-end
-
 local function workspace_path(entry)
 	return text(entry.workspace_cwd) ~= "" and text(entry.workspace_cwd) or text(entry.cwd)
 end
 
 local function workspace_label(entry)
-	local hash = text(entry.workspace_id):match("([%x]+)$")
-	if hash then return hash end
 	local name = vim.fn.fnamemodify(workspace_path(entry), ":t")
-	hash = name:match("^task%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
+	local hash = name:match("^task%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
 		or name:match("^child%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
 	return hash or "local"
 end
@@ -93,7 +85,7 @@ local function metadata(entry)
 	local host = text(entry.location) ~= "" and text(entry.location) or text(entry.host_name)
 	return {
 		status = text(entry.status),
-		project = vim.fn.fnamemodify(project(entry), ":t"),
+		project = vim.fn.fnamemodify(entry.cwd, ":t"),
 		workspace = workspace_label(entry),
 		host = host .. (entry.connected == false and " (unreachable)" or ""),
 		controller = controller_label(entry),
@@ -242,7 +234,7 @@ function M.open(config)
 				highlight(row, 0, #lines[row], group_colors.highlight(node.id, nil, true) or "Title")
 			elseif node.kind == "subagent" then
 				local worker_rows = session_list.worker_rows(node, { access = access_indicator, details = {
-					function(run) return vim.fn.fnamemodify(project(node.entry), ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
+					function(run) return vim.fn.fnamemodify(node.entry.cwd, ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
 					function(run) return run.selectedModel and text(run.selectedModel.id) or nil end,
 				} })
 				for offset, worker_row in ipairs(worker_rows) do
@@ -316,7 +308,7 @@ function M.open(config)
 		if foreground == true then local_activity.set("overview-refresh", "loading sessions") end
 		if refreshing then return end
 		refreshing = true
-		runtime.list_async(function(instances, err)
+		hosts.list_async(function(instances, err)
 			refreshing = false
 			local_activity.set("overview-refresh", nil)
 			-- Selection and viewport are read by render after the query returns,
@@ -350,7 +342,7 @@ function M.open(config)
 	local function control_selected(action, argument)
 		local entry = require_selected()
 		if entry then
-			report(runtime.control(entry, action, argument))
+			report(hosts.manage(entry, action, argument))
 		end
 	end
 	local function pick_mode(values, prompt, action)
@@ -360,7 +352,7 @@ function M.open(config)
 		end
 		vim.ui.select(values, { prompt = prompt, pi_select_layout = "compact" }, function(choice)
 			if choice then
-				report(runtime.control(entry, action, choice))
+				report(hosts.manage(entry, action, choice))
 			end
 		end)
 	end

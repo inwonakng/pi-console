@@ -1,7 +1,7 @@
 import { registerServiceOperation } from "./shared/service-operation";
 import { serviceRuntimeId, serviceUi } from "./shared/service-ui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadExtensionSettings } from "./shared/extension-settings";
+import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./shared/labels";
 
 const TITLE_MAX_TOKENS = 800;
@@ -58,7 +58,7 @@ function titleModels(ctx: ExtensionContext): { models: TitleModel[]; failures: s
 	const provider = ctx.model?.provider;
 	if (!provider) throw new Error("No active provider for title generation");
 
-	const providerModels = loadExtensionSettings()["auto-title"]?.["provider-models"];
+	const providerModels = readExtensionSettings()["auto-title"]?.["provider-models"];
 	const configuredIds = providerModels && Object.hasOwn(providerModels, provider) ? providerModels[provider] : undefined;
 	const available = ctx.modelRegistry.getAvailable()
 		.filter((model) => model.provider === provider && model.input.includes("text"));

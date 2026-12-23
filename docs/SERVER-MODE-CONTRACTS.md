@@ -1,15 +1,8 @@
 # Server-mode compatibility gate
 
-Status: **C typed local single-session implementation; stop for orchestrator review (2026-10-21).**
-See [`SERVER-MODE-C.md`](SERVER-MODE-C.md) for the mutation inventory, current contracts
-and fresh macOS/Node 26.12/actual two-Neovim evidence. Installed Pi remains unchanged.
-The B3 and earlier reports below are historical unless explicitly rerun in that C report.
-C on actual Node 22.19 and Linux remain unexecuted; this is not remote resource parity,
-a default-workflow replacement, full installer or authorization for D–F.
-
-[`plans/server-mode.md`](../plans/server-mode.md) is the migration specification.
-See [`plans/server-mode-handoff.md`](../plans/server-mode-handoff.md) for the current
-stopping point and next implementation slice.
+This document records server-mode contracts and the dated evidence behind them. The
+[C report](SERVER-MODE-C.md) has the mutation inventory and its evidence. Reports
+below are historical unless a later one says it reran them.
 
 Neovim reconnect acquires session control only if unclaimed and never takes over.
 
@@ -298,8 +291,8 @@ launch. SQLite ancestor/epoch fences cancel ungranted intents and prevent late
 registered launchers from racing reconciliation. A supervisor survives owner death,
 stops managed work and publishes terminal evidence; its own loss leaves a granted
 job unresolved. Anchor loss without workload completion acknowledgment also stays
-unresolved. Model sandboxed/approved-unrestricted and explicit user/RPC Bash use registered
-operations (preserving their separate permission semantics). Live process-table sampling covers observable MCP/sandbox/helper
+unresolved. Model sandboxed and approved-unrestricted Bash use registered
+operations. Live process-table sampling covers observable MCP/sandbox/helper
 descendants; registered nested supervisors retain their own cleanup/publication
 window. Unknown detach/reparent/namespace/external-service escapes remain possible.
 No persisted PID is used to signal recovery targets.
@@ -1033,22 +1026,19 @@ the B1 checks above now do.
 The owner constructs `PiConversation` before spawning Pi and consumes records even
 with zero viewers. It retains assistant text/thinking and raw argument fragments,
 then replaces blocks/messages with authoritative ends. Tool updates replace their
-previous partial result, preserving structured details and nested parent IDs. Direct
-bash is tracked from dispatch through deltas and its correlated final response;
-Pi does not emit a final bash message event. Native queue/retry/compaction state
-and recent prompt/bash acceptance/rejection/uncertain metadata are retained too.
-Transport command IDs are unique across children; they are not frontend command IDs
-or the future durable receipt/deduplication contract.
+previous partial result, preserving structured details and nested parent IDs.
+Native queue/retry/compaction state is retained too. Transport command IDs are
+unique across children; they are not frontend command IDs or the future durable receipt/deduplication contract.
 
 `get_messages` is a current-context projection, not full raw history. Initial and
 idle reconciliation applies synchronously at the matching response's stdout position
 before resolving its promise. Worker identity, owner runtime revision and an event
 version fence prevent an older response from overwriting later live state. Settlement,
-compaction/history invalidation and bash completion coalesce a refresh. Active-run
+compaction/history invalidation coalesce a refresh. Active-run
 replacement is avoided: Pi has no atomic active snapshot contract, and state can
 be finalized internally before a public message-end handler finishes. A runtime
 transition invalidates hydration; startup cannot publish ready without a stable
-baseline. Ended partial/tool/work activity is marked interrupted/uncertain rather
+baseline. Ended partial/tool activity is marked interrupted/uncertain rather
 than presented as continuing. Runtime end retires current statuses/widgets/title
 and native pending queue. Values published during startup binding before its
 runtime-start record are not discarded.
@@ -1063,7 +1053,7 @@ An explicit resumed handle continues the sequence/revision within the epoch but
 requires a fresh subscription; old handle subscriptions are not silently rebound.
 
 Retained extension values are data, including complete `pi-side`/`pi-spawn-runs`
-payloads and status clears. Notifications, editor text, `pi-side-response`,
+payloads and status clears. Notifications, editor text,
 `pi-tree-clone` and `pi-history-changed` are separate live-only effects. Managed
 runtime/dialog records update lifetime tracking and are not replayed as frontend
 actions. Snapshot rendering must not invoke legacy event handlers for navigation,
@@ -1074,13 +1064,12 @@ The complete current-context projection is retained without a message-count or
 aggregate-history byte cap. Individual messages remain limited to 16 MiB. Snapshot
 history uses attachment-bound immutable pages targeting 1 MiB (one larger message
 is allowed), loaded automatically by both frontends before replacing the baseline.
-Other bounds remain explicit: 32 MiB conservative live-slot accounting / 2,048 slots; 256 tool slots and 128
-recent work records; 1-MiB UTF-8-aligned bash tails with omitted-byte counts, plus
-Pi's final result/truncation metadata. Live overflow fails the worker before
+Other bounds remain explicit: 32 MiB conservative live-slot accounting / 2,048 slots and
+256 tool slots. Live overflow fails the worker before
 retaining the offending value, leaving terminal cleanup possible. Snapshots disclose
 `hydrated` and a baseline replacement `historyRevision`; all branches and
-pre-compaction history remain separate artifact reads. Native queue snapshots and
-recent work metadata do not implement the editable accepted queue or replay work.
+pre-compaction history remain separate artifact reads. Native queue snapshots
+do not implement the editable accepted queue or replay work.
 Up to 32 subscriptions each retain at most 256 updates / 8 MiB; overflow frees its
 queue, rejects pending/future reads and requires a fresh snapshot. Snapshot response
 pages are bounded separately rather than counted as queued updates.
@@ -1153,9 +1142,8 @@ an explicit scratch root/channel and isolated agent/project directories:
 7. Hold an initializing approval while assistant/tool state advances without any
    view; attach two views and compare copied snapshots and consecutive sequences.
    Detach one and overflow a slow stream; work and the other view must continue.
-   Reattach during assistant/tool/direct-bash output, including bash finishing in
-   an active run. Verify idle reconciliation, no duplicate messages/effects, status
-   clears, runtime replacement and original dialog deadlines. Exercise the documented
+   Reattach during assistant/tool output. Verify idle reconciliation, no
+   duplicate messages/effects, status clears, runtime replacement and original dialog deadlines. Exercise the documented
    message/live/viewer bounds and require a new snapshot after a dropped stream.
 
 ## Narrowed private command/control slice

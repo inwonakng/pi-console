@@ -14,9 +14,6 @@ local function lines(value)
 	if eol then table.remove(result) end
 	return result, eol
 end
-local function contents(buf)
-	return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. (vim.bo[buf].endofline and "\n" or "")
-end
 local function readonly(options, title, value, filetype, new_tab, target_win)
 	local buf = require("pi-integration.layout").create_buffer(nil, title, filetype or "text", true)
 	local value_lines, eol = lines(value)
@@ -194,37 +191,17 @@ function M.open(options, workspace_id, pinned)
 			if selection ~= ticket or not ensure_windows() then return end
 			local prefix = scratch_name(path) .. "/"
 			local editable = present(page.resourceId) and not page.historical and not present(page.unsupported)
-			local save_id, submitted, version, resource_id = nil, nil, page.version, page.resourceId
+			local saver = resources.saver(options, captured, page)
 			local buf
-			local function status(receipt)
-				if not receipt or receipt.id ~= save_id or receipt.status == "accepted" then return end
-				if receipt.status == "completed" and receipt.result and receipt.result.resourceId then
-					version, resource_id = receipt.result.resourceVersion, receipt.result.resourceId
-					if vim.api.nvim_buf_is_valid(buf) and contents(buf) == submitted then vim.bo[buf].modified = false end
-					save_id = nil
-					options.notify("Workspace file saved. Later local edits remain unsaved.")
-				elseif receipt.status == "failed" then
-					save_id = nil
-				end
-			end
 			local function lookup()
-				if not save_id or not alive() then return end
-				options.request("command.status", { commandId = save_id, serviceEpoch = captured.epoch }, function(ok, result)
-					if not ok then options.notify("Save status unavailable."); return end
-					status(result)
-				end)
+				if saver.pending and alive() then saver.lookup() end
 			end
 			local function save(target)
-				if save_id then options.notify("Unresolved save; checking the original request only."); lookup(); return end
+				if saver.pending then options.notify("Unresolved save; checking the original request only."); lookup(); return end
 				if lookup_action(target) then return end
 				if not editable then options.notify(page.unsupported or "Historical reviews are read-only"); return end
 				if not alive() then options.notify("Review context changed; cannot save."); return end
-				submitted = contents(target)
-				save_id = options.command("workspace.review.save", { resourceId = resource_id, expectedVersion = version, text = submitted }, function(ok, result)
-					if ok then status(result)
-					elseif result.delivery == "not_sent" then save_id = nil end
-				end, options.control_stamp(), status)
-				if save_id then vim.b[target].pi_review_command_id, vim.b[target].pi_review_command_epoch = save_id, captured.epoch end
+				saver.send(target)
 			end
 			local before_buf = readonly(options, prefix .. "before", page.before, resources.filetype(path), false, before_win)
 			buf = editable and options.draft(prefix .. "after", page.after, save, nil, after_win)
@@ -245,7 +222,7 @@ function M.open(options, workspace_id, pinned)
 			display_file(files[path])
 			vim.keymap.set("n", "gO", function()
 				-- Always open a separate view. Never refresh/replace an unsaved buffer.
-				query(vim.tbl_extend("force", payload, { resourceId = resource_id }), function(latest)
+				query(vim.tbl_extend("force", payload, { resourceId = saver.resource_id }), function(latest)
 					readonly(options, scratch_name("current/" .. path), latest.after, resources.filetype(path))
 				end)
 			end, { buffer = buf, desc = "Inspect saved file content (preserve draft)" })
@@ -253,7 +230,7 @@ function M.open(options, workspace_id, pinned)
 			if present(page.actionId) and not page.historical then
 				for key, operation in pairs({ s = "stage", u = "unstage", X = "restore" }) do
 					vim.keymap.set("n", key, function()
-						if save_id then options.notify("Resolve the original save before an index/restore action."); lookup(); return end
+						if saver.pending then options.notify("Resolve the original save before an index/restore action."); lookup(); return end
 						mutate(buf, page.actionId, operation, path)
 					end, { buffer = buf, desc = "Workspace review " .. operation })
 				end

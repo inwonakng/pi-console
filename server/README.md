@@ -342,7 +342,7 @@ startup arguments. Existing running services retain their old runtime until rest
 
 ### Attachment UI
 
-C adds typed model/thinking/mode pickers and cycles, owner `!` / `!!` shell,
+C adds typed model/thinking/mode pickers and cycles,
 native steering / `:PiFollowUp`, session handoff (`:PiHandoff` / `<leader>pH`),
 history navigation/fork/clone/delete, `:PiWorkspace` enter/integrate/discard,
 side/spawn controls, retitle/notifications and confirmed owner-session restart.
@@ -365,7 +365,7 @@ arguments, confirmations and what completion means.
   select a host and "Attach current frontend" to switch the conversation frontend
   to it. `<leader>pc` / `:PiCd` selects a directory on that host. These
   selections and new frontend windows create no session until the first prompt
-  or shell submission. Pre-start settings are applied before that submission.
+  submission. Pre-start settings are applied before that submission.
 - `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:PiQueue` / `<leader>pq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
   A stale revision or dispatched item refuses saving and retains local text.
@@ -496,8 +496,8 @@ fences the owner until shutdown and explicit reconciliation.
 the selected conversation until explicit review permits a new request; reconnect
 never repeats them. Frontend notifications and editor effects are live-only,
 attachment/grant/runtime/cwd-bound offers revalidated through `effect.inspect`.
-Editor text opens a separate recoverable draft. Main-turn, side-input and background
-subagent notifications retain their initiating recipients; ambiguous overlapping
+Editor text opens a separate recoverable draft. Main-turn and side-input
+notifications retain their initiating recipients; ambiguous overlapping
 sources are dropped. Desktop executables, sounds/timeouts and icons are frontend-local.
 Snapshots and reconnect never deliver these effects. `:PiOffers` remains inspect-only.
 
@@ -658,7 +658,7 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
   with backpressure. Worker environment comes from the host owner, with frontend,
   tmux and inherited child-role markers removed. Application/Pi executable symlinks
   are resolved before launch.
-- `src/pi-conversation.ts` continuously reduces assistant deltas, tool/bash output,
+- `src/pi-conversation.ts` continuously reduces assistant deltas, tool output,
   native queue/execution state and retained extension values before startup. It
   separates live-only effects from snapshot data and bounds retained state.
 - `src/session-subscription.ts` implements owner-internal pull subscriptions with
@@ -691,7 +691,7 @@ and platform-scoped verification are described above.
 
 This section describes the underlying private B2 component API. B3 candidate startup/IPC
 composes it without changing its ownership contract. The revised contract
-in `plans/server-mode.md` intentionally accepts unknown escaped descendants.
+intentionally accepts unknown escaped descendants.
 
 - `HostOwner.open()` defaults to `HOME/.local/state/pi-console/service/<channel>`
   on macOS and Linux. Stable/dev profiles remain distinct. Host `environment` is
@@ -708,12 +708,11 @@ in `plans/server-mode.md` intentionally accepts unknown escaped descendants.
   snapshots; rerun the dev installer after edits. Snapshots in the same installation
   share service ownership even if the source checkout moves. Direct source launches
   remain specific to their checkout.
-- Main/side/spawn and bundled model-facing/RPC Bash use stable-ID detached supervisors and trusted workload anchors.
+- Main/side/spawn and bundled model-facing Bash use stable-ID detached supervisors and trusted workload anchors.
   `processes.sqlite` stores prelaunch intents, grants, ancestor launch fences and
   terminal cleanup evidence. Owner death disconnects the supervisor lifeline and
   initiates cleanup; it does **not** automatically restart a conversation.
-- Model sandboxed/approved-unrestricted Bash and explicit user/RPC Bash register
-  before execution; user Bash retains its existing unrestricted-shell semantics.
+- Model sandboxed and approved-unrestricted Bash register before execution.
   Supervisors also observe stdio MCP, sandbox bridges/monitors and other
   descendants through live process-table sampling. They retain observed identities
   in memory, recheck before signals, and defer registered nested supervisors to
@@ -898,8 +897,7 @@ Actual power-loss durability has not been tested.
 The reducer exists before spawning the worker and runs with zero viewers, including
 while trust blocks startup. Assistant text/thinking and serialized tool-call argument
 deltas are retained until authoritative block/message ends replace them. Tool partial
-results replace previous results; nested parent IDs survive. Correlated direct-bash
-responses finish retained output even though Pi emits no final bash message event.
+results replace previous results; nested parent IDs survive.
 
 Initial history and idle reconciliation use `get_state`, session stats and the
 bundled private `pi-console-history-read` command. History and typed bundled
@@ -922,7 +920,7 @@ the changed snapshot sections rather than receiving a large subscription update.
 Typed entries (including `since`) and tree reads use the same private channel,
 retaining their existing shapes and leaf IDs. Results beyond the 80-MiB public
 frame budget (less envelope allowance) explicitly refuse without stopping Pi.
-Settlement, compaction, history invalidation and bash completion request a coalesced refresh. Active-run history replacement is
+Settlement, compaction and history invalidation request a coalesced refresh. Active-run history replacement is
 avoided: Pi has no atomic active snapshot and omits partial assistants. Runtime
 replacement invalidates hydration; ended activity is marked interrupted/uncertain,
 not silently continued. Runtime-scoped statuses/widgets/title and native pending
@@ -972,9 +970,8 @@ reads are unchanged. Browsing caches do not depend on control ownership; history
 mutations still require a fresh authorized context. Older hosts retain the raw
 `entries` read path.
 
-Native queue snapshots and recent dispatch/acceptance/rejection/uncertain work metadata are diagnostic;
-these transport IDs are **not** frontend command receipts, deduplication or the
-editable accepted queue. Application receipts are separately exposed by
+Native queue snapshots are diagnostic, **not** frontend command receipts,
+deduplication or the editable accepted queue. Application receipts are separately exposed by
 `commands` in the snapshot and `command` updates. The editable queue is separately
 exposed as `acceptedQueue`; no raw RPC endpoint exists.
 
@@ -997,7 +994,7 @@ There is still no arbitrary command endpoint.
 
 Nonempty text up to 1 MiB UTF-8 is accepted (trimmed on save), including slash
 commands. Pi dispatches registered extension commands and expands templates/skills.
-`prompt.submit` never forwards raw RPC; shell/settings/history/workspace/lifecycle
+`prompt.submit` never forwards raw RPC; settings/history/workspace/lifecycle
 also have separate typed operations. Explicit `session.rename` remains a private
 fixed bundled command.
 
@@ -1200,7 +1197,7 @@ conservative policy. Persistence failure also fences execution. Neither a native
 exception nor an uncertain receipt proves rollback. Pi history and catalog commits
 are not a cross-file transaction or a power-loss guarantee.
 
-Managed envelopes/results are absent from conversation work/status/effect streams;
+Managed envelopes/results are absent from conversation status/effect streams;
 only normal title/label/name data and application receipts are published. No editor
 text or navigation action is introduced by rename. Rename is not a generic dispatcher;
 C's separately typed operations handle supported retitle/model/modes/history/workspace/
@@ -1227,10 +1224,7 @@ recovery, not a broadcast editor action or receipt/snapshot/reconnect replay.
   larger message allowed; all pages load automatically.
 - Live conversation accounting: 32 MiB / 2,048 retained slots; assistant delta
   accounting is conservative. Oversize live state fails the worker explicitly
-  before retaining the offending value. Completed/interrupted tool slots: 256;
-  recent work slots: 128, evicting terminal/accepted records before dispatched work.
-- Direct-bash stream tail: 1 MiB per work item, UTF-8 aligned, with omitted-byte
-  count; the final Pi result separately retains truncation/full-output metadata.
+  before retaining the offending value. Completed/interrupted tool slots: 256.
 - Viewers: 32 per handle; each queue: 256 updates / 8 MiB. Overflow rejects its
   pending/future reads and frees queued data without stopping Pi or another view.
   Snapshot responses are bounded above; history is paged without a total-size cap.

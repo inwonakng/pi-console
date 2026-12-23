@@ -18,10 +18,9 @@ map("n", "<Esc>", "<cmd>nohlsearch<CR>")
 -- Buffer-local q mappings (close popups, etc.) still take precedence.
 map("n", "q", "<Nop>")
 
-map("n", "<leader>pl", "<cmd>PiLogs<cr>", { desc = "Show Pi logs" })
-
 -- Conversation-only actions must not start an agent in the overview.
 if not vim.g.pi_overview then
+	map("n", "<leader>pl", "<cmd>PiLogs<cr>", { desc = "Show Pi logs" })
 	map("n", "<leader>pi", function()
 		require("pi-integration").show_input()
 	end, { desc = "Pi input" })

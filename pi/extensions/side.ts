@@ -707,10 +707,9 @@ export default function sideExtension(pi: ExtensionAPI) {
     current = undefined;
   });
 
-  const sideAction = async (request: SideAction, ctx: ExtensionContext,
-    reply?: (success: boolean, error?: string) => void): Promise<{ disposition: "accepted" } | undefined> => {
-      const accept = () => { reply?.(true); return { disposition: "accepted" as const }; };
-      const reject = (error: string) => { ctx.ui.notify(error, "warning"); reply?.(false, error); };
+  const sideAction = async (request: SideAction, ctx: ExtensionContext): Promise<{ disposition: "accepted" } | undefined> => {
+      const accept = () => ({ disposition: "accepted" as const });
+      const reject = (error: string) => { ctx.ui.notify(error, "warning"); };
       if (shuttingDown) { reject("Pi is shutting down."); return; }
       if (storageError) { reject(storageError); return; }
       const g = current ??= restore(ctx);
@@ -834,35 +833,6 @@ export default function sideExtension(pi: ExtensionAPI) {
       })();
       return accepted;
   };
-  pi.registerCommand("pi-side", { description: "Control ask-mode side chats (JSON: open, prompt, reset, select, delete, abort, draft).",
-    handler: async (args, ctx) => {
-      if (ctx.mode !== "rpc") {
-        ctx.ui.notify("Side conversations are controlled through the pi-console frontend.", "warning");
-        return;
-      }
-      let request: SideAction & { requestId?: string; parentSessionFile?: string };
-      try {
-        request = JSON.parse(args);
-        if (!request || !sideActions.includes(request.action)) throw new Error("Invalid action");
-      } catch {
-        ctx.ui.notify('Usage: /pi-side {"action":"open|prompt|reset|abort|draft|select|delete","message":"...","draft":"..."}', "warning");
-        return;
-      }
-      const reply = (success: boolean, error?: string) => {
-        ctx.ui.setStatus("pi-side-response", JSON.stringify({
-          parentSessionFile: ctx.sessionManager.getSessionFile() ?? "",
-          requestId: request.requestId, success, error,
-        }));
-      };
-      if (!shuttingDown && !storageError && request.parentSessionFile !== undefined && request.parentSessionFile !== ctx.sessionManager.getSessionFile()) {
-        const error = "The parent session changed; the side action was not applied.";
-        ctx.ui.notify(error, "warning");
-        reply(false, error);
-        return;
-      }
-      await sideAction(request, ctx, reply);
-    },
-  });
   for (const action of sideActions) {
     registerServiceOperation(pi, `side.${action}`, (payload, ctx) => sideAction({
       ...payload,

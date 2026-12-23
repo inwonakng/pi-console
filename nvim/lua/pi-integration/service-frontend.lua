@@ -201,10 +201,10 @@ local function operation_summary(envelope, receipt)
 	local lines = { "# Action details", "" }
 	fields(lines, envelope, { { "operation", "Operation" } })
 	fields(lines, envelope and envelope.payload, {
-		{ "text", "Submitted text" }, { "command", "Shell command" }, { "title", "Session name" },
+		{ "text", "Submitted text" }, { "title", "Session name" },
 		{ "cwd", "Directory" }, { "path", "Path" }, { "instructions", "Instructions" },
 		{ "mode", "Mode" }, { "provider", "Provider" }, { "modelId", "Model" },
-		{ "level", "Thinking level" }, { "enabled", "Enabled" }, { "excludeFromContext", "Excluded from context" },
+		{ "level", "Thinking level" },
 	})
 	local payload = envelope and envelope.payload
 	fields(lines, payload and payload.answer, { { "value", "Answer" }, { "confirmed", "Confirmed" } })
@@ -216,7 +216,7 @@ local function operation_summary(envelope, receipt)
 		{ "title", "Session name" }, { "status", "Result" }, { "disposition", "Disposition" },
 		{ "delivery", "Delivery" }, { "mode", "Mode" }, { "enabled", "Enabled" },
 		{ "changed", "Changed" }, { "lifecycle", "Workspace status" }, { "integration", "Integration" },
-		{ "exitCode", "Exit code" }, { "cancelled", "Cancelled" }, { "idle", "Idle" },
+		{ "cancelled", "Cancelled" }, { "idle", "Idle" },
 		{ "resourcePath", "File" }, { "submittedText", "Submitted text" },
 		{ "queueItemText", "Queue text" }, { "editorText", "Recovered editor text" },
 	})
@@ -357,7 +357,7 @@ local function acknowledge_viewed_response()
 	end)
 end
 local action_names = {
-	["prompt.submit"] = "Send message", ["shell.run"] = "Run shell command",
+	["prompt.submit"] = "Send message",
 	["followUp.submit"] = "Send follow-up",
 	["side.prompt"] = "Send side message", ["model.set"] = "Change model",
 	["thinking.set"] = "Change thinking level", ["turn.abort"] = "Stop generation",
@@ -1537,11 +1537,6 @@ connect = function(automatic)
 							-- A separate recoverable draft never replaces unsent local input.
 							local buf = draft_buffer(scratch_name("owner-editor-draft"), effect.text)
 							owner_resources().bind(buf)
-						elseif effect.type == "extension_signal" and effect.key == "pi-spawn-notification" then
-							local decoded, intent = pcall(vim.json.decode, effect.value or "")
-							if decoded and type(intent) == "table" and type(intent.message) == "string" and #intent.message <= 4096 then
-								notify(intent.message, intent.level == "error" and vim.log.levels.ERROR or intent.level == "warning" and vim.log.levels.WARN or vim.log.levels.INFO)
-							end
 						elseif effect.type == "extension_signal" and effect.key == "pi-history-changed" then refresh() end
 					end)
 				end
@@ -2062,12 +2057,7 @@ end
 local function effect_summary(effect)
 	local lines = { "# Offer", "" }
 	fields(lines, effect, { { "type", "Type" }, { "text", "Editor text" }, { "message", "Message" }, { "level", "Level" }, { "key", "Signal" } })
-	if effect.type == "extension_signal" then
-		if effect.key == "pi-spawn-notification" then
-			local ok, data = pcall(vim.json.decode, effect.value or "")
-			if ok then fields(lines, data, { { "title", "Title" }, { "message", "Message" }, { "level", "Level" } }) end
-		elseif effect.key ~= "pi-history-changed" then fields(lines, effect, { { "value", "Value" } }) end
-	end
+	if effect.type == "extension_signal" and effect.key ~= "pi-history-changed" then fields(lines, effect, { { "value", "Value" } }) end
 	return table.concat(lines, "\n")
 end
 local function dialog_current(captured)

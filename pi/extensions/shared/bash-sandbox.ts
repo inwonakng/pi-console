@@ -10,7 +10,7 @@ import { shutdownBashJobs } from "./bash-jobs";
 import { withRepositoryMutation, subagentProtectedRoots } from "./subagent-state";
 import { childWorkspaceWriteBlock } from "./workspace-policy";
 import { accessGeneration, accessRuntimeGeneration, getAccessMode, getScratchDirectory, setScratchDirectory } from "./access-state";
-import { loadExtensionSettings } from "./extension-settings";
+import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { admitPermissionSnapshot, assertPermissionSnapshot, capturePermissionSnapshot, baselinePaths, canonicalPath, getGrantedScopes, hasPermission, pathInside, requestPermission, resolveToolPath, type PermissionAuthorization, type PermissionSnapshot } from "./permissions";
 
 export type BashAccessRequest = {
@@ -75,7 +75,7 @@ function withPreparation<T>(operation: () => T | Promise<T>): Promise<T> {
   return current;
 }
 
-/** Start under the preparation lock too: managedBash snapshots process.env
+/** Start under the preparation lock too: managed Bash snapshots process.env
  * synchronously, and must not inherit another wrap's temporary environment. */
 async function launchManaged(
   command: string, cwd: string, options: ExecutionOptions,
@@ -452,7 +452,7 @@ export function createAccessControlledBashOperations(
 }
 
 export async function initializeBashSandbox(ctx: ExtensionContext): Promise<void> {
-  const settings = loadExtensionSettings()["access-mode"];
+  const settings = readExtensionSettings()["access-mode"];
   const prefix = resolveToolPath(settings?.["temp-dir-prefix"]
     ?? join(tmpdir(), "pi-console-sandbox-"), ctx.cwd);
   // Let an unresolved idle barrier reject outside the fallback handler. It is

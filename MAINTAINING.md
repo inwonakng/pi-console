@@ -203,8 +203,9 @@ incompatible changes, and do not edit one conversation in multiple processes.
 ## Migrate an older installation
 
 Run `scripts/install-dev.sh` from the checkout, then install a release. The dev
-installer removes only the old checkout-owned `pi-console` symlink and package
-registration; there may be no `pi-console` command until the release is installed.
+installer removes only the old checkout-owned `pi-console` symlink; there may be no
+`pi-console` command until the release is installed. The old checkout's Pi package
+registration is removed by `scripts/uninstall-dev.sh`, not by the installer.
 Other Pi packages and the underlying `pi` executable are left alone.
 
 Neither installer globally registers the bundled package. Use `pi-stable` or

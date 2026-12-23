@@ -36,7 +36,7 @@ import {
   type PermissionExecution,
 } from "./shared/permissions";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
-import { loadExtensionSettings } from "./shared/extension-settings";
+import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { workspaceToolBlock } from "./shared/workspace-policy";
 import { findGitRoot, loadWorkspace } from "./shared/workspace";
 import { bashJobs, initializeBashJobs, shutdownBashJobs, BashJobLaunchSchema, BashControlResultSchema, assertBashTransitionAllowed, reserveBashTransition, releaseBashTransition, type BashControlResult } from "./shared/bash-jobs";
@@ -192,7 +192,7 @@ function saveAccessState(pi: ExtensionAPI): void {
 function restoreAccessState(ctx: ExtensionContext, restoreGrants = true): void {
   const stored = loadSessionSetting(ctx, ACCESS_SETTING) as PersistedAccessState | undefined;
   const spawnMode = process.env.PI_SIDE_AGENT === "1" ? "ask" : parseAccessMode(process.env.PI_SPAWN_ACCESS_MODE);
-  setAccessMode(workerAccessCeiling() ? getAccessMode() : spawnMode ?? parseAccessMode(stored?.mode) ?? loadExtensionSettings()["access-mode"]?.default ?? "ask");
+  setAccessMode(workerAccessCeiling() ? getAccessMode() : spawnMode ?? parseAccessMode(stored?.mode) ?? readExtensionSettings()["access-mode"]?.default ?? "ask");
   const legacy: Permission[] = [];
   for (const path of Array.isArray(stored?.readPaths) ? stored.readPaths : []) {
     if (typeof path === "string" && path.startsWith("/")) legacy.push({ kind: "read", scope: path });

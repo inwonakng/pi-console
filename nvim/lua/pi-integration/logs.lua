@@ -45,28 +45,21 @@ end
 
 function M.refresh()
 	if not log_buf or not vim.api.nvim_buf_is_valid(log_buf) then return end
-	local view, following, cursor_entry, top_entry, cursor_offset, top_offset
-	local function anchor(row)
-		local entry = line_entries and line_entries[row]
-		local first = row
-		while first > 1 and line_entries[first - 1] == entry do first = first - 1 end
-		return entry, row - first
-	end
+	local view, following, cursor_entry, top_entry
 	if valid_win(log_win) then
 		view = vim.api.nvim_win_call(log_win, vim.fn.winsaveview)
 		following = view.lnum == vim.api.nvim_buf_line_count(log_buf)
-		cursor_entry, cursor_offset = anchor(view.lnum)
-		top_entry, top_offset = anchor(view.topline)
+		cursor_entry = line_entries and line_entries[view.lnum]
+		top_entry = line_entries and line_entries[view.topline]
 	end
-	local lines, first_lines = {}, {}
+	local lines, entry_rows = {}, {}
 	line_entries = {}
 	for _, entry in ipairs(entries) do
 		local in_scope = all_contexts or ((not entry.host or not context.host or entry.host == context.host)
 			and (not entry.session or not context.session or entry.session == context.session))
 		if in_scope and (include_info or entry.level == "warn" or entry.level == "error") then
-			first_lines[entry] = #lines + 1
 			table.insert(lines, summary(entry))
-			line_entries[#lines] = entry
+			line_entries[#lines], entry_rows[entry] = entry, #lines
 		end
 	end
 	if #lines == 0 then lines = { "No matching Pi logs. Press i for routine entries or a for all hosts/sessions." } end
@@ -81,15 +74,8 @@ function M.refresh()
 		if following then
 			vim.api.nvim_win_set_cursor(log_win, { #lines, 0 })
 		else
-			local function row_for(entry, offset, fallback)
-				local first = first_lines[entry]
-				if not first then return math.min(fallback, #lines) end
-				local last = first
-				while line_entries[last + 1] == entry do last = last + 1 end
-				return math.min(first + offset, last)
-			end
-			view.lnum = row_for(cursor_entry, cursor_offset, view.lnum)
-			view.topline = row_for(top_entry, top_offset, view.topline)
+			view.lnum = entry_rows[cursor_entry] or math.min(view.lnum, #lines)
+			view.topline = entry_rows[top_entry] or math.min(view.topline, #lines)
 			vim.api.nvim_win_call(log_win, function() vim.fn.winrestview(view) end)
 		end
 	end

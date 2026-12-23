@@ -128,27 +128,6 @@ vim.api.nvim_create_autocmd({ "WinClosed", "BufHidden", "BufWipeout" }, {
 	end,
 })
 
-local function normalize_options(buf, close_fn, opts)
-	opts = opts or {}
-	local win = opts.win
-	if not win_valid(win) and buf and vim.api.nvim_buf_is_valid(buf) then
-		for _, candidate in ipairs(vim.api.nvim_list_wins()) do
-			if vim.api.nvim_win_get_buf(candidate) == buf then
-				win = candidate
-				break
-			end
-		end
-	end
-	return {
-		win = win,
-		buf = buf,
-		parent = opts.parent,
-		group = opts.group,
-		close = close_fn,
-		on_dismiss = opts.on_dismiss,
-	}
-end
-
 local function untrack(win)
 	if not win then
 		return
@@ -298,22 +277,46 @@ function M.new_group()
 	return {}
 end
 
+-- Large centered reading window shared by the text inspectors.
+function M.open_reader(buf, title)
+	local width = math.max(40, math.floor(vim.o.columns * 0.85))
+	local height = math.max(10, math.floor(vim.o.lines * 0.8))
+	width = math.min(width, math.max(1, vim.o.columns - 4))
+	height = math.min(height, math.max(1, vim.o.lines - 4))
+	local win = vim.api.nvim_open_win(buf, true, {
+		relative = "editor",
+		width = width,
+		height = height,
+		row = math.floor((vim.o.lines - height) / 2),
+		col = math.floor((vim.o.columns - width) / 2),
+		style = "minimal",
+		border = "rounded",
+		title = title,
+		title_pos = "left",
+	})
+	vim.api.nvim_set_option_value("wrap", true, { win = win })
+	vim.api.nvim_set_option_value("number", false, { win = win })
+	vim.api.nvim_set_option_value("relativenumber", false, { win = win })
+	vim.api.nvim_set_option_value("signcolumn", "no", { win = win })
+	return win
+end
+
 function M.close_on_win_leave(buf, close_fn, opts)
 	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
 		return
 	end
-	local info = normalize_options(buf, close_fn, opts)
-	if not win_valid(info.win) then
+	local win = opts.win
+	if not win_valid(win) then
 		return
 	end
 
-	M.track_window(info.win, { parent = info.parent, group = info.group, close = close_fn, on_dismiss = info.on_dismiss })
+	M.track_window(win, { parent = opts.parent, group = opts.group, close = close_fn, on_dismiss = opts.on_dismiss })
 	pcall(vim.api.nvim_clear_autocmds, { group = close_on_leave_augroup, buffer = buf })
 	vim.api.nvim_create_autocmd("WinClosed", {
-		group = close_on_leave_augroup, pattern = tostring(info.win), once = true,
+		group = close_on_leave_augroup, pattern = tostring(win), once = true,
 		callback = function()
-			local entry = tracked[info.win]
-			untrack(info.win)
+			local entry = tracked[win]
+			untrack(win)
 			if entry and entry.on_dismiss then vim.schedule(entry.on_dismiss) end
 		end,
 	})
@@ -322,7 +325,7 @@ function M.close_on_win_leave(buf, close_fn, opts)
 		group = close_on_leave_augroup,
 		buffer = buf,
 		callback = function()
-			local leaving_win = info.win
+			local leaving_win = win
 			vim.schedule(function()
 				if not tracked[leaving_win] then
 					return
@@ -350,7 +353,7 @@ function M.close_on_win_leave(buf, close_fn, opts)
 		group = close_on_leave_augroup,
 		buffer = buf,
 		callback = function()
-			untrack(info.win)
+			untrack(win)
 		end,
 	})
 end

@@ -68,33 +68,17 @@ local function node_title(node)
 	return tree_model.node_title(node)
 end
 
-local function node_visible(ctx, node)
-	if not tree_model.node_visible(node, ctx.state.tree_filter_mode) then
-		return false
-	end
-	if node.kind == "location" then
-		return true
-	end
-	local configured = ctx.config.tree_entry_types
-	if not configured then
-		return true
-	end
-	if node.kind == "user" or node.kind == "assistant" then
-		return configured.message == true
-	end
-	return configured[node.record.type] == true
-end
+local filter_modes = { "default", "user-only", "all" }
 
 local function cycle_filter_mode(ctx)
-	local modes = ctx.config.tree_filter_modes or { "default", "user-only", "all" }
-	local current = ctx.state.tree_filter_mode or modes[1]
-	for index, mode in ipairs(modes) do
+	local current = ctx.state.tree_filter_mode or filter_modes[1]
+	for index, mode in ipairs(filter_modes) do
 		if mode == current then
-			ctx.state.tree_filter_mode = modes[(index % #modes) + 1]
+			ctx.state.tree_filter_mode = filter_modes[(index % #filter_modes) + 1]
 			return ctx.state.tree_filter_mode
 		end
 	end
-	ctx.state.tree_filter_mode = modes[1]
+	ctx.state.tree_filter_mode = filter_modes[1]
 	return ctx.state.tree_filter_mode
 end
 
@@ -173,7 +157,7 @@ local function build_tree(ctx)
 	local matches = {}
 	for _, node in ipairs(model.nodes) do
 		local in_scope = ctx.state.tree_scope ~= "branch" or active_ids[node.start_id]
-		if in_scope and node_visible(ctx, node) then
+		if in_scope and tree_model.node_visible(node, ctx.state.tree_filter_mode) then
 			if query == "" then
 				included[node] = true
 			elseif node.kind == "user" or node.kind == "assistant" then
@@ -194,7 +178,7 @@ local function build_tree(ctx)
 	local visible = {}
 	local visible_by_node = {}
 	for _, node in ipairs(model.nodes) do
-		if included[node] and node_visible(ctx, node) then
+		if included[node] and tree_model.node_visible(node, ctx.state.tree_filter_mode) then
 			local view = {
 				kind = node.kind,
 				record = node.record,

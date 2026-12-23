@@ -10,13 +10,6 @@ function M.open_float(ctx, item)
 		return true
 	end
 
-	local width = math.max(40, math.floor(vim.o.columns * 0.85))
-	local height = math.max(10, math.floor(vim.o.lines * 0.8))
-	width = math.min(width, math.max(1, vim.o.columns - 4))
-	height = math.min(height, math.max(1, vim.o.lines - 4))
-	local row = math.floor((vim.o.lines - height) / 2)
-	local col = math.floor((vim.o.columns - width) / 2)
-
 	local buf = buffer_utils.create_scratch({
 		name = "pi://compaction/" .. tostring(item.start_line or "summary"),
 		filetype = "markdown",
@@ -25,22 +18,7 @@ function M.open_float(ctx, item)
 
 	if ctx.resources then ctx.resources.qualify(buf, "compaction-summary") end
 
-	local win = vim.api.nvim_open_win(buf, true, {
-		relative = "editor",
-		width = width,
-		height = height,
-		row = row,
-		col = col,
-		style = "minimal",
-		border = "rounded",
-		title = " Compaction Summary ",
-		title_pos = "left",
-	})
-
-	vim.api.nvim_set_option_value("wrap", true, { win = win })
-	vim.api.nvim_set_option_value("number", false, { win = win })
-	vim.api.nvim_set_option_value("relativenumber", false, { win = win })
-	vim.api.nvim_set_option_value("signcolumn", "no", { win = win })
+	local win = floats.open_reader(buf, " Compaction Summary ")
 
 	local close_summary_win = function()
 		floats.close_window(win)

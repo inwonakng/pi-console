@@ -1,4 +1,5 @@
 local runtime = require("pi-integration.runtime")
+local hosts = require("pi-integration.service-hosts")
 local mux = require("pi-integration.mux")
 local help = require("pi-integration.help")
 local build_info = require("pi-integration.build-info")
@@ -156,9 +157,7 @@ function M.open(config)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				highlight(row, 1 + #session_list.session_prefix(node), #prefix - 1, icons.highlight(entry.status))
 				table.insert(lines, prefix .. truncate(entry.title, width - vim.fn.strdisplaywidth(prefix)))
-				local project = text(entry.project)
-				if project == "" then project = text(entry.directory) ~= "" and entry.directory or entry.cwd end
-				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. vim.fn.fnamemodify(text(project), ":t")
+				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. vim.fn.fnamemodify(text(entry.cwd), ":t")
 				if text(entry.activity) ~= "" then detail = detail .. " · " .. text(entry.activity) end
 				local suffix = session_list.session_suffix(node)
 				-- Reserve space for the running count even when activity is long.
@@ -214,7 +213,7 @@ function M.open(config)
 	local function refresh()
 		if closed or refreshing or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_win_is_valid(win) then return end
 		refreshing = true
-		runtime.list_async(function(instances, err)
+		hosts.list_async(function(instances, err)
 			refreshing = false
 			render(instances, err)
 		end)

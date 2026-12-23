@@ -19,7 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessGeneration, accessRevision, effectiveWorkerMode, getAccessMode, onAccessChanged } from "./shared/access-state";
 import { canonicalPath, pathInside, validatePermissionScope, getSessionGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
-import { loadExtensionSettings, type SubagentModelSetting } from "./shared/extension-settings";
+import { readExtensionSettings, type SubagentModelSetting } from "./shared/read-extension-settings.mjs";
 import { saveSessionSetting } from "./shared/session-settings";
 import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
 import { spawnRunIds } from "./shared/session-deletion";
@@ -139,7 +139,6 @@ type SpawnRun = {
   error?: string;
   resultText?: string;
   progress?: string;
-  runDir: string;
   briefPath: string;
 
   resultPath: string;
@@ -166,7 +165,6 @@ type SpawnRun = {
   abortListener?: () => void;
   abortSignal?: AbortSignal;
   stopReason?: string;
-  notified: boolean;
   joined: boolean;
   joinRequested?: boolean;
   finished: Promise<SpawnRun>;
@@ -285,13 +283,6 @@ function compactOneLine(value: unknown, maxLength = 96): string {
 
 function truncateText(value: string, maxLength: number): string {
   return value.length > maxLength ? `${value.slice(0, Math.max(0, maxLength - 30))}\n\n[truncated]` : value;
-}
-
-function pathBasename(path: unknown): string | undefined {
-  if (typeof path !== "string" || path === "") {
-    return undefined;
-  }
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
 
@@ -701,7 +692,6 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     startedAt: run.startedAt,
     completedAt: run.completedAt ?? null,
     error: run.error ?? null,
-    notified: run.notified,
     joined: run.joined,
     joinRequested: run.joinRequested ?? false,
     integrationBlock: run.integrationBlock,
@@ -1009,7 +999,6 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
       : typeof data.error === "string" ? data.error : undefined,
     resultText: existsSync(join(runDir, "result.md")) ? readFileSync(join(runDir, "result.md"), "utf8") : undefined,
     progress: typeof data.progress === "string" ? data.progress : undefined,
-    runDir,
     briefPath,
 
     resultPath: join(runDir, "result.md"),
@@ -1028,7 +1017,6 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
     integrationBlock,
     cleanupError: typeof data.cleanupError === "string" ? data.cleanupError
       : data.settled === false ? "Subagent cleanup did not finish before the runtime ended." : undefined,
-    notified: data.notified === true,
     // Disposal resolves the collection obligation, including records written
     // before discard persisted joined=true. Cleanup/ownership guards still apply.
     joined: data.joined === true || record?.lifecycle === "discarded" && !record.retained,
@@ -1615,7 +1603,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
       isolation: input.isolation,
       status: "running",
       startedAt: new Date().toISOString(),
-      runDir,
       briefPath,
 
       resultPath,
@@ -1625,7 +1612,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
       parentSessionFile: input.parentSessionFile,
       protectedRoots: input.isolation === "worktree" ? repositoryWriteRoots(input.cwd) : undefined,
       settled: false,
-      notified: false,
       joined: false,
       joinRequested: false,
       finished,
@@ -2477,7 +2463,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
       const modelSelection = resolveWorkerModel(ctx, {
         override: params.model, role: subagent?.name ?? params.role?.trim(), profile: subagent,
-        defaults: loadExtensionSettings().subagents?.models ?? {},
+        defaults: readExtensionSettings().subagents?.models ?? {},
       });
 
       const run = createRun({
@@ -2595,7 +2581,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
 
       if (params.action === "models") {
         const profiles = discoverSubagentProfiles(ctx.cwd, typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted());
-        const defaults = loadExtensionSettings().subagents?.models ?? {};
+        const defaults = readExtensionSettings().subagents?.models ?? {};
         const roles = [...new Set([...profiles.map(profile => profile.name), ...Object.keys(defaults)])].sort().map(role => {
           const profile = profiles.find(profile => profile.name === role);
           const configuredModel = Object.hasOwn(defaults, role) ? defaults[role] : undefined;

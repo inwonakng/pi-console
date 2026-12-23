@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathInside, resolveToolPath } from "./paths";
 export { pathInside, resolveToolPath } from "./paths";
 import { accessGeneration, accessRevision, advanceAccessRevision, getAccessMode, getScratchDirectory, invalidateAccessAuthority, onAccessInvalidated, parentAccessRevision, type AccessMode } from "./access-state";
-import { loadExtensionSettings } from "./extension-settings";
+import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { getInteractionMode } from "./interaction-mode";
 import { notifyPiToolApproval } from "./notifications";
 
@@ -205,7 +205,7 @@ export function canonicalPath(path: string): string {
 }
 
 export function baselinePaths(cwd: string): { read: string[]; write: string[] } {
-  const accessSettings = loadExtensionSettings()["access-mode"];
+  const accessSettings = readExtensionSettings()["access-mode"];
   const agentDir = getAgentDir();
   const system = process.platform === "darwin"
     ? ["/bin", "/dev", "/etc", "/Library", "/private/etc", "/private/var/db/timezone", "/sbin", "/System", "/usr"]
@@ -222,10 +222,10 @@ export function baselineReadPaths(cwd: string): string[] {
 }
 
 export function baselineWritePaths(cwd: string): string[] {
-  return writeBaseline(cwd, loadExtensionSettings()["access-mode"]);
+  return writeBaseline(cwd, readExtensionSettings()["access-mode"]);
 }
 
-function writeBaseline(cwd: string, accessSettings: ReturnType<typeof loadExtensionSettings>["access-mode"]): string[] {
+function writeBaseline(cwd: string, accessSettings: ReturnType<typeof readExtensionSettings>["access-mode"]): string[] {
   const configured = accessSettings?.["write-paths"] ?? ["/tmp"];
   const scratch = getScratchDirectory();
   if (scratch && canonicalPath(scratch) !== scratch) {

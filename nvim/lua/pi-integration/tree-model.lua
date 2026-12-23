@@ -131,40 +131,15 @@ local function project_one(model, raw, parent, checkpoint)
 	-- non-branching records into one logical turn, but stop at real conversation forks.
 	local grouped = { raw }
 	local current = raw
-	local next_children
 	while true do
-		local progression = {}
-		local cursor_branches = {}
-		for _, child in ipairs(current.children) do
-			if is_cursor(child) then
-				-- Cursors stay hidden, but still stop aggregation from following a
-				-- sibling branch and representing that sibling as the active leaf.
-				table.insert(cursor_branches, child)
-			else
-				table.insert(progression, child)
-			end
-		end
-		if is_workspace_location(current.record) then
-			next_children = {}
-			vim.list_extend(next_children, progression)
-			vim.list_extend(next_children, cursor_branches)
-			table.sort(next_children, function(left, right)
-				return left.order < right.order
-			end)
-			break
-		elseif #cursor_branches == 0 and #progression == 1 and not boundary_kind(progression[1].record) then
-			current = progression[1]
-			table.insert(grouped, current)
-			checkpoint()
-		else
-			next_children = {}
-			vim.list_extend(next_children, progression)
-			vim.list_extend(next_children, cursor_branches)
-			table.sort(next_children, function(left, right)
-				return left.order < right.order
-			end)
-			break
-		end
+		local child = current.children[1]
+		-- Cursors stay hidden, but still stop aggregation from following a sibling
+		-- branch and representing that sibling as the active leaf.
+		if is_workspace_location(current.record) or #current.children ~= 1 or is_cursor(child)
+			or boundary_kind(child.record) then break end
+		current = child
+		table.insert(grouped, current)
+		checkpoint()
 	end
 
 	for _, member in ipairs(grouped) do
@@ -178,7 +153,7 @@ local function project_one(model, raw, parent, checkpoint)
 		next_parent = add_display_node(model, parent, "location", grouped, checkpoint)
 	end
 	raw.display_node = next_parent ~= parent and next_parent or nil
-	return next_children, next_parent
+	return current.children, next_parent
 end
 
 local function project_raw(model, raw, parent, checkpoint)
@@ -205,9 +180,9 @@ function M.build(records, checkpoint)
 		last_id = nil,
 	}
 	local raw_records = {}
-	for index, record in ipairs(records or {}) do
+	for _, record in ipairs(records or {}) do
 		if record and record.id then
-			local raw = { record = record, children = {}, order = index }
+			local raw = { record = record, children = {} }
 			model.raw_by_id[record.id] = raw
 			model.last_id = record.id
 			table.insert(raw_records, raw)
@@ -273,7 +248,7 @@ function M.append(model, records, checkpoint)
 		checkpoint()
 	end
 	for _, record in ipairs(records) do
-		local child = { record = record, parent = last, children = {}, order = last.order + 1 }
+		local child = { record = record, parent = last, children = {} }
 		child.workspace = workspace_after(record, last.workspace)
 		last.children[1] = child
 		model.raw_by_id[record.id] = child

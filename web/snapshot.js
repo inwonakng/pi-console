@@ -2,7 +2,7 @@
 const fields = {
   history: ["messages", "messageKeys", "omittedMessages", "historyRevision", "hydrated"],
   tools: ["tools"],
-  activity: ["partialAssistant", "diagnostics", "permissions", "omittedPermissions", "work", "queue", "execution"],
+  activity: ["partialAssistant", "diagnostics", "permissions", "omittedPermissions", "queue", "execution"],
   status: ["statuses", "widgets", "title", "stats"],
 };
 // Finish one immutable owner snapshot before replacing the rendered baseline.

@@ -1,6 +1,5 @@
 {
   "model": { "provider": "demo", "id": "demo-model", "name": "Demo model" },
-  "groups": ["Neovim", "Web UI"],
   "conversation": "Fork vs clone",
   "sessions": [
     {

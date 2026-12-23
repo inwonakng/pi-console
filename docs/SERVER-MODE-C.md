@@ -13,10 +13,8 @@ Unknown fields, nonprimitive enums and unknown operations refuse before admissio
 | Existing entrypoint | Typed owner operation / arguments |
 | --- | --- |
 | Main input, queue editor/removal | Existing `prompt.submit`, `queue.edit/remove/reserve/release`; unchanged non-slash application queue. |
-| `!command` / `!!command` in input | `shell.run {command, excludeFromContext}`. `!!` excludes the result from model context. `shell.abort {}` interrupts owner Bash. Explicit user Bash retains Pi's unrestricted-shell semantics. Neovim's own local shell commands are not redirected. |
 | Native follow-up | `followUp.submit {text}`. Nonempty/non-slash, at most 1 MiB; not application queue items. |
 | Model/thinking pickers | `model.set {provider, modelId}`, `thinking.set {level}`. Levels: off/minimal/low/medium/high/xhigh/max; effective state comes from Pi. |
-| Native delivery/settings | `followUp.mode {mode: all | one-at-a-time}`; `compaction.auto` / `retry.auto {enabled}`; `retry.abort {}`. |
 | Handoff | `session.handoff {instructions}` creates a detached session seeded with a briefing, leaves the source unchanged and returns the new session ID. |
 | Access/integration pickers and cycle shortcuts | `access.set {mode: readonly | ask | edit | full}`, `integration.set {mode: ask | allowed}`. `access.cycle` / `integration.cycle {modes}` advances owner state in the configured, validated order, without optimistic frontend state. |
 | Rename/retitle/notification shortcuts | Existing `session.rename {title}`; `title.generate {}`; `notifications.set {enabled}`. Notification settings remain session-owned; headless desktop delivery remains disabled. |
@@ -31,14 +29,14 @@ Unknown fields, nonprimitive enums and unknown operations refuse before admissio
 | Dialog answers/cancellation and control | Existing typed operations and B3 lifetimes; closing/detaching/takeover is not cancellation. |
 
 Read-only `session.read {kind, runtimeRevision}` permits only `models`, `thinking`,
-`entries`, `tree`, `forkMessages`. It checks context before pipe dispatch
+`entries`, `tree`, `treeEntries`, `commands`. It checks context before pipe dispatch
 and after the response. Entries/tree are bounded by the adapter record limit, not
 a new paginated resource API. Catalog/snapshot/status reads remain available to viewers.
 
 Setup-only trust/workspace publication commands remain private owner initialization;
 attachment does not rerun them. Existing legacy editor-owned entrypoints remain intact.
 The service module replaces that implementation and never falls back into its local
-filesystem, process, shell or `nvim_exec_lua` paths. Overview remote dispatch still refuses.
+filesystem, process, shell or `nvim_exec_lua` paths.
 
 ## Outcomes, fencing and recovery
 
@@ -48,8 +46,8 @@ filesystem, process, shell or `nvim_exec_lua` paths. Overview remote dispatch st
   object keys do not turn an identical retry into another mutation. Actual backpressured writes recheck storage, worker, managed
   identity, readiness and context. Uncertain mutations are never replayed.
 - Native operations use their correlated RPC response. Settings refresh authoritative
-  Pi state; shell completion returns exit/cancel state, not merely dispatch success.
-  Native steering/follow-up receipts describe queued/handled acceptance, not a turn.
+  Pi state. Native steering/follow-up receipts describe queued/handled
+  acceptance, not a turn.
 - Each bundled capability has a fixed internal name and exact bundled source check.
   The managed envelope binds invocation/runtime/Pi session/file. A private matching
   terminal result, consumed at its stdout position, is required in addition to
@@ -67,7 +65,7 @@ filesystem, process, shell or `nvim_exec_lua` paths. Overview remote dispatch st
   copying. Registration and terminal receipt commit together in SQLite. Pi JSONL,
   trust files and SQLite are not one cross-file transaction; a failure may retain an
   unregistered file and uncertain receipt, never permission to clone again.
-- Submitted shell/native/side text is retained as `result.submittedText` in recovery
+- Submitted native/side text is retained as `result.submittedText` in recovery
   storage. History navigation/fork text is `result.editorText`. Navigation/fork reserve
   the existing 17-MiB large-outcome budget; recent snapshots retain their separate
   2-MiB recovery budget. Full status lookup remains available. No receipt TTL/count
@@ -157,10 +155,8 @@ unverified. Unknown escaped descendants remain the approved best-effort limit.
 
 ## Explicit remaining boundary
 
-No HTTPS/hosts/combined overview, installer/installed-Pi change, ownership redesign,
-receipt expiry/count ceiling, replay, Alt binding, TODO/plan edit or permanent test.
-D/E still own overview/window-launch parity, archived/deleted saved-session resources,
-remote completion/artifacts/skills, editable workspace review/guarded resource saves
-and broader notification delivery. Those shortcuts explicitly refuse; owner paths
-are metadata, never authority to manipulate a matching frontend-local path.
-Stop here for orchestrator review; this is not remote feature-complete acceptance.
+C added no HTTPS, installer/installed-Pi change, ownership redesign, receipt
+expiry/count ceiling, replay, Alt binding or permanent test. Host and combined
+overview support, window launch, saved-session archive/delete, remote completion
+and skills, workspace review with guarded saves and notification delivery shipped
+after this report.

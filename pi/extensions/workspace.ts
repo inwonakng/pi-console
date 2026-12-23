@@ -32,7 +32,7 @@ import {
 import { getInteractionMode } from "./shared/interaction-mode";
 import { notifyPiWorkspaceIntegration } from "./shared/notifications";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
-import { loadExtensionSettings } from "./shared/extension-settings";
+import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, workspaceCwdNotice } from "./shared/workspace-navigation";
 import {
   createWorkspace,
@@ -215,7 +215,7 @@ function publishIntegrationMode(ctx: ExtensionContext): void {
 function restoreIntegrationMode(ctx: ExtensionContext): void {
   const stored = loadSessionSetting(ctx, INTEGRATION_SETTING);
   setIntegrationMode(parseIntegrationMode(typeof stored === "string" ? stored : undefined)
-    ?? loadExtensionSettings()["integration-mode"]?.default ?? "ask");
+    ?? readExtensionSettings()["integration-mode"]?.default ?? "ask");
   publishIntegrationMode(ctx);
 }
 
@@ -838,7 +838,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             }
           };
           checkCheckout();
-          if (loadExtensionSettings().workspace?.["auto-pull"] !== false) {
+          if (readExtensionSettings().workspace?.["auto-pull"] !== false) {
             const operationSignal = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
             try {
               await syncWorkspaceDestination(destinationRoot, operationSignal);
@@ -893,7 +893,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (params.ignoredFiles?.length) selected = await includeNewIgnoredFiles(selected.id, params.ignoredFiles);
         const integrationMode = getIntegrationMode();
         const shouldCommit = integrationMode === "allowed-push" || selected.integrationCommit !== undefined || selected.reverts !== undefined
-          || loadExtensionSettings().workspace?.["auto-commit"] === true;
+          || readExtensionSettings().workspace?.["auto-commit"] === true;
         let commitMessage = selected.integrationCommit?.message ?? (shouldCommit ? params.commitMessage : undefined);
         if (!commitMessage && selected.reverts) {
           commitMessage = `Revert ${selected.reverts.commit.slice(0, 12)}\n\n${selected.reverts.reason}`;
@@ -1053,7 +1053,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         cwd: executionCwd(ctx),
         active: workspaceForContext(executionCwd(ctx), sessionFile(ctx)),
         gitRoot: findGitRoot(executionCwd(ctx)),
-        autoCommit: loadExtensionSettings().workspace?.["auto-commit"] === true,
+        autoCommit: readExtensionSettings().workspace?.["auto-commit"] === true,
       };
     }
     const { active, gitRoot, autoCommit } = toolDirectory;

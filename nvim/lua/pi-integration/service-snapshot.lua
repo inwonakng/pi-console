@@ -3,7 +3,7 @@ local M = {}
 local fields = {
 	history = { "messages", "messageKeys", "omittedMessages", "historyRevision", "hydrated" },
 	tools = { "tools" },
-	activity = { "partialAssistant", "diagnostics", "permissions", "omittedPermissions", "work", "queue", "execution" },
+	activity = { "partialAssistant", "diagnostics", "permissions", "omittedPermissions", "queue", "execution" },
 	status = { "statuses", "widgets", "title", "stats" },
 }
 -- Owner/queue replacements can arrive while an older history snapshot is in flight.

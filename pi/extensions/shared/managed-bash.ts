@@ -85,5 +85,3 @@ export const createManagedBash = (hooks: ManagedBashHooks = {}): BashOperations 
     }
   },
 });
-
-export const managedBash = createManagedBash();

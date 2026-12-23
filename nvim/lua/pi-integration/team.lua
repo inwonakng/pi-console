@@ -124,7 +124,7 @@ function M.from_list(entry, worker)
 			local state = {}
 			local resource = require("pi-integration.service-resources").new({ state = state, label = host.alias,
 				key = entry.id, request = connection.request, notify = vim.notify,
-				stamp = function() return { revision = entry.runtime_revision } end,
+				stamp = function() return { revision = result.snapshot.runtimeRevision } end,
 				current = function() return not connection.closed end })
 			M.open({ members = entry.subagent_runs, resources = resource, ui = { notify = vim.notify },
 				orchestrator_id = entry.session_id,

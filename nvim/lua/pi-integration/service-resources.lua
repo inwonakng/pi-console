@@ -30,8 +30,8 @@ function M.new(options)
 	local captured = options.stamp()
 	local resource = { label = options.label, context = options.key }
 	local function alive() return options.current(captured) end
-	function resource.select() viewer_sequence = viewer_sequence + 1; return viewer_sequence end
-	function resource.current(ticket) return alive() and (not ticket or viewer_sequence == ticket) end
+	function resource.select() viewer_sequence = viewer_sequence + 1 end
+	function resource.current() return alive() end
 	function resource.bind(buf, path)
 		buffers[buf] = { resource = resource, path = path }
 		vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = function() buffers[buf] = nil end })
@@ -43,32 +43,21 @@ function M.new(options)
 		vim.bo[buf].modifiable, vim.bo[buf].readonly = false, true
 		resource.bind(buf, path)
 	end
-	function resource.read(query, callback, on_error)
+	function resource.read(query, callback)
 		if not alive() then options.notify("Session context changed; reopen the resource."); return end
 		viewer_sequence = viewer_sequence + 1
 		local ticket = viewer_sequence
 		local function fetch(payload)
 			options.request("resource.read", vim.tbl_extend("force", payload, { runtimeRevision = captured.revision }), function(ok, result)
 				if not alive() or ticket ~= viewer_sequence then return end
-				if not ok then
-					if on_error then on_error(result) else options.notify(result.message or "Could not read resource") end
-					return
-				end
+				if not ok then options.notify(result.message or "Could not read resource"); return end
 				callback(result.data)
 			end)
 		end
 		fetch(query)
 	end
-	-- Background read for change detection; it does not supersede the active viewer.
-	function resource.peek(query, callback)
-		if not alive() then callback(false); return end
-		options.request("resource.read", vim.tbl_extend("force", query, { runtimeRevision = captured.revision }), function(ok, result)
-			if not alive() then callback(false); return end
-			callback(ok, ok and result.data or result)
-		end, true)
-	end
 	-- Small complete documents preserve existing renderers. Large text uses explicit pages.
-	function resource.document(query, callback, on_error, on_oversize)
+	function resource.document(query, callback, on_error)
 		if not alive() then options.notify("Session context changed; reopen the resource."); return end
 		viewer_sequence = viewer_sequence + 1
 		local ticket, parts, bytes = viewer_sequence, {}, 0
@@ -82,12 +71,9 @@ function M.new(options)
 				end
 				local page = result.data
 				bytes = bytes + #page.text
-				if bytes > MAX_VIEW_BYTES or (on_oversize and page.size > MAX_VIEW_BYTES) then
-					if on_oversize then on_oversize("Document exceeds the 4 MiB rendered-view limit.")
-					else
-						options.notify("Document exceeds the 4 MiB rendered-view limit; opening paged text instead.")
-						resource.open(query, "Large document", "text")
-					end
+				if bytes > MAX_VIEW_BYTES then
+					options.notify("Document exceeds the 4 MiB rendered-view limit; opening paged text instead.")
+					resource.open(query, "Large document", "text")
 					return
 				end
 				table.insert(parts, page.text)
@@ -142,6 +128,45 @@ function M.new(options)
 	return resource
 end
 
+-- Owner saves are reconciled only by their original request ID. `pending` holds it
+-- until a terminal receipt; edits made meanwhile stay unsaved.
+-- `settles` optionally drops direct responses that arrive for a stale context.
+function M.saver(options, captured, page, settles)
+	local saver = { resource_id = page.resourceId }
+	local version, submitted, buf = page.version, nil, nil
+	local function contents()
+		return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. (vim.bo[buf].endofline and "\n" or "")
+	end
+	local function status(receipt)
+		if not receipt or receipt.id ~= saver.pending or receipt.status == "accepted" then return end
+		if receipt.status == "completed" and receipt.result and receipt.result.resourceId then
+			version, saver.resource_id = receipt.result.resourceVersion, receipt.result.resourceId
+			if vim.api.nvim_buf_is_valid(buf) and contents() == submitted then vim.bo[buf].modified = false end
+			saver.pending = nil
+			options.notify("Workspace file saved. Later local edits remain unsaved.")
+		elseif receipt.status == "failed" then
+			saver.pending = nil
+		end
+	end
+	function saver.lookup()
+		options.request("command.status", { commandId = saver.pending, serviceEpoch = captured.epoch }, function(ok, receipt)
+			if settles and not settles() then return end
+			if ok then status(receipt) else options.notify("Save status unavailable.") end
+		end)
+	end
+	function saver.send(target)
+		buf = target
+		submitted = contents()
+		saver.pending = options.command("workspace.review.save", { resourceId = saver.resource_id, expectedVersion = version, text = submitted }, function(ok, receipt)
+			if settles and not settles() then return end
+			if ok then status(receipt)
+			elseif receipt.delivery == "not_sent" then saver.pending = nil end
+		end, options.control_stamp(), status)
+		if saver.pending then vim.b[buf].pi_review_command_id, vim.b[buf].pi_review_command_epoch = saver.pending, captured.epoch end
+	end
+	return saver
+end
+
 -- Draft buffers and commands come from the frontend's existing recovery/receipt path.
 -- A file path is only display/link metadata; it never names a frontend file to write.
 function M.edit(options, resource, query, title, filetype, anchor)
@@ -153,40 +178,17 @@ function M.edit(options, resource, query, title, filetype, anchor)
 			resource.open_readonly(query, title, filetype, anchor)
 			return
 		end
-		local version, resource_id, save_id, submitted = page.version, page.resourceId, nil, nil
+		local saver = M.saver(options, captured, page, alive)
 		local buf
-		local function contents()
-			return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. (vim.bo[buf].endofline and "\n" or "")
-		end
-		local function status(receipt)
-			if not receipt or receipt.id ~= save_id or receipt.status == "accepted" then return end
-			if receipt.status == "completed" and receipt.result and receipt.result.resourceId then
-				version, resource_id = receipt.result.resourceVersion, receipt.result.resourceId
-				if vim.api.nvim_buf_is_valid(buf) and contents() == submitted then vim.bo[buf].modified = false end
-				save_id = nil
-				options.notify("Workspace file saved. Later local edits remain unsaved.")
-			elseif receipt.status == "failed" then
-				save_id = nil
-			end
-		end
 		local function lookup()
-			if not save_id then return end
+			if not saver.pending then return end
 			if not alive() then options.notify("Session context changed; inspect the original command via :PiLogs / :PiDrafts."); return end
-			options.request("command.status", { commandId = save_id, serviceEpoch = captured.epoch }, function(ok, receipt)
-				if not alive() then return end
-				if ok then status(receipt) else options.notify("Save status unavailable.") end
-			end)
+			saver.lookup()
 		end
 		local function save()
-			if save_id then options.notify("Unresolved save; checking the original request only."); lookup(); return end
+			if saver.pending then options.notify("Unresolved save; checking the original request only."); lookup(); return end
 			if not alive() then options.notify("Session context changed; cannot save."); return end
-			submitted = contents()
-			save_id = options.command("workspace.review.save", { resourceId = resource_id, expectedVersion = version, text = submitted }, function(ok, receipt)
-				if not alive() then return end
-				if ok then status(receipt)
-				elseif receipt.delivery == "not_sent" then save_id = nil end
-			end, options.control_stamp(), status)
-			if save_id then vim.b[buf].pi_review_command_id, vim.b[buf].pi_review_command_epoch = save_id, captured.epoch end
+			saver.send(buf)
 		end
 		buffer_sequence = buffer_sequence + 1
 		buf = options.draft("pi://owner-file/" .. buffer_sequence .. "/" .. (title or page.path):gsub("[^%w._-]", "-"), page.text, save)

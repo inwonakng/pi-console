@@ -88,14 +88,18 @@ Tabs and drafts are not restored after page reload. The UI has no fixed tab limi
 service connection budgets still apply.
 
 Each open conversation subscribes to updates and coalesces snapshot reads rather
-than implementing a second conversation reducer. Stream gaps and disconnects
-require explicit reconnection; mutations are never replayed. Refresh hosts reloads
+than implementing a second conversation reducer. After stream gaps and disconnects,
+the page reconnects on its own while visible and online, with capped retry delays.
+Mutations are never replayed, stopped sessions are not resumed, and control is
+reacquired only if nobody else has claimed it. Refresh hosts reloads
 the registry without replacing unchanged tab attachments. Internal empty system
 prompt patches and hidden custom messages are omitted from the transcript.
 
-All actions use on-screen controls, with no custom keyboard shortcuts. Use Send
-to submit a prompt, and the conversation's Actions menu to rename, stop, or create
-a new session in the same workspace. Standard browser keyboard navigation remains
+Actions have on-screen controls. The custom keys apply to a focused Overview
+session row: Up/Down reorder it within its group, Left reveals Stop on a running
+session, and Right or Escape hides it. Use Send to submit a prompt, and the
+conversation's Actions menu to rename, stop, or create a new session in the same
+workspace. Standard browser keyboard navigation remains
 available. Settings opens a modal with host connection status and reconnection
 controls; registrations for the same host share a single display entry.
 
@@ -103,7 +107,8 @@ The UI supports creation, attachment, control acquisition/takeover/release,
 prompts, abort, rename, handoff, questions, approvals, and queue inspection.
 **Handoff** under Session settings > Session actions creates a new session with a briefing and accepts optional
 instructions. The briefing runs in the source session; use **Stop** to cancel.
-Conversation content is rendered as text with expandable thinking/tool content. Structured
+Messages and thinking render as Markdown, and assistant replies can include HTML
+previews; tool output stays plain text. Thinking and tool content expand. Structured
 approval titles expose their scope and preview before answering.
 In a conversation, **History** shows the full tree or current branch. Filter by
 entry type, search user and assistant turns, and select a row to preview it before
@@ -112,8 +117,8 @@ Jumping to a user turn replaces the prompt draft. Clone opens a new session thro
 the selected turn; Fork opens one just before a user turn and pre-fills its prompt.
 Delete subtree and Keep active branch only ask for confirmation in the conversation.
 
-Live editor effects other than history prompt prefill, workspace editing, Markdown
-formatting, image display, and offline session access are outside this draft.
+Live editor effects other than history prompt prefill, workspace editing, image
+display, and offline session access are outside this draft.
 
 ## iPhone notifications
 

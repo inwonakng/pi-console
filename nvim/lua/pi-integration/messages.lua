@@ -415,7 +415,6 @@ local function render_dependencies(state)
 		workspace_path = workspace.path,
 		workspace_cwd = workspace.cwd,
 		todo_status = state.todo_status,
-		session_file = state.session_file,
 	}
 end
 

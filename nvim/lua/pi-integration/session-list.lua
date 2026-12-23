@@ -1,5 +1,4 @@
 -- Organization and interaction semantics shared by the overview and sidebar.
-local runtime = require("pi-integration.runtime")
 local hosts = require("pi-integration.service-hosts")
 local organization = require("pi-integration.session-organization")
 local icons = require("pi-integration.status-icons")
@@ -14,16 +13,7 @@ function M.active(entry)
 end
 
 function M.same(left, right)
-	if not left or not right then return false end
-	if left.key == right.key then return true end
-	if left.kind == "session" and right.kind == "session" then
-		local a, b = left.entry, right.entry
-		if a.session_id and b.session_id and (a.host_id or b.host_id) then
-			return a.host_id == b.host_id and a.session_id == b.session_id
-		end
-		return a.id == b.id or a.path ~= nil and a.path == b.path
-	end
-	return false
+	return left ~= nil and right ~= nil and left.key == right.key
 end
 
 local summary_order = { "Working", "Waiting", "Idle", "Done", "Loading", "Compacting", "Stopping", "Error", "Stopped", "Unknown", "Unstarted" }
@@ -161,7 +151,7 @@ function M.assign_group(entry, report)
 	if not entry.session_id then return report(nil, "Wait for the session to be created first") end
 	local host = hosts.find(entry.host_id)
 	if not host or not host.connected then return report(nil, "Host disconnected; cached sessions cannot be changed") end
-	local entries, err = runtime.list()
+	local entries, err = hosts.list()
 	if not entries then return report(nil, err) end
 	local sections
 	sections, err = organization.sections(entries, hosts.group_counts())
@@ -197,11 +187,10 @@ function M.new()
 			local matching = {}
 			for _, entry in ipairs(section.entries) do
 				local searchable = table.concat({
-					M.text(entry.title), M.text(entry.project), M.text(entry.directory),
-					M.text(entry.cwd), M.text(entry.workspace_id), M.text(entry.status), M.text(entry.host_name), M.text(entry.host_id), section.name,
+					M.text(entry.title), M.text(entry.cwd), M.text(entry.status), M.text(entry.host_name), M.text(entry.host_id), section.name,
 				}, " "):lower()
 				if (not host_filter or host_filter == entry.host_id) and (query == "" or searchable:find(query, 1, true)) then table.insert(matching, entry) end
-				if reveal and (entry.id == reveal.id or reveal.path and entry.path == reveal.path) then
+				if reveal and entry.id == reveal.id then
 					collapsed[section.name] = false
 				end
 			end
@@ -213,15 +202,11 @@ function M.new()
 				table.insert(nodes, group)
 				if not group.collapsed then
 					for _, entry in ipairs(matching) do
-						local running = {}
-						-- Old publishers provide only the count; current ones also provide rows.
-						for _, run in ipairs(type(entry.subagent_runs) == "table" and entry.subagent_runs or {}) do
-							if type(run) == "table" then table.insert(running, run) end
-						end
+						local running = entry.subagent_runs or {}
 						local node = {
 							kind = "session", key = entry.id, entry = entry,
 							group = section.name, neighbors = matching,
-							running = math.max(#running, tonumber(entry.subagents) or 0),
+							running = #running,
 							expanded = #running > 0 and expanded[entry.id] == true,
 						}
 						table.insert(nodes, node)
@@ -255,7 +240,7 @@ function M.new()
 			map("<leader>ph", function() require("pi-integration.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
 			map("H", function()
 				local choices, seen = { { name = "All hosts" } }, {}
-				local entries, err = runtime.list()
+				local entries, err = hosts.list()
 				if not entries then return report(nil, err) end
 				for _, entry in ipairs(entries) do
 					if entry.host_id and not seen[entry.host_id] then
@@ -281,11 +266,11 @@ function M.new()
 		end, "Team board")
 		map("<CR>", function()
 			local node = selected()
-			if node and node.run then return report(runtime.open({ host_id = node.entry.host_id, session_id = node.run.runId })) end
+			if node and node.run then return report(hosts.open({ host_id = node.entry.host_id, session_id = node.run.runId })) end
 			if node and node.kind == "group" then return toggle() end
 			local entry = session()
 			if not entry then return end
-			report(runtime.open(entry))
+			report(hosts.open(entry))
 		end, "Focus/reopen session or toggle group")
 		map("p", function()
 			local entry = session()
@@ -311,7 +296,7 @@ function M.new()
 			if group == "Ungrouped" then return report(nil, "Ungrouped cannot be renamed") end
 			group_input("Rename group: ", group, function(name)
 				if name == group then return end
-				local entries, err = runtime.list()
+				local entries, err = hosts.list()
 				if not entries then return report(nil, err) end
 				local current
 				current, err = organization.sections(entries, hosts.group_counts())
@@ -332,7 +317,7 @@ function M.new()
 		if config.role == "overview" then
 			map("<Esc><Esc>", function()
 				local entry = session()
-				if entry then report(runtime.control(entry, "interrupt")) end
+				if entry then report(hosts.manage(entry, "interrupt")) end
 			end, "Interrupt current turn (keep session running)")
 		end
 		map("dd", function()
@@ -348,7 +333,7 @@ function M.new()
 			end
 			local entry = session()
 			if not entry then return end
-			report(runtime.kill(entry))
+			report(hosts.manage(entry, "kill"))
 		end, "Stop session and close controller / delete group (keep sessions)")
 	end
 

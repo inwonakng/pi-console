@@ -1,13 +1,15 @@
 // Scenario helpers for screenshots.sh.
 //   prompts                 print "dir<TAB>prompt" per session
 //   titled < status.json    print how many scenario sessions have their title
-//   organization < status   print the frontend organization (groups) as JSON
+//   groups APP < status     assign the scenario groups on the running service
 //   conversation            print "index<TAB>title" of the conversation to show
 //   accepted < status       print how many sessions accepted a prompt
 //   diagnose < status       print each session's state, for timeouts
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const [mode] = process.argv.slice(2);
+const [mode, app] = process.argv.slice(2);
 const scenario = JSON.parse(readFileSync(new URL("./scenario.json", import.meta.url), "utf8"));
 const status = () => JSON.parse(readFileSync(0, "utf8"));
 const titleOf = (row) => row.name ?? row.title;
@@ -21,16 +23,18 @@ if (mode === "prompts") {
 	for (const session of scenario.sessions) console.log(`${session.dir}\t${session.prompt}`);
 } else if (mode === "titled") {
 	console.log(rowsByTitle(status()).filter(Boolean).length);
-} else if (mode === "organization") {
+} else if (mode === "groups") {
 	const state = status();
 	const rows = rowsByTitle(state);
-	const key = (row) => `service:${JSON.stringify([state.hostId, row.id])}`;
-	const members = (group) => scenario.sessions.flatMap((session, index) => session.group === group ? [key(rows[index])] : []);
-	console.log(JSON.stringify({
-		version: 1,
-		groups: scenario.groups.map((name, index) => ({ id: `group:demo:${index + 1}`, name, keys: members(name) })),
-		ungrouped: members(undefined),
-	}));
+	const { LocalClient } = await import(pathToFileURL(join(app, "server/dist/local-client.js")));
+	const { client } = await LocalClient.open(dirname(state.endpoint), state.channel);
+	try {
+		for (const [index, { group }] of scenario.sessions.entries()) {
+			if (group) await client.request("host.organize", { serviceEpoch: state.serviceEpoch, action: "assign", sessionId: rows[index].id, group });
+		}
+	} finally {
+		client.close();
+	}
 } else if (mode === "accepted") {
 	console.log(status().state.sessions.filter((row) => !row.provisional).length);
 } else if (mode === "diagnose") {

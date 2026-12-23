@@ -67,7 +67,7 @@ return to the transcript.
 <details>
 <summary>Subagent transcript</summary>
 
-Follow a subagent's review without leaving the parent conversation.
+Open a worker to read its assignment and review in its own session.
 
 ![Subagent checking a directory search example against the session picker](assets/subagent-transcript.png)
 
@@ -229,8 +229,8 @@ Enable shortcuts with:
 pi-console tmux setup
 ```
 
-This backs up changed configuration, saves the bindings, and applies them to the
-running server. Detach and reattach existing clients when first enabling it.
+This saves the bindings to your configuration and applies them to the running
+server. Detach and reattach existing clients when first enabling it.
 
 On tmux 3.8+, destroying the session currently viewed in a popup closes that
 popup. Intentional session switches keep it open, and normal clients retain

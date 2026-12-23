@@ -1,4 +1,4 @@
-import type { JsonAgentSessionEvent, RpcCommand, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
+import type { JsonAgentSessionEvent, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { messageKey, PERMISSION_HISTORY, updatePermissionHistory, type PermissionHistoryItem } from "../../pi/scripts/permission-history.mjs";
 import { object, type PiEvent } from "./pi-records.js";
 export { messageKey } from "../../pi/scripts/permission-history.mjs";
@@ -65,17 +65,6 @@ export type ToolState = Omit<ToolStart, "type" | "args"> & {
   /** Assistant message that owns this execution, including nested calls. */
   messageKey?: string;
 };
-export type WorkState = {
-  id: string;
-  kind: "prompt" | "steer" | "follow_up" | "bash";
-  text: string;
-  state: "dispatched" | "accepted" | "completed" | "rejected" | "uncertain";
-  disposition?: "started" | "queued" | "handled";
-  output?: string;
-  omittedOutputBytes?: number;
-  result?: Success<"bash">["data"];
-  error?: string;
-};
 export type ConversationDiagnostic = {
   id: number;
   message: string;
@@ -92,7 +81,6 @@ export type ConversationSnapshot = FrontendHistory & {
   diagnostics: ConversationDiagnostic[];
   permissions: PermissionHistoryItem[];
   omittedPermissions: number;
-  work: WorkState[];
   queue: { steering: readonly string[]; followUp: readonly string[] };
   execution: {
     running: boolean;
@@ -114,7 +102,7 @@ export type ConversationSnapshot = FrontendHistory & {
 export const CONVERSATION_SECTIONS = {
   history: ["messages", "messageKeys", "omittedMessages", "historyRevision", "hydrated"],
   tools: ["tools"],
-  activity: ["partialAssistant", "diagnostics", "permissions", "omittedPermissions", "work", "queue", "execution"],
+  activity: ["partialAssistant", "diagnostics", "permissions", "omittedPermissions", "queue", "execution"],
   status: ["statuses", "widgets", "title", "stats"],
 } as const satisfies Record<string, readonly (keyof ConversationSnapshot)[]>;
 export type ConversationSection = keyof typeof CONVERSATION_SECTIONS;
@@ -139,21 +127,19 @@ export type ConversationChange =
   | { type: "status"; key: string; value?: string }
   | { type: "widget"; key: string; value?: ConversationSnapshot["widgets"][string] }
   | { type: "title"; title: string }
-  | { type: "work"; work: WorkState }
   | { type: "invalidate_history" }
   | { type: "runtime_ended"; preserveContinuation?: boolean };
 
 const HISTORY_BYTES = 16 * 1024 * 1024;
 const LIVE_BYTES = 32 * 1024 * 1024;
-const OUTPUT_BYTES = 1024 * 1024;
-const EFFECT_STATUSES = new Set(["pi-side-response", "pi-tree-clone", "pi-history-changed", "pi-spawn-notification"]);
+const EFFECT_STATUSES = new Set(["pi-tree-clone", "pi-history-changed"]);
 const LIFECYCLE_STATUSES = new Set(["pi-console-runtime", "pi-console-dialog"]);
 
 /** Always reduced by the owner, even with no subscribers. No frontend actions here. */
 export class PiConversation {
   private state: ConversationSnapshot = {
     messages: [], messageKeys: [], omittedMessages: 0, historyRevision: 0, hydrated: false,
-    tools: [], diagnostics: [], permissions: [], omittedPermissions: 0, work: [], queue: { steering: [], followUp: [] },
+    tools: [], diagnostics: [], permissions: [], omittedPermissions: 0, queue: { steering: [], followUp: [] },
     execution: { running: false, interrupted: false }, statuses: {}, widgets: {},
   };
   private piState?: RpcSessionState;
@@ -211,10 +197,11 @@ export class PiConversation {
     };
     for (const message of this.state.messages) collect(message);
     for (const tool of this.state.tools) { collect(tool.result); collect(tool.partialResult); }
-    for (const work of this.state.work) collect(work.result);
     return [...paths];
   }
   get historyVersion(): number { return this.version; }
+  /** Input entering or leaving Pi makes an in-flight history capture stale. */
+  fenceHistory(): void { this.version++; }
   get historyRevision(): number { return this.state.historyRevision; }
   get awaitingSettlement(): boolean { return this.unsettled; }
   get running(): boolean { return this.state.execution.running; }
@@ -238,8 +225,7 @@ export class PiConversation {
   status(key: string): string | undefined { return this.state.statuses[key]; }
   get idle(): boolean {
     return !this.state.execution.running && (!this.state.partialAssistant || this.state.partialAssistant.interrupted)
-      && !this.state.tools.some((tool) => tool.state === "running")
-      && !this.state.work.some((work) => work.kind === "bash" && work.state === "dispatched");
+      && !this.state.tools.some((tool) => tool.state === "running");
   }
 
   /** Unlike isStreaming/get_state, only agent_settled closes an observed run.
@@ -282,22 +268,6 @@ export class PiConversation {
         if (LIFECYCLE_STATUSES.has(event.statusKey)) return;
         if (EFFECT_STATUSES.has(event.statusKey)) return { type: "extension_signal", key: event.statusKey, value: event.statusText };
         return { type: "status", key: event.statusKey, value: event.statusText };
-    }
-  }
-
-  dispatch(command: RpcCommand & { id: string }): WorkState | undefined {
-    if (command.type !== "prompt" && command.type !== "steer" && command.type !== "follow_up" && command.type !== "bash") return;
-    return { id: command.id, kind: command.type, text: command.type === "bash" ? command.command : command.message,
-      state: "dispatched", ...(command.type === "bash" ? { output: "", omittedOutputBytes: 0 } : {}) };
-  }
-
-  response(response: RpcResponse): WorkState | undefined {
-    const work = this.state.work.find((work) => work.id === response.id);
-    if (!work) return;
-    if (!response.success) return { ...work, state: "rejected", error: response.error };
-    if (response.command === "bash") return { ...work, state: "completed", result: response.data };
-    if (response.command === "prompt" || response.command === "steer" || response.command === "follow_up") {
-      return { ...work, state: "accepted", disposition: response.data.disposition };
     }
   }
 
@@ -369,21 +339,6 @@ export class PiConversation {
       }
       case "widget": this.reserve(`widget:${change.key}`, change.value); setValue(this.state.widgets, change.key, change.value); break;
       case "title": this.reserve("title", change.title); this.state.title = change.title; break;
-      case "work": {
-        this.reserve(`work:${change.work.id}`, change.work);
-        const index = this.state.work.findIndex((work) => work.id === change.work.id);
-        if (index === -1) {
-          if (this.state.work.length >= 128) {
-            const removable = this.state.work.findIndex((work) => work.state !== "dispatched");
-            if (removable === -1) throw new Error("Pi retained work limit exceeded");
-            this.reserve(`work:${this.state.work[removable]!.id}`, undefined);
-            this.state.work.splice(removable, 1);
-          }
-          this.state.work.push(change.work);
-        } else this.state.work[index] = change.work;
-        this.version++;
-        break;
-      }
       case "runtime_ended":
         if (!change.preserveContinuation) this.workspaceContinuation = undefined;
         this.unsettled = false;
@@ -397,7 +352,6 @@ export class PiConversation {
           delete this.state.partialAssistant.message.usage;
         }
         for (const tool of this.state.tools) if (tool.state === "running") tool.state = "interrupted";
-        for (const work of this.state.work) if (work.state === "dispatched") work.state = "uncertain";
         this.state.queue = { steering: [], followUp: [] };
         this.state.statuses = {};
         this.state.widgets = {};
@@ -555,22 +509,6 @@ export class PiConversation {
         tool.result = result;
         tool.isError = event.isError;
         tool.durationMs = event.durationMs;
-        break;
-      }
-      case "bash_execution_update": {
-        const work = this.state.work.find((work) => work.id === event.id && work.kind === "bash");
-        if (!work) throw new Error("Pi bash output has no dispatched command");
-        const output = Buffer.from((work.output ?? "") + event.delta);
-        const excess = Math.max(0, output.length - OUTPUT_BYTES);
-        // Avoid decoding a truncated UTF-8 code point at the head of the tail.
-        let start = excess;
-        while (start < output.length && (output[start]! & 0xc0) === 0x80) start++;
-        // Output is tail-bounded; charge escaped bytes as an upper bound without
-        // serializing the already-retained prefix again.
-        const removed = output.subarray(0, start).toString("utf8");
-        this.reserveBytes(`work:${work.id}`, (this.liveSizes.get(`work:${work.id}`) ?? 0) + size(event.delta) - size(removed));
-        work.output = output.subarray(start).toString("utf8");
-        work.omittedOutputBytes = (work.omittedOutputBytes ?? 0) + start;
         break;
       }
       case "queue_update": this.reserve("queue", event); this.state.queue = { steering: event.steering, followUp: event.followUp }; break;

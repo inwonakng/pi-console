@@ -853,7 +853,6 @@ export class OwnedSession {
   private offerBytes = 0;
   private turnRecipient: Controller | null | undefined;
   private mainEffectsAmbiguous = false;
-  private readonly spawnRecipients = new Map<string, Controller | undefined>();
   private subagentRuns: SessionActivity["subagentRuns"] = [];
   private teamRunStates = new Map<string, { runtimeId: string; settled: boolean; closing: boolean; accepting: boolean; stopped: boolean }>();
   private teamParentRuntimeId?: string;
@@ -1107,8 +1106,7 @@ export class OwnedSession {
       this.catalog.assertExecutionAllowed();
       this.checkIdentity();
       const runtime = this.worker?.interactionRuntime();
-      const notification = stored.offer.data.type === "notification" || stored.offer.data.type === "extension_signal"
-        && stored.offer.data.key === "pi-spawn-notification";
+      const notification = stored.offer.data.type === "notification";
       return (this.phase === "ready" || notification && this.phase === "initializing") && !this.stopRequested && !this.exit
         && (notification || this.usableWorkspace()) && runtime?.active === true && runtime.id === stored.offer.runtimeId && runtime.cwd === stored.offer.cwd;
     } catch { return false; }
@@ -1120,20 +1118,11 @@ export class OwnedSession {
     const active = this.bundled ?? this.bundledInterrupt;
     // History restores input through its correlated completion receipt only.
     if (active?.operation === "history.navigate" && data.type === "editor_text") return;
-    let recipient = active ? active.recipient : this.turnRecipient !== undefined ? this.turnRecipient ?? undefined : this.control.current();
-    let independent = false;
-    if (data.type === "extension_signal" && data.key === "pi-spawn-notification") {
-      try {
-        const payload: unknown = JSON.parse(data.value ?? "null");
-        if (!object(payload)) return;
-        recipient = typeof payload.runId === "string" ? this.spawnRecipients.get(payload.runId) : undefined;
-        independent = true;
-      } catch { return; }
-    }
+    const recipient = active ? active.recipient : this.turnRecipient !== undefined ? this.turnRecipient ?? undefined : this.control.current();
     // Native input can be transformed/handled or consumed inside Pi's existing
     // run without an attributed dispatch. Never guess which grant owns its
     // uncorrelated effects, even while an unrelated bundled operation is active.
-    if (this.mainEffectsAmbiguous && !independent) return;
+    if (this.mainEffectsAmbiguous) return;
     if (active && (data.type === "notification" || data.type === "editor_text") && this.turnRecipient !== undefined
       && active.recipient?.grantId !== this.turnRecipient?.grantId && (!this.conversation.executionSettled || this.queueFlight?.dispatched)) return;
     const runtime = this.worker?.interactionRuntime();
@@ -1282,7 +1271,7 @@ export class OwnedSession {
       if (command.operation === "team.message" && !teamDelivery) throw new CommandError("session_unavailable", "Team is unavailable");
       if (this.bundled?.operation === "session.handoff" && !command.operation.startsWith("control.")
         && !command.operation.startsWith("interaction.")
-        && !["turn.abort", "session.kill", "retry.abort", "shell.abort", "queue.release"].includes(command.operation)) {
+        && !["turn.abort", "session.kill", "queue.release"].includes(command.operation)) {
         throw new CommandError("session_busy", "Handoff in progress; retry after it finishes", "not_sent");
       }
       if (command.operation === "prompt.submit") this.assertPromptAllowed();
@@ -1295,7 +1284,7 @@ export class OwnedSession {
         && !["turn.abort", "session.kill"].includes(command.operation)) throw new CommandError("session_busy", "First prompt settings are being applied; retry after startup");
       const rename = command.operation === "session.rename" ? this.prepareRename(command, worker) : undefined;
       if (this.bundled && contextOperation(this.bundled.operation) && ["prompt.submit", "queue.edit"].includes(command.operation)) throw new CommandError("session_busy", "History transition pending; retain text and review after arrival");
-      if (isNative(command)) this.assertNativeReady(command);
+      if (isNative(command)) this.assertNativeReady();
       const bundled = isBundled(command) ? this.prepareBundled({ ...command, runtimeRevision: revision }, worker) : undefined;
       if (command.operation === "session.restart") this.assertBashIdle();
       if ((command.operation === "session.restart" || command.operation === "session.kill") && this.lifecyclePending) throw new CommandError("session_busy", "Session lifecycle operation pending");
@@ -1304,7 +1293,6 @@ export class OwnedSession {
         runtimeRevision: command.runtimeRevision, operation: command.operation, status: "accepted" };
       if (isNative(command)) {
         if ("text" in command.payload) receipt.result = { submittedText: command.payload.text };
-        if ("command" in command.payload) receipt.result = { submittedText: command.payload.command };
       }
       if (command.operation === "side.prompt") receipt.result = { submittedText: command.payload.text };
       if (bundled?.operation === "bash.join") receipt.result = { waitId: bundled.invocationId };
@@ -1315,7 +1303,7 @@ export class OwnedSession {
           else admission?.();
           checkWorker?.();
           if (command.operation === "prompt.submit") this.assertPromptAllowed();
-          if (isNative(command)) this.assertNativeTransitionAllowed(command);
+          if (isNative(command)) this.assertNativeTransitionAllowed();
         });
       } catch (error) {
         if (!(error instanceof CommandError)) this.commandFailure(error);
@@ -2040,17 +2028,15 @@ export class OwnedSession {
     return { runtimeRevision: revision, data };
   }
 
-  private assertNativeTransitionAllowed(command: NativeOperation): void {
-    if (command.operation === "retry.abort" || command.operation === "shell.abort") return;
+  private assertNativeTransitionAllowed(): void {
     if (this.bashTransitionToken || this.lifecyclePending) {
       throw new CommandError("session_busy", "Destructive transition pending; native operation was not dispatched");
     }
   }
 
-  private assertNativeReady(command: NativeOperation): void {
+  private assertNativeReady(): void {
     if (this.phase !== "ready" || !this.usableWorkspace()) throw new CommandError("session_unavailable", "Trust/workspace state is not ready");
-    this.assertNativeTransitionAllowed(command);
-    if (command.operation === "retry.abort" || command.operation === "shell.abort") return;
+    this.assertNativeTransitionAllowed();
     if (this.rename || this.bundled || this.bundledInterrupt || this.nativePending || this.aborting) throw new CommandError("session_busy", "Another session operation is pending");
   }
 
@@ -2060,7 +2046,7 @@ export class OwnedSession {
       const worker = this.commandRuntime(command.runtimeRevision);
       const response = await worker.request(nativeCommand(command), () => {
         this.commandRuntime(command.runtimeRevision, worker);
-        this.assertNativeTransitionAllowed(command);
+        this.assertNativeTransitionAllowed();
         this.assertReady(command.runtimeRevision);
         if (command.operation === "followUp.submit" && this.aborting) {
           throw new CommandError("session_busy", "Abort is clearing native queues; text retained in this command receipt");
@@ -2070,13 +2056,10 @@ export class OwnedSession {
       if (command.operation === "followUp.submit") {
         if (response.command !== "follow_up" || !["queued", "handled"].includes(response.data.disposition)) throw new Error("Invalid native queue outcome");
         receipt.result = { ...receipt.result, disposition: response.data.disposition as "queued" | "handled" };
-      } else if (command.operation === "shell.run") {
-        if (response.command !== "bash") throw new Error("Invalid shell outcome");
-        receipt.result = { ...receipt.result, exitCode: response.data.exitCode, cancelled: response.data.cancelled };
       }
       // Native responses positively acknowledge the specific command. Refresh
       // authoritative settings; never optimistically mutate a frontend snapshot.
-      if (command.operation.endsWith(".set") || command.operation.endsWith(".mode") || command.operation.endsWith(".auto")) {
+      if (command.operation.endsWith(".set")) {
         await worker.request({ type: "get_state" }, () => { this.commandRuntime(command.runtimeRevision, worker); });
       }
     } catch (failure) { error = failure; }
@@ -2208,8 +2191,7 @@ export class OwnedSession {
   private async acquireBashTransition(revision: number, worker: PiProcess): Promise<() => Promise<void>> {
     this.assertBashIdle();
     if (this.bashTransitionToken) throw new CommandError("session_busy", "Another destructive transition is pending");
-    // Native RPC Bash bypasses the extension's filesystem lease. Its service
-    // admission lasts through response/receipt completion, including stdin waits.
+    // Native operations stay pending through response and receipt completion.
     if (this.nativePending) throw new CommandError("session_busy", "Wait for pending native operations before starting a destructive transition");
     const token = randomUUID();
     const runtimeId = worker.interactionRuntime()!.id;
@@ -2703,7 +2685,7 @@ export class OwnedSession {
       const flight = object(value) && typeof value.invocationId === "string" ? this.historyReads.get(value.invocationId) : undefined;
       if (!flight?.requestId || !object(value)) throw new Error("Unmatched history result");
       if (flight.read.consume(value)) flight.terminalCurrent = this.currentHistory(flight);
-      return; // Private data never enters statuses, work, effects or refresh routing.
+      return; // Private data never enters statuses, effects or refresh routing.
     }
     if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "pi-workspace-continuation"
       && event.statusText !== undefined && event.statusText !== "pending" && event.statusText !== "starting") {
@@ -2862,7 +2844,7 @@ export class OwnedSession {
     }
     if (this.rename?.dispatched && command.type === "prompt" && command.message === this.rename.message) {
       this.rename.requestId = command.id;
-      return; // Do not materialize the private command envelope as user work.
+      return; // The private command envelope is not user input.
     }
     if (command.type === "prompt") {
       // Only a committed editable-queue flight supplies main-turn provenance.
@@ -2876,8 +2858,10 @@ export class OwnedSession {
       // ambiguous effects until a fresh, fully settled ordinary prompt boundary.
       this.mainEffectsAmbiguous = true;
     }
-    const work = this.conversation.dispatch(command);
-    if (work) { this.retain({ type: "work", work }); this.changed(); }
+    if (command.type === "prompt" || command.type === "steer" || command.type === "follow_up") {
+      this.conversation.fenceHistory();
+      this.changed();
+    }
     if (this.worker && (command.type === "get_state" || command.type === "get_session_stats")) {
       this.captures.set(command.id, { worker: this.worker, revision: this.runtimeRevision });
     }
@@ -2937,9 +2921,8 @@ export class OwnedSession {
       } else this.refreshAgain = true;
     }
     this.scheduleQueue();
-    const work = this.conversation.response(response);
-    if (work) this.retain({ type: "work", work });
-    if (command.type === "bash" || command.type === "prompt" && response.success
+    if (command.type === "prompt" || command.type === "steer" || command.type === "follow_up") this.conversation.fenceHistory();
+    if (command.type === "prompt" && response.success
       && response.command === "prompt" && response.data.disposition === "handled") {
       // Handled slash commands need no agent_settled event to publish their changes.
       this.retain({ type: "invalidate_history" });
@@ -3129,19 +3112,15 @@ export class OwnedSession {
     let payload: unknown;
     try { payload = raw === undefined ? { runs: [] } : JSON.parse(raw); } catch { return; }
     if (!object(payload) || !Array.isArray(payload.runs)) return;
-    const ids = new Set<string>();
     const subagentRuns: SessionActivity["subagentRuns"] = [];
     const runStates: typeof this.teamRunStates = new Map();
     for (const run of payload.runs) {
       if (!object(run) || typeof run.runId !== "string") continue;
-      ids.add(run.runId);
       if (typeof run.runtimeId === "string" && typeof run.settled === "boolean"
         && typeof run.closing === "boolean" && typeof run.accepting === "boolean") {
         runStates.set(run.runId, { runtimeId: run.runtimeId, settled: run.settled,
           closing: run.closing, accepting: run.accepting, stopped: !!run.stopReason });
       }
-      if (!this.spawnRecipients.has(run.runId)) this.spawnRecipients.set(run.runId,
-        run.status === "running" && !this.conversation.idle && !this.mainEffectsAmbiguous ? this.turnRecipient ?? undefined : undefined);
       if (typeof run.status !== "string") continue;
       const assignment = Array.isArray(run.assignments) ? run.assignments.at(-1) : undefined;
       const pendingRequests: SessionActivity["subagentRuns"][number]["pendingRequests"] = [];
@@ -3169,7 +3148,6 @@ export class OwnedSession {
           ? { provider: run.selectedModel.provider, id: run.selectedModel.id } : undefined,
         progress: typeof run.progress === "string" ? run.progress : undefined });
     }
-    for (const id of this.spawnRecipients.keys()) if (!ids.has(id)) this.spawnRecipients.delete(id);
     const hadTeam = this.teamRunStates.size > 0;
     this.teamRunStates = runStates;
     this.teamParentRuntimeId = typeof payload.parentRuntimeId === "string" ? payload.parentRuntimeId : undefined;
@@ -3255,7 +3233,6 @@ export class OwnedSession {
       this.queueRunPending = false;
       this.turnRecipient = undefined;
       this.mainEffectsAmbiguous = false;
-      this.spawnRecipients.clear();
     }
     this.runtimeRevision += revision - this.workerRevision;
     this.workerRevision = revision;

@@ -593,10 +593,10 @@ local function list_entries(attachments)
 				table.insert(entries, { id = id, host_id = identity, session_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
 					group = row.group, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
-					title = session_title(row), cwd = row.cwd, directory = row.cwd,
+					title = session_title(row), cwd = row.cwd,
 					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
-					subagent_runs = members, subagents = #members,
+					subagent_runs = members,
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
 					access_mode = live.accessMode, integration_mode = live.integrationMode,
 					notification_status = M.notification_status(identity, row.id),
@@ -614,7 +614,7 @@ local function list_entries(attachments)
 			entry.frontend_pane, entry.group = pane.id, pane.intended_group
 			entry.host_name = host and host.alias or "Unconnected frontend"
 			entry.location = host and host.alias or pane.location
-			entry.directory, entry.is_new_session = pane.cwd, true
+			entry.is_new_session = true
 			table.insert(entries, entry)
 		end
 	end
@@ -1109,7 +1109,7 @@ end
 function M.new_in_project(entry)
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected" end
-	local cwd = entry.directory or entry.cwd
+	local cwd = entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
 	return launch_conversation(host, nil, cwd, entry.group)
 end

@@ -2,7 +2,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerServiceHistory } from "./shared/service-history";
 import { registerServiceOperation } from "./shared/service-operation";
 import { createSessionHandoff, finishWorkspaceHandoff } from "./shared/session-handoff";
-import { managedBash } from "./shared/managed-bash";
 import { assertManagedResources } from "../scripts/managed-process.mjs";
 import { startServiceRuntime, stopServiceRuntime } from "./shared/service-ui";
 import { initializeModelReadiness, modelReady, recordModelSelection } from "./shared/model-readiness";
@@ -16,9 +15,6 @@ export default function serviceExtension(pi: ExtensionAPI): void {
     event.systemPromptOptions.promptGuidelines.push("pi-console renders HTML previews in assistant responses. Use the html-preview skill when a visual would communicate more clearly than text.");
   });
   registerServiceHistory(pi);
-  // User-entered/RPC Bash keeps its existing unrestricted-shell semantics;
-  // only ownership changes. Model-facing sandbox permissions remain separate.
-  pi.on("user_bash", () => ({ operations: managedBash }));
   pi.on("session_before_switch", (_event, ctx) => {
     try { assertManagedResources(); }
     catch (error) { ctx.ui.notify(String(error), "error"); return { cancel: true }; }

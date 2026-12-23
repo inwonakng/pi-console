@@ -502,7 +502,6 @@ ${files.map(({ path, before, after }) => {
 					}
 					arrivalUi = nextCtx.ui;
 					cleanupIncomplete = warnings.length > 0;
-					nextCtx.ui.setStatus("pi-tree-leaf", nextCtx.sessionManager.getLeafId() ?? "");
 					nextCtx.ui.setStatus("pi-history-revert", "complete");
 					markHistoryChanged(nextCtx);
 					nextCtx.ui.notify(warnings.length

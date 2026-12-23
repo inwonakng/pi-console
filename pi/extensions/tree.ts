@@ -132,7 +132,6 @@ export default function treeExtension(pi: ExtensionAPI) {
 			const onArrival = (nextCtx: ExtensionCommandContext) => {
 				const editorText = editorTextForTreeEntry(entry);
 				if (editorText !== undefined) nextCtx.ui.setEditorText(editorText);
-				nextCtx.ui.setStatus("pi-tree-leaf", nextCtx.sessionManager.getLeafId() ?? "");
 				nextCtx.ui.setStatus("pi-history-changed", new Date().toISOString());
 				nextCtx.ui.notify(`Tree: moved to ${entryId}${summarize ? " with summary" : ""}.`, "info");
 			};
@@ -290,7 +289,6 @@ export default function treeExtension(pi: ExtensionAPI) {
 						},
 						onArrival: (nextCtx) => {
 							arrivalUi = nextCtx.ui;
-							nextCtx.ui.setStatus("pi-tree-leaf", nextCtx.sessionManager.getLeafId() ?? "");
 							nextCtx.ui.setStatus("pi-history-changed", new Date().toISOString());
 						},
 					});

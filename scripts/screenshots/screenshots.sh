@@ -250,11 +250,8 @@ wait_for "conversation titles" 120 titled_sessions "$count" || {
     exit 1
 }
 
-# Groups live in the frontend's organization store; write them directly.
-organization_dir="$XDG_STATE_HOME/pi-console/frontend/$channel"
-mkdir -p -m 700 "$organization_dir"
-"${launcher[@]}" server status --json | scenario organization > "$organization_dir/organization.json"
-chmod 600 "$organization_dir/organization.json"
+# Groups belong to the service.
+"${launcher[@]}" server status --json | scenario groups "$app"
 
 # A detached outer tmux hosts the demo client, so capturing its pane records
 # exactly what that client displays, including popups and the status line.

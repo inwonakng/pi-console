@@ -544,11 +544,6 @@ function setSummaries(host, value) {
   for (const conversation of conversations.values()) {
     if (conversation.identity === host.hello.hostId && (!conversation.host.connected || !hosts.includes(conversation.host))) conversation.rebind(host);
   }
-  if (host.historyRows) {
-    const savedById = new Map();
-    for (const saved of host.historyRows) if (!savedById.has(saved.id)) savedById.set(saved.id, saved);
-    host.historyRows = value.sessions.map(row => ({ ...savedById.get(row.id), ...row, live: row.live }));
-  }
   renderOverview();
   if ($("history-dialog").open) renderHistory();
   renderScreens();
@@ -1082,7 +1077,7 @@ async function openHistorySession(host, row) {
 function renderHistory() {
   const query = $("history-search").value.toLowerCase(), filter = $("history-host").value;
   const sources = filter ? hosts.filter(host => host.key === filter) : uniqueHosts();
-  const entries = sources.flatMap(host => (host.historyRows || host.sessions).filter(row => !row.parentSessionId && matchesSession(host, row, query)).map(row => ({ host, row })));
+  const entries = sources.flatMap(host => host.sessions.filter(row => !row.parentSessionId && matchesSession(host, row, query)).map(row => ({ host, row })));
   $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
@@ -1098,15 +1093,6 @@ function renderHistory() {
 function showHistory() {
   renderHostOptions(); renderHistory();
   $("history-dialog").showModal();
-  void perform(async () => {
-    await Promise.all(uniqueHosts().filter(host => host.connected).map(async host => {
-      const connection = host.client;
-      const result = await connection.request("sessions");
-      if (host.client !== connection || result.serviceEpoch !== host.hello.serviceEpoch) return;
-      host.historyRows = result.sessions;
-    }));
-    renderHistory();
-  });
 }
 function promptGroupName(label, current = "") {
   const answer = prompt(label, current);

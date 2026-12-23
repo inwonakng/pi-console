@@ -11,7 +11,7 @@ import {
 	toggleNotificationsEnabled,
 } from "./shared/notifications";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
-import { loadExtensionSettings } from "./shared/extension-settings";
+import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { getPendingWorkspaceId } from "./shared/workspace";
 
 const NOTIFICATIONS_SETTING = "notifications";
@@ -25,7 +25,7 @@ function restoreNotifications(ctx: ExtensionContext): void {
 	const stored = loadSessionSetting(ctx, NOTIFICATIONS_SETTING);
 	setNotificationsEnabled(typeof stored === "boolean"
 		? stored
-		: loadExtensionSettings().notifications?.default !== "disabled");
+		: readExtensionSettings().notifications?.default !== "disabled");
 	setStatus(ctx);
 }
 

@@ -6,7 +6,7 @@ const integer = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v
 const bool = value => typeof value === "boolean";
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const choice = values => value => values.includes(value);
-const methods = ["hello", "health", "sessions.subscribe", "sessions", "host.command", "host.status", "service.install", "service.restart", "service.restart.status",
+const methods = ["hello", "health", "sessions.subscribe", "host.command", "host.status", "service.install", "service.restart", "service.restart.status",
   "snapshot", "command", "command.status", "resource.read", "session.read", "response.viewed", "grant", "heartbeat", "attach", "unknown"];
 const causes = ["unspecified", "socket_closed", "socket_error", "connect_timeout", "handshake_failed", "invalid_record", "request_timeout",
   "send_failed", "host_identity_changed", "host_setup_failed", "host_registration_changed", "server_identity_refresh",

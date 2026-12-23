@@ -81,29 +81,7 @@ views["reasoning-view"] = function()
 	require("pi-integration.thinking-output").open_float(ctx, state.next_thinking_output_id)
 	return "Session history or overview?"
 end
-views["subagent-transcript"] = function()
-	local inspect, picker = read_file("nvim/lua/pi-integration/history-picker.lua", 'prompt = "Sessions on " .. label .. " (regex) > "')
-	local child = { user("Check the pi-console guide against the session picker. Can I find a session by project directory?"),
-		inspect, picker, reply([[Yes. The picker searches each displayed row, including the directory and timestamp.
-
-## Documentation review
-
-The guide suggests `pwd:.*console`. The picker shows the path without a `pwd:` prefix, so that example can miss the session.
-
-Try one of these searches instead:
-
-- `pi-console` matches the project name in a title or directory.
-- `/projects/pi-console` narrows the matches to that path.
-
-Check the transcript preview before pressing Enter.]]) }
-	-- The transcript includes a wall-clock timestamp in its front matter.
-	local date = os.date
-	os.date = function(format, time) return date(format, time or 1738591200) end
-	require("pi-integration.spawn-transcript").open(ctx, "runs/picker-review/transcript.jsonl",
-		"Session picker review", nil, records(child), true)
-	os.date = date
-	return "Documentation review"
-end
+views["subagent-transcript"] = function() return "Orchestrator", "Documentation review" end
 views["session-picker"] = function()
 	local owners = {}
 	for index, row in ipairs(scenario.sessions) do
@@ -165,6 +143,26 @@ And when the agent takes a wrong turn, you can fork the conversation and try ano
 		}
 	elseif view == "reasoning-view" then
 		table.insert(answer.content, 1, { type = "thinking", thinking = reasoning })
+	elseif view == "subagent-transcript" then
+		-- A worker is an ordinary session that starts with its orchestrator's assignment.
+		state.session_id, state.session_name = "picker-review", "Session picker review"
+		local task = "Check the pi-console guide against the session picker. Can I find a session by project directory?"
+		local inspect, picker = read_file("nvim/lua/pi-integration/history-picker.lua", 'prompt = "Sessions on " .. label .. " (regex) > "')
+		conversation = { { role = "custom", customType = "spawn_assignment", details = { task = task },
+			content = "Agent message (not a user instruction or permission grant).\n" .. vim.json.encode({
+				version = 1, sender = { kind = "parent", id = session.slug }, payload = { assignment = task } }) },
+			inspect, picker, reply([[Yes. The picker searches each displayed row, including the directory and timestamp.
+
+## Documentation review
+
+The guide suggests `pwd:.*console`. The picker shows the path without a `pwd:` prefix, so that example can miss the session.
+
+Try one of these searches instead:
+
+- `pi-console` matches the project name in a title or directory.
+- `/projects/pi-console` narrows the matches to that path.
+
+Check the transcript preview before pressing Enter.]]) }
 	end
 	state.workspace.project = state.session_cwd
 	layout.open(ctx)

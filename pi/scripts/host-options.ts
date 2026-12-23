@@ -2,7 +2,7 @@
 // and startup selection belong to Pi, including its normal project trust gate.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
-import { loadExtensionSettings } from "../extensions/shared/extension-settings";
+import { readExtensionSettings } from "../extensions/shared/read-extension-settings.mjs";
 import { resolveProjectTrust } from "../extensions/shared/project-trust";
 import { modelReady } from "../extensions/shared/model-readiness";
 
@@ -12,7 +12,7 @@ export default function hostOptions(pi: ExtensionAPI): void {
     description: "Read initialized host options and commands without starting a conversation",
     handler: async (args, ctx) => {
       if (args !== "directory-selected" && args !== "directory-required") throw new Error("Invalid host options request");
-      const settings = loadExtensionSettings();
+      const settings = readExtensionSettings();
       const model = modelReady(ctx) ? ctx.model : undefined;
       const modelStatus = args === "directory-required" ? "directory-required"
         : !ctx.isProjectTrusted() && resolveProjectTrust(ctx.cwd) === undefined ? "trust-required"
