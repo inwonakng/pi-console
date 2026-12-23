@@ -289,7 +289,9 @@ end
 local function integration_highlight_group(mode)
 	if mode == "ask" then
 		return "PiIntegrationAsk"
-	elseif mode == "allowed" or mode == "allowed-push" then
+	elseif mode == "allowed" then
+		return "PiModeEdit"
+	elseif mode == "allowed-push" then
 		return "PiIntegrationAllowed"
 	end
 	return "PiModeUnknown"
