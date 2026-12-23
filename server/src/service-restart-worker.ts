@@ -2,10 +2,11 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { HostOwnerOptions } from "./host-owner.js";
 import { manageService } from "./service-management.js";
-import { serviceBuild, serviceInstallation } from "./service-paths.js";
+import { requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { readRestart, writeRestart, type RestartReceipt } from "./service-restart.js";
 
 if (process.send) {
+  requireNode();
   // Non-systemd launches retain the detached IPC handoff.
   const deadline = setTimeout(() => { console.error("Restart handoff timed out; no restart attempted"); process.exit(1); }, 10000);
   process.once("disconnect", () => { clearTimeout(deadline); process.exit(1); });

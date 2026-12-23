@@ -98,8 +98,10 @@ export class ServiceRestart {
           await supervisor.startRestartWorker(fileURLToPath(new URL("./service-restart-worker.js", import.meta.url)), this.options.appRoot);
           return receipt;
         }
+        // Homebrew upgrades can remove the running server's process.execPath.
+        // Resolve Node on the service PATH and wait for that runtime to validate itself.
         const child = fork(new URL("./service-restart-worker.js", import.meta.url), [], {
-          detached: true, cwd: this.options.appRoot, stdio: ["ignore", log.fd, log.fd, "ipc"],
+          execPath: "node", detached: true, cwd: this.options.appRoot, stdio: ["ignore", log.fd, log.fd, "ipc"],
           env: { ...process.env, ...this.options.environment }, execArgv: [] });
         child.once("exit", () => { if (this.pending === receipt.id) this.pending = undefined; });
         await new Promise<void>((resolve, reject) => {
@@ -110,6 +112,8 @@ export class ServiceRestart {
             clearTimeout(deadline);
             if (message === "ready") resolve(); else reject(new Error("Invalid restart coordinator handshake"));
           });
+        }).catch((cause: Error) => {
+          throw new Error(`Restart aborted before shutdown: ${cause.message}. Check that Node >=22.19.0 is on the server's PATH and inspect service.log.`, { cause });
         });
         // Handoff is independent of response drainage. A lost acknowledgement
         // does not cancel accepted work or require replay from the frontend.
