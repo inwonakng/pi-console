@@ -110,7 +110,7 @@ export async function moveToLocation(
   const previousCwd = executionCwd(ctx);
   const ownsPending = (previousCwd !== cwd || options.reload === true) && !pendingWorkspaceId;
   const target = workspaceForContext(cwd, file);
-  const resourceCwd = target?.externalProject ? ctx.sessionManager.getHeader()?.cwd : cwd;
+  const resourceCwd = target?.externalProject || process.env.PI_SPAWN_EXECUTION_CWD ? ctx.sessionManager.getHeader()?.cwd : cwd;
   if (!resourceCwd) throw new Error("Missing session home directory.");
   const continuation = options.continueWith ? getWorkspaceContinuation(file) ?? beginWorkspaceContinuation(file) : undefined;
   let currentCtx = ctx;

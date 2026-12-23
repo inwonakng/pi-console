@@ -1,5 +1,5 @@
 type SpawnInteractionAction =
-  | "spawn" | "join" | "join_all" | "approve" | "deny" | "followup"
+  | "spawn" | "join" | "join_all" | "approve" | "deny" | "followup" | "configure"
   | "accept" | "stop" | "close" | "discard" | "status" | "list" | "report" | "diff" | "models" | "event";
 
 export type SpawnInteractionOutcome =

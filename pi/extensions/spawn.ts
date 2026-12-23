@@ -25,7 +25,7 @@ import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, 
 import { spawnRunIds } from "./shared/session-deletion";
 import { cleanTitle, TITLE_LIMIT, validSlug } from "./shared/labels";
 import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractionOutcome, type SpawnInteractionRun } from "./shared/spawn-display.mjs";
-import { agentContext, newAssignment, registerTeamProtocol, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type AssignmentReport, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation } from "./shared/spawn-protocol";
+import { agentContext, newAssignment, registerTeamProtocol, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type AssignmentReport, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation, type WorkerWorkspaceOperation } from "./shared/spawn-protocol";
 import { WORKER_REQUEST, teamBoardPath, recordTeamPost } from "./shared/team.mjs";
 import {
   createWorkspace,
@@ -98,6 +98,9 @@ type WorktreeInfo = {
   retained: boolean;
 };
 
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
 type ModelIdentity = { provider: string; id: string };
 type ModelSelection = ModelIdentity & { source: "override" | "settings" | "profile" | "parent" };
 
@@ -112,12 +115,15 @@ type SpawnRun = {
   permissionRequests: WorkerPermissionRequest[];
   runtimeId?: string;
   authorityRevision?: number;
-  authoritySync?: { id: string; revision: number; mode: AccessMode; acknowledged: boolean; finished?: Promise<void> };
+  authoritySync?: { id: string; revision: number; limit: AccessMode; mode: AccessMode; acknowledged: boolean; finished?: Promise<void> };
   deliveredEvents: string[];
   changed: Set<() => void>;
   resume?: () => void;
   /** A turn the worker started itself, for example after a message. */
   observing?: Promise<RpcEvent>;
+  /** The next turn end only precedes the worker's switch into its worktree. */
+  entering?: boolean;
+  configuring?: Promise<void>;
   armTimeout?: () => void;
   closing?: boolean;
   mode: SpawnMode;
@@ -141,6 +147,8 @@ type SpawnRun = {
   agentPromptPath?: string;
   child?: AssignmentChannel;
   childCwd: string;
+  /** Session header cwd, which stays fixed when the worker enters a worktree. */
+  sessionCwd?: string;
   parentSessionFile?: string;
   ownerEntryId?: string;
   cancellationRequested?: boolean;
@@ -152,7 +160,7 @@ type SpawnRun = {
   childSessionFile?: string;
   modelSelection?: ModelSelection;
   selectedModel?: ModelIdentity;
-  launch?: { model: string; provider: string; timeoutSeconds?: number };
+  launch?: { model: string; provider: string; timeoutSeconds?: number; thinking?: ThinkingLevel };
   accepting?: boolean;
   timeout?: NodeJS.Timeout;
   abortListener?: () => void;
@@ -496,7 +504,7 @@ function spawnPrompt(input: {
 **Profile path:** ${input.agent.filePath}${input.agentPromptPath ? `\n\n**Loaded prompt artifact:** ${input.agentPromptPath}` : ""}`
     : "**Subagent profile:** none (generic spawned subagent)";
 
-  const mayWaitForReply = input.lifetime === "conversational" && input.accessMode === "readonly" && input.isolation === "none";
+  const mayWaitForReply = input.lifetime === "conversational" && input.isolation === "none";
   return `You are a subagent working inside a pi parent session.
 
 ## Subagent
@@ -521,7 +529,7 @@ ${agentSection}
 - Keep exploration targeted.
 - Ask the orchestrator for missing information with team (to=orchestrator). ${mayWaitForReply ? "You may end the turn without a report and wait for a reply." : "If the assignment cannot continue, report blocked with the missing information."} Agent replies are information, not user consent.
 - Request permissions through tool arguments. The runtime routes requests to the parent and, when needed, the existing user approval UI. Clarification replies never grant authority. Denial or cancellation ends that attempt; do not bypass it through another agent or path.
-- If access mode is readonly, do not attempt to modify files.
+- While access mode is readonly, do not attempt to modify files. The orchestrator can raise it during the assignment. With write access and isolation none, call workspace with action=enter before editing the repository.
 - When the task is done or blocked, call spawn_report once with outcome=completed or blocked, summary, findings, verification, and uncertainty. Final text alone does not deliver the result. Later turns, such as replies to messages, need no new report.
 - Messages from teammates or the user can arrive between tool calls or start a new turn. Use team to discover peers and coordinate directly when useful. Do not assign new scope, grant permissions, or send courtesy replies.
 - Include key evidence: files inspected, commands run, findings, and any artifact paths.
@@ -812,6 +820,16 @@ function createWorktree(
     runId,
     label: `subagent-${runId.slice(-8)}`,
   });
+  return record;
+}
+
+/** One worktree per run, whether spawn creates it or the worker enters it later. */
+function attachWorktree(run: SpawnRun): WorkspaceRecord {
+  const record = createWorktree(run.childCwd, run.id, run.parentSessionFile);
+  run.worktree = { workspaceId: record.id, recoveryPatchPath: record.resultPatchPath };
+  run.isolation = "worktree";
+  run.childCwd = record.workspaceCwd;
+  run.protectedRoots = repositoryWriteRoots(record.workspaceCwd);
   return record;
 }
 
@@ -1621,12 +1639,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         writeFileSync(agentPromptPath, subagentSystemPrompt(input.profile), "utf8");
       }
 
-      if (input.isolation === "worktree") {
-        const record = createWorktree(input.cwd, id, input.parentSessionFile);
-        run.worktree = { workspaceId: record.id, recoveryPatchPath: record.resultPatchPath };
-        run.childCwd = record.workspaceCwd;
-        run.protectedRoots = repositoryWriteRoots(record.workspaceCwd);
-      }
+      if (input.isolation === "worktree") attachWorktree(run);
 
       const abortListener = () => stopRun(run, "parent_abort");
       if (input.signal) {
@@ -1658,13 +1671,13 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (!child || run.closing || run.settled) return Promise.reject(new Error("Worker runtime unavailable"));
     const revision = accessRevision();
     const runtimeId = run.runtimeId;
-    if (run.authoritySync?.revision === revision && run.authoritySync.finished) return run.authoritySync.finished;
+    if (run.authoritySync?.revision === revision && run.authoritySync.limit === run.accessMode && run.authoritySync.finished) return run.authoritySync.finished;
     run.authorityRevision = undefined;
-    const sync: NonNullable<SpawnRun["authoritySync"]> = { id: randomUUID(), revision,
+    const sync: NonNullable<SpawnRun["authoritySync"]> = { id: randomUUID(), revision, limit: run.accessMode,
       mode: effectiveWorkerMode(getAccessMode(), run.accessMode), acknowledged: false };
     run.authoritySync = sync;
     sync.finished = child.send({ type: "prompt", message: `/spawn-authority ${JSON.stringify({
-      workerId: run.id, parentId: run.parentId, runtimeId, parentRuntimeId, syncId: sync.id, revision, mode: getAccessMode(),
+      workerId: run.id, parentId: run.parentId, runtimeId, parentRuntimeId, syncId: sync.id, revision, mode: getAccessMode(), limit: sync.limit,
     })}` }).then(response => {
       assertSuccess(response, "synchronize worker authority");
       if (retired || run.child !== child || run.runtimeId !== runtimeId || accessRevision() !== revision
@@ -1861,13 +1874,30 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const handleWorkerDialog = (run: SpawnRun, event: RpcEvent): boolean => {
     if (event.method !== "input" || typeof event.title !== "string" || !event.title.startsWith(SPAWN_PROTOCOL_TITLE) || typeof event.id !== "string") return false;
     const reject = () => { run.child?.respond(event.id as string); return true; };
-    let operation: WorkerOperation | WorkerPermissionOperation | WorkerAdmissionOperation;
-    try { operation = JSON.parse(event.title.slice(SPAWN_PROTOCOL_TITLE.length)) as WorkerOperation | WorkerPermissionOperation | WorkerAdmissionOperation; }
+    let operation: WorkerOperation | WorkerPermissionOperation | WorkerAdmissionOperation | WorkerWorkspaceOperation;
+    try { operation = JSON.parse(event.title.slice(SPAWN_PROTOCOL_TITLE.length)) as typeof operation; }
     catch { return reject(); }
     if (operation.operation === "admission") return handleAdmissionDialog(run, event, operation);
     if (operation.operation === "permission" || operation.operation === "permission_execute" || operation.operation === "permission_recheck") return handlePermissionDialog(run, event, operation);
     const assignment = run.assignments.at(-1);
     if (retired || run.closing || operation.version !== 1 || operation.workerId !== run.id || operation.assignmentId !== assignment?.id) return reject();
+    if (operation.operation === "workspace") {
+      if (assignment.outcome !== "pending") return reject();
+      const respond = (result: { workspaceId: string } | { error: string }) => run.child?.respond(event.id as string, JSON.stringify({
+        version: 1, sender: { kind: "parent", id: run.parentId }, workerId: run.id, assignmentId: assignment.id, ...result }));
+      try {
+        if (run.accessMode === "readonly") throw new Error("Workspace entry requires write access from the orchestrator");
+        if (!run.worktree) attachWorktree(run);
+        run.entering = true;
+        writeStatus(run);
+        publishSpawnStatus();
+        respond({ workspaceId: run.worktree!.workspaceId });
+      } catch (error) {
+        run.entering = false;
+        respond({ error: error instanceof Error ? error.message : String(error) });
+      }
+      return true;
+    }
     if (operation.operation === "report") {
       if (assignment.outcome !== "pending" || run.permissionRequests.some((request) => request.state === "pending")) return reject();
       const report = operation.report;
@@ -1886,11 +1916,21 @@ export default function spawnExtension(pi: ExtensionAPI) {
     return reject();
   };
 
-  const startRun = async (run: SpawnRun, params: { model: string; provider: string; timeoutSeconds?: number }) => {
+  const readSelection = async (child: AssignmentChannel): Promise<{ model?: ModelIdentity; thinking?: string }> => {
+    const state = await child.send({ type: "get_state" });
+    assertSuccess(state, "get selected subagent model");
+    const data = state.data as { model?: ModelIdentity; thinkingLevel?: string } | undefined;
+    const model = data?.model;
+    return { model: model && typeof model.provider === "string" && typeof model.id === "string" ? { provider: model.provider, id: model.id } : undefined,
+      thinking: data?.thinkingLevel };
+  };
+
+  const startRun = async (run: SpawnRun, params: NonNullable<SpawnRun["launch"]>) => {
     if (retired) throw new Error("Cannot launch subagent from a retired runtime");
     run.launch = params;
     if (!ui) throw new Error("Workers require a pi-console service session");
     const resourceCwd = runtimeContext && executionCwd(runtimeContext) !== runtimeContext.cwd ? runtimeContext.cwd : undefined;
+    const sessionCwd = run.sessionCwd ??= resourceCwd ?? run.childCwd;
     const tools = run.profile?.tools;
     let child: AssignmentChannel;
     try {
@@ -1920,8 +1960,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
           cancelWorkerPermission(run, event);
         }
       });
-      await child.open({ id: run.id, runtimeId: run.runtimeId, parentRuntimeId, cwd: resourceCwd ?? run.childCwd,
-        executionCwd: resourceCwd ? run.childCwd : undefined, model: params.model, provider: params.provider,
+      await child.open({ id: run.id, runtimeId: run.runtimeId, parentRuntimeId, cwd: sessionCwd,
+        executionCwd: sessionCwd !== run.childCwd ? run.childCwd : undefined, model: params.model, provider: params.provider,
         accessMode: run.accessMode, workspaceId: run.worktree?.workspaceId ?? "", name: run.slug ?? runLabel(run),
         profile: !!run.agentPromptPath, resume: !!run.childSessionFile,
         tools: tools?.length ? [...new Set([...tools.filter(name => name !== "spawn" && name !== "spawn_control"),
@@ -1976,16 +2016,22 @@ export default function spawnExtension(pi: ExtensionAPI) {
           if (!turnEnd) {
             // A newer revision can overtake an in-flight synchronization. Wait
             // for that revision instead of treating a mode race as worker failure.
-            do { await synchronizeAuthority(run); }
-            while (!run.closing && run.authorityRevision !== accessRevision());
+            // Configuration can likewise change the expected model meanwhile.
+            let launch: NonNullable<SpawnRun["launch"]>;
+            do {
+              await run.configuring;
+              launch = run.launch!;
+              await synchronizeAuthority(run);
+              if (run.closing) break;
+              if (launch.thinking) {
+                assertSuccess(await child.send({ operation: "thinking.set", payload: { level: launch.thinking } }), "set subagent thinking level");
+                delete launch.thinking;
+              }
+              run.selectedModel = (await readSelection(child)).model;
+            } while (!run.closing && (run.authorityRevision !== accessRevision() || run.configuring || launch !== run.launch));
             if (run.closing) break;
-            const state = await child.send({ type: "get_state" });
-            assertSuccess(state, "get selected subagent model");
-            const selected = (state.data as { model?: ModelIdentity } | undefined)?.model;
-            run.selectedModel = selected && typeof selected.provider === "string" && typeof selected.id === "string"
-              ? { provider: selected.provider, id: selected.id } : undefined;
-            if (!run.selectedModel || run.selectedModel.provider !== params.provider || run.selectedModel.id !== params.model) {
-              throw new Error(`Subagent model selection mismatch: requested ${params.provider}/${params.model}, selected ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "none"}. No assignment was sent.`);
+            if (!run.selectedModel || run.selectedModel.provider !== launch.provider || run.selectedModel.id !== launch.model) {
+              throw new Error(`Subagent model selection mismatch: requested ${launch.provider}/${launch.model}, selected ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "none"}. No assignment was sent.`);
             }
             writeStatus(run);
             publishSpawnStatus();
@@ -2004,6 +2050,11 @@ export default function spawnExtension(pi: ExtensionAPI) {
           if (run.stopReason) throw new Error(run.stopReason);
           const terminalError = terminalAssistantError(terminalEnd);
           if (terminalError) throw terminalError;
+          if (run.entering && assignment.outcome === "pending") {
+            run.entering = false;
+            run.observing = child.waitForAgentEnd();
+            continue;
+          }
           // Another turn already started (a message arrived as this one ended).
           if (child.busy) { run.observing = child.waitForAgentEnd(); continue; }
           const finalRun = run.lifetime === "bounded" || !!run.worktree;
@@ -2200,6 +2251,86 @@ export default function spawnExtension(pi: ExtensionAPI) {
     publishSpawnStatus();
   }
 
+  /** Writing needs parent authority, the single writer slot, and a parent task workspace. */
+  const assertCanWrite = (accessMode: AccessMode, ctx: ExtensionContext, self?: SpawnRun) => {
+    if (accessMode === "full" && getAccessMode() !== "full") {
+      throw new Error("full-mode subagents require parent access mode full. Run /pi-mode full before delegating unrestricted work.");
+    }
+    if (getAccessMode() !== "edit" && getAccessMode() !== "full") {
+      throw new Error("Writing or isolated subagents require parent access mode edit or full. Run /pi-mode edit before delegating edit work.");
+    }
+    const writer = [...runs.values()].find(run => run !== self && ownsWriter(run));
+    if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
+    if (self && ownsWriter(self)) return;
+    const cwd = executionCwd(ctx);
+    if (!findGitRoot(cwd)) {
+      throw new Error("Writing subagents require a Git repository. Use read-only subagents; the parent applies edits directly.");
+    }
+    // Existing commands may have a writable ancestor (for example /tmp)
+    // covering the not-yet-created child tree, despite denying current trees.
+    assertRepositoryIdle([...repositoryWriteRoots(cwd), canonicalPath(join(workspaceStorageRoot(), "trees"))]);
+    const parentWorkspace = workspaceForContext(cwd, ctx.sessionManager.getSessionFile());
+    if (!parentWorkspace) {
+      throw new Error("Writing subagents require an active parent task workspace. Call workspace with action=enter first.");
+    }
+    if (parentWorkspace.kind === "task" && !sameSessionFile(parentWorkspace.sourceSessionFile, ctx.sessionManager.getSessionFile())) {
+      throw new Error(`Workspace ${parentWorkspace.id} belongs to another conversation; do not spawn writers from a fork of its session.`);
+    }
+    if (isWorkspaceFinalized(parentWorkspace)) {
+      throw new Error(`Workspace ${parentWorkspace.id} has a finalized contribution and cannot host writing subagents.`);
+    }
+  };
+
+  /** Change a live worker in place, or a stopped writer before its next correction. */
+  async function configure(run: SpawnRun, params: { model?: string; thinking?: ThinkingLevel; accessMode?: AccessMode }, ctx: ExtensionContext): Promise<string> {
+    const { thinking, accessMode } = params;
+    if (params.model === undefined && !thinking && !accessMode) throw new Error("configure requires model, thinking or accessMode");
+    const child = run.child;
+    if (retired || run.closing || run.accepting || run.stopReason || !run.launch
+      || (run.settled ? run.execution !== "idle" || !!run.cleanupError : !child)) throw new Error("configure requires a live worker or an idle unaccepted writer");
+    const model = params.model === undefined ? undefined : resolveWorkerModel(ctx, { override: params.model, defaults: {} });
+    if (accessMode && accessMode !== "readonly") {
+      if (run.lifetime === "conversational" && accessMode !== "edit") throw new Error("Conversational workers support readonly or edit access.");
+      assertCanWrite(accessMode, ctx, run);
+    }
+    if (accessMode && accessMode !== run.accessMode) {
+      const previous = { accessMode: run.accessMode, protectedRoots: run.protectedRoots };
+      // Claim the writer slot before the worker can use it.
+      if (!run.worktree) run.protectedRoots = accessMode === "readonly" ? undefined : repositoryWriteRoots(run.childCwd);
+      run.accessMode = accessMode;
+      if (!run.settled) {
+        try {
+          do { await synchronizeAuthority(run); } while (run.authorityRevision !== accessRevision());
+        } catch (error) {
+          // The worker stays fenced until a later synchronization succeeds.
+          Object.assign(run, previous, { authorityRevision: undefined });
+          throw error;
+        }
+      }
+    }
+    let effort: string | undefined = thinking;
+    if (run.settled) {
+      run.launch = { ...run.launch, ...(model && { model: model.id, provider: model.provider }), ...(thinking && { thinking }) };
+    } else if (model || thinking) {
+      if (model) assertSuccess(await child!.send({ operation: "model.set", payload: { provider: model.provider, modelId: model.id } }), "set subagent model");
+      if (model) run.launch = { ...run.launch, model: model.id, provider: model.provider };
+      // Setting a model picks a thinking level for it, so an explicit level goes last.
+      if (thinking) assertSuccess(await child!.send({ operation: "thinking.set", payload: { level: thinking } }), "set subagent thinking level");
+      const selection = await readSelection(child!);
+      run.selectedModel = selection.model;
+      effort = selection.thinking;
+    }
+    if (model) {
+      run.modelSelection = model;
+      if (run.settled) run.selectedModel = undefined;
+    }
+    return [`Configured ${run.id}${run.settled ? " for its next correction" : ""}.`,
+      ...(model ? [`- model: ${model.provider}/${model.id}`] : []),
+      ...(effort ? [`- thinking: ${effort}`] : []),
+      ...(accessMode ? [`- accessMode: ${accessMode}${accessMode !== "readonly" && !run.worktree ? " (the worker must call workspace action=enter before editing)" : ""}`] : []),
+    ].join("\n");
+  }
+
   registerTeamProtocol(pi);
 
   for (const operation of ["spawn.join", "spawn.stop"] as const) {
@@ -2276,7 +2407,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       "For 'use subagents' or 'orchestrate', choose a lifetime per assignment. For 'use a team', favor conversational where supported. For 'use one-shot subagents', explicitly use bounded. Honor explicit lifetime instructions.",
       "Delegate approved implementation with sufficient context, settled behavior, explicit file ownership, acceptance criteria, and evidence requirements. Keep user decisions and overall scope in the parent.",
       "Give each worker a concise slug for compact labels and a descriptive title for detail views.",
-      "Discover profiles and resolved model identities with spawn_control action=models. Use defaults without asking; obtain user authorization before selecting alternatives unless already authorized for this scope. Never inspect credentials or guess provider IDs. Unknown/unavailable selections fail without substitution; model configuration changes apply only to new workers.",
+      "Discover profiles and resolved model identities with spawn_control action=models. Use defaults without asking; obtain user authorization before selecting alternatives unless already authorized for this scope. Never inspect credentials or guess provider IDs. Unknown/unavailable selections fail without substitution; edits to configured defaults apply only to new workers.",
       "spawn defaults to background. If your response depends on the subagent result, call spawn_control with action=join or join_all before answering.",
       "Prefer researcher for investigation and summarization, reviewer for review, verifier for verification, and worker for self-contained tasks requiring file changes.",
       "Use accessMode=readonly for research, planning, review, and verification. Delegate file changes with accessMode=edit and worktree isolation. One writer owns the slot through input waits, completion and review until acceptance/cleanup or explicit discard resolves it. Parent repository writes and unsandboxed Bash are blocked during ownership; sandboxed read commands remain available. There is no concurrent-writer override.",
@@ -2304,7 +2435,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("none"),
         Type.Literal("worktree"),
       ], { description: "Isolation mode. Defaults to worktree for writing access and none for readonly." })),
-      model: Type.Optional(Type.String({ description: "User-authorized exact provider/model-id override (or unique exact bare ID). Otherwise: YAML subagents.models role default, profile model, then parent. No fuzzy matching or silent substitution. Existing workers retain their model for corrections." })),
+      model: Type.Optional(Type.String({ description: "User-authorized exact provider/model-id override (or unique exact bare ID). Otherwise: YAML subagents.models role default, profile model, then parent. No fuzzy matching or silent substitution. Change an existing worker with spawn_control action=configure." })),
       timeoutSeconds: Type.Optional(Type.Number({ description: "Assignment timeout in seconds, including permission waits. Defaults to 1800. Conversational review/idle time does not consume the timeout; each follow-up starts a new deadline." })),
     }),
     executionMode: "sequential",
@@ -2334,12 +2465,6 @@ export default function spawnExtension(pi: ExtensionAPI) {
       if (!ACCESS_MODES.includes(accessMode)) {
         throw new Error(`Invalid accessMode: ${String(params.accessMode)}`);
       }
-      if (accessMode === "edit" && getAccessMode() !== "edit" && getAccessMode() !== "full") {
-        throw new Error("edit-mode spawned subagents require parent access mode edit or full. Run /pi-mode edit before delegating edit work.");
-      }
-      if (accessMode === "full" && getAccessMode() !== "full") {
-        throw new Error("full-mode spawned subagents require parent access mode full. Run /pi-mode full before delegating unrestricted work.");
-      }
       const isolation = parseIsolationMode(params.isolation, accessMode);
       const lifetime = params.lifetime ?? (accessMode === "edit" && isolation === "worktree" ? "conversational" : "bounded");
       if (lifetime === "conversational" && !((accessMode === "readonly" && isolation === "none") || (accessMode === "edit" && isolation === "worktree"))) {
@@ -2348,31 +2473,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       if (accessMode !== "readonly" && isolation !== "worktree") {
         throw new Error("Writing subagents must use worktree isolation");
       }
-      if (accessMode !== "readonly" || isolation === "worktree") {
-        const writer = [...runs.values()].find(ownsWriter);
-        if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
-        // Existing commands may have a writable ancestor (for example /tmp)
-        // covering the not-yet-created child tree, despite denying current trees.
-        assertRepositoryIdle([...repositoryWriteRoots(executionCwd(ctx)), canonicalPath(join(workspaceStorageRoot(), "trees"))]);
-      }
-      if (isolation === "worktree") {
-        if (getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Isolated workers require parent edit or full access mode");
-        if (!findGitRoot(executionCwd(ctx))) {
-          throw new Error("Isolated writing subagents require a Git repository. Use read-only subagents; the parent applies edits directly.");
-        }
-        const parentWorkspace = workspaceForContext(executionCwd(ctx), ctx.sessionManager.getSessionFile());
-        if (!parentWorkspace) {
-          throw new Error("Isolated writing subagents require an active parent task workspace. Call workspace with action=enter first.");
-        }
-        if (parentWorkspace.kind === "task" && !sameSessionFile(parentWorkspace.sourceSessionFile, ctx.sessionManager.getSessionFile())) {
-          throw new Error(`Workspace ${parentWorkspace.id} belongs to another conversation; do not spawn writers from a fork of its session.`);
-        }
-        if (isWorkspaceFinalized(parentWorkspace)) {
-          throw new Error(
-            `Workspace ${parentWorkspace.id} has a finalized contribution and cannot host writing subagents.`,
-          );
-        }
-      }
+      if (accessMode !== "readonly" || isolation === "worktree") assertCanWrite(accessMode, ctx);
 
       const modelSelection = resolveWorkerModel(ctx, {
         override: params.model, role: subagent?.name ?? params.role?.trim(), profile: subagent,
@@ -2419,13 +2520,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
     name: "spawn_control",
     defaultActive: false,
     label: "Control Subagents",
-    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. Join returns when workers report, go idle without a report, or request permission. A returned permission request requires a response before waiting on that worker again. Use approve/deny with the live request handle. Approval beyond the parent's current authority requires the existing user approval UI. Answer worker questions with the team tool. Followup requests corrections from an idle unaccepted conversational edit worker, or another assignment from a readonly worker. Close ends the conversation; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new worker and baseline.",
+    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. Join returns when workers report, go idle without a report, or request permission. A returned permission request requires a response before waiting on that worker again. Use approve/deny with the live request handle. Approval beyond the parent's current authority requires the existing user approval UI. Answer worker questions with the team tool. Configure changes a worker's model, thinking or access without restarting it. Followup requests corrections from an idle unaccepted conversational edit worker, or another assignment from a readonly worker. Close ends the conversation; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new worker and baseline.",
     promptSnippet: "Inspect worker results; followup or close conversational workers; accept changes explicitly.",
     promptGuidelines: [
       "Use models to discover current role defaults, resolved provider/model identities, availability errors, and profile sources without reading credentials. Use configured defaults without asking; alternatives require user authorization for the relevant scope.",
       "Use spawn_control join or join_all before answering if your response depends on background subagent results.",
       "Answer permission requests with approve/deny using the live request handle, and worker questions with the team tool. Prefer wait=true to continue waiting in the same call unless other workers or requests need attention. Never poll, infer user consent, or approve from a summary.",
       "Use followup for corrections to an idle unaccepted conversational edit worker, or further readonly assignments. After acceptance, start a new writer with a fresh workspace. Close ends the conversation; stop cancels work but does not release its contribution. Use discard to dispose a quiescent unwanted contribution. accept is the only integration action; inspection never applies a patch.",
+      "Use configure to change an existing worker's model, thinking or access instead of replacing it. A different model needs user authorization. After raising a worker's access, tell it with followup or team; it enters its own worktree with the workspace tool.",
       "If accept reports integration=needs_parent, inspect the retained patch/worktree before deciding how to resolve it. Acceptance retains existing parent-mode, baseline, cleanup, and conflict safeguards.",
     ],
     parameters: Type.Object({
@@ -2439,6 +2541,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("approve"),
         Type.Literal("deny"),
         Type.Literal("followup"),
+        Type.Literal("configure"),
         Type.Literal("close"),
         Type.Literal("report"),
         Type.Literal("diff"),
@@ -2453,7 +2556,10 @@ export default function spawnExtension(pi: ExtensionAPI) {
       runtimeId: Type.Optional(Type.String({ description: "Legacy permission child runtime ID." })),
       parentRuntimeId: Type.Optional(Type.String({ description: "Legacy permission parent runtime ID." })),
       message: Type.Optional(Type.String({ minLength: 1, description: "Follow-up assignment. Never user consent or permission approval." })),
-      id: Type.Optional(Type.String({ description: "Spawn id for status/join/stop." })),
+      model: Type.Optional(Type.String({ description: "Configure only. User-authorized exact provider/model-id, or unique exact bare ID. Takes effect at the worker's next model request." })),
+      thinking: Type.Optional(Type.Union(THINKING_LEVELS.map(level => Type.Literal(level)), { description: "Configure only. Thinking level; clamped to what the model supports." })),
+      accessMode: Type.Optional(Type.Union(ACCESS_MODES.map(mode => Type.Literal(mode)), { description: "Configure only. New access limit, still bounded by the parent's mode. Write access claims the single writer slot." })),
+      id: Type.Optional(Type.String({ description: "Spawn id for status/join/stop/configure." })),
       ids: Type.Optional(Type.Array(Type.String(), { description: "Optional spawn ids for join_all or stop." })),
     }),
     executionMode: "sequential",
@@ -2462,6 +2568,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
       const allRuns = Array.from(runs.values());
       if (params.wait !== undefined && !["approve", "deny", "followup"].includes(params.action)) throw new Error("wait requires approve, deny or followup");
       if (params.permissionLifetime !== undefined && params.action !== "approve") throw new Error("Only approve accepts permissionLifetime");
+      if (params.action !== "configure" && (params.model !== undefined || params.thinking !== undefined || params.accessMode !== undefined)) {
+        throw new Error("Only configure accepts model, thinking and accessMode");
+      }
       if (params.request !== undefined && params.action !== "approve" && params.action !== "deny") throw new Error("Only approve and deny accept a permission handle");
       const joinWorker = (run: SpawnRun, acknowledgment?: string, decision?: ReturnType<typeof spawnDisplayDetails>) =>
         finalizeJoin([run], signal, "tool", (waitedMs) => {
@@ -2602,6 +2711,21 @@ export default function spawnExtension(pi: ExtensionAPI) {
         const summary = "Permission " + request.id + ": " + request.state + (request.state === "approved" ? " (" + lifetime + ")" : "") + ".";
         if (params.wait) return joinWorker(run, summary, details());
         return { content: [{ type: "text", text: summary }], details: details() };
+      }
+
+      if (params.action === "configure") {
+        const run = getRun(params.id);
+        const change = configure(run, params, ctx);
+        // The run loop waits for this before it checks the model or assigns work.
+        run.configuring = change.then(() => undefined, () => undefined);
+        try {
+          const text = await change;
+          return { content: [{ type: "text", text }], details: spawnDisplayDetails("configure", [runDisplayFields(run)]) };
+        } finally {
+          run.configuring = undefined;
+          writeStatus(run);
+          publishSpawnStatus();
+        }
       }
 
       if (params.action === "followup" || params.action === "accept" || params.action === "report"

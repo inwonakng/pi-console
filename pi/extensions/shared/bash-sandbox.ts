@@ -183,7 +183,9 @@ async function runUnsandboxed(
   admit: () => Promise<void>,
 ): Promise<{ exitCode: number | null }> {
   assertAuthority();
-  if (subagentProtectedRoots().length) throw new Error("Unsandboxed Bash is blocked while a child owns an unresolved contribution.");
+  if (subagentProtectedRoots().length) throw new Error(process.env.PI_SPAWN_WORKER_ID
+    ? "Unsandboxed Bash requires a worktree. Call workspace with action=enter first."
+    : "Unsandboxed Bash is blocked while a child owns an unresolved contribution.");
   const authorization = await requestPermission(ctx, { kind: "unsandboxed", scope: command, cwd }, "bash",
     { text: command, filetype: "sh" }, onSessionGrant, true, { modelPreview: { text: command, filetype: "sh" } });
   sealAuthority();

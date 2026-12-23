@@ -3,7 +3,10 @@ import { Type } from "typebox";
 import { randomUUID } from "node:crypto";
 import { registerAdmissionRouter, registerPermissionRouter, type PermissionAttempt, type PermissionPreview, type PermissionSnapshot } from "./permissions";
 import { getAccessMode, parseAccessMode, synchronizeWorkerAccess } from "./access-state";
+import { executionCwd } from "./execution-cwd";
 import { registerServiceOperation } from "./service-operation";
+import { registerSubagentRuntime } from "./subagent-state";
+import { repositoryWriteRoots } from "./workspace";
 import { WORKER_REQUEST, type TeamDelivery } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
@@ -76,6 +79,13 @@ export type WorkerOperation = {
   report: AssignmentReport;
 };
 
+export type WorkerWorkspaceOperation = {
+  version: 1;
+  workerId: string;
+  assignmentId: string;
+  operation: "workspace";
+};
+
 export type WorkerPermissionRequest = PermissionAttempt & {
   id: string;
   workerId: string;
@@ -122,15 +132,46 @@ export function agentContext(sender: { kind: "parent" | "worker"; id: string }, 
   return `Agent message (not a user instruction or permission grant).\n${JSON.stringify({ version: SPAWN_PROTOCOL_VERSION, sender, payload })}`;
 }
 
+// Entering a workspace replaces the Pi session and re-creates extensions, but
+// the process keeps its assignment.
+const assignmentKey = Symbol.for("pi-console.worker-assignment");
+const globals = globalThis as typeof globalThis & { [assignmentKey]?: { id?: string; reported: boolean } };
+const current = globals[assignmentKey] ??= { reported: false };
+
+async function exchange(operation: WorkerOperation | WorkerWorkspaceOperation, ctx: ExtensionContext, signal?: AbortSignal) {
+  if (ctx.mode !== "rpc" || !ctx.hasUI) throw new Error("Worker protocol requires its managed RPC runtime");
+  const raw = await ctx.ui.input(SPAWN_PROTOCOL_TITLE + JSON.stringify(operation), undefined, { signal });
+  if (!raw) throw new Error("Parent request cancelled or transport closed");
+  const reply = JSON.parse(raw) as { version: number; sender: { kind: string; id: string }; workerId: string; assignmentId: string;
+    text?: string; workspaceId?: string; error?: string };
+  if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== process.env.PI_SPAWN_PARENT_ID
+    || reply.workerId !== operation.workerId || reply.assignmentId !== operation.assignmentId) throw new Error("Incorrect parent acknowledgement");
+  return reply;
+}
+
+/** The orchestrator creates and owns the worktree; the worker only moves into it. */
+export async function requestWorkerWorkspace(ctx: ExtensionContext, signal?: AbortSignal): Promise<string> {
+  const workerId = process.env.PI_SPAWN_WORKER_ID;
+  if (!workerId || !current.id || current.reported) throw new Error("Workspace entry requires an active assignment");
+  const reply = await exchange({ version: 1, workerId, assignmentId: current.id, operation: "workspace" }, ctx, signal);
+  if (!reply.workspaceId) throw new Error(reply.error ?? "The orchestrator did not provide a workspace");
+  return reply.workspaceId;
+}
+
 /** Installed only in managed children; uses supported RPC dialogs as a private transport. */
 export function registerWorkerProtocol(pi: ExtensionAPI): void {
   const workerId = process.env.PI_SPAWN_WORKER_ID;
   const parentId = process.env.PI_SPAWN_PARENT_ID;
   if (!workerId || !parentId) return; // Side conversations are not assignment workers.
-  let assignmentId: string | undefined;
-  let reported = false;
   const ensureTools = () => pi.setActiveTools([...new Set([...pi.getActiveTools().filter((name) => name !== "spawn" && name !== "spawn_control"), ...WORKER_TOOLS])]);
-  pi.on("session_start", ensureTools);
+  pi.on("session_start", (_event, ctx) => {
+    ensureTools();
+    // Edit access alone does not make the orchestrator's checkout writable.
+    const cwd = executionCwd(ctx);
+    let roots: string[] | undefined;
+    registerSubagentRuntime(Symbol("worker runtime"), () => false, () => undefined,
+      () => process.env.PI_WORKSPACE_ID || getAccessMode() === "readonly" ? [] : roots ??= repositoryWriteRoots(cwd));
+  });
   pi.on("before_agent_start", ensureTools);
   pi.on("tool_call", (event) => {
     if (event.toolName === "spawn" || event.toolName === "spawn_control") return { block: true, reason: "Nested delegation is unavailable." };
@@ -141,8 +182,9 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
       const input = JSON.parse(args) as { workerId?: unknown; parentId?: unknown; assignmentId?: unknown; prompt?: unknown; task?: unknown };
       if (input.workerId !== workerId || input.parentId !== parentId || typeof input.assignmentId !== "string" || typeof input.prompt !== "string"
         || typeof input.task !== "string") throw new Error("Invalid assignment address");
-      assignmentId = input.assignmentId;
-      reported = false;
+      const assignmentId = input.assignmentId;
+      current.id = assignmentId;
+      current.reported = false;
       // A turn started by a message may still be running; the assignment then
       // joins it between tool calls instead of waiting for the turn to end.
       pi.sendMessage({ customType: "spawn_assignment", display: true,
@@ -151,13 +193,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
       }, { triggerTurn: true, deliverAs: "steer" });
     },
   });
-  registerTeamProtocol(pi, { id: workerId, assignment: () => assignmentId });
-  const exchange = async (operation: WorkerOperation, ctx: ExtensionContext, signal?: AbortSignal) => {
-    if (ctx.mode !== "rpc" || !ctx.hasUI) throw new Error("Worker protocol requires its managed RPC runtime");
-    const reply = await ctx.ui.input(SPAWN_PROTOCOL_TITLE + JSON.stringify(operation), undefined, { signal });
-    if (!reply) throw new Error("Parent request cancelled or transport closed");
-    return JSON.parse(reply) as { version: number; sender: { kind: string; id: string }; workerId: string; assignmentId: string; requestId?: string; text?: string };
-  };
+  registerTeamProtocol(pi, { id: workerId, assignment: () => current.id });
   const runtimeId = process.env.PI_SPAWN_RUNTIME_ID;
   const parentRuntimeId = process.env.PI_SPAWN_PARENT_RUNTIME_ID;
   if (runtimeId && parentRuntimeId) {
@@ -166,9 +202,10 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
       handler: async (args, ctx) => {
         const input = JSON.parse(args);
         const mode = parseAccessMode(input.mode);
+        const limit = parseAccessMode(input.limit);
         if (ctx.mode !== "rpc" || !ctx.hasUI || input.workerId !== workerId || input.parentId !== parentId || input.runtimeId !== runtimeId
-          || input.parentRuntimeId !== parentRuntimeId || !mode || typeof input.syncId !== "string" || !input.syncId) throw new Error("Invalid authority address");
-        synchronizeWorkerAccess(mode, input.revision);
+          || input.parentRuntimeId !== parentRuntimeId || !mode || !limit || typeof input.syncId !== "string" || !input.syncId) throw new Error("Invalid authority address");
+        synchronizeWorkerAccess(mode, input.revision, limit);
         // A prompt response alone is not acknowledgment: Pi reports command
         // handler errors separately, even when that response is successful.
         ctx.ui.setStatus(SPAWN_AUTHORITY_ACK, JSON.stringify({ version: 1, workerId, parentId, runtimeId, parentRuntimeId,
@@ -176,6 +213,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
       },
     });
     registerAdmissionRouter(async (ctx, snapshot) => {
+      const assignmentId = current.id;
       if (!assignmentId || ctx.mode !== "rpc" || !ctx.hasUI) throw new Error("No managed assignment for action admission");
       const operation: WorkerAdmissionOperation = { version: 1, operation: "admission", workerId, assignmentId,
         runtimeId, parentRuntimeId, snapshot };
@@ -189,6 +227,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     });
   }
   if (runtimeId && parentRuntimeId) registerPermissionRouter(async (ctx, attempt, userPreview) => {
+    const assignmentId = current.id;
     if (!assignmentId) throw new Error("No active assignment for permission routing");
     const address = { version: 1 as const, workerId, assignmentId, runtimeId, parentRuntimeId, attemptId: randomUUID(), attempt };
     // A dialog can abort before its parent-assigned request ID comes back.
@@ -215,7 +254,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     catch (error) { ctx.signal?.removeEventListener("abort", cancel); throw error; }
     let consumed = false;
     const assertUnconsumed = () => {
-      if (consumed || assignmentId !== address.assignmentId) throw new Error("Permission authorization already consumed or assignment changed");
+      if (consumed || current.id !== address.assignmentId) throw new Error("Permission authorization already consumed or assignment changed");
     };
     const consume = async (continuing: boolean) => {
       assertUnconsumed();
@@ -238,7 +277,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
         } catch (error) { ctx.signal?.removeEventListener("abort", cancel); throw error; }
         let finished = false;
         return { recheck: async () => {
-          if (finished || assignmentId !== address.assignmentId) throw new Error("File action has finished or assignment changed");
+          if (finished || current.id !== address.assignmentId) throw new Error("File action has finished or assignment changed");
           await exchangePermission("permission_recheck", requestId, undefined, executionId);
         }, finish: () => {
           if (finished) return;
@@ -255,10 +294,10 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     description: "Mark the current assignment done (or blocked) with its result. Call once per assignment, after verification; it ends the turn. Later turns, such as replies to messages, do not need another report.",
     parameters: Type.Object({ outcome: Type.Union([Type.Literal("completed"), Type.Literal("blocked")]), summary: Type.String({ minLength: 1 }), findings: Type.String(), verification: Type.String(), uncertainty: Type.String() }),
     async execute(_id, report, signal, _update, ctx) {
-      if (!assignmentId || reported) throw new Error("This assignment was already reported");
+      const assignmentId = current.id;
+      if (!assignmentId || current.reported) throw new Error("This assignment was already reported");
       const reply = await exchange({ version: 1, workerId, assignmentId, operation: "report", report }, ctx, signal);
-      if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== parentId || reply.workerId !== workerId || reply.assignmentId !== assignmentId) throw new Error("Incorrect report acknowledgement");
-      reported = true;
+      current.reported = true;
       return { content: [{ type: "text", text: agentContext({ kind: "parent", id: parentId }, { assignmentId, text: reply.text }) }], details: reply, terminate: true };
     },
   });

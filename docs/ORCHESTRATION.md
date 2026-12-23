@@ -34,7 +34,7 @@ Overrides and profile model strings accept exact `provider/model-id` references.
 
 Use configured defaults without asking. Selecting an alternative requires user authorization for the relevant scope; an agent's own assertion or summary is not that authorization. This is model-facing policy, not a new permission-grant mechanism. No personal YAML is edited by the package. Use Pi's `/model` picker to identify exact provider/model IDs and configure authentication through Pi, not by reading credential files. Display names such as Astra or 6.1 Sol do not establish registry identities.
 
-These defaults select spawned workers only. Select/save the orchestrator's parent model with Pi's existing `/model` interface. A YAML `orchestrator` entry would be an ordinary spawn role, not an automatic switch of the parent model. Existing workers retain their original provider/model, including conversational corrections resumed after process cleanup. Editing YAML or changing the parent's model affects new workers only.
+These defaults select spawned workers only. Select/save the orchestrator's parent model with Pi's existing `/model` interface. A YAML `orchestrator` entry would be an ordinary spawn role, not an automatic switch of the parent model. Editing YAML or changing the parent's model affects new workers only. An existing worker keeps its provider/model until the orchestrator changes it with `configure`.
 
 ## Discover roles and inspect selection
 
@@ -48,13 +48,25 @@ Profiles resolve bundled -> personal -> trusted project overrides. Discovery use
 
 Worker list/status results, status artifacts, and `pi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Worker list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
 
+## Change an existing worker
+
+`spawn_control({action: "configure", id, model?, thinking?, accessMode?})` changes a worker without restarting it or losing its conversation. `model` uses the same exact references and authorization policy as `spawn.model`. Setting a model also selects a thinking level for it; pass `thinking` to choose one. Levels are clamped to what the model supports.
+
+- **Running or idle worker:** model and thinking apply from its next model request. Access changes apply once the worker acknowledges them.
+- **Writer stopped for review:** the changes apply when `followup` resumes it.
+- **Closed, stopped or accepted worker:** cannot be configured.
+
+`accessMode` sets the worker's limit, which never exceeds the parent's current mode. Raising it above readonly needs parent edit or full access, an active task workspace, and the free writer slot. Conversational workers support readonly or edit.
+
+A worker with write access but no worktree cannot change the repository until it calls `workspace` with `action=enter`. That creates the same child worktree as `isolation: "worktree"`, based on the parent's current workspace, and is reviewed with `diff` and `accept` in the same way. Workers can only use `enter` and `status`; integration stays with the orchestrator. Restricted profiles need `edit`, `write` and `workspace` in `tools`, because the tool list is fixed when the worker starts. The bundled profiles include them.
+
 ## Delegate and review
 
 Each `spawn` call requires a `slug` for compact worker labels and a descriptive `title` for detail views. Use 1–4 lowercase words of letters or numbers joined by single hyphens for the slug (for example, `backend-review`). Titles are cleaned to one line and capped at 80 characters. Follow-ups keep the worker's original label.
 
 "Use subagents" and "orchestrate" select lifetimes per assignment. "Use a team" favors conversational workers where supported; "use one-shot subagents" uses bounded workers. If no lifetime is set on a spawn call, it defaults to bounded except for isolated edit, which defaults to conversational.
 
-Both lifetimes support team messages and permission requests. Conversational lifetime supports readonly workers without isolation and isolated edit workers; edit conversations accept corrections only before acceptance. Workers deliver the result with `spawn_report` once per assignment. Only conversational readonly workers without isolation can wait for clarification by ending a turn without a report. Other workers report `blocked` if missing context prevents them from continuing. Restricted profiles retain `team` and `spawn_report`, while nested spawn/control are unavailable.
+Both lifetimes support team messages and permission requests. Conversational workers start readonly without isolation or as isolated edit workers; edit conversations accept corrections only before acceptance. Workers deliver the result with `spawn_report` once per assignment. Only conversational workers without a worktree can wait for clarification by ending a turn without a report. Other workers report `blocked` if missing context prevents them from continuing. Restricted profiles retain `team` and `spawn_report`, while nested spawn/control are unavailable.
 
 Only one unresolved writer is supported. The parent cannot write the repository or run unsandboxed Bash while a child owns a contribution, including during input waits, review, failure, and cleanup. There is no override. Readonly research/review can run in parallel. Inspect with `join`, `status`, `report`, and `diff`; none integrate. Answer worker questions with `team` messages, permissions through `approve`/`deny` with exact request/runtime identities and the existing approval UI. Request conversational corrections with `followup`, review again, then `accept` explicitly. After acceptance, further writing needs a new worker/baseline. `stop` retains ownership; `discard` explicitly disposes a quiescent unwanted contribution. Final parent integration keeps the configured integration policy.
 

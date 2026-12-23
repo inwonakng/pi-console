@@ -47,7 +47,7 @@ export function setAccessMode(mode: AccessMode): void {
   const ceiling = workerAccessCeiling();
   if ((ceiling && effectiveWorkerMode(mode, ceiling) !== mode)
     || (state.parentMode && effectiveWorkerMode(mode, state.parentMode) !== mode)) {
-    throw new Error("Worker access mode exceeds its immutable ceiling or current parent authority.");
+    throw new Error("Worker access mode exceeds its assigned limit or current parent authority.");
   }
   if (state.accessMode === mode) return;
   state.accessMode = mode;
@@ -91,13 +91,13 @@ export function effectiveWorkerMode(parent: AccessMode, ceiling: AccessMode): Ac
 export function parentAccessRevision(): number | undefined { return state.parentRevision; }
 
 /** Only the addressed private parent protocol calls this, never session history. */
-export function synchronizeWorkerAccess(mode: AccessMode, revision: number): void {
-  const ceiling = workerAccessCeiling();
-  if (!ceiling || !Number.isSafeInteger(revision) || revision < 0
+export function synchronizeWorkerAccess(mode: AccessMode, revision: number, limit: AccessMode): void {
+  if (!workerAccessCeiling() || !Number.isSafeInteger(revision) || revision < 0
     || state.parentRevision !== undefined && revision < state.parentRevision) throw new Error("Stale worker authority synchronization");
   state.parentMode = mode;
   state.parentRevision = revision;
-  const effective = effectiveWorkerMode(mode, ceiling);
+  state.workerCeiling = limit;
+  const effective = effectiveWorkerMode(mode, limit);
   if (state.accessMode !== effective) { state.accessMode = effective; invalidateAccessAuthority("mode"); }
 }
 

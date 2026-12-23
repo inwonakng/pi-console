@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { object, type PiEvent } from "./pi-records.js";
+import { nativeCommand, validNative, type NativeOperation } from "./session-operations.js";
 import type { PiProcess, PiProcessOptions } from "./pi-process.js";
 
 // Only the owning Pi process has this channel. Session subscribers see normal
@@ -107,6 +108,9 @@ export class WorkerSession {
     const cmd = input.command;
     if (!object(cmd)) throw new Error("Invalid assignment command");
     if (cmd.type === "get_state" || cmd.type === "get_last_assistant_text") return process.request({ type: cmd.type });
+    if ((cmd.operation === "model.set" || cmd.operation === "thinking.set") && object(cmd.payload) && validNative(cmd.operation, cmd.payload)) {
+      return process.request(nativeCommand(cmd as NativeOperation));
+    }
     if (cmd.type !== "prompt" || typeof cmd.message !== "string" || !/^\/spawn-(authority|assignment) /.test(cmd.message)) throw new Error("Invalid assignment command");
     const assignment: unknown = cmd.message.startsWith("/spawn-assignment ") ? JSON.parse(cmd.message.slice("/spawn-assignment ".length)) : undefined;
     let dispatched: typeof this.assigned;

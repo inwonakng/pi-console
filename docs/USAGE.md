@@ -602,8 +602,10 @@ status for the worktree and origin after this session's sandbox commands finish
 cleanup. Use it to check unexpected files reported by sandboxed `git status`:
 Linux sandbox protection placeholders can appear only in the command's view.
 
-The bundled `researcher`, `reviewer`, and `verifier` profiles use read-only
-access. `worker` edits in an isolated child worktree. Custom profiles go in
+The bundled `researcher`, `reviewer`, and `verifier` profiles start with
+read-only access. The orchestrator can raise a live worker to edit access, or
+change its model or thinking level, with `spawn_control action=configure`.
+`worker` edits in an isolated child worktree. Custom profiles go in
 `~/.pi/agent/agents/` or a trusted project's `.pi/agents/`; project profiles
 override user profiles, which override bundled profiles with the same name.
 

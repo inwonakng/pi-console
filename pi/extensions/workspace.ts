@@ -20,6 +20,7 @@ import { workspaceToolBlock } from "./shared/workspace-policy";
 import { previewPush, type PushPlan } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
+import { requestWorkerWorkspace } from "./shared/spawn-protocol";
 import { projectTrustReady } from "./shared/project-trust";
 import { hasRunningSubagents, subagentHistoryBlockReason } from "./shared/subagent-state";
 import {
@@ -74,6 +75,13 @@ import {
 const WORKSPACE_ACTIONS = ["enter", "status", "list", "integrate", "discard", "revert", "undo"] as const;
 type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo"]);
+
+// Workers move into a worktree the orchestrator owns and integrates.
+const worker = !!process.env.PI_SPAWN_WORKER_ID;
+const WORKER_GUIDANCE = [
+  "With write access and no worktree, call workspace with action=enter as the only tool call in that response before editing the repository. Wait for the cwd switch. Reuse that worktree for the rest of the assignment and its corrections.",
+  "Workers can only use action=enter (without other parameters) and action=status. The orchestrator integrates or discards your changes after spawn_report.",
+];
 
 const REVIEW_ACTION = "Review / modify";
 const PUSH_ACTION = "Commit, push and return";
@@ -414,7 +422,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
     // Persist the notice alongside the next prompt, never starting a turn just
     // for a setting change. Compare only the active, post-compaction branch.
-    if (!options.toolGuidelines.workspace.length) return;
+    if (worker || !options.toolGuidelines.workspace.length) return;
     const last = ctx.sessionManager.buildContextEntries().findLast(entry => entry.type === "custom_message" && entry.customType === MODE_NOTICE);
     const message = integrationNotice();
     if (last?.type !== "custom_message" || last.content !== message.content) return { message };
@@ -430,7 +438,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (!hasLocation && (last || executionCwd(ctx) !== ctx.sessionManager.getHeader()?.cwd)) {
       messages.push({ role: "custom", customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice });
     }
-    if (toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
+    if (!worker && toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
       const mode = messages.findLast(message => message.role === "custom" && message.customType === MODE_NOTICE);
       const current = integrationNotice();
       if (mode?.role !== "custom" || mode.content !== current.content) {
@@ -458,8 +466,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const file = sessionFile(ctx);
       const continuation = getWorkspaceContinuation(file);
       const record = loadWorkspace(args.trim());
-      if (!record || record.kind !== "task" || !record.retained || isWorkspaceFinalized(record)
-        || !sameSessionFile(record.sourceSessionFile, sessionFile(ctx))) {
+      const owned = worker ? record?.kind === "child" && record.id === process.env.PI_WORKSPACE_ID
+        : record?.kind === "task" && sameSessionFile(record.sourceSessionFile, sessionFile(ctx));
+      if (!record || !owned || !record.retained || isWorkspaceFinalized(record)) {
         setPendingWorkspace(undefined);
         if (continuation) clearWorkspaceContinuation(continuation);
         publishWorkspaceState(ctx);
@@ -482,6 +491,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!moved) throw new Error("Workspace switch was cancelled.");
         return moved;
       } catch (error) {
+        // A worker outside its worktree stays barred from the orchestrator's checkout.
+        if (worker) delete process.env.PI_WORKSPACE_ID;
         const pendingContinuation = getWorkspaceContinuation(file);
         if (!pendingContinuation || pendingContinuation === continuation) {
           const transitionPending = getPendingWorkspaceId() !== undefined;
@@ -684,7 +695,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     exposure: available ? "direct" : "hidden",
     description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/session IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup.",
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
-    promptGuidelines: [
+    promptGuidelines: worker ? WORKER_GUIDANCE : [
       "Before editing a different Git repository, use workspace action=enter projectDir=<absolute checkout path> instead of writing directly. Use projectDir or id to switch between unfinished tasks. Integrate each separately; integration or discard returns to the previous unfinished task or session home.",
       "Before making implementation changes with edit or write inside the git repository containing the current session cwd, call workspace with action=enter as the only tool call in that assistant response, unless the current session is already in an associated workspace. Ignored context files (AGENTS.md, CLAUDE.md) and the project .pi directory are carried over automatically and integrated like selected ignored files; installed .pi packages are shared, not integrated. To edit other existing ignored files, provide their paths relative to the original cwd in ignoredFiles on the first enter call; those files are copied and later integrated. Wait for the cwd switch before using more tools.",
       "Temporary probes, scripts, and generated artifacts may be created under $TMPDIR without entering a workspace; keep them outside the repository and remove them when finished.",
@@ -725,6 +736,19 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (action === "list") {
         const { text, details } = workspaceList(params.offset, params.limit);
         return { content: [{ type: "text", text }], details };
+      }
+      if (worker) {
+        if (action !== "enter") throw new Error("Workers can only enter or inspect a workspace; the orchestrator integrates and discards changes.");
+        if (Object.keys(params).some(key => key !== "action")) throw new Error("Workers enter the orchestrator's workspace; action=enter takes no other parameters.");
+        const assigned = process.env.PI_WORKSPACE_ID;
+        if (assigned) return { content: [{ type: "text", text: `Already in workspace ${assigned}.` }], details: loadWorkspace(assigned) };
+        assertBashTransitionAllowed();
+        const record = loadWorkspace(await requestWorkerWorkspace(ctx, signal));
+        if (!record) throw new Error("The orchestrator's workspace record is unavailable.");
+        process.env.PI_WORKSPACE_ID = record.id;
+        publishWorkspaceContinuation(ctx, record.id);
+        queueCommand(pi, `/pi-workspace-enter ${record.id}`);
+        return { content: [{ type: "text", text: `Workspace ${record.label} is ready. Cwd switch to ${record.workspaceCwd} is queued; wait before using repository tools.` }], details: record, terminate: true };
       }
       if (params.commitMessage !== undefined && action !== "integrate") throw new Error("commitMessage only applies to action=integrate.");
       if (params.reason !== undefined && action !== "revert" && action !== "undo") throw new Error("reason only applies to action=undo or action=revert.");
@@ -1036,9 +1060,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     // Keep recovery available when a previously assigned workspace is missing.
     const available = !!gitRoot || !!getExpectedWorkspaceMissing();
     const guidance = [
-      active?.kind === "child"
-        ? "Reuse the assigned child workspace. Do not enter or integrate a task workspace; the parent integrates your changes through spawn_control."
-        : "After completing and verifying changes in an active task workspace, call workspace with action=integrate. Direct edits outside a task workspace need no integration.",
+      "After completing and verifying changes in an active task workspace, call workspace with action=integrate. Direct edits outside a task workspace need no integration.",
       autoCommit || getIntegrationMode() === "allowed-push" || active?.reverts || active?.integrationCommit
         ? "Workspace integration commits are enabled. Supply a descriptive commitMessage. Revert integrations always create a commit."
         : "Automatic integration commits are disabled by user configuration; normal integration applies changes uncommitted.",
