@@ -1,5 +1,5 @@
 -- Attachments own UI/drafts only. Typed lifecycle requests execute on the owner.
-local M = { config = { access_modes = { "readonly", "ask", "edit", "full" },
+local M = { config = { access_modes = { "readonly", "ask", "edit", "auto", "full" },
 	integration_modes = { "ask", "allowed", "allowed-push" } } }
 local tree = require("pi-integration.tree")
 local layout = require("pi-integration.layout")
@@ -1817,7 +1817,8 @@ advance_start = function()
 	end
 	if start.busy or snapshot.phase ~= "ready" then return end
 	start.context = stamp()
-	for _, operation in ipairs({ "access.set", "integration.set", "model.set", "thinking.set" }) do
+	-- Model first: auto access checks a classifier for the model's provider.
+	for _, operation in ipairs({ "model.set", "thinking.set", "access.set", "integration.set" }) do
 		local payload = pending_settings[operation]
 		if payload then
 			start.busy = true
@@ -2480,7 +2481,7 @@ local function cycle_setting(operation, values, value)
 	setting(operation, { mode = values[index % #values + 1] })
 end
 function M.set_access_mode(mode) setting("access.set", { mode = mode }) end
-function M.pick_access_mode() pick_setting("access.set", M.config.access_modes or { "readonly", "ask", "edit", "full" }, "Access mode") end
+function M.pick_access_mode() pick_setting("access.set", M.config.access_modes or { "readonly", "ask", "edit", "auto", "full" }, "Access mode") end
 function M.cycle_access_mode() cycle_setting("access.set", M.config.access_modes, state.access_mode) end
 function M.set_integration_mode(mode) setting("integration.set", { mode = mode }) end
 function M.pick_integration_mode() pick_setting("integration.set", M.config.integration_modes or { "ask", "allowed", "allowed-push" }, "Integration mode") end

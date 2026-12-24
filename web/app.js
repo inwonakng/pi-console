@@ -1772,7 +1772,7 @@ function createConversation(host, row) {
   const historyButtons = new Map();
   // Each setting renders twice: full size in Session settings and compact in the header's quick panel.
   for (const [id, label, shortLabel, operation, kind, choices] of [
-    ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["full", "Full access"]]],
+    ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["auto", "Auto"], ["full", "Full access"]]],
     ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allow"], ["allowed-push", "Allow + push"]]],
     ["model", "Model", "Model", "model.set", "select", []],
     ["thinking", "Thinking level", "Think", "thinking.set", "steps", []],

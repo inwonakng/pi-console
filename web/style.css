@@ -34,6 +34,7 @@
   --green: #a6d189;
   --blue: #8caaee;
   --sky: #99d1db;
+  --mauve: #ca9ee6;
   --overlay0: #737994;
 }
 
@@ -351,6 +352,7 @@ fieldset:disabled .steps label { cursor: default; }
 [data-setting="access"][data-value="readonly"] { --setting-color: var(--red); }
 [data-setting="access"][data-value="ask"] { --setting-color: var(--peach); }
 [data-setting="access"][data-value="edit"] { --setting-color: var(--blue); }
+[data-setting="access"][data-value="auto"] { --setting-color: var(--mauve); }
 [data-setting="access"][data-value="full"] { --setting-color: var(--green); }
 [data-setting="integration"][data-value="ask"] { --setting-color: var(--yellow); }
 [data-setting="integration"][data-value="allowed"] { --setting-color: var(--green); }

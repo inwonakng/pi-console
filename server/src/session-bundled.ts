@@ -8,9 +8,9 @@ export type BashTransitionPayload = { action: "acquire" | "release"; token: stri
 export const BASH_TRANSITION_COMMAND = "pi-console-bash-transition";
 
 export type BundledOperation =
-  | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "full" } }
+  | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
-  | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "full")[] } }
+  | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "auto" | "full")[] } }
   | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
   | { operation: "session.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }

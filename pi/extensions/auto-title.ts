@@ -1,7 +1,7 @@
 import { registerServiceOperation } from "./shared/service-operation";
 import { serviceRuntimeId, serviceUi } from "./shared/service-ui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
+import { availableTextModels, configuredModels, type ProviderModel } from "./shared/provider-models";
 import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./shared/labels";
 
 const TITLE_MAX_TOKENS = 800;
@@ -51,30 +51,16 @@ const TITLE_SYSTEM_PROMPT = [
 	"\"@App.tsx add dark mode toggle\" → Dark mode toggle in App",
 ].join("\n");
 
-type TitleModel = ReturnType<ExtensionContext["modelRegistry"]["getAvailable"]>[number];
-
 // Ordered candidates plus failures already known for skipped configured models.
-function titleModels(ctx: ExtensionContext): { models: TitleModel[]; failures: string[] } {
+function titleModels(ctx: ExtensionContext): { models: ProviderModel[]; failures: string[] } {
 	const provider = ctx.model?.provider;
 	if (!provider) throw new Error("No active provider for title generation");
 
-	const providerModels = readExtensionSettings()["auto-title"]?.["provider-models"];
-	const configuredIds = providerModels && Object.hasOwn(providerModels, provider) ? providerModels[provider] : undefined;
-	const available = ctx.modelRegistry.getAvailable()
-		.filter((model) => model.provider === provider && model.input.includes("text"));
-	if (configuredIds) {
-		const models: TitleModel[] = [];
-		const failures: string[] = [];
-		for (const id of configuredIds) {
-			const model = available.find((candidate) => candidate.id === id);
-			if (model) models.push(model);
-			else failures.push(`configured title model ${provider}/${id} is not an available text model (check auto-title.provider-models in your pi-console config file)`);
-		}
-		return { models, failures };
-	}
+	const configured = configuredModels(ctx, "auto-title", provider);
+	if (configured) return configured;
 
 	// Equal input/output token weighting. Catalog prices may not reflect subscription quotas.
-	const candidates = available.filter((model) =>
+	const candidates = availableTextModels(ctx, provider).filter((model) =>
 		Number.isFinite(model.cost.input) && model.cost.input >= 0
 		&& Number.isFinite(model.cost.output) && model.cost.output >= 0,
 	);
@@ -242,7 +228,7 @@ export async function modelTitle(prompt: string, ctx: ExtensionContext, sessionS
 	throw new Error(failures.join("; "));
 }
 
-async function requestTitle(model: TitleModel, prompt: string, ctx: ExtensionContext, signal: AbortSignal) {
+async function requestTitle(model: ProviderModel, prompt: string, ctx: ExtensionContext, signal: AbortSignal) {
 	const response = await ctx.modelRegistry.complete(
 		model,
 		{

@@ -31,7 +31,7 @@ workspace:
   auto-commit: false
 
 access-mode:
-  # readonly | ask | edit | full
+  # readonly | ask | edit | auto | full (auto needs auto-permission below)
   default: ask
   # Defaults: all reads (including credentials), and writes under /tmp.
   # These lists add to workspace/system reads and mode-specific writes.
@@ -65,3 +65,10 @@ session-picker:
 #   provider-models:
 #     provider-id: model-id
 #     other-provider-id: [first-model-id, fallback-model-id]
+
+# Classifier model for auto access mode, per provider of the active session
+# model. Same format as auto-title, but there is no default model: auto mode is
+# unavailable for providers without a working entry here.
+# auto-permission:
+#   provider-models:
+#     provider-id: [first-model-id, fallback-model-id]

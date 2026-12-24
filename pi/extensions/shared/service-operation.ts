@@ -5,9 +5,9 @@ import { validPublicBundled } from "./bundled-payload.mjs";
 import { TEAM_DELIVERY_RESULT } from "./team.mjs";
 
 export type BundledOperation =
-  | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "full" } }
+  | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
-  | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "full")[] } }
+  | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "auto" | "full")[] } }
   | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
   | { operation: "session.handoff-finish"; payload: Record<string, never> }
   | { operation: "session.handoff"; payload: { instructions: string } }

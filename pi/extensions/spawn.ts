@@ -17,8 +17,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { accessGeneration, accessRevision, effectiveWorkerMode, getAccessMode, onAccessChanged } from "./shared/access-state";
-import { canonicalPath, pathInside, validatePermissionScope, getSessionGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
+import { accessGeneration, accessRevision, allowsWorkspaceWrites, effectiveWorkerMode, getAccessMode, onAccessChanged } from "./shared/access-state";
+import { canonicalPath, pathInside, validatePermissionScope, getSessionGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasAutomatic, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
 import { readExtensionSettings, type SubagentModelSetting } from "./shared/read-extension-settings.mjs";
 import { saveSessionSetting } from "./shared/session-settings";
 import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
@@ -838,7 +838,7 @@ async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promis
   const record = loadWorkspace(run.worktree.workspaceId);
   if (record && isWorkspaceFinalized(record)) {
     run.integrationBlock = undefined;
-    if (record.retained && (getAccessMode() === "edit" || getAccessMode() === "full")) await removeWorkspace(record.id, "integrated");
+    if (record.retained && allowsWorkspaceWrites()) await removeWorkspace(record.id, "integrated");
     return;
   }
   const unavailable = unavailableWorkspaceReason(record, run.worktree.workspaceId);
@@ -848,7 +848,7 @@ async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promis
     return;
   }
   const accessMode = getAccessMode();
-  if (accessMode !== "edit" && accessMode !== "full") {
+  if (!allowsWorkspaceWrites(accessMode)) {
     run.integrationBlock = { integration: "needs_parent", reason: `parent access mode is ${accessMode}; not applying isolated worktree changes` };
     return;
   }
@@ -1063,7 +1063,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
   type PermissionWait = {
     run: SpawnRun; request: WorkerPermissionRequest; dialog: string; revision: number;
     userPreview: PermissionPreview; // Live user UI only, never status/history/model context.
-    cancellation: AbortController; authorization?: Pick<PermissionAuthorization, "validate" | "coveredRevision">;
+    cancellation: AbortController; authorization?: Pick<PermissionAuthorization, "automatic" | "validate" | "coveredRevision">;
     deciding?: boolean; responded?: boolean; checking?: boolean;
     executionId?: string;
   };
@@ -2198,7 +2198,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       || assignmentId !== run.assignments.at(-1)?.id || !message?.trim()
       || (writer ? !run.settled || !!run.cleanupError || !run.childSessionFile || !run.launch || !record?.retained || isWorkspaceFinalized(record) || !!record.managedCleanupPending
         : run.settled || !run.resume)) throw new Error("Followup requires an idle, unaccepted conversational worker and its current assignment ID. Later implementation tasks require a new worker.");
-    if (writer && getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Corrections require parent edit or full access mode");
+    if (writer && !allowsWorkspaceWrites()) throw new Error("Corrections require parent edit, auto or full access mode");
     consumeEvents(run);
     run.assignments.push(newAssignment(message));
     run.execution = "working";
@@ -2242,8 +2242,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (accessMode === "full" && getAccessMode() !== "full") {
       throw new Error("full-mode subagents require parent access mode full. Run /pi-mode full before delegating unrestricted work.");
     }
-    if (getAccessMode() !== "edit" && getAccessMode() !== "full") {
-      throw new Error("Writing or isolated subagents require parent access mode edit or full. Run /pi-mode edit before delegating edit work.");
+    if (!allowsWorkspaceWrites()) {
+      throw new Error("Writing or isolated subagents require parent access mode edit, auto or full. Run /pi-mode edit before delegating edit work.");
     }
     const writer = [...runs.values()].find(run => run !== self && ownsWriter(run));
     if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
@@ -2646,18 +2646,21 @@ export default function spawnExtension(pi: ExtensionAPI) {
           } else {
             const authorityCwd = request.permission.kind === "unsandboxed" ? request.cwd : executionCwd(ctx);
             const covered = hasPermission(request.permission, authorityCwd);
-            if (!covered) {
+            const waitForUser = () => {
               run.execution = "waiting_user";
               writeStatus(run);
               publishSpawnStatus();
-            }
-            // Only the existing user picker can add authority. Its session grant
-            // belongs to the parent; children receive a single execution handle.
+            };
+            const automatic = getAccessMode() === "auto";
+            if (!covered && !automatic) waitForUser();
+            // Only the existing user picker can add standing authority; auto mode
+            // allows single requests. Session grants belong to the parent;
+            // children receive a single execution handle.
             wait.authorization = await requestPermission({ ...ctx, cwd: request.cwd,
               signal: AbortSignal.any([runtimeCancellation.signal, wait.cancellation.signal, ...(signal ? [signal] : [])]) },
               request.permission, request.tool, wait.userPreview, () => saveSessionSetting(pi, "access", {
                 mode: getAccessMode(), permissions: getSessionGrants().filter((grant) => grant.kind !== "unsandboxed" && grant.kind !== "unix-socket"),
-              }), request.remember, { authorityCwd, modelPreview: request.preview, provenance: {
+              }), request.remember, { authorityCwd, modelPreview: request.preview, onPrompt: automatic ? waitForUser : undefined, provenance: {
                 workerId: run.id, parentId: run.parentId, assignmentId: request.assignmentId, requestId: request.id,
                 runtimeId: request.runtimeId, parentRuntimeId, workspaceId: request.workspaceId, directory: request.cwd,
               } });
@@ -2671,7 +2674,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             permissionCurrent(wait);
             if (run.authorityRevision !== accessRevision()) throw new Error("Worker authority synchronization changed during approval");
             request.state = "approved";
-            request.decision = { actor: covered ? "parent" : "user", outcome: "approved" };
+            request.decision = { actor: covered || wait.authorization.automatic ? "parent" : "user", outcome: "approved" };
             if (params.permissionLifetime === "assignment" && wait.authorization.coveredRevision === accessRevision()) {
               request.decision.lifetime = "assignment";
             }
@@ -2680,7 +2683,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           const denied = permissionWasDenied(error);
           request.state = denied ? "denied" : "cancelled";
           request.resolvedAt = new Date().toISOString();
-          request.decision ??= { actor: denied ? "user" : "parent", outcome: denied ? "denied" : "cancelled", reason: String(error) };
+          request.decision ??= { actor: denied && !permissionWasAutomatic(error) ? "user" : "parent", outcome: denied ? "denied" : "cancelled", reason: String(error) };
           permissionWaits.delete(request.id);
           if (!run.closing) permissionResponse(wait, false);
           // Match Pi's error result text while retaining the permission decision snapshot.
@@ -2733,7 +2736,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           if (!run.cleanupError) { run.closing = true; run.execution = "closed"; writeStatus(run); }
         }
         if (params.action === "discard") {
-          if (run.worktree && getAccessMode() !== "edit" && getAccessMode() !== "full") throw new Error("Contribution disposal requires parent edit or full access mode");
+          if (run.worktree && !allowsWorkspaceWrites()) throw new Error("Contribution disposal requires parent edit, auto or full access mode");
           if (params.assignmentId !== assignment.id || !run.settled || run.child || run.cleanupError || run.accepting) throw new Error("Discard requires the current assignment and resolved process cleanup; stop active work first");
           run.closing = true;
           run.execution = "closed";

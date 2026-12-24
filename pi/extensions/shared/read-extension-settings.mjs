@@ -27,6 +27,23 @@ function requirePath(value, path) {
 	return value;
 }
 
+function parseProviderModels(value, section) {
+	const settings = requireMapping(value, section);
+	requireKnownKeys(settings, ["provider-models"], section);
+	if (!Object.hasOwn(settings, "provider-models")) return {};
+	const providerModels = requireMapping(settings["provider-models"], `${section}.provider-models`);
+	// A single model ID or an ordered list of fallbacks; normalized to a list.
+	const entries = Object.entries(providerModels).map(([provider, value]) => {
+		const models = Array.isArray(value) ? value : [value];
+		if (!provider.trim() || provider !== provider.trim() || models.length === 0
+			|| !models.every((model) => typeof model === "string" && model.trim())) {
+			throw new Error(`${section}.provider-models.${provider} must map a provider ID to a non-empty model ID or list of model IDs`);
+		}
+		return [provider, models.map((model) => model.trim())];
+	});
+	return { "provider-models": Object.fromEntries(entries) };
+}
+
 // Read on demand so every extension sees edits without a watcher or reload cache.
 // Add each new extension's section and validation here as it adopts this file.
 export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) {
@@ -51,7 +68,7 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 		const value = document.toJS();
 		if (value === null && document.contents === null) return {};
 		const root = requireMapping(value, "settings");
-		requireKnownKeys(root, ["notifications", "access-mode", "integration-mode", "workspace", "auto-title", "session-picker", "server", "subagents"], "settings");
+		requireKnownKeys(root, ["notifications", "access-mode", "integration-mode", "workspace", "auto-title", "auto-permission", "session-picker", "server", "subagents"], "settings");
 		const settings = {};
 
 		if (Object.hasOwn(root, "subagents")) {
@@ -140,8 +157,8 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 			const parsedAccessMode = {};
 			if (Object.hasOwn(accessMode, "default")) {
 				const value = accessMode.default;
-				if (value !== "readonly" && value !== "ask" && value !== "edit" && value !== "full") {
-					throw new Error("access-mode.default must be readonly, ask, edit, or full");
+				if (value !== "readonly" && value !== "ask" && value !== "edit" && value !== "auto" && value !== "full") {
+					throw new Error("access-mode.default must be readonly, ask, edit, auto, or full");
 				}
 				parsedAccessMode.default = value;
 			}
@@ -164,24 +181,8 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 			settings["access-mode"] = parsedAccessMode;
 		}
 
-		if (Object.hasOwn(root, "auto-title")) {
-			const autoTitle = requireMapping(root["auto-title"], "auto-title");
-			requireKnownKeys(autoTitle, ["provider-models"], "auto-title");
-			const parsedAutoTitle = {};
-			if (Object.hasOwn(autoTitle, "provider-models")) {
-				const providerModels = requireMapping(autoTitle["provider-models"], "auto-title.provider-models");
-				// A single model ID or an ordered list of fallbacks; normalized to a list.
-				const entries = Object.entries(providerModels).map(([provider, value]) => {
-					const models = Array.isArray(value) ? value : [value];
-					if (!provider.trim() || provider !== provider.trim() || models.length === 0
-						|| !models.every((model) => typeof model === "string" && model.trim())) {
-						throw new Error(`auto-title.provider-models.${provider} must map a provider ID to a non-empty model ID or list of model IDs`);
-					}
-					return [provider, models.map((model) => model.trim())];
-				});
-				parsedAutoTitle["provider-models"] = Object.fromEntries(entries);
-			}
-			settings["auto-title"] = parsedAutoTitle;
+		for (const section of ["auto-title", "auto-permission"]) {
+			if (Object.hasOwn(root, section)) settings[section] = parseProviderModels(root[section], section);
 		}
 
 		if (Object.hasOwn(root, "session-picker")) {

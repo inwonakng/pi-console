@@ -14,7 +14,7 @@ import { beginRepositoryMutation } from "./shared/subagent-state";
 import { constants, existsSync, readFileSync } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { Type } from "typebox";
-import { accessGeneration, accessRuntimeGeneration, getAccessMode, parseAccessMode, setAccessMode, workerAccessCeiling } from "./shared/access-state";
+import { accessGeneration, accessRuntimeGeneration, allowsWorkspaceWrites, getAccessMode, parseAccessMode, setAccessMode, workerAccessCeiling } from "./shared/access-state";
 import { registerServiceOperation } from "./shared/service-operation";
 import {
   createAccessControlledBashOperations,
@@ -35,6 +35,7 @@ import {
   type Permission,
   type PermissionExecution,
 } from "./shared/permissions";
+import { classifierConfigured, classifierProblem } from "./shared/auto-permission";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { workspaceToolBlock } from "./shared/workspace-policy";
@@ -367,7 +368,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     ...defaultBash,
     label: "bash (sandboxed)",
     executionMode: "sequential",
-    description: `${defaultBash.description} On Linux, sandboxed Bash calls in this session share isolated localhost, so later calls can reach background servers. Host localhost and other sessions remain isolated; outbound access still requires network permission. With background=true, returns an owned job launch receipt instead of command output. Completion notifies the agent automatically; bash_control inspect returns status/output and consumes a finished result. Reads are unrestricted by default. Temporary space and configured write paths are writable without approval; edit mode also allows workspace writes. Request additional writePaths before execution, and narrow readPaths only when read access is configured to be restricted. networkAccess requests outbound access to any host, approved once or for this conversation without lifting filesystem restrictions. workspaceWriteAccess requests writing the current directory. unixSocketPaths requests path-scoped Unix-socket binding and connections on macOS while retaining other sandbox restrictions. If granular sandbox permissions cannot support the operation, request unsandboxed for unrestricted access, approved once or for this session: the exact command/CWD, any command from this CWD, or any command from any CWD. Normally sandboxed commands remain sandboxed. Use timeout for short diagnostic probes or a user-requested execution deadline; omit it otherwise. Execution deadlines start after approvals. When Git SSH fails because of sandbox proxy authentication, request one-time unsandboxed execution of the exact Git command.`,
+    description: `${defaultBash.description} On Linux, sandboxed Bash calls in this session share isolated localhost, so later calls can reach background servers. Host localhost and other sessions remain isolated; outbound access still requires network permission. With background=true, returns an owned job launch receipt instead of command output. Completion notifies the agent automatically; bash_control inspect returns status/output and consumes a finished result. Reads are unrestricted by default. Temporary space and configured write paths are writable without approval; edit and auto modes also allow workspace writes. Request additional writePaths before execution, and narrow readPaths only when read access is configured to be restricted. networkAccess requests outbound access to any host, approved once or for this conversation without lifting filesystem restrictions. workspaceWriteAccess requests writing the current directory. unixSocketPaths requests path-scoped Unix-socket binding and connections on macOS while retaining other sandbox restrictions. If granular sandbox permissions cannot support the operation, request unsandboxed for unrestricted access, approved once or for this session: the exact command/CWD, any command from this CWD, or any command from any CWD. Normally sandboxed commands remain sandboxed. Use timeout for short diagnostic probes or a user-requested execution deadline; omit it otherwise. Execution deadlines start after approvals. When Git SSH fails because of sandbox proxy authentication, request one-time unsandboxed execution of the exact Git command.`,
     outputSchema: Type.Union([Type.Intersect([defaultBash.outputSchema!, Type.Object({
       sandbox_blocked: Type.Optional(Type.Boolean({ description: "The sandbox detected denied access; output may be partial even when exit_code is zero." })),
     })]), BashJobLaunchSchema]),
@@ -404,7 +405,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
       "Run independent investigations in separate Bash calls so each result has its own exit status; use && for commands that depend on earlier success.",
       "Use git --no-optional-locks status --short for read-only Git inspection to avoid optional index-refresh writes.",
       "Nonzero exits are errors. rg returns 1 for no matches; when that outcome is acceptable, handle only exit code 1 explicitly and preserve other failures. Do not use blanket || true.",
-      "Reads are unrestricted by default, including session logs and credential files; do not request read access for routine inspection. Scratch space and configured write paths are already writable; edit mode also permits workspace writes. Declare only additional writePaths before mutation. In ask mode, workspaceWriteAccess=true requests writing the current directory. If configured reads are restricted, request specific required readPaths rather than broadReadAccess for incidental configuration lookups.",
+      "Reads are unrestricted by default, including session logs and credential files; do not request read access for routine inspection. Scratch space and configured write paths are already writable; edit and auto modes also permit workspace writes. Declare only additional writePaths before mutation. In ask mode, workspaceWriteAccess=true requests writing the current directory. If configured reads are restricted, request specific required readPaths rather than broadReadAccess for incidental configuration lookups.",
       "For operations affecting multiple files in the same task directory, request that directory once in writePaths (or readPaths when read access is restricted) instead of listing individual files. Choose the smallest directory covering the intended changes. Keep separate scopes for unrelated directories, and use file-level requests for isolated files or when directory access would expose sensitive unrelated contents.",
       "Request networkAccess=true upfront for commands that need outbound connections, such as dependency downloads or remote API calls. The user can approve once or for this conversation, including resume, without lifting filesystem restrictions. Existing network grants apply even without the flag. Without approval or a saved grant, network access is denied during execution; the proxy never opens a permission prompt. Network grants are not inherited by new conversations, forks, or subagents.",
       "Use bash.timeout for diagnostic probes expected to finish quickly and for user-requested execution deadlines. Choose a deadline appropriate to the expected execution time; approvals finish before the timer starts. Omit it otherwise, and do not impose arbitrary deadlines on builds, installs, or other legitimately long-running work. Do not add command-level timeouts such as curl --max-time, curl --connect-timeout, or the timeout utility unless the user requested them or you are specifically testing timeout behavior.",
@@ -483,8 +484,25 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.on("session_start", async (event, ctx) => {
-    ctx = executionContext(ctx);
+  // Requests made before this finishes still fall back to the approval dialog.
+  const recheckClassifier = async (ctx: ExtensionContext) => {
+    if (getAccessMode() !== "auto") return;
+    const generation = accessGeneration();
+    const provider = ctx.model?.provider;
+    const problem = await classifierProblem(ctx);
+    // A later mode, session or provider change runs its own check.
+    if (!problem || generation !== accessGeneration() || ctx.model?.provider !== provider) return;
+    setAccessMode("edit");
+    if (loadSessionSetting(ctx, ACCESS_SETTING)) saveAccessState(pi);
+    setStatus(ctx);
+    ctx.ui.notify(`Auto mode is unavailable; switched to edit. ${problem}`, "warning");
+  };
+  pi.on("model_select", (event, ctx) => {
+    if (event.model.provider !== event.previousModel?.provider) void recheckClassifier(ctx);
+  });
+
+  pi.on("session_start", async (event, liveCtx) => {
+    const ctx = executionContext(liveCtx);
     delivery?.dispose();
     delivery = undefined;
     await shutdownBashJobs();
@@ -493,10 +511,12 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     if (event.reason === "fork" && !process.env.PI_SPAWN_ACCESS_MODE) saveAccessState(pi);
     await initializeBashSandbox(ctx);
     delivery = new BashDelivery(pi, initializeBashJobs(ctx), ctx);
+    void recheckClassifier(liveCtx);
   });
 
   pi.on("session_tree", (_event, ctx) => {
     restoreAccessState(ctx);
+    void recheckClassifier(ctx);
   });
 
   pi.on("session_shutdown", async () => {
@@ -546,10 +566,10 @@ export default function accessModeExtension(pi: ExtensionAPI) {
           reason: "Full-mode subagents require parent access mode full. Run /pi-mode full before delegating unrestricted work.",
         };
       }
-      if ((input.accessMode === "edit" || input.isolation === "worktree") && mode !== "edit") {
+      if ((input.accessMode === "edit" || input.isolation === "worktree") && !allowsWorkspaceWrites(mode)) {
         return {
           block: true,
-          reason: "Spawning edit-mode or isolated subagents requires parent access mode edit or full. Run /pi-mode edit before delegating edit work.",
+          reason: "Spawning edit-mode or isolated subagents requires parent access mode edit, auto or full. Run /pi-mode edit before delegating edit work.",
         };
       }
     }
@@ -559,12 +579,13 @@ export default function accessModeExtension(pi: ExtensionAPI) {
       if (tool?.annotations?.readOnlyHint === true) return undefined;
     }
 
-    if (mode === "edit" && KNOWN_TOOLS.has(event.toolName)) return undefined;
+    if (allowsWorkspaceWrites(mode) && KNOWN_TOOLS.has(event.toolName)) return undefined;
     if (!readonlyToolBlockReason(event.toolName, input)) return undefined;
     try {
       const action = typeof input.action === "string" ? `:${input.action}` : "";
       const authorization = await requestPermission(ctx, { kind: "tool", scope: `${event.toolName}${action}` }, event.toolName,
-        () => previewForTool(event, ctx), () => saveAccessState(pi));
+        () => previewForTool(event, ctx), () => saveAccessState(pi), true,
+        { modelPreview: { text: jsonPreview(input), filetype: "json" } });
       await authorization.validate();
       return undefined;
     } catch (error) {
@@ -600,6 +621,19 @@ export default function accessModeExtension(pi: ExtensionAPI) {
 
   const applyMode = async (mode: ReturnType<typeof getAccessMode>, ctx: ExtensionContext) => {
     if (process.env.PI_SIDE_AGENT === "1" && mode !== "ask") return;
+    if (mode === "auto" && getAccessMode() !== "auto") {
+      const generation = accessGeneration();
+      const problem = await classifierProblem(ctx);
+      // A newer mode or session change wins over this one.
+      if (generation !== accessGeneration()) return { mode: getAccessMode() };
+      if (problem) {
+        // Completed, not failed: a refused startup setting would block the first
+        // message. That message must not run with more access than auto, though.
+        const starting = !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+        mode = starting && getAccessMode() === "full" ? "edit" : getAccessMode();
+        ctx.ui.notify(`Auto mode is unavailable; using ${mode}. ${problem}`, "warning");
+      }
+    }
     const changed = mode !== getAccessMode();
     setAccessMode(mode);
     if (changed) saveAccessState(pi);
@@ -607,14 +641,18 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     return { mode: getAccessMode() };
   };
   registerServiceOperation(pi, "access.set", ({ mode }, ctx) => applyMode(mode, ctx));
-  registerServiceOperation(pi, "access.cycle", ({ modes }, ctx) => applyMode(modes[(modes.indexOf(getAccessMode()) + 1) % modes.length]!, ctx));
+  registerServiceOperation(pi, "access.cycle", ({ modes }, ctx) => {
+    // Without a classifier, auto would stop the cycle before the modes after it.
+    const usable = modes.filter((mode) => mode !== "auto" || classifierConfigured(ctx));
+    return applyMode(usable[(usable.indexOf(getAccessMode()) + 1) % usable.length] ?? getAccessMode(), ctx);
+  });
 
   pi.registerCommand("pi-mode", {
-    description: "Set access mode: /pi-mode readonly|ask|edit|full",
+    description: "Set access mode: /pi-mode readonly|ask|edit|auto|full",
     handler: async (args, ctx) => {
       const requestedMode = parseAccessMode(args);
       if (!requestedMode) {
-        ctx.ui.notify("Usage: /pi-mode readonly|ask|edit|full", "warning");
+        ctx.ui.notify("Usage: /pi-mode readonly|ask|edit|auto|full", "warning");
         setStatus(ctx);
         return;
       }
@@ -623,10 +661,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
         setStatus(ctx);
         return;
       }
-      const changed = requestedMode !== getAccessMode();
-      setAccessMode(requestedMode);
-      if (changed) saveAccessState(pi);
-      setStatus(ctx);
+      await applyMode(requestedMode, ctx);
       ctx.ui.notify(`Access mode: ${getAccessMode()}`, "info");
     },
   });

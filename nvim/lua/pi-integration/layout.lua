@@ -32,6 +32,8 @@ end
 local function input_sidebar_highlight(mode)
 	if mode == "full" then
 		return "PiInputSidebarFull"
+	elseif mode == "auto" then
+		return "PiInputSidebarAuto"
 	elseif mode == "edit" then
 		return "PiInputSidebarEdit"
 	elseif mode == "ask" then

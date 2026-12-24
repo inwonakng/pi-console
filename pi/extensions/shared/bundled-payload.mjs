@@ -4,10 +4,10 @@ const entry = (v) => typeof v === "string" && /^[\w-]{1,128}$/.test(v);
 // Shared payload checks for public operations; each caller validates its own envelope.
 export function validPublicBundled(operation, p) {
   switch (operation) {
-    case "access.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["readonly", "ask", "edit", "full"].includes(p.mode);
+    case "access.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["readonly", "ask", "edit", "auto", "full"].includes(p.mode);
     case "integration.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["ask", "allowed", "allowed-push"].includes(p.mode);
     case "access.cycle": case "integration.cycle": {
-      const allowed = operation === "access.cycle" ? ["readonly", "ask", "edit", "full"] : ["ask", "allowed", "allowed-push"];
+      const allowed = operation === "access.cycle" ? ["readonly", "ask", "edit", "auto", "full"] : ["ask", "allowed", "allowed-push"];
       return exact(p, ["modes"]) && Array.isArray(p.modes) && p.modes.length > 0 && p.modes.length <= allowed.length
         && new Set(p.modes).size === p.modes.length && p.modes.every((mode) => typeof mode === "string" && allowed.includes(mode));
     }

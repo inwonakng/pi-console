@@ -490,10 +490,45 @@ The shell also inherits its normal environment. Choose a mode with `<leader>A`.
 | `readonly` | Configured reads; writes only to scratch space | Denied |
 | `ask` (default) | Configured reads/writes and scratch space; approval for additional access | Approval required |
 | `edit` | Same as `ask`, plus workspace writes | Approval required |
+| `auto` | Same as `edit`; a classifier model reviews requests for additional access | Classifier review |
 | `full` | Unrestricted host-user access | Unrestricted |
 
 Existing grants can also allow access. In `readonly`, grants and configured write
 paths cannot enable writes outside scratch space.
+
+### Auto mode
+
+In `auto`, a classifier model answers requests that `edit` would show you:
+
+- **Allow** covers that one request and is not recorded in the transcript.
+- **Deny** returns the reason to the agent and is recorded in the transcript.
+- **Ask** opens the normal approval dialog, as does a request that no classifier
+  model could answer.
+
+The classifier can allow unsandboxed commands, which have unrestricted host
+access. It sees your messages, the agent's tool calls and the pending request,
+but not tool output or the agent's messages. It does not review commands the
+sandbox already allows, including deletes inside the workspace. It can make
+mistakes; use `edit` when you want to approve each request yourself. Entering an
+external project still asks you, and integration follows its own setting.
+
+Set the classifier for each model provider you use; there is no default model.
+A list is tried in order:
+
+```yaml
+auto-permission:
+  provider-models:
+    provider-id: [first-model-id, fallback-model-id]
+```
+
+Selecting `auto` sends the classifier a short test request. If no model answers,
+the mode does not change. If you later switch to a provider without a working
+classifier, or reopen a conversation where none is available, the mode changes to
+`edit`. Both cases show a notification. `<leader>a` skips `auto` when the current
+provider has no available classifier model.
+
+Subagents do not use `auto` themselves. In an `auto` conversation, the classifier
+also reviews their requests after the orchestrator approves them.
 
 ### Responding to approval requests
 

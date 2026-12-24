@@ -127,6 +127,8 @@ end
 local function mode_highlight_group(mode)
 	if mode == "full" then
 		return "PiModeFull"
+	elseif mode == "auto" then
+		return "PiModeAuto"
 	elseif mode == "edit" then
 		return "PiModeEdit"
 	elseif mode == "ask" then
@@ -144,6 +146,8 @@ end
 local function mode_statusline_label(mode)
 	if mode == "full" then
 		return "󱓞 "
+	elseif mode == "auto" then
+		return "󰚩 "
 	elseif mode == "edit" then
 		return "󱇧 "
 	elseif mode == "ask" then

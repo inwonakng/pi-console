@@ -1,6 +1,8 @@
-export type AccessMode = "readonly" | "ask" | "edit" | "full";
+export type AccessMode = "readonly" | "ask" | "edit" | "auto" | "full";
+/** Workers never classify: their requests go to the parent, which may. */
+export type WorkerAccessMode = Exclude<AccessMode, "auto">;
 
-const ACCESS_MODES: AccessMode[] = ["readonly", "ask", "edit", "full"];
+const ACCESS_MODES: AccessMode[] = ["readonly", "ask", "edit", "auto", "full"];
 
 export function parseAccessMode(input: string | undefined): AccessMode | undefined {
   if (!input) {
@@ -84,8 +86,14 @@ export function workerAccessCeiling(): AccessMode | undefined {
   return state.workerCeiling;
 }
 
-export function effectiveWorkerMode(parent: AccessMode, ceiling: AccessMode): AccessMode {
-  return ACCESS_MODES[Math.min(ACCESS_MODES.indexOf(parent), ACCESS_MODES.indexOf(ceiling))];
+export function effectiveWorkerMode(parent: AccessMode, ceiling: AccessMode): WorkerAccessMode {
+  const mode = ACCESS_MODES[Math.min(ACCESS_MODES.indexOf(parent), ACCESS_MODES.indexOf(ceiling))];
+  return mode === "auto" ? "edit" : mode;
+}
+
+/** Modes whose baseline includes workspace writes. */
+export function allowsWorkspaceWrites(mode: AccessMode = getAccessMode()): boolean {
+  return mode === "edit" || mode === "auto" || mode === "full";
 }
 
 export function parentAccessRevision(): number | undefined { return state.parentRevision; }

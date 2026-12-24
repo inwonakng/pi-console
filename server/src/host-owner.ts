@@ -1583,8 +1583,9 @@ export class OwnedSession {
     try {
       // Settings were authorized with the accepted prompt. They must complete
       // without depending on the creator keeping its control grant or window.
-      for (const operation of STARTUP_OPERATIONS) {
-        if (operation === "notifications.set") continue; // No longer a session setting.
+      // Model first: auto access checks a classifier for the model's provider.
+      // STARTUP_OPERATIONS keeps its order for fingerprints; notifications.set is no longer a session setting.
+      for (const operation of ["model.set", "thinking.set", "access.set", "integration.set"] as const) {
         const payload = item.startup![operation];
         if (!payload) continue;
         const setting = { operation, payload } as StartupSetting;

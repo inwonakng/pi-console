@@ -10,6 +10,7 @@ import { accessGeneration, accessRevision, advanceAccessRevision, getAccessMode,
 import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { getInteractionMode } from "./interaction-mode";
 import { notifyPiToolApproval } from "./notifications";
+import { reviewPermission } from "./auto-permission";
 
 export type Permission = {
   kind: "read" | "write" | "network" | "tool" | "unix-socket";
@@ -29,12 +30,17 @@ export type PermissionExecution = { recheck: () => Promise<void>; finish: () => 
 export type PermissionAuthorization = {
   // Only a standing local permission can back assignment-scoped delegation.
   coveredRevision?: number;
+  // Allowed by the auto mode classifier rather than the user.
+  automatic?: boolean;
   validate: () => Promise<void>;
   begin: () => Promise<PermissionExecution>;
 };
 
 export function permissionWasDenied(error: unknown): boolean {
   return !!error && typeof error === "object" && "permissionDecision" in error && error.permissionDecision === "denied";
+}
+export function permissionWasAutomatic(error: unknown): boolean {
+  return !!error && typeof error === "object" && "automatic" in error && error.automatic === true;
 }
 export type PermissionAttempt = {
   permission: Permission;
@@ -234,7 +240,7 @@ function writeBaseline(cwd: string, accessSettings: ReturnType<typeof readExtens
   return [
     ...(scratch ? [scratch] : []),
     ...(getAccessMode() === "readonly" ? [] : configured.map((path) => resolveToolPath(path, cwd))),
-    ...(getAccessMode() === "edit" ? [cwd] : []),
+    ...(getAccessMode() === "edit" || getAccessMode() === "auto" ? [cwd] : []),
   ];
 }
 
@@ -304,6 +310,20 @@ function permissionSummary(permission: Permission): string {
   }
 }
 
+/** What the classifier is told an approval would grant. */
+function reviewAccess(permission: Permission): string {
+  switch (permission.kind) {
+    case "read": return `Read ${permission.scope}, including everything below it if it is a directory.`;
+    case "write": return `Read, write and delete ${permission.scope}, including everything below it if it is a directory.`;
+    case "network": return permission.scope === "*"
+      ? "Outbound network access to any host. The command can send any data it can read, including environment values."
+      : `Network access to ${permission.scope}.`;
+    case "tool": return `Run ${permission.scope}, which runs outside the command sandbox.`;
+    case "unix-socket": return `Unix-socket access at ${permission.scope}, which can expose local services.`;
+    case "unsandboxed": return "UNSANDBOXED: run this command with no sandbox, with the user's full filesystem, environment and network access.";
+  }
+}
+
 export function validatePermissionScope(permission: Permission, authorityCwd: string, allowOnce = false): void {
   if (!allowOnce && !hasPermission(permission, authorityCwd)) throw new Error("Supporting permission is no longer effective");
   if (permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket") {
@@ -318,7 +338,7 @@ export function requestPermission(
   userPreview: PermissionPreview | (() => PermissionPreview),
   onSessionGrant: () => void,
   remember = true,
-  options?: { authorityCwd?: string; provenance?: Record<string, unknown>; modelPreview?: PermissionPreview },
+  options?: { authorityCwd?: string; provenance?: Record<string, unknown>; modelPreview?: PermissionPreview; onPrompt?: () => void },
 ): Promise<PermissionAuthorization> {
   const requestedGeneration = accessGeneration();
   const scopeLabel = permission.kind === "network" && permission.scope === "*"
@@ -365,14 +385,40 @@ export function requestPermission(
         },
       };
     }
-    if (getInteractionMode(ctx) !== "interactive") {
-      throw new Error(`${permission.kind} access requires approval, but interaction mode is noninteractive: ${scopeLabel}`);
-    }
     const summary = permissionSummary(permission);
+    let reviewNote = "";
+    if (getAccessMode() === "auto") {
+      try {
+        const review = await reviewPermission(ctx, {
+          access: reviewAccess(permission), tool, action: modelPreview.text, directory: ctx.cwd, fromSubagent: !!options?.provenance?.workerId,
+        }, signal);
+        assertCurrent();
+        // One request only: a classifier decision never becomes a session grant.
+        if (review.decision === "allow") return { ...authorization(true), automatic: true };
+        if (review.decision === "deny") {
+          recordPermission(ctx, {
+            tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory: ctx.cwd,
+            preview: modelPreview.text, previewFiletype: modelPreview.filetype, previewAudience: "model",
+            options: [], provenance: options?.provenance,
+          })("denied", "Denied by auto mode", review.reason);
+          throw Object.assign(new Error(`${permission.kind} access denied by auto mode: ${scopeLabel}\nReason: ${review.reason}\nDo not work around this decision. Use an approach within your current access, or ask the user.`),
+            { permissionDecision: "denied", automatic: true });
+        }
+        reviewNote = `Auto mode wants your decision: ${review.reason}`;
+      } catch (error) {
+        assertCurrent();
+        if (permissionWasAutomatic(error)) throw error;
+        reviewNote = `Auto mode could not review this request: ${error instanceof Error ? error.message : String(error)}`.replace(/\s+/g, " ");
+      }
+    }
+    if (getInteractionMode(ctx) !== "interactive") {
+      throw new Error(`${permission.kind} access requires approval, but interaction mode is noninteractive: ${scopeLabel}${reviewNote && `\n${reviewNote}`}`);
+    }
+    options?.onPrompt?.();
     const contents = typeof userPreview === "function" ? userPreview() : userPreview;
     const title = JSON.stringify({
       kind: "pi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
-      request: summary, directory: ctx.cwd,
+      request: reviewNote ? `[${reviewNote}] ${summary}` : summary, directory: ctx.cwd,
       path: permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket"
         ? permission.scope : undefined,
       preview_filetype: contents.filetype, preview: contents.text, provenance: options?.provenance,

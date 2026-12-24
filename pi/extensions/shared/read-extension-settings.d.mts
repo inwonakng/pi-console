@@ -22,13 +22,16 @@ export interface ExtensionSettings {
 		default?: "ask" | "allowed" | "allowed-push";
 	};
 	"access-mode"?: {
-		default?: "readonly" | "ask" | "edit" | "full";
+		default?: "readonly" | "ask" | "edit" | "auto" | "full";
 		"read-paths"?: string[];
 		"write-paths"?: string[];
 		"temp-dir-prefix"?: string;
 		"macos-denial-monitor"?: boolean;
 	};
 	"auto-title"?: {
+		"provider-models"?: Record<string, string[]>;
+	};
+	"auto-permission"?: {
 		"provider-models"?: Record<string, string[]>;
 	};
 	"session-picker"?: {

@@ -56,7 +56,7 @@ Worker list/status results, status artifacts, and `pi-spawn-runs` expose `modelS
 - **Writer stopped for review:** the changes apply when `followup` resumes it.
 - **Closed, stopped or accepted worker:** cannot be configured.
 
-`accessMode` sets the worker's limit, which never exceeds the parent's current mode. Raising it above readonly needs parent edit or full access, an active task workspace, and the free writer slot. Conversational workers support readonly or edit.
+`accessMode` sets the worker's limit, which never exceeds the parent's current mode. Raising it above readonly needs parent edit, auto or full access, an active task workspace, and the free writer slot. Conversational workers support readonly or edit.
 
 A worker with write access but no worktree cannot change the repository until it calls `workspace` with `action=enter`. That creates the same child worktree as `isolation: "worktree"`, based on the parent's current workspace, and is reviewed with `diff` and `accept` in the same way. Workers can only use `enter` and `status`; integration stays with the orchestrator. Restricted profiles need `edit`, `write` and `workspace` in `tools`, because the tool list is fixed when the worker starts. The bundled profiles include them.
 
