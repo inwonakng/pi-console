@@ -103,6 +103,15 @@ function M.agent_payload_text(payload)
 	return nil
 end
 
+-- Who sent a project message: the coordinator, a thread's report, or a summary of the user's own conversation.
+function M.project_message_label(details)
+	if details.from ~= "thread" then return "Coordinator" end
+	local name = tostring(details.name or "thread") .. " · " .. tostring(details.host or "unknown host")
+	local label = details.summary and "Summary of your conversation in " .. name
+		or "Report from " .. name .. " · " .. tostring(details.outcome or "unknown outcome")
+	return (label:gsub("%c", " "))
+end
+
 function M.tool_call_id(item)
 	return item and (item.id or item.toolCallId or item.tool_call_id or item.callId) or nil
 end

@@ -10,6 +10,7 @@ export interface ExtensionSettings {
 	server?: {
 		port?: number;
 		webui?: { enabled?: boolean };
+		projects?: { hub?: boolean };
 	};
 	notifications?: {
 		default?: "enabled" | "disabled";
@@ -32,6 +33,9 @@ export interface ExtensionSettings {
 		"provider-models"?: Record<string, string[]>;
 	};
 	"auto-permission"?: {
+		"provider-models"?: Record<string, string[]>;
+	};
+	"thread-report"?: {
 		"provider-models"?: Record<string, string[]>;
 	};
 	"session-picker"?: {

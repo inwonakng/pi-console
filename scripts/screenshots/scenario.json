@@ -1,10 +1,30 @@
 {
   "model": { "provider": "demo", "id": "demo-model", "name": "Demo model" },
   "conversation": "Fork vs clone",
+  "projects": [
+    { "id": "neovim", "name": "Neovim" },
+    { "id": "web-ui", "name": "Web UI" }
+  ],
+  "coordinator": {
+    "project": "web-ui",
+    "title": "Web UI coordinator",
+    "slug": "web-ui",
+    "prompt": "Have the prompt editor checked in Safari on the laptop.",
+    "tool": {
+      "name": "thread_start",
+      "arguments": {
+        "name": "Prompt editor in Safari",
+        "repo": null,
+        "host": "laptop",
+        "task": "Open the web UI in Safari. Type a multiline draft and check that the last line stays visible. Report what you saw."
+      }
+    },
+    "reply": "I asked for a thread on the laptop. It starts when the laptop is back online, and its report will arrive here."
+  },
   "sessions": [
     {
       "dir": "pi-console",
-      "group": "Neovim",
+      "project": "neovim",
       "title": "Find a lost session",
       "slug": "session-search",
       "prompt": "I closed a pi-console window yesterday. I remember the project but not the session title. How do I get it back?",
@@ -13,7 +33,7 @@
     },
     {
       "dir": "pi-console",
-      "group": "Neovim",
+      "project": "neovim",
       "title": "Tool output splits",
       "slug": "tool-preview",
       "prompt": "Explore a split view for long tool output in pi-console. Keep the current floating view as the default.",
@@ -22,7 +42,7 @@
     },
     {
       "dir": "pi-console",
-      "group": "Web UI",
+      "project": "web-ui",
       "title": "Mobile session guide",
       "slug": "mobile-sessions",
       "prompt": "Draft a short guide to finding a Pi session on a phone.",
@@ -38,7 +58,7 @@
     },
     {
       "dir": "pi-console",
-      "group": "Web UI",
+      "project": "web-ui",
       "title": "Mobile prompt editor",
       "slug": "mobile-editor",
       "prompt": "What should I check before changing the pi-console prompt editor on mobile?",

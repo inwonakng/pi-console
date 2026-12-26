@@ -56,7 +56,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const webSettings = settings.server?.webui;
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
-  const owner = await HostOwner.open(options);
+  const owner = await HostOwner.open({ ...options, projectHub: settings.server?.projects?.hub });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   const rexHost = new RexHost();
   void rexHost.current();
@@ -98,9 +98,13 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   });
   let resolveStopped!: () => void;
   const stopped = new Promise<void>((resolve) => { resolveStopped = resolve; });
-  const shutdown = async (force: boolean): Promise<void> => {
+  const shutdown = async (force: boolean, drain = false): Promise<void> => {
     if (stopping) throw new CommandError("session_unavailable", "Service is already stopping");
     serviceDiagnostic("shutdown_requested");
+    if (drain) {
+      stopping = true;
+      await owner.drain();
+    }
     // HostOwner fences admissions in the same turn as the preflight.
     const task = owner.shutdown(force);
     stopping = true;
@@ -193,6 +197,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       if (summaryFeed !== feed) return;
       if (socket.destroyed || owner.shutdownStarted) { stopSummaries(); return; }
       try {
+        if (!initial) {
+          await owner.refreshProjects();
+          if (summaryFeed !== feed) return;
+        }
         const result = initial ?? discoverySummaries();
         const serialized = JSON.stringify(result);
         if (serialized !== feed.previous) {
@@ -238,7 +246,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             handshaken = true;
             writer.chunks = p.responseChunks === true;
             clearTimeout(handshakeDeadline);
-            result = { version: PROTOCOL, capabilities: isRemote ? CAPABILITIES.filter((c) => c !== "service.stop" && c !== "notifications.desktop.toggle") : CAPABILITIES,
+            result = { version: PROTOCOL, capabilities: [...CAPABILITIES.filter((c) => !isRemote || c !== "service.stop" && c !== "notifications.desktop.toggle"),
+              ...(owner.projectHub ? ["projects.hub"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
@@ -253,6 +262,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           case "sessions.subscribe": {
             exact(p, []);
+            await owner.refreshProjects();
+            remoteAdmission();
             if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
             const summaries = discoverySummaries();
             const initial = !summaryFeed;
@@ -298,7 +309,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           }
           case "host.directories": {
-            exact(p, ["serviceEpoch", "path", "offset"]);
+            exact(p, ["serviceEpoch", "path", "projectId", "offset"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; select a directory again");
             const { serviceEpoch: _epoch, ...query } = p;
             result = await owner.directories(query, () => {
@@ -311,6 +322,23 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             await owner.organize(p, remoteAdmission);
             result = {};
             break;
+          case "project.read":
+            exact(p, ["projectId", "memory"]);
+            result = await owner.readProject(p.projectId, p.memory);
+            break;
+          case "project.edit": result = await owner.editProject(p, remoteAdmission); break;
+          case "project.coordinator":
+            exact(p, ["projectId"]);
+            result = await owner.openCoordinator(p.projectId, remoteAdmission);
+            break;
+          case "project.mirror": result = await owner.threads.mirror(p, remoteAdmission); break;
+          case "thread.start": result = await owner.threads.start(p, remoteAdmission); break;
+          case "thread.message": result = owner.threads.message(p); break;
+          case "thread.cancel": owner.cancelThreadStart(p); result = {}; break;
+          case "thread.read": result = await owner.threads.read(p); break;
+          case "thread.report": result = await owner.threads.summarize(p); break;
+          case "thread.reports": exact(p, []); result = owner.threads.reports(); break;
+          case "thread.reports.ack": owner.threads.acknowledge(p); result = {}; break;
           case "host.history": {
             exact(p, ["serviceEpoch", "sessionId", "offset", "version"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; reopen history");
@@ -548,6 +576,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     clearTimeout(cleanupTimer);
     serviceDiagnostic("finish");
     remoteNotifications.stop();
+    owner.closeHub();
     webPush?.close();
     owner.notifications.off("notification", deliverNotification);
     for (const stop of summaryStops) stop();
@@ -575,6 +604,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       webRoot ? { root: webRoot, serviceRoot: options.root, channel: options.channel, hostId: owner.hostId, push: webPush } : undefined);
     await remote.listen();
     remoteNotifications.start();
+    owner.openProjects();
     console.log(JSON.stringify({ network: listenerAddresses(port) }));
     serviceDiagnostic("ready");
     startReady();
@@ -589,7 +619,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   }
   const signal = (name: "SIGTERM" | "SIGINT") => {
     serviceDiagnostic("signal", { signal: name });
-    void shutdown(true).then(finish, (error) => { shutdownFailure = error; serviceDiagnostic("shutdown_failed", { code: diagnosticCode(error) }); finish(); });
+    void shutdown(true, true).then(finish, (error) => { shutdownFailure = error; serviceDiagnostic("shutdown_failed", { code: diagnosticCode(error) }); finish(); });
   };
   const sigterm = () => signal("SIGTERM"), sigint = () => signal("SIGINT");
   process.once("SIGTERM", sigterm); process.once("SIGINT", sigint);

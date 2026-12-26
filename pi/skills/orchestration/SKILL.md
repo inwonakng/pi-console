@@ -1,6 +1,6 @@
 ---
 name: orchestration
-description: Use when the user asks to "use subagents", "orchestrate", "use a team", "use one-shot subagents", or approves a suggestion to orchestrate. Before substantial work with separable assignments, you may offer orchestration; wait for approval before switching. The parent coordinates; subagents execute. Also consult for individual subagent assignments without activating task-wide orchestration. Workers follow only the worker section and must not delegate.
+description: Use when the user asks to "use subagents", "orchestrate", "use a team", "use one-shot subagents", or approves a suggestion to orchestrate. Before substantial work with separable assignments, you may offer orchestration; wait for approval before switching, unless the project section of your system prompt says you may use subagents without asking. The parent coordinates; subagents execute. Also consult for individual subagent assignments without activating task-wide orchestration. Workers follow only the worker section and must not delegate.
 ---
 
 # Orchestration
@@ -13,7 +13,7 @@ If running as a spawned worker, follow your assigned brief and profile, not the 
 
 Activate orchestration when the user requests it, including "use subagents", "orchestrate", "use a team", or "use one-shot subagents". Keep it active for the approved task through follow-ups such as "go ahead", until completion or the user changes the approach. Discussing or quoting these phrases is not activation.
 
-For substantial work with separable assignments, you may ask whether to orchestrate before starting. Wait for approval before switching. Otherwise, ordinary task handling stays unchanged; the delegation procedures below still apply to individual subagent assignments.
+For substantial work with separable assignments, you may ask whether to orchestrate before starting. Wait for approval before switching. If the project section of your system prompt says you may use subagents without asking, as in threads started by a project's coordinator, decide yourself instead. Otherwise, ordinary task handling stays unchanged; the delegation procedures below still apply to individual subagent assignments.
 
 Orchestration does not authorize implementation when the user asked only for discussion or planning.
 

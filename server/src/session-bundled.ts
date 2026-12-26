@@ -7,6 +7,9 @@ import { validBashResult, type BashServiceResult } from "./session-bash.js";
 export type BashTransitionPayload = { action: "acquire" | "release"; token: string };
 export const BASH_TRANSITION_COMMAND = "pi-console-bash-transition";
 
+/** For the service only: the last step before a check thread gets its task. Not in validPublicBundled or CAPABILITIES, so clients cannot send it. */
+export type BranchCheckout = { repo: string; path?: string; ref: string; commit: string };
+
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
@@ -18,6 +21,7 @@ export type BundledOperation =
   | { operation: "history.fork"; payload: { entryId: string } }
   | { operation: "history.delete"; payload: { entryId: string } }
   | { operation: "history.prune"; payload: Record<string, never> }
+  | { operation: "workspace.checkout"; payload: BranchCheckout }
   | { operation: "workspace.enter"; payload: { id?: string; ignoredFiles?: string[] } }
   | { operation: "workspace.integrate"; payload: { id?: string; commitMessage?: string } }
   | { operation: "workspace.revert"; payload: { id: string; reason: string } }
@@ -39,7 +43,7 @@ export const BUNDLED_SOURCES = {
   "integration.set": "workspace.ts", "integration.cycle": "workspace.ts",
   "session.handoff": "service.ts",
   "history.navigate": "tree.ts", "history.clone": "tree.ts", "history.fork": "tree.ts", "history.delete": "tree.ts", "history.prune": "tree.ts",
-  "workspace.enter": "workspace.ts", "workspace.integrate": "workspace.ts", "workspace.discard": "workspace.ts", "workspace.revert": "workspace.ts", "workspace.undo": "workspace.ts",
+  "workspace.checkout": "workspace.ts", "workspace.enter": "workspace.ts", "workspace.integrate": "workspace.ts", "workspace.discard": "workspace.ts", "workspace.revert": "workspace.ts", "workspace.undo": "workspace.ts",
   "side.open": "side.ts", "side.prompt": "side.ts", "side.draft": "side.ts", "side.reset": "side.ts", "side.abort": "side.ts", "side.select": "side.ts", "side.delete": "side.ts",
   "bash.list": "access-mode.ts", "bash.status": "access-mode.ts", "bash.join": "access-mode.ts", "bash.stop": "access-mode.ts", "bash.cancel-wait": "access-mode.ts",
   "spawn.join": "spawn.ts", "spawn.stop": "spawn.ts", "title.generate": "auto-title.ts",

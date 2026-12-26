@@ -15,6 +15,9 @@ local function message_role_title(message, state)
 	if role == "custom" and message.customType == "team_message" and type(message.details) == "table" then
 		return require("pi-integration.team").label(message.details.from, state and state.members)
 	end
+	if role == "custom" and message.customType == "project_message" and type(message.details) == "table" then
+		return message_utils.project_message_label(message.details)
+	end
 	if role == "custom" and message.customType == "pi-handoff" then return "Handoff" end
 	if role == "custom" and message.customType == "pi-handoff-request" then return "Handoff request" end
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
@@ -167,7 +170,7 @@ function M.append_text_message(lines, message, text, has_body, state)
 			for i, line in ipairs(quoted) do quoted[i] = "> " .. line end
 			text = text .. "\n\n**Handoff instructions**\n\n" .. table.concat(quoted, "\n")
 		end
-	elseif message.customType == "team_message" and type(message.details) == "table" then
+	elseif (message.customType == "team_message" or message.customType == "project_message") and type(message.details) == "table" then
 		text = message.details.text or text
 	elseif message.customType == "spawn_assignment" then
 		-- Show the task itself; the standard worker instructions are context for the model.

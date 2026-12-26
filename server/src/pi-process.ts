@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { COORDINATOR_TOOLS, PROJECT_ROLE } from "../../pi/extensions/shared/project-tools.mjs";
 import { managedSpawn, managedResult, stopManaged, type ManagedExit } from "../../pi/scripts/managed-process.mjs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
@@ -26,11 +27,17 @@ export type PiProcessOptions = {
   provider?: string;
   model?: string;
   assignment?: { environment: NodeJS.ProcessEnv; tools?: string[]; promptFile?: string };
+  /** Stored session role. A coordinator gets exactly its own tools, whatever the settings say. */
+  role?: "coordinator";
+  /** The `tools` list of a project thread's project. */
+  threadTools?: string[];
   privateEvent?: (event: PiEvent, reply: (value?: string) => void) => boolean;
   /** Fixed, unsaved owner-side workspace cleanup helper; never client-selected. */
   savedSessionHelper?: boolean;
-  /** Fixed unsaved model-discovery helper with normal provider initialization. */
-  hostOptionsHelper?: boolean;
+  /** Fixed unsaved helper with normal provider initialization, from pi/scripts. */
+  helper?: "host-options" | "thread-report";
+  /** Load no project settings from `cwd`, and do not look for a trust decision about it. */
+  ignoreProject?: boolean;
   /** Shared owner authority, checked before spawn and every actual pipe write. */
   assertExecutionAllowed: () => void;
   onEvent: (event: PiEvent) => void;
@@ -39,6 +46,19 @@ export type PiProcessOptions = {
   onInteractionChange?: () => void;
   onExit: (exit: PiExit) => void;
 };
+
+/** Plain names are the thread's only tools; a list of `+name` and `-name` entries adjusts the user's defaults. */
+function threadToolArguments(tools: string[]): string[] {
+  if (!/^[+-]/.test(tools[0]!)) {
+    // A check publishes the task workspace, so its tool belongs to the workspace tool.
+    return ["--tools", [...tools, ...(tools.includes("workspace") ? ["check_on_host"] : [])].join(","), ...(tools.some((tool) => /^mcp__|_mcp_resource/.test(tool)) ? [] : ["--no-mcp"])];
+  }
+  // As in Pi, the last entry for a name counts. Pi's own `-name` leaves tools that an extension registers, such as pi-console's edit, active.
+  const changes = [...new Map(tools.map((tool) => [tool.slice(1), tool[0]]))];
+  const names = (sign: string) => changes.filter((change) => change[1] === sign).map(([name]) => name);
+  const added = names("+"), removed = names("-");
+  return [...(added.length ? ["--tools", added.map((name) => `+${name}`).join(",")] : []), ...(removed.length ? ["--exclude-tools", removed.join(",")] : [])];
+}
 
 /** Private host-side JSONL transport. Never expose request() as a frontend API. */
 export class PiProcess {
@@ -65,26 +85,32 @@ export class PiProcess {
     }
     if ("file" in options.session && !isAbsolute(options.session.file)) throw new Error("Pi session file must be an absolute host path");
     if (options.provider && !options.model) throw new Error("Selecting a Pi provider also requires a model");
+    if (options.role && options.assignment) throw new Error("A coordinator cannot be a worker");
     const binary = realpathSync(options.binary);
     const appRoot = realpathSync(options.appRoot);
     const args = options.savedSessionHelper
       ? ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "-e", join(appRoot, "pi", "scripts", "saved-sessions.ts")]
       : ["--mode", "rpc", "-e", join(appRoot, "pi"), "--pi-console-trust-ui", "--session-dir", options.sessionDirectory];
-    if (options.hostOptionsHelper) args.push("--no-session", "-e", join(appRoot, "pi", "scripts", "host-options.ts"));
+    if (options.helper) args.push("--no-session", "-e", join(appRoot, "pi", "scripts", `${options.helper}.ts`));
     else if (!options.savedSessionHelper) {
       if ("file" in options.session) args.push("--session", options.session.file);
       else args.push("--session-id", options.session.id);
     }
+    if (options.helper === "thread-report") args.push("--no-tools", "--no-mcp");
+    if (options.ignoreProject) args.push("--no-approve");
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);
+    if (options.role) args.push("--tools", COORDINATOR_TOOLS.join(","), "--no-mcp");
+    else if (options.threadTools?.length) args.push(...threadToolArguments(options.threadTools));
     if (options.assignment?.tools?.length) args.push("--tools", options.assignment.tools.join(","));
     if (options.assignment?.promptFile) args.push("--append-system-prompt", options.assignment.promptFile);
     const env = { ...options.environment };
     for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "PI_CONSOLE_OVERVIEW", "PI_CONSOLE_SIDEBAR", "PI_CONSOLE_SESSION", "PI_CONSOLE_RESTART_FILE",
-      "PI_SIDE_AGENT", "PI_SPAWN_AGENT", "PI_SPAWN_ACCESS_MODE", "PI_WORKSPACE_ID", "PI_SUBAGENT_NAME", "PI_INTERACTION_MODE"]) delete env[key];
+      "PI_SIDE_AGENT", "PI_SPAWN_AGENT", "PI_SPAWN_ACCESS_MODE", "PI_WORKSPACE_ID", "PI_SUBAGENT_NAME", "PI_INTERACTION_MODE", PROJECT_ROLE]) delete env[key];
     for (const key of Object.keys(env)) if (key.startsWith("REX_")) delete env[key];
     Object.assign(env, options.assignment?.environment);
     env.PI_CONSOLE_SERVICE = "1";
+    if (options.role) env[PROJECT_ROLE] = options.role;
     env.PI_CONSOLE_SESSION_FILE = "file" in options.session ? options.session.file : "";
     env.PI_WORKSPACE_ROOT = options.workspaceRoot;
     env.PI_BINARY = binary;

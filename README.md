@@ -21,6 +21,8 @@ setups. Future maintenance and support are not guaranteed.
 - Edit Markdown prompts and search transcripts with Neovim controls.
 - Resume conversations from a history picker, or branch from an earlier message.
 - Track multiple conversations in a tmux popup, overview, or sidebar.
+- Keep related sessions together in projects. Each has a coordinator that starts threads on
+  your hosts, reads their reports and remembers decisions.
 - Open tool output, reasoning traces, and subagent transcripts when needed.
 - View static diagrams and UI mockups in assistant responses, with HTML source on demand.
 - Review permissions and changes before approving them.
@@ -37,7 +39,7 @@ still working. Expand a section below to see the corresponding view.
 <details>
 <summary>Session picker and transcript preview</summary>
 
-Press `Space s` and type a project name. Read the preview to find the right
+Press `Space s` and type a directory name. Read the preview to find the right
 conversation, even if you forgot its title.
 
 ![Session picker showing pi-console conversations and a preview of the selected transcript](assets/session-picker.png)
@@ -90,8 +92,8 @@ when the dialog closes.
   <img src="assets/webui-conversation.png" alt="Mobile web UI conversation with a prompt, response, and collapsed activity" width="300">
 </p>
 
-**Web overview (left):** Filter sessions by title, directory, or host and see each
-conversation's status.
+**Web overview (left):** Filter sessions by title, directory, project, or host and see
+each conversation's status.
 
 **Web conversation (right):** Read prompts and responses, expand activity, and
 compose a new prompt.
@@ -219,7 +221,8 @@ in normal mode.
 | `<leader>m` / `<leader>t` | Choose the model / thinking level             |
 | `<leader>pq`              | Review queued prompts                         |
 
-The [user guide](docs/USAGE.md) covers conversation controls and optional features.
+The [user guide](docs/USAGE.md) covers conversation controls and optional features. To
+coordinate work across sessions and hosts, see [Projects](docs/USAGE.md#projects).
 
 ## Use with tmux
 

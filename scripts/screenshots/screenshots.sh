@@ -94,11 +94,11 @@ if [ -e "$demo" ] && [ ! -e "$demo/$marker" ]; then
     exit 1
 fi
 eval "$(bash -c 'source "$1/bin/channel-env.sh" && printf "channel=%q agents=%q\n" "$PI_CONSOLE_CHANNEL" "$PI_CONSOLE_TMUX_SESSION"' _ "$app")"
-config_name=config.yaml
-[ "$channel" = stable ] || config_name=config-dev.yaml
+config_name=config.yaml hosts_name=hosts.yaml
+[ "$channel" = stable ] || { config_name=config-dev.yaml; hosts_name=hosts-dev.yaml; }
 
 # The demo HOME holds the service profile, Pi settings, frontend state and the
-# example projects. Plugin data and caches stay real so Neovim starts offline.
+# example directory. Plugin data and caches stay real so Neovim starts offline.
 real_home=$HOME
 export XDG_DATA_HOME=${XDG_DATA_HOME:-$real_home/.local/share}
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$real_home/.cache}
@@ -205,8 +205,18 @@ cat > "$XDG_CONFIG_HOME/pi-console/$config_name" <<'EOF'
 server:
   webui:
     enabled: true
+  projects:
+    hub: true
 access-mode:
   write-paths: []
+EOF
+# A host that is never online, for the waiting start. Nothing listens on this port.
+cat > "$XDG_CONFIG_HOME/pi-console/$hosts_name" <<'EOF'
+version: 1
+hosts:
+  - alias: laptop
+    remote: http://127.0.0.1:9
+    host_id: 00000000-0000-4000-8000-000000000000
 EOF
 cp "$repo/nvim/lua/pi-integration/history-picker.lua" "$demo/projects/pi-console/history-picker.lua"
 
@@ -250,8 +260,8 @@ wait_for "conversation titles" 120 titled_sessions "$count" || {
     exit 1
 }
 
-# Groups belong to the service.
-"${launcher[@]}" server status --json | scenario groups "$app"
+log "Creating projects and asking a coordinator"
+"${launcher[@]}" server status --json | scenario projects "$app"
 
 # A detached outer tmux hosts the demo client, so capturing its pane records
 # exactly what that client displays, including popups and the status line.

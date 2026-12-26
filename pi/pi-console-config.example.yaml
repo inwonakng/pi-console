@@ -13,6 +13,9 @@ server:
   port: 8444
   webui:
     enabled: false
+  # Store projects and run their coordinators here. One host only; older builds reject this.
+  # projects:
+  #   hub: true
 
 notifications:
   # enabled | disabled
@@ -70,5 +73,11 @@ session-picker:
 # model. Same format as auto-title, but there is no default model: auto mode is
 # unavailable for providers without a working entry here.
 # auto-permission:
+#   provider-models:
+#     provider-id: [first-model-id, fallback-model-id]
+
+# Model that summarizes your own conversation in a project's thread, per provider the thread
+# used last. Same format as auto-title; default: that provider's cheapest. Older builds reject this.
+# thread-report:
 #   provider-models:
 #     provider-id: [first-model-id, fallback-model-id]

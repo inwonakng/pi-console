@@ -1,7 +1,7 @@
 import { registerServiceOperation } from "./shared/service-operation";
 import { serviceRuntimeId, serviceUi } from "./shared/service-ui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { availableTextModels, configuredModels, type ProviderModel } from "./shared/provider-models";
+import { cheapestModel, configuredModels, type ProviderModel } from "./shared/provider-models";
 import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./shared/labels";
 
 const TITLE_MAX_TOKENS = 800;
@@ -59,15 +59,7 @@ function titleModels(ctx: ExtensionContext): { models: ProviderModel[]; failures
 	const configured = configuredModels(ctx, "auto-title", provider);
 	if (configured) return configured;
 
-	// Equal input/output token weighting. Catalog prices may not reflect subscription quotas.
-	const candidates = availableTextModels(ctx, provider).filter((model) =>
-		Number.isFinite(model.cost.input) && model.cost.input >= 0
-		&& Number.isFinite(model.cost.output) && model.cost.output >= 0,
-	);
-	candidates.sort((a, b) =>
-		(a.cost.input + a.cost.output) - (b.cost.input + b.cost.output) || a.id.localeCompare(b.id),
-	);
-	const model = candidates[0];
+	const model = cheapestModel(ctx, provider);
 	if (!model) {
 		throw new Error(
 			`No available text model with catalog pricing for ${provider}; configure auto-title.provider-models in your pi-console config file`,

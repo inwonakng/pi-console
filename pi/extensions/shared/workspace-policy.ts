@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { getAccessMode } from "./access-state";
 import { resolveToolPath } from "./paths";
 import { canonicalPath } from "./permissions";
+import { projectWriteBlock } from "./project-memory";
 import { subagentWriteBlock } from "./subagent-state";
 import { findGitRoot, getExpectedWorkspaceMissing, getPendingWorkspaceId, isWorkspaceFinalized,
   listWorkspaces, pathInside, sameSessionFile, workspaceForContext, type WorkspaceRecord } from "./workspace";
@@ -107,7 +108,7 @@ export function workspaceToolBlock(toolName: string, input: Record<string, unkno
   if (toolName === "edit" || toolName === "write") {
     const childBlock = childWorkspaceWriteBlock(ctx);
     const target = typeof input.path === "string" ? canonicalPath(resolveToolPath(input.path, ctx.cwd)) : canonicalPath(ctx.cwd);
-    const reason = childBlock ?? subagentWriteBlock(target);
+    const reason = childBlock ?? subagentWriteBlock(target) ?? projectWriteBlock(target);
     if (reason) return { block: true, reason };
   }
   if (getAccessMode() === "full") return undefined;

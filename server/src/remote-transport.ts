@@ -54,6 +54,7 @@ export class RemoteListener {
         ["/notifications.js", "notifications.js", "text/javascript; charset=utf-8"],
         ["/sw.js", "sw.js", "text/javascript; charset=utf-8"],
         ["/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json"],
+        ["/projects.js", "projects.js", "text/javascript; charset=utf-8"],
         ["/client.js", "client.js", "text/javascript; charset=utf-8"],
         ["/diagnostics.js", "diagnostics.js", "text/javascript; charset=utf-8"],
         ["/snapshot.js", "snapshot.js", "text/javascript; charset=utf-8"],

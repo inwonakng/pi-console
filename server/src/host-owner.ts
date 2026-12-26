@@ -1,13 +1,24 @@
 import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./session-history.js";
 import { lstat, open } from "node:fs/promises";
 import { WorkerSession, workerLaunch } from "./worker-session.js";
-import { TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, WORKER_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type TeamDelivery } from "../../pi/extensions/shared/team.mjs";
+import { PROJECT_MESSAGE, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, WORKER_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery } from "../../pi/extensions/shared/team.mjs";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
+import { INSTRUCTIONS_BYTES, projectEdit, validInstructions, validHostId, validMemoryName, validProjectId } from "./project-definition.js";
+import { checkRequest, checkTarget, checkTexts } from "./thread-requests.js";
+import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
+import { projectSection, unavailableSection } from "./project-section.js";
+import { ThreadBranches, type ThreadBranch } from "./thread-branches.js";
+import { REOPEN_MS, ThreadHost, Undeliverable, type ProjectReply } from "./thread-host.js";
+import { ProjectDatabase } from "./project-database.js";
+import { ThreadStore } from "./thread-store.js";
+import type { SummaryRequest } from "./thread-summaries.js";
+import { HubStore } from "./hub-store.js";
+import { ProjectHub, type HubProjectFields, type ProjectThread, type StartRequest, type ThreadDetails } from "./project-hub.js";
 import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt } from "./host-commands.js";
 import { inspectEpoch, SIDE_AGENT_LABEL } from "../../pi/scripts/managed-process.mjs";
 import { LINUX_SESSION_NETWORK_LABEL } from "../../pi/scripts/linux-session-network.mjs";
@@ -24,10 +35,11 @@ import { CommandError, SessionControl, commandFingerprint, sessionCommand, type 
   type ControlGrant, type SessionCommand, validPromptText } from "./session-commands.js";
 import { managementCommand, managementFingerprint, type ManagementCommand } from "./session-management.js";
 import { SessionCatalog, type CatalogSession, type CatalogSummary, type Channel } from "./session-catalog.js";
-import { QueueReservations, editableItem, STARTUP_OPERATIONS, validStartupSettings, type StartupSetting, type AcceptedQueueItem, type AcceptedQueueSnapshot } from "./session-queue.js";
+import { QueueReservations, editableItem, STARTUP_OPERATIONS, validStartupSettings, type StartupSetting, type StartupSettings, type ThreadStartup, type AcceptedQueueItem, type AcceptedQueueSnapshot } from "./session-queue.js";
 import { RENAME_COMMAND, RENAME_RESULT, renameResult, type RenameResult } from "./session-rename.js";
 import { prepareHostResources, type HostResources } from "./host-resources.js";
-import { readHostOptions, OptionsHelperUnresolved, type HostOptions } from "./host-options.js";
+import { readHostOptions, type HostOptions } from "./host-options.js";
+import { HelperUnresolved, runHelper } from "./unsaved-helper.js";
 import { isNative, nativeCommand, readCommand, validRead, type NativeOperation } from "./session-operations.js";
 import { isBundled, BASH_TRANSITION_COMMAND, type BashTransitionPayload, BUNDLED_SOURCES, OPERATION_RESULT, operationCommand, operationResult, type BundledOperation, type OperationResult } from "./session-bundled.js";
 import { bashOperation } from "./session-bash.js";
@@ -97,9 +109,12 @@ export type OwnedSessionSummary = Pick<OwnedSessionState, "phase" | "runtimeRevi
   accessMode?: string; integrationMode?: string; cwd: string; project?: string;
 };
 export type HostSummaries = {
-  sessions: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedSessionSummary })[];
+  /** `branches`: what a project's thread published. */
+  sessions: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedSessionSummary; branches?: ThreadBranch[] })[];
   groups: string[];
   groupColors: Record<string, string>;
+  /** Hub only. */
+  projects?: (ProjectSummary & HubProjectFields & { coordinatorSessionId?: string })[];
   hostId: string;
   channel: Channel;
   serviceEpoch: string;
@@ -132,9 +147,14 @@ export type HostOwnerOptions = {
   systemdUnit?: string;
   provider?: string;
   model?: string;
+  /** Own the project definitions, memory and coordinators. */
+  projectHub?: boolean;
 };
 
 const HOST_OPTIONS_TTL_MS = 60_000;
+const PROJECT_CONTEXT_MS = 5000;
+/** Longer than the helper's own limit for its model call. */
+const SUMMARY_MS = 3 * 60 * 1000;
 const MAX_HOST_OPTIONS = 32;
 type CachedHostOptions = { options: HostOptions; expiresAt: number };
 
@@ -145,14 +165,26 @@ export class HostOwner {
   private closing = false;
   private hostAdmission: Promise<void> = Promise.resolve();
   private hostAdmitting = 0;
+  private draining = false;
   private readonly hostOptionsCache = new Map<string | undefined, CachedHostOptions>();
   private readonly hostOptionsFlights = new Map<string | undefined, Promise<CachedHostOptions>>();
   private readonly savedMutations = new Set<string>();
   private helperUnresolved?: Error;
   private workspaceCleanup?: Promise<void>;
   private workspaceCleanupRunning = false;
+  readonly threads: ThreadHost;
+  private readonly branches: ThreadBranches;
+  private readonly hub?: ProjectHub;
 
-  private constructor(private readonly catalog: SessionCatalog, private readonly options: HostOwnerOptions & { environment: NodeJS.ProcessEnv }, private readonly resources: HostResources) {
+  private constructor(private readonly catalog: SessionCatalog, private readonly options: HostOwnerOptions & { environment: NodeJS.ProcessEnv }, private readonly resources: HostResources,
+    private readonly projects: ProjectStore, private readonly projectDatabase: ProjectDatabase) {
+    this.branches = new ThreadBranches(join(catalog.root, "workspaces"));
+    this.threads = new ThreadHost(new ThreadStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, lookup: (id) => this.lookup(id),
+      resume: (id) => this.resume(id), admit: (run) => this.admitThread(run), putAway: (id) => this.putAwayCheck(id), summarize: (request, signal) => this.summarizeThread(request, signal) });
+    if (projects.hub) {
+      this.hub = new ProjectHub(new HubStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, channel: options.channel, threads: this.threads,
+        lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries() });
+    }
     void catalog.whenFailed.then((error) => {
       for (const session of this.sessions.values()) session.storageFailed(error);
     });
@@ -173,7 +205,7 @@ export class HostOwner {
       pinned.environment.PI_CONSOLE_BUILD_ID = resources.buildId;
       pinned.environment.PI_CONSOLE_PROCESS_REGISTRY = catalog.processRegistry;
       pinned.environment.PI_CONSOLE_OWNER_EPOCH = catalog.epoch;
-      return new HostOwner(catalog, pinned, resources);
+      return new HostOwner(catalog, pinned, resources, await ProjectStore.open(catalog.root, options.projectHub === true), await ProjectDatabase.open(catalog.root));
     } catch (error) { await catalog.close(); throw error; }
   }
 
@@ -190,11 +222,262 @@ export class HostOwner {
 
   /** Owner-local display projection only; never subscribes to workers or other hosts. */
   summaries(): HostSummaries {
-    return { sessions: this.catalog.listSummaries().map(({ archived, ...record }) => {
+    const records = this.catalog.listSummaries();
+    const projects = this.projects.hub ? this.projects.summaries().map((project) => {
+      const coordinator = records.find((record) => record.role === "coordinator" && record.projectId === project.id);
+      return { ...project, ...(coordinator ? { coordinatorSessionId: coordinator.id } : {}), ...this.hub?.projectFields(project.id) };
+    }) : undefined;
+    const published = this.branches.read();
+    return { sessions: records.map(({ archived, ...record }) => {
       const session = this.lookup(record.id);
-      return { ...record, name: session?.name || record.name, ...(archived === true ? { archived: true as const } : {}),
+      const branches = record.projectId ? published.get(record.id) : undefined;
+      return { ...record, name: session?.name || record.name, ...(archived === true ? { archived: true as const } : {}), ...(branches ? { branches } : {}),
         ...(session ? { live: session.summary() } : {}) };
-    }), ...this.groupSummaries(), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+    }), ...this.groupSummaries(), ...(projects ? { projects } : {}), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+  }
+
+  get projectHub(): boolean { return this.projects.hub; }
+  refreshProjects(): Promise<void> { return this.projects.refresh(); }
+
+  async readProject(projectId: unknown, memory: unknown): Promise<Project | { projectId: string; name: string; content: string }> {
+    if (!validProjectId(projectId) || memory !== undefined && !validMemoryName(memory)) throw new CommandError("invalid_command", "Invalid project or memory name");
+    this.assertOpen();
+    return memory === undefined ? this.projects.read(projectId) : this.projects.readMemory(projectId, memory);
+  }
+
+  async editProject(input: Record<string, unknown>, admission: () => void): Promise<Project> {
+    const edit = projectEdit(input);
+    this.assertOpen();
+    const project = await this.projects.edit(edit, () => { this.assertOpen(); admission(); });
+    this.hub?.changed();
+    return project;
+  }
+
+  openProjects(): void { this.threads.open(); this.hub?.open(); }
+  /** Stop the hub's connections. The threads on this host continue. */
+  closeHub(): void { this.hub?.close(); }
+
+  private requireHub(): ProjectHub {
+    if (!this.hub) throw new CommandError("unsupported_command", "Threads are managed on the hub");
+    this.assertOpen();
+    return this.hub;
+  }
+
+  /** For clients: cancel a start no host has accepted, or dismiss a failed one. */
+  cancelThreadStart(input: unknown): void { this.requireHub().cancel(input, true); }
+
+  // For a coordinator's tools. The project is always the calling session's own. `requestId` names one
+  // call, so repeating it with the same arguments does nothing more.
+
+  async startThread(callerId: string, requestId: string, request: StartRequest): Promise<{ threadId: string; hostId: string; hostAlias: string }> {
+    return this.requireHub().start(this.coordinatorProject(callerId), requestUuid(callerId, "start", requestId), request);
+  }
+
+  async messageThread(callerId: string, requestId: string, request: { threadId: string; text: string }): Promise<{ messageId: string }> {
+    return this.requireHub().message(this.coordinatorProject(callerId), requestUuid(callerId, "message", requestId), request);
+  }
+
+  listThreads(callerId: string): ProjectThread[] { return this.requireHub().list(this.coordinatorProject(callerId)); }
+
+  async readThread(callerId: string, threadId: string): Promise<ThreadDetails> { return this.requireHub().read(this.coordinatorProject(callerId), threadId); }
+
+  cancelThread(callerId: string, threadId: string): void { this.requireHub().cancel({ projectId: this.coordinatorProject(callerId), threadId }, false); }
+
+  /** From a session's own extensions. The caller is the session that owns the process, never a field of the request. */
+  async projectRequest(caller: OwnedSession, { call, requestId, params }: Record<string, unknown>): Promise<unknown> {
+    if (this.sessions.get(caller.id) !== caller || !object(params)) throw new Error("Invalid project request");
+    const { id } = caller;
+    if (call === "context") return this.projectContext(caller);
+    if (call === "thread") return this.projectThread(caller);
+    if (call === "check_target") {
+      checkTexts(params);
+      return this.checkTarget(caller, params);
+    }
+    if (call === "check") {
+      if (typeof requestId !== "string" || !requestId) throw new Error("Invalid project request");
+      return this.requestCheck(caller, requestId, params);
+    }
+    if (call === "thread_start" || call === "thread_message") {
+      if (typeof requestId !== "string" || !requestId) throw new Error("Invalid project request");
+      return call === "thread_start" ? this.startThread(id, requestId, params as StartRequest) : this.messageThread(id, requestId, params as { threadId: string; text: string });
+    }
+    const projectId = this.coordinatorProject(id);
+    switch (call) {
+      case "thread_list": return this.listThreads(id);
+      case "thread_read": return this.readThread(id, String(params.threadId));
+      case "thread_cancel": return this.cancelThread(id, String(params.threadId));
+      case "project_memory": return this.projectMemory(projectId, params);
+      case "project_instructions": {
+        // Checked before the extension asks the user, so nobody approves text that cannot be saved.
+        if (params.proposed !== undefined && !validInstructions(params.proposed)) throw new CommandError("invalid_command", `Instructions must be text of at most ${INSTRUCTIONS_BYTES / 1024} KiB`);
+        // The extension has the user's approval for a change.
+        const { name, instructions, revision } = params.instructions === undefined ? await this.projects.read(projectId)
+          : await this.editProject({ action: "instructions", projectId, expectedRevision: params.revision, instructions: params.instructions }, () => undefined);
+        return { name, instructions, revision };
+      }
+      default: throw new Error("Unknown project request");
+    }
+  }
+
+  private async projectMemory(projectId: string, { action, name, content }: Record<string, unknown>): Promise<string> {
+    if (typeof name !== "string") throw new CommandError("invalid_command", "Name the memory");
+    if (action === "read") return (await this.projects.readMemory(projectId, name)).content;
+    if (action === "write") {
+      if (typeof content !== "string") throw new CommandError("invalid_command", "Writing a memory needs its content");
+      await this.projects.writeMemory(projectId, name, content);
+    } else if (action === "delete") await this.projects.deleteMemory(projectId, name);
+    else throw new CommandError("invalid_command", "Unknown memory action");
+    this.hub?.changed();
+    return action === "write" ? `Saved memory ${name}.` : `Deleted memory ${name}.`;
+  }
+
+  /** What a session's next run is told about its project. A broken or slow project never holds up the run, and Stop ends the wait. */
+  private async projectContext(caller: OwnedSession): Promise<{ section: string; memory: string } | null> {
+    const session = this.catalog.find(caller.parentSessionId ?? caller.id);
+    if (!session?.projectId) return null;
+    const { projectId } = session, memory = this.projects.memoryDirectory(projectId);
+    const { stopSignal } = caller;
+    let giveUp!: () => void;
+    const late = new Promise<never>((_resolve, reject) => { giveUp = () => reject(new Error("it could not be read in time")); });
+    const timer = setTimeout(giveUp, PROJECT_CONTEXT_MS).unref();
+    stopSignal.addEventListener("abort", giveUp, { once: true });
+    try {
+      return { memory, section: projectSection(await Promise.race([this.projects.read(projectId), late]),
+        { session, worker: !!caller.parentSessionId, hostId: this.hostId, hosts: this.hub?.hosts(), memory }) };
+    } catch (error) { return { memory, section: unavailableSection(projectId, asError(error).message) }; }
+    finally { clearTimeout(timer); stopSignal.removeEventListener("abort", giveUp); }
+  }
+
+  /** What a thread's workspace tool needs to name and place its branch. */
+  private async projectThread(caller: OwnedSession): Promise<{ threadId: string; name: string; projectId: string; repos: { remote: string; path?: string }[] }> {
+    const { id, name, projectId, role, parentSessionId, check } = this.catalog.getMetadata(caller.id);
+    if (!projectId || role || parentSessionId || check) throw new CommandError("session_unavailable", "Only a project's threads can publish a branch");
+    const { repos } = await this.projects.read(projectId);
+    return { threadId: id, name: caller.name || name || "", projectId, repos: repos.map(({ remote, paths }) => ({ remote, path: paths[this.hostId] })) };
+  }
+
+  /** The host a check would run on, by name where that is known. Other hosts accept an unknown name, and the hub answers the thread. */
+  private async checkTarget(caller: OwnedSession, { repo, host }: Record<string, unknown>): Promise<string> {
+    if (typeof repo !== "string" || host !== undefined && (typeof host !== "string" || !host.trim() || Buffer.byteLength(host) > 256)) {
+      throw new CommandError("invalid_command", "Name the host with at most 256 bytes");
+    }
+    const { projectId } = await this.projectThread(caller), check = { repo, ...(host === undefined ? {} : { host }) };
+    const { repos } = await this.projects.requireActive(projectId);
+    return this.hub ? this.hub.checkHost(repos, check, this.hostId).alias
+      : checkTarget(repos, check, this.hostId, (wanted) => ({ alias: wanted, ...(validHostId(wanted) ? { hostId: wanted } : {}) })).alias;
+  }
+
+  /** Store a thread's request for a check, for the hub to collect. */
+  private async requestCheck(caller: OwnedSession, requestId: string, params: Record<string, unknown>): Promise<void> {
+    const { threadId, projectId, name } = await this.projectThread(caller);
+    const check = checkRequest({ ...params, name: name.trim().slice(0, 200) || "Unnamed thread" });
+    await this.checkTarget(caller, check);
+    this.threads.requestCheck({ id: requestUuid(caller.id, "check", requestId), projectId, threadId, time: new Date().toISOString(), check });
+    this.hub?.changed();
+  }
+
+  /** The project's `tools` for a thread. Subagents keep their profiles' tools. A check thread gets them without `workspace`, so
+   * that it cannot publish, integrate or ask for checks. */
+  async threadTools(id: string): Promise<string[] | undefined> {
+    const { projectId, role, parentSessionId, check } = this.catalog.getMetadata(id);
+    if (!projectId || role || parentSessionId) return;
+    // Without a readable project the thread starts with the normal tools.
+    const tools = await this.projects.read(projectId).then(({ tools }) => tools, () => undefined);
+    if (!check) return tools;
+    const plain = tools?.filter((tool) => !/^[+-]/.test(tool) && tool !== "workspace");
+    return plain?.length ? plain : [...tools?.filter((tool) => /^[+-]/.test(tool)) ?? [], "-workspace"];
+  }
+
+  /** Stop a finished check, remove its worktree and archive it. False while someone has it open or it is busy. Its edits stay
+   * in the workspace's recovery patch. */
+  private putAwayCheck(id: string): Promise<boolean> {
+    return this.admitThread(async () => {
+      const live = this.lookup(id);
+      if (live?.viewed || live?.stopBlockReason()) return false;
+      // The worktree cannot be removed while another session is starting or switching workspaces, which can wait for the user.
+      for (const session of this.sessions.values()) {
+        if (session !== live && !session.finished && (session.summary().phase !== "ready" || session.workspaceTransitionPending)) return false;
+      }
+      await live?.stop();
+      this.savedMutations.add(id);
+      try {
+        await this.withSavedHelper(async (request) => {
+          const { helperVersion } = await this.savedPreview(id, request);
+          const result = await request({ action: "discard", sessionId: id, expectedVersion: helperVersion });
+          if (!result.success) throw new Error(result.error);
+        });
+        await this.catalog.archiveCheck(id);
+      } finally { this.savedMutations.delete(id); }
+      return true;
+    });
+  }
+
+  private coordinatorProject(callerId: string): string {
+    const caller = this.catalog.find(callerId);
+    if (!caller || caller.deleted || caller.role !== "coordinator" || !caller.projectId) throw new CommandError("session_unavailable", "Only a project's coordinator manages its threads");
+    return caller.projectId;
+  }
+
+  /** A session's history holds a project message: a report for a coordinator, or a request for a thread. */
+  projectMessageHeld(session: OwnedSession, messageId: string, stopped: boolean): void {
+    if (session.role === "coordinator") this.hub?.held(messageId);
+    else this.threads.held(session.id, messageId, stopped);
+  }
+
+  sessionReady(): void { this.threads.wake(); this.hub?.wake(); }
+
+  /** Lookup and creation share the host admission lane, so concurrent callers get one session. */
+  openCoordinator(projectId: unknown, admission: () => void): Promise<{ sessionId: string }> {
+    if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
+    if (!this.projects.hub) throw new CommandError("unsupported_command", "Coordinators run on the hub");
+    this.assertOpen();
+    this.assertAdmission();
+    this.hostAdmitting++;
+    const task = this.hostAdmission.then(async () => {
+      await this.projects.requireActive(projectId);
+      const check = () => { this.assertOpen(); admission(); };
+      check();
+      this.catalog.assertLaunchAllowed();
+      const directory = await this.projects.coordinatorDirectory(projectId); // The session cannot start without it.
+      // With a name, Pi asks no model for a title.
+      const record = this.catalog.coordinator(projectId)
+        ?? await this.catalog.create(directory, undefined, check, { projectId, role: "coordinator", name: "Coordinator" });
+      if (record.archived) await this.catalog.unarchiveCoordinator(record.id, check);
+      return { sessionId: this.resume(record.id).id };
+    });
+    this.hostAdmission = task.then(() => undefined, () => undefined);
+    return task.finally(() => { this.hostAdmitting--; });
+  }
+
+  private admitThread<T>(run: () => Promise<T>): Promise<T> {
+    this.assertAdmission();
+    this.hostAdmitting++;
+    const task = this.hostAdmission.then(() => {
+      this.assertOpen();
+      this.catalog.assertLaunchAllowed();
+      return run();
+    });
+    this.hostAdmission = task.then(() => undefined, () => undefined);
+    return task.finally(() => { this.hostAdmitting--; });
+  }
+
+  /** Other hosts may not have the project yet, so only the hub can refuse an unknown one. */
+  private async checkProject(projectId: string | null | undefined): Promise<void> {
+    if (projectId && this.projects.hub) await this.projects.requireActive(projectId);
+  }
+
+  /** Outside the admission lane, which a slow model must not hold. Shutdown stops it through `threads.close()`. */
+  private async summarizeThread(request: SummaryRequest, signal: AbortSignal): Promise<unknown> {
+    const run = (cwd?: string) => {
+      this.assertOpen();
+      this.catalog.assertLaunchAllowed();
+      return runHelper(this.resources, this.options.environment, { name: "thread-report", argument: JSON.stringify({ ...request, check: cwd === undefined }), deadlineMs: SUMMARY_MS,
+        cwd, ignoreProject: cwd === undefined, sessionFile: request.file, signal, assertExecutionAllowed: () => this.catalog.assertExecutionAllowed() });
+    };
+    // Pi installs missing project packages before any extension could prevent it, and its offline mode is visible to the
+    // project's extensions. So the first start checks from outside the project, and the second one has the thread's environment.
+    const checked = await run();
+    return object(checked) && checked.status === "ready" && typeof checked.cwd === "string" ? run(checked.cwd) : checked;
   }
 
   private groupSummaries(): Pick<HostSummaries, "groups" | "groupColors"> {
@@ -207,16 +490,27 @@ export class HostOwner {
     const command = hostOrganization(input);
     if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh session organization");
     this.assertOpen();
-    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    this.assertAdmission();
     this.hostAdmitting++;
-    const task = this.hostAdmission.then(() => this.catalog.organize(command, () => { this.assertOpen(); admission(); }));
+    const task = this.hostAdmission.then(async () => {
+      if (command.action === "project") await this.checkProject(command.projectId);
+      return this.catalog.organize(command, () => { this.assertOpen(); admission(); });
+    });
     this.hostAdmission = task.then(() => undefined, () => undefined);
     return task.finally(() => { this.hostAdmitting--; });
   }
 
-  async directories(input: unknown, check: () => void): Promise<unknown> {
+  /** With `projectId` instead of `path`: the project's home/ on this host, for threads without a checkout. */
+  async directories(input: Record<string, unknown>, check: () => void): Promise<unknown> {
     this.assertOpen();
-    return completeDirectory(input, () => { this.assertOpen(); check(); });
+    const { projectId, ...query } = input;
+    if (projectId !== undefined) {
+      if (!validProjectId(projectId) || query.path !== undefined) throw new CommandError("invalid_command", "Choose a path or a valid project ID");
+      check();
+      await this.projects.requireActive(projectId);
+      query.path = await this.projects.home(projectId);
+    }
+    return completeDirectory(query, () => { this.assertOpen(); check(); });
   }
 
   async completeForHost(cwd: unknown, input: unknown, check: () => void): Promise<unknown> {
@@ -243,7 +537,7 @@ export class HostOwner {
       this.hostOptionsCache.set(key, cached); // Least-recently-used entries are evicted first.
       return { ...cached.options, cacheTtlMs: Math.max(0, Math.floor(cached.expiresAt - performance.now())) };
     }
-    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    this.assertAdmission();
     this.hostAdmitting++;
     try {
       let task = this.hostOptionsFlights.get(key);
@@ -265,7 +559,7 @@ export class HostOwner {
             }
             return entry;
           } catch (error) {
-            if (error instanceof OptionsHelperUnresolved) {
+            if (error instanceof HelperUnresolved) {
               this.helperUnresolved = error;
               for (const session of this.sessions.values()) session.storageFailed(error);
             }
@@ -335,6 +629,9 @@ export class HostOwner {
     return this.validateSavedPreview(record, result);
   }
 
+  /** What archiving or deleting a session leaves on a remote. */
+  private remoteBranches(id: string): ThreadBranch[] { return (this.branches.read().get(id) ?? []).filter(({ deleted }) => !deleted); }
+
   private validateSavedPreview(record: CatalogSession, result: SavedPreview): SavedPreview & { helperVersion: string; archived: boolean } {
     if (JSON.stringify(record) !== JSON.stringify(this.savedRecord(record.id))) throw new CommandError("resource_conflict", "Saved session changed during preview");
     const ids = result.workspaces.map(workspace => workspace.id);
@@ -347,13 +644,14 @@ export class HostOwner {
         throw new CommandError("session_busy", "A linked workspace is in use or another session is transitioning; session/workspaces kept");
       }
     }
-    return { ...result, helperVersion: result.version, archived: record.archived === true,
+    const branches = this.remoteBranches(record.id);
+    return { ...result, ...(branches.length ? { branches } : {}), helperVersion: result.version, archived: record.archived === true,
       version: createHash("sha256").update(JSON.stringify([record, result.version])).digest("hex") };
   }
 
   /** Catalog history is readable without attaching to or resuming a worker. */
   history(id: string, query: { offset?: unknown; version?: unknown }, admission: () => void): Promise<unknown> {
-    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    this.assertAdmission();
     this.hostAdmitting++;
     const task = this.hostAdmission.then(async () => {
       this.assertOpen(); admission();
@@ -378,7 +676,7 @@ export class HostOwner {
 
   /** Read preview shares the lifecycle admission lane; no runtime is resumed. */
   saved(ids: string | string[], check: () => void): Promise<unknown> {
-    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    this.assertAdmission();
     this.hostAdmitting++;
     const task = this.hostAdmission.then(async () => {
       this.assertOpen(); check();
@@ -453,7 +751,7 @@ export class HostOwner {
   }
 
   async workerRequest(parent: OwnedSession, process: PiProcess, input: Record<string, unknown>): Promise<unknown> {
-    if (this.sessions.get(parent.id) !== parent || parent.parentSessionId) throw new Error("Invalid worker owner");
+    if (this.sessions.get(parent.id) !== parent || parent.parentSessionId || parent.role) throw new Error("Invalid worker owner");
     if (input.action === "open") {
       const launch = workerLaunch(input.launch);
       const runtime = parent.teamRuntime(process);
@@ -610,7 +908,7 @@ export class HostOwner {
     }
     if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host command belongs to another service epoch");
     this.assertOpen();
-    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    this.assertAdmission();
     this.hostAdmitting++;
     const task = this.hostAdmission.then(async () => {
       admission?.();
@@ -631,8 +929,10 @@ export class HostOwner {
       let sessionId: string;
       if (command.operation === "host.create") {
         this.catalog.assertLaunchAllowed();
-        const { cwd, provisional, group } = command.payload;
-        const record = await this.catalog.create(cwd, { fingerprint, receipt, provisional, group }, provisional ? undefined : admission);
+        const { cwd, provisional, projectId } = command.payload;
+        await this.checkProject(projectId);
+        const record = await this.catalog.create(cwd, { fingerprint, receipt, provisional }, provisional ? undefined : admission,
+          projectId === undefined ? undefined : { projectId, origin: "user" });
         sessionId = record.id;
         // Subscribe in this turn, before startup or a close can run. The caller
         // immediately closes the subscription if allocation outlived its window.
@@ -669,7 +969,12 @@ export class HostOwner {
                 // diagnostics only; workspace recovery patches/records stay intact.
                 receipt.error = { code: result.mutated ? "cleanup_incomplete" : "resource_conflict", message: result.error.slice(0, 512) };
               } else if (!("deleted" in result) || !result.deleted) throw new Error("Missing deletion outcome");
-              else { receipt.status = "completed"; receipt.result = { sessionId: id, deleted: true, mode: result.mode }; }
+              else {
+                receipt.status = "completed";
+                // Within the receipt's 4-KiB reservation; the preview lists all of them.
+                const branches = this.remoteBranches(id).filter((_branch, index, all) => Buffer.byteLength(JSON.stringify(all.slice(0, index + 1))) <= 3072);
+                receipt.result = { sessionId: id, deleted: true, mode: result.mode, ...(branches.length ? { branches } : {}) };
+              }
             } catch (error) {
               if (!reserved) throw error;
               receipt.status = "uncertain";
@@ -755,6 +1060,20 @@ export class HostOwner {
     }
   }
 
+  /** Before a shutdown that cannot be refused: stop background project work, which starts sessions without
+   * any client asking, admit nothing new and let admitted work finish. What is left continues after a restart. */
+  async drain(): Promise<void> {
+    this.draining = true;
+    this.closeHub();
+    await this.threads.close();
+    while (this.hostAdmitting > (this.workspaceCleanup ? 1 : 0)) await this.hostAdmission;
+  }
+
+  private assertAdmission(): void {
+    if (this.draining) throw new CommandError("session_unavailable", "Host service is stopping");
+    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+  }
+
   /** Administrative local shutdown. Fence all admissions synchronously after
    * preflight, before awaiting any child. No frontend disconnect calls this. */
   async shutdown(force = false): Promise<void> {
@@ -782,6 +1101,7 @@ export class HostOwner {
       // Drain maintenance before closing its managed transport or catalog authority.
       if (this.workspaceCleanup) await this.workspaceCleanup.catch(() => undefined);
       if (this.helperUnresolved) throw this.helperUnresolved;
+      const helper = this.threads.close();
       // stop() revokes runtime execution before its first await.
       const results = await Promise.allSettled([...this.sessions.values()].map((session) => session.stop()));
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
@@ -789,6 +1109,8 @@ export class HostOwner {
         const causes = [...new Set(errors.map((error) => asError(error).message))].join("; ").slice(0, 1024);
         throw new AggregateError(errors, `Session cleanup failed (${causes}); service ownership retained for recovery`);
       }
+      await helper;
+      this.closeProjects();
       await this.catalog.close();
     } finally { await Promise.all(releases.map(release => release())); }
   }
@@ -802,7 +1124,14 @@ export class HostOwner {
     this.closing = true;
     if (this.workspaceCleanup) await this.workspaceCleanup.catch(() => undefined);
     if (this.helperUnresolved) throw this.helperUnresolved;
+    await this.threads.close();
+    this.closeProjects();
     await this.catalog.close();
+  }
+
+  private closeProjects(): void {
+    this.closeHub();
+    this.projectDatabase.close();
   }
 
   private assertOpen(): void {
@@ -823,6 +1152,7 @@ export class OwnedSession {
   private projectionBase?: { worker: PiProcess; identity: HistoryIdentity; history: FrontendHistory };
   private previewGeneration = 0;
   private readonly viewers = new Set<SessionSubscription>();
+  private lastViewed = -Infinity;
   private readonly reservations = new QueueReservations(() => this.queueChanged());
   private readonly control = new SessionControl(() => {
     this.reservations.controlChanged(this.control.snapshot());
@@ -842,6 +1172,18 @@ export class OwnedSession {
   // cancel have separate capacity so waiters cannot prevent their own release.
   private readonly bashFlights = new Map<string, BundledFlight>();
   private readonly interrupts = new Map<string, InterruptFlight>();
+  /** Handed to the current Pi runtime, which may not have read them yet. */
+  private readonly sentProjectMessages = new Set<string>();
+  /** Sent before the user pressed Stop: they are only recorded, without starting a turn. */
+  private readonly stoppedProjectMessages = new Set<string>();
+  private announcedProjectMessage?: string;
+  /** Pi may already be starting a run for a project message that the host cannot see yet. */
+  private projectMessageStarting = false;
+  /** How the last run for the coordinator ended. A user's own later runs leave it alone. */
+  private projectReply?: ProjectReply;
+  private projectRun: { byUser?: boolean; work: number; stopped?: true } = { work: 0 };
+  private settledAt = 0;
+  private quietSince = 0;
   // Delivery provenance is ephemeral, separate from durable accepted work. A
   // restart never revives a grant; explicit edits capture their own recipient.
   private readonly queueRecipients = new Map<string, Controller>();
@@ -864,6 +1206,7 @@ export class OwnedSession {
   private admitting = 0;
   private readonly commands = new Set<Promise<void>>();
   private aborting = 0;
+  private turnStop = new AbortController();
   private interruptFlight?: { worker: PiProcess; revision: number; done: Promise<CommandReceipt["result"]> };
   private interruptCommands?: { worker: PiProcess; revision: number; commands: Extract<RpcResponse, { command: "get_commands"; success: true }>["data"]["commands"] };
   private sequence: number;
@@ -941,6 +1284,7 @@ export class OwnedSession {
         const input: unknown = JSON.parse(event.title.slice(WORKER_REQUEST.length));
         if (!object(input)) throw new Error("Invalid worker request");
         if (input.action === "team") return host.teamRequest(this, process, input);
+        if (input.action === "project") return host.projectRequest(this, input);
         if (input.action === "team-delivery") {
           const flight = typeof input.invocationId === "string" ? this.interrupts.get(input.invocationId) : undefined;
           if (!flight?.requestId || flight.runtimeId !== process.interactionRuntime()?.id || !flight.team || flight.team.claimed) return;
@@ -974,14 +1318,113 @@ export class OwnedSession {
     return this.subagentRuns.find(run => run.runId === id && run.execution !== "closing" && !run.quiescent && run.assignment?.id === assignmentId);
   }
 
-  deliverTeamMessage(runtime: TeamRuntime, check: () => void, claim: () => TeamDelivery): Promise<void> {
-    return this.interruptOperation(runtime.revision, runtime.worker, "team-deliver", "spawn.ts", {}, { check, claim });
+  async deliverTeamMessage(runtime: TeamRuntime, check: () => void, claim: () => TeamDelivery): Promise<void> {
+    await this.interruptOperation(runtime.revision, runtime.worker, "team-deliver", "spawn.ts", {}, { check, claim });
   }
+
+  /** Pass a message to Pi without taking control. True once the session holds it; until then, repeat the call. */
+  async deliverProjectMessage(post: ProjectPost, startup?: ThreadStartup): Promise<boolean> {
+    const repeated = this.sentProjectMessages.has(post.id), stopped = this.stoppedProjectMessages.has(post.id);
+    // Sent messages wait in Pi's queue until the run reads them. Only a settled run can have left one behind,
+    // and text the user queued there must be read first.
+    if (repeated && (!this.conversation.settled || this.nativePending || Date.now() - this.settledAt < 1000)) return false;
+    if (startup && !repeated) {
+      this.startupPending = true;
+      try {
+        await this.applyStartup(post.id, startup);
+        if (this.conversation.status("pi-console-model-readiness") === "unavailable") throw new Undeliverable("The model is unavailable on this host");
+      } finally { this.startupPending = false; this.scheduleQueue(); }
+    }
+    const runtime = this.teamRuntime();
+    if (repeated) {
+      // Stop empties Pi's queue, other aborts do not. A copy left there would be read together with this one.
+      await runtime.worker.request({ type: "clear_queue" }, () => {
+        runtime.check();
+        if (!this.conversation.settled || this.nativePending) throw new CommandError("session_busy", "Queued messages must be read first");
+      });
+    }
+    const check = () => {
+      runtime.check();
+      // Pi refuses a prompt when another run starts while it is being prepared.
+      if ((this.queueFlight?.dispatched || this.queueRunPending) && this.conversation.executionSettled) throw new CommandError("session_busy", "A prompt is starting");
+      this.projectMessageStarting = !stopped;
+    };
+    try {
+      const result = await this.interruptOperation(runtime.revision, runtime.worker, "team-deliver", "spawn.ts", {},
+        { check, claim: () => ({ project: post, startTurn: !stopped }) });
+      this.sentProjectMessages.add(post.id);
+      if (result?.status !== "held") return false;
+      this.projectMessageStarting = false;
+      return true;
+    } catch (error) { this.projectMessageStarting = false; throw error; }
+    finally { this.scheduleQueue(); }
+  }
+
+  /** It can take a project message now. */
+  get ready(): boolean {
+    return this.phase === "ready" && !this.stopRequested && !this.error && !this.aborting && this.usableWorkspace()
+      && !this.workspaceTransitionPending && this.bundled?.operation !== "session.handoff";
+  }
+
+  /** Its turn is not over, it waits for an answer, or something is about to start a turn. */
+  get midTurn(): boolean {
+    return !this.done && !this.error && (this.phase !== "ready" || !this.conversation.settled || this.nativePending > 0 || this.aborting > 0
+      || !!this.bundled || !!this.queueFlight || this.queueRunPending || this.projectMessageStarting || (this.worker?.pendingInteractionCount ?? 0) > 0);
+  }
+
+  get waitingForSubagents(): boolean { return this.activeSubagents > 0; }
+
+  private get activeSubagents(): number {
+    return this.subagentRuns.filter((run) => ["working", "waiting_parent", "waiting_user", "closing"].includes(run.execution ?? "")).length;
+  }
+
+  /** Undefined while the work for the coordinator continues. Without a `reply`, only the history can tell:
+   * nothing ran for the coordinator since this runtime was opened. */
+  projectTurn(): { reply?: ProjectReply; runningCommands: number; quietMs: number } | undefined {
+    // A finished subagent or command starts a follow-up turn just after its status changes.
+    if (!this.ready || !this.conversation.executionSettled || this.projectMessageStarting || this.activeSubagents
+      || Date.now() - this.quietSince < 1000) return;
+    return { reply: this.projectReply, runningCommands: this.activity().runningCommands, quietMs: Date.now() - this.settledAt };
+  }
+
+  /** Tell runs for the coordinator, including follow-ups of its subagents and commands, from the user's own. */
+  private trackProjectRun(event: PiEvent): void {
+    const work = () => this.activeSubagents + this.activity().runningCommands;
+    if (event.type === "agent_start") {
+      this.projectMessageStarting = false;
+      if (!this.conversation.awaitingSettlement) this.projectRun = { work: work() };
+    } else if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "custom")) {
+      const forCoordinator = event.message.role === "custom" && event.message.customType === PROJECT_MESSAGE
+        && object(event.message.details) && !this.stoppedProjectMessages.has(String(event.message.details.id));
+      if (forCoordinator) this.projectRun.byUser = false;
+      else if (this.projectRun.byUser === undefined) {
+        this.projectRun.byUser = event.message.role === "user";
+        // The coordinator's work is over; do not wait for the user's.
+        if (this.projectRun.byUser && !this.projectRun.work) this.host?.threads.answered(this.id, this.projectReply);
+      } else return;
+      if (!this.projectRun.byUser) this.projectReply = undefined;
+    }
+  }
+
+  private finishProjectRun(): void {
+    const { byUser, work, stopped } = this.projectRun, outcome = this.conversation.turnOutcome;
+    // A user's run counts only if it took in results the coordinator is waiting for.
+    if (!outcome || byUser && (!this.projectReply || this.activeSubagents + this.activity().runningCommands >= work)) return;
+    const { text, error } = this.conversation.projectReply();
+    const ending = outcome === "aborted" && stopped ? `The user stopped the thread before it ${text ? "finished" : "answered"}.` : error && `Error: ${error}`;
+    this.projectReply = { outcome, text: [text, ending].filter(Boolean).join("\n\n") };
+  }
+
+  /** Aborts at the user's next Stop. */
+  get stopSignal(): AbortSignal { return this.turnStop.signal; }
 
   get id(): string { return this.record.id; }
   get parentSessionId(): string | undefined { return this.record.parentSessionId; }
+  get role(): CatalogSession["role"] { return this.record.role; }
   get name(): string | undefined { return this.conversation.sessionState?.sessionName; }
   get finished(): boolean { return this.done && !this.lifecyclePending; }
+  /** A client shows it, or did until a moment ago and may only have lost its connection. */
+  get viewed(): boolean { return this.viewers.size > 0 || performance.now() - this.lastViewed < REOPEN_MS; }
   get recoverable(): boolean { return !this.stopRequested && !this.error && !this.done; }
 
   snapshot(): OwnedSessionSnapshot {
@@ -1054,6 +1497,7 @@ export class OwnedSession {
     if (!this.viewers.size && initial.teamMessageable !== undefined) this.publishedTeamMessageable = initial.teamMessageable;
     const subscription = new SessionSubscription(id, initial, () => {
       this.viewers.delete(subscription);
+      this.lastViewed = performance.now();
       this.control.detach(id);
       this.discardIfUnused();
     }, (update) => {
@@ -1067,7 +1511,7 @@ export class OwnedSession {
   }
 
   private discardIfUnused(): void {
-    if (this.serviceStopping || this.viewers.size || this.discarding || !this.catalog.get(this.id).provisional) return;
+    if (this.host?.shutdownStarted || this.serviceStopping || this.viewers.size || this.discarding || !this.catalog.get(this.id).provisional) return;
     const decision = this.admission.then(() => {
       if (this.serviceStopping || this.viewers.size || this.discarding || !this.catalog.get(this.id).provisional) return false;
       // The same admission lane owns acceptance and this irreversible fence.
@@ -1493,7 +1937,7 @@ export class OwnedSession {
   private queueCanDispatch(): boolean {
     return !this.worker?.interactionCount && !this.stopRequested && !this.error && !this.exit && this.phase === "ready" && this.usableWorkspace()
       && !this.bashTransitionToken && !this.lifecyclePending
-      && !this.startupPending && !this.aborting && !this.rename && !this.nativePending && !this.bundled && !this.bundledInterrupt && !this.queueRunPending
+      && !this.startupPending && !this.projectMessageStarting && !this.aborting && !this.rename && !this.nativePending && !this.bundled && !this.bundledInterrupt && !this.queueRunPending
       && !this.conversation.continuationPending && this.conversation.executionSettled;
   }
 
@@ -1578,38 +2022,49 @@ export class OwnedSession {
     })());
   }
 
+  /** Apply a first message's settings before it is sent. */
+  private async applyStartup(sourceId: string, settings: ThreadStartup): Promise<void> {
+    // Model first: auto access checks a classifier for the model's provider.
+    // STARTUP_OPERATIONS keeps its order for fingerprints; notifications.set is no longer a session setting.
+    for (const operation of ["model.set", "thinking.set", "access.set", "integration.set", "workspace.checkout"] as const) {
+      const payload = settings[operation];
+      if (!payload) continue;
+      const setting = { operation, payload } as StartupSetting | Extract<BundledOperation, { operation: "workspace.checkout" }>;
+      const revision = this.runtimeRevision, worker = this.commandRuntime(revision);
+      const receipt: CommandReceipt = { id: randomUUID(), sessionId: this.id, serviceEpoch: this.catalog.epoch,
+        runtimeRevision: revision, operation, status: "accepted" };
+      const setup = this.admission.then(async () => {
+        this.assertReady(revision);
+        const bundled = isBundled(setting) ? this.prepareBundled({ ...setting, runtimeRevision: revision }, worker) : undefined;
+        const fingerprint = createHash("sha256").update(JSON.stringify([sourceId, revision, operation, payload])).digest("hex");
+        await this.catalog.reserveCommand({ fingerprint, receipt });
+        if (bundled) this.bundled = bundled;
+        return bundled;
+      });
+      this.admission = setup.then(() => undefined, () => undefined);
+      const bundled = await setup;
+      if (bundled) await this.executeBundled(receipt, bundled);
+      else if (isNative(setting)) {
+        this.nativePending++;
+        await this.executeNative({ ...setting, runtimeRevision: revision }, receipt);
+      }
+      const outcome = this.catalog.commandStatus(this.catalog.epoch, receipt.id);
+      if (outcome?.status === "completed") {
+        if (operation === "workspace.checkout" && !outcome.result?.changed) throw new Undeliverable(outcome.result?.status ?? "The branch could not be checked out");
+        continue;
+      }
+      const message = `Startup setting ${operation} did not complete; inspect its receipt before resubmitting`;
+      // Pi or the extension refused the value itself, so another try would end the same way.
+      throw outcome?.error && ["pi_rejected", "not_applied"].includes(outcome.error.code) ? new Undeliverable(message) : new CommandError("session_unavailable", message);
+    }
+  }
+
   private async prepareWindowPrompt(item: AcceptedQueueItem): Promise<void> {
     let error: unknown;
     try {
       // Settings were authorized with the accepted prompt. They must complete
       // without depending on the creator keeping its control grant or window.
-      // Model first: auto access checks a classifier for the model's provider.
-      // STARTUP_OPERATIONS keeps its order for fingerprints; notifications.set is no longer a session setting.
-      for (const operation of ["model.set", "thinking.set", "access.set", "integration.set"] as const) {
-        const payload = item.startup![operation];
-        if (!payload) continue;
-        const setting = { operation, payload } as StartupSetting;
-        const revision = this.runtimeRevision, worker = this.commandRuntime(revision);
-        const receipt: CommandReceipt = { id: randomUUID(), sessionId: this.id, serviceEpoch: this.catalog.epoch,
-          runtimeRevision: revision, operation, status: "accepted" };
-        const setup = this.admission.then(async () => {
-          this.assertReady(revision);
-          const bundled = isBundled(setting) ? this.prepareBundled({ ...setting, runtimeRevision: revision }, worker) : undefined;
-          const fingerprint = createHash("sha256").update(JSON.stringify([item.id, revision, operation, payload])).digest("hex");
-          await this.catalog.reserveCommand({ fingerprint, receipt });
-          if (bundled) this.bundled = bundled;
-          return bundled;
-        });
-        this.admission = setup.then(() => undefined, () => undefined);
-        const bundled = await setup;
-        if (bundled) await this.executeBundled(receipt, bundled);
-        else if (isNative(setting)) {
-          this.nativePending++;
-          await this.executeNative({ ...setting, runtimeRevision: revision }, receipt);
-        }
-        const outcome = this.catalog.commandStatus(this.catalog.epoch, receipt.id);
-        if (outcome?.status !== "completed") throw new CommandError("session_unavailable", "Startup setting did not complete; inspect its receipt before resubmitting");
-      }
+      await this.applyStartup(item.id, item.startup!);
       if (this.conversation.status("pi-console-model-readiness") === "unavailable" && !item.text.startsWith("/")) {
         throw new CommandError("session_unavailable", "Model unavailable; select the intended model before resubmitting");
       }
@@ -1751,6 +2206,15 @@ export class OwnedSession {
       if (count >= (command.operation === "bash.join" ? 16 : 4)) throw new CommandError("session_busy", "Bash operation concurrency limit reached");
     }
     if (!bash && this.workspaceTransitionPending) throw new CommandError("session_busy", "Workspace transition pending; wait for arrival before changing session settings");
+    if (this.record.check && (detachingOperation(command.operation) || command.operation.startsWith("workspace.") && command.operation !== "workspace.checkout")) {
+      throw new CommandError("session_unavailable", "This thread only runs a check. Its worktree is removed afterwards, and nothing from it can be integrated or continued");
+    }
+    if (this.record.role && detachingOperation(command.operation)) {
+      throw new CommandError("session_unavailable", "A project has one coordinator; it cannot be cloned, forked or handed off");
+    }
+    if (this.record.role && /^(?:side|workspace)\./.test(command.operation)) {
+      throw new CommandError("session_unavailable", "A coordinator only manages threads; it has no side chats or workspaces");
+    }
     if (contextOperation(command.operation)) this.assertSavedIdle();
     if (contextOperation(command.operation) || command.operation.startsWith("history.") || command.operation === "session.handoff") this.assertBashIdle();
     const interruptingJoin = command.operation === "spawn.stop" && this.bundled?.operation === "spawn.join" && !this.bundledInterrupt;
@@ -1817,10 +2281,12 @@ export class OwnedSession {
           historyRefreshed = !this.refreshAgain;
         }
         if (result.status === "completed") {
-          if (flight.operation === "session.handoff" || flight.operation === "history.clone" || flight.operation === "history.fork") {
+          if (detachingOperation(flight.operation)) {
             if (!result.data?.sessionFile || !result.data.cwd) throw new Error("Detached session result omitted identity");
             detached = await this.catalog.detachedSessionRecord(result.data.sessionFile, result.data.cwd);
             if (detached.id === this.id) throw new Error("Detached session reused the source identity");
+            const { projectId } = this.catalog.getMetadata(this.id);
+            if (projectId) Object.assign(detached, { projectId, origin: "user", projectBaseline: await this.catalog.reportPosition(detached) });
             const destinationId = detached.id;
             if (flight.operation === "session.handoff" && result.data.workspaceId) {
               const name = "pi-console-session-handoff-finish";
@@ -2298,12 +2764,19 @@ export class OwnedSession {
     const active = handoff || this.queueRunPending || this.conversation.awaitingSettlement || this.conversation.running
       || this.conversation.compacting || this.conversation.retrying;
     this.aborting++;
+    for (const id of this.sentProjectMessages) this.stoppedProjectMessages.add(id);
+    if (active) this.projectRun.stopped = true;
     if (this.teamRunStates.size) this.scheduleTeamAvailability();
     try {
       // Fence completion delivery and initiate agent cancellation BEFORE any
       // dialog, queue, or worker cleanup waits. hasUI in raw RPC is not evidence
       // that a human can answer; only this owner supplies frontend availability.
-      await this.interruptOperation(revision, worker, "bash-interrupt", "access-mode.ts", { phase: "hold", frontendAvailable: false });
+      try { await this.interruptOperation(revision, worker, "bash-interrupt", "access-mode.ts", { phase: "hold", frontendAvailable: false }); }
+      finally {
+        // Pi knows of the Stop by now, so a run still being prepared ends without a model request.
+        this.turnStop.abort();
+        this.turnStop = new AbortController();
+      }
       // Idle Escape still explicitly cancels main dialogs. Side operations keep
       // their own lifetimes; detach/takeover never comes through this path.
       await this.cancelMainInteractions(revision, worker);
@@ -2344,12 +2817,12 @@ export class OwnedSession {
     return receipt.result;
   }
 
-  private cancelSubagents(revision: number, worker: PiProcess): Promise<void> {
-    return this.interruptOperation(revision, worker, "spawn-cancel", "spawn.ts", {});
+  private async cancelSubagents(revision: number, worker: PiProcess): Promise<void> {
+    await this.interruptOperation(revision, worker, "spawn-cancel", "spawn.ts", {});
   }
 
   private async interruptOperation(revision: number, worker: PiProcess, suffix: "spawn-cancel" | "bash-interrupt" | "bash-transition" | "team-deliver", source: string,
-    payload: Record<string, unknown>, team?: { check: () => void; claim: () => TeamDelivery }): Promise<void> {
+    payload: Record<string, unknown>, team?: { check: () => void; claim: () => TeamDelivery }): Promise<OperationResult["data"]> {
     const guard = () => { this.commandRuntime(revision, worker); team?.check(); };
     // Startup already discovers this runtime's commands. On the normal Stop
     // path the first RPC write is the hold/abort handshake, not a discovery wait.
@@ -2380,6 +2853,7 @@ export class OwnedSession {
         || flight.result?.status !== "completed" || flight.result.data?.changed !== true || flight.team?.claimed === false) {
         throw new Error(team ? "Team delivery did not confirm its outcome" : "Interrupt operation did not confirm its outcome; inspect retained work before changing history");
       }
+      return flight.result.data;
     } finally { this.interrupts.delete(invocationId); }
   }
 
@@ -2492,6 +2966,7 @@ export class OwnedSession {
       // Only one trust-driven process replacement is permitted per startup.
       for (let replacement = 0; ; replacement++) {
         await this.catalog.validateSessionFile(this.id);
+        const threadTools = await this.host?.threadTools(this.id);
         this.checkRunning();
         this.catalog.assertLaunchAllowed();
         this.workerRevision = 0;
@@ -2506,6 +2981,8 @@ export class OwnedSession {
           session: { file: this.catalog.sessionFile(this.id) }, environment: this.options.environment,
           provider: this.assignment?.launch.provider ?? this.options.provider, model: this.assignment?.launch.model ?? this.options.model,
           assignment: this.assignment?.options(join(this.catalog.root, "workspaces")),
+          role: this.record.role,
+          threadTools,
           privateEvent: (event, reply) => this.privateEvent(process, event, reply),
           assertExecutionAllowed: () => this.catalog.assertExecutionAllowed(),
           onEvent: (event) => this.event(event),
@@ -2543,6 +3020,7 @@ export class OwnedSession {
       if (!this.conversation.hydrated) throw new Error("Pi conversation did not reach a stable startup snapshot");
       this.phase = "ready";
       this.assignment?.started();
+      if (!this.parentSessionId) this.host?.sessionReady();
       this.changed();
       this.restartReady?.resolve();
       this.restartReady = undefined;
@@ -2677,6 +3155,16 @@ export class OwnedSession {
       if (validDesktopNotification(notification)) this.notify({ id: notification.id, kind: notification.kind, title: notification.title, body: notification.body });
       return; // Never retain or replay desktop intents as conversation statuses/effects.
     }
+    // Pi saves a message right after announcing it, so the next event proves that it was saved.
+    if (this.announcedProjectMessage) {
+      this.host?.projectMessageHeld(this, this.announcedProjectMessage, this.stoppedProjectMessages.has(this.announcedProjectMessage));
+      this.announcedProjectMessage = undefined;
+    }
+    if (event.type === "message_end" && event.message.role === "custom" && event.message.customType === PROJECT_MESSAGE
+      && object(event.message.details) && typeof event.message.details.id === "string") this.announcedProjectMessage = event.message.details.id;
+    this.trackProjectRun(event);
+    if (event.type === "agent_settled" || event.type === "extension_ui_request" && event.method === "setStatus"
+      && ["pi-spawn-runs", "pi-bash-jobs"].includes(event.statusKey)) this.quietSince = Date.now();
     const previousRevision = this.runtimeRevision;
     let workspaceChanged = false;
     this.syncRevision();
@@ -2700,6 +3188,8 @@ export class OwnedSession {
     }
     if (event.type === "agent_settled") {
       this.queueRunPending = false;
+      this.settledAt = Date.now();
+      this.projectMessageStarting = false;
       if (this.queueFlight?.dispatched) this.queueFlight.settled = true;
     }
     const flight = this.queueFlight;
@@ -2795,6 +3285,10 @@ export class OwnedSession {
       if (change.type === "notification" || change.type === "editor_text" || change.type === "extension_signal") {
         this.offerEffect(change);
       } else this.retain(change);
+    }
+    if (event.type === "agent_settled" && !this.parentSessionId && this.bundled?.operation !== "session.handoff") {
+      this.finishProjectRun();
+      this.host?.threads.settled(this.id);
     }
     if (dialogRequest(event) && this.aborting && !sideInteraction(event.title) && !bashInterruptInteraction(event.title) && this.worker) {
       const worker = this.worker;
@@ -3232,6 +3726,9 @@ export class OwnedSession {
         this.previewGeneration++;
       }
       this.queueRunPending = false;
+      this.sentProjectMessages.clear();
+      this.projectMessageStarting = false;
+      this.announcedProjectMessage = undefined;
       this.turnRecipient = undefined;
       this.mainEffectsAmbiguous = false;
     }
@@ -3303,6 +3800,11 @@ function busyOperation(flight: { operation: string } | undefined): boolean {
   return !!flight && BUSY_LABELS[flight.operation] !== undefined;
 }
 
+/** Operations that copy this conversation into a new session. */
+function detachingOperation(operation: string): boolean {
+  return operation === "session.handoff" || operation === "history.clone" || operation === "history.fork";
+}
+
 function contextOperation(operation: string): boolean {
   return operation === "history.navigate" || operation === "history.delete" || operation === "history.prune" || operation.startsWith("workspace.");
 }
@@ -3328,3 +3830,9 @@ function queueError(error: unknown): { code: string; message: string } {
 }
 
 function asError(error: unknown): Error { return error instanceof Error ? error : new Error(String(error)); }
+
+/** A stable ID for one tool call, so a retry repeats the same request. */
+function requestUuid(...parts: string[]): string {
+  const hex = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join("-");
+}

@@ -10,6 +10,8 @@ local pending_deletions = {}
 local initial = { version = 1, hosts = {} }
 local channel = vim.env.PI_CONSOLE_CHANNEL or "stable"
 local function notify(message) require("pi-integration.logs").notify(tostring(message), vim.log.levels.WARN, { title = "Pi hosts" }) end
+-- The outcome of something the user just asked for, also shown in the sidebar.
+local function tell(message) require("pi-integration.logs").notify(tostring(message), vim.log.levels.WARN, { title = "Pi hosts", show = true }) end
 local function uid() return vim.fn.sha256(tostring(vim.uv.hrtime()) .. ":" .. vim.fn.getpid()) end
 local function host_label(host)
 	local endpoint = host.remote or host.service_remote or host.root or host.service_root
@@ -23,6 +25,15 @@ local function session_label(host, session_id)
 		if row.id == session_id then return session_title(row) end
 	end
 	return "Conversation"
+end
+-- The default order of projects, the same as in the web UI.
+local function by_name(projects)
+	table.sort(projects, function(a, b)
+		local left, right = vim.fn.tolower(a.name or a.id), vim.fn.tolower(b.name or b.id)
+		if left ~= right then return left < right end
+		return a.id < b.id
+	end)
+	return projects
 end
 local function outcome_label(receipt)
 	local lines = { receipt.status or "unknown" }
@@ -131,7 +142,7 @@ local function flush_cache(host)
 			end
 			rows[index] = row
 		end
-		data[host.host_id] = { sessions = rows, groups = host.groups, group_colors = host.group_colors }
+		data[host.host_id] = { sessions = rows, projects = host.projects }
 		return true
 	end)
 	host.cache_dirty = not ok
@@ -141,8 +152,9 @@ local function cache(host, result)
 	local desktop = not host.remote and result.desktopNotifications or nil
 	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
 	host.desktop_notifications = desktop
-	host.rows, host.groups, host.cache_dirty = result.sessions, result.groups or {}, true
-	host.group_colors = type(result.groupColors) == "table" and result.groupColors or vim.empty_dict()
+	host.rows, host.cache_dirty = result.sessions, true
+	host.projects = M.supports(host, "projects.hub") and by_name(result.projects or {}) or nil
+	host.projects_from = host.connection
 	for _, row in ipairs(host.rows) do
 		require("pi-integration.logs").worker_failure(host.host_id, host.alias, row.id, row.lastFailure,
 			row.live and row.live.phase)
@@ -417,8 +429,7 @@ function M.refresh()
 			if type(saved_host) ~= "table" then saved_host = {} end
 			-- Older discovery files stored only an array of rows for each host.
 			host.rows = type(saved_host.sessions) == "table" and saved_host.sessions or saved_host
-			host.groups = type(saved_host.groups) == "table" and saved_host.groups or {}
-			host.group_colors = type(saved_host.group_colors) == "table" and saved_host.group_colors or vim.empty_dict()
+			host.projects = type(saved_host.projects) == "table" and by_name(saved_host.projects) or nil
 			hosts[target.key] = host
 		end
 		retained[target.key] = true
@@ -497,72 +508,116 @@ local function known_hosts(connected_only)
 	return owners
 end
 
-function M.group_counts()
-	local groups = {}
+function M.supports(host, capability)
+	return vim.tbl_contains(host.hello and host.hello.capabilities or {}, capability)
+end
+
+-- Every host with a known identity, by alias.
+function M.identified()
+	local list = vim.tbl_values(known_hosts())
+	table.sort(list, function(a, b) return a.alias < b.alias or a.alias == b.alias and a.host_id < b.host_id end)
+	return list
+end
+
+local warned_hubs
+-- The host that owns the projects. Offline, its cached copy still names it.
+local function hub_host()
+	local hubs = {}
 	for _, host in pairs(known_hosts()) do
-		for _, name in ipairs(host.groups) do groups[name] = groups[name] or 0 end
-		if host.connected then
-			for _, row in ipairs(host.rows) do
-				if row.group then groups[row.group] = (groups[row.group] or 0) + 1 end
-			end
-		end
+		if host.projects then table.insert(hubs, host) end
 	end
-	return groups
-end
-
--- Hosts may disagree after offline changes; the first host by key decides.
-function M.group_color(name)
-	local owners = known_hosts()
-	local ordered = vim.tbl_values(owners)
-	table.sort(ordered, function(a, b) return a.key < b.key end)
-	for _, host in ipairs(ordered) do
-		local color = host.group_colors and host.group_colors[name]
-		if type(color) == "string" then return color end
-	end
-end
-
-function M.set_group_color(name, color)
-	local targets = {}
-	for _, host in pairs(known_hosts(true)) do
-		if vim.tbl_contains(host.groups, name) then table.insert(targets, host) end
-	end
-	if #targets == 0 then return nil, "No connected host has this group" end
-	for _, host in ipairs(targets) do
-		if not vim.tbl_contains(host.hello.capabilities or {}, "host.organize.color") then
-			notify(host_label(host) .. ": update this host to change group colors")
-		else
-			host.connection.request("host.organize", { action = "color", group = name, color = color,
-				serviceEpoch = host.hello.serviceEpoch }, function(ok, result)
-				if not ok then notify(host_label(host) .. ": " .. result.message) end
+	table.sort(hubs, function(a, b)
+		if (a.connected == true) ~= (b.connected == true) then return a.connected == true end
+		return a.host_id < b.host_id
+	end)
+	if hubs[2] and hubs[2].connected then
+		local names = {}
+		for _, host in ipairs(hubs) do if host.connected then table.insert(names, host.alias) end end
+		local key = table.concat(names, "\n")
+		if warned_hubs ~= key then
+			warned_hubs = key
+			vim.schedule(function()
+				notify("More than one connected host is a projects hub: " .. table.concat(names, ", ") .. ". Showing the projects of "
+					.. names[1] .. ". Keep server.projects.hub on one host only.")
 			end)
 		end
 	end
-	return true
+	return hubs[1]
+end
+
+-- The hub's project rows, whether they are only the last known ones, and the hub; nil without a hub.
+function M.projects()
+	local hub = hub_host()
+	if not hub then return nil end
+	-- A first connection attempt in progress is not reported as offline.
+	local offline = not hub.connected and (hub.target.enabled == false or hub.retry_at ~= nil or (hub.attempts or 0) > 0)
+	return hub.projects, offline, hub
+end
+
+function M.project(id)
+	for _, project in ipairs(id and M.projects() or {}) do
+		if project.id == id then return project end
+	end
+end
+
+-- The project if new sessions can start in it, else nil and the reason. Without current
+-- rows from the hub it is kept; the hub itself then refuses it.
+function M.startable_project(id)
+	local hub = id and hub_host()
+	if not hub or not hub.connected or hub.projects_from ~= hub.connection then return id end
+	local project = M.project(id)
+	if not project then return nil, "Project " .. id .. " no longer exists" end
+	if project.error then return nil, "Project " .. id .. " is invalid on the hub" end
+	if project.archived then return nil, "Project " .. project.name .. " is archived" end
+	return id
+end
+
+local navigations = 0
+-- A check for late replies: false once the user opened or started something else.
+function M.still_here()
+	navigations = navigations + 1
+	local mine, frontend = navigations, require("pi-integration.service-frontend")
+	local same_conversation = frontend.config.role == "conversation" and frontend.selection_check()
+	return function() return navigations == mine and (not same_conversation or same_conversation()) end
+end
+
+-- Current status of a project's coordinator, or nil while it is not running.
+function M.coordinator_status(project)
+	local hub = hub_host()
+	for _, row in ipairs(hub and hub.connected and project.coordinatorSessionId and hub.rows or {}) do
+		if row.id == project.coordinatorSessionId then return row.live and (row.live.status or "Idle") end
+	end
+end
+
+function M.is_hub(identity)
+	local hub = hub_host()
+	return hub ~= nil and hub.host_id == identity
+end
+
+-- Change or read projects on the hub. Failures reach the callback as { code, message }, without a code if
+-- the hub did not answer. Returns the connection; closing it deliberately drops the callback.
+function M.hub_request(method, payload, callback)
+	local hub = hub_host()
+	if not hub then return callback(false, { message = "No connected host is a projects hub. Set server.projects.hub on one host." }) end
+	if not hub.connected then
+		return callback(false, { message = "The projects hub " .. hub.alias .. " is not connected; projects can't be opened or changed." })
+	end
+	hub.connection.request(method, payload, callback)
+	return hub.connection
 end
 
 function M.organize(payload, entry, on_success)
-	local targets
-	if entry then
-		if not entry.session_id then return nil, "Wait for the session to be created first" end
-		local host = M.find(entry.host_id)
-		if not host or not host.connected then return nil, "Host disconnected; cached sessions cannot be changed" end
-		targets = { host }
-		payload = vim.tbl_extend("force", payload, { sessionId = entry.session_id })
-	else
-		targets = vim.tbl_values(known_hosts(true))
-		if #targets == 0 then return nil, "No connected hosts" end
+	if not entry.session_id then return nil, "Wait for the session to be created first" end
+	local host = M.find(entry.host_id)
+	if not host or not host.connected then return nil, "Host disconnected; cached sessions cannot be changed" end
+	if not M.supports(host, payload.action == "project" and "projects" or "host.organize") then
+		return nil, host_label(host) .. ": update this host first; it does not support this"
 	end
-	for _, host in ipairs(targets) do
-		if not vim.tbl_contains(host.hello.capabilities or {}, "host.organize") then
-			notify(host_label(host) .. ": session organization is not supported")
-		else
-			local changes_layout = payload.action == "rename" and vim.tbl_contains(host.groups, payload.from)
-			host.connection.request("host.organize", vim.tbl_extend("force", payload, { serviceEpoch = host.hello.serviceEpoch }), function(ok, result)
-				if not ok then notify(host_label(host) .. ": " .. result.message)
-				elseif on_success and (entry or changes_layout) then local callback = on_success; on_success = nil; callback() end
-			end)
-		end
-	end
+	payload = vim.tbl_extend("force", payload, { sessionId = entry.session_id, serviceEpoch = host.hello.serviceEpoch })
+	host.connection.request("host.organize", payload, function(ok, result)
+		if not ok then tell(host_label(host) .. ": " .. result.message)
+		elseif on_success then on_success() end
+	end)
 	return true
 end
 
@@ -596,7 +651,7 @@ local function list_entries(attachments)
 	for _, identity in ipairs(identities) do
 		local host = owners[identity]
 		for _, row in ipairs(host.rows) do
-			if not row.parentSessionId and not row.archived and (row.live or row.pinned) then
+			if not row.parentSessionId and row.role ~= "coordinator" and not row.archived and (row.live or row.pinned) then
 				local id = vim.json.encode({ identity, row.id })
 				local live, focused = host.connected and row.live or {}
 				for _, pane in ipairs(attachments) do
@@ -607,7 +662,7 @@ local function list_entries(attachments)
 				local members = M.team_members(identity, row.id)
 				table.insert(entries, { id = id, host_id = identity, session_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
-					group = row.group, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
+					project_id = row.projectId, check = row.check, branches = row.branches, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
 					title = session_title(row), cwd = row.cwd,
 					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
@@ -626,7 +681,7 @@ local function list_entries(attachments)
 			local host = M.find(pane.host_id)
 			local entry = vim.deepcopy(pane)
 			entry.id = "pane:" .. pane.id
-			entry.frontend_pane, entry.group = pane.id, pane.intended_group
+			entry.frontend_pane, entry.project_id = pane.id, pane.intended_project
 			entry.host_name = host and host.alias or "Unconnected frontend"
 			entry.location = host and host.alias or pane.location
 			entry.is_new_session = true
@@ -663,24 +718,25 @@ end
 function M.target(host)
 	return { service_root = host.root, service_remote = host.remote, expected_host = host.host_id }
 end
-local function launch_conversation(host, session_id, cwd, group)
+local function launch_conversation(host, session_id, cwd, project_id)
 	local config = require("pi-integration.service-frontend").config
 	local function add_sidebar(pane)
 		mux.ensure_sidebar(config.launcher, pane, function(ok, err)
 			if not ok then notify("Conversation opened without its sidebar: " .. err) end
 		end)
 	end
-	return mux.launch_service(config.launcher, M.target(host), session_id, cwd, group,
+	return mux.launch_service(config.launcher, M.target(host), session_id, cwd, project_id,
 		{ on_open = config.role == "sidebar" and add_sidebar or nil })
 end
 function M.open(entry, in_place)
+	navigations = navigations + 1
 	if entry.frontend_pane then return mux.focus(entry.frontend_pane) end
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected; cached rows cannot be attached or mutated" end
 	local resume = entry.status == "Stopped"
 	for _, row in ipairs(host.rows or {}) do
 		if row.id == entry.session_id then
-			if row.archived then notify("Conversation is archived on " .. host.alias .. "; explicitly unarchive it in :PiSessions before resuming."); return true end
+			if row.archived and not entry.resumed then notify("Conversation is archived on " .. host.alias .. "; explicitly unarchive it in :PiSessions before resuming."); return true end
 			-- Picker rows can predate the overview's current live summary.
 			if row.live then resume = false end
 		end
@@ -708,6 +764,25 @@ function M.open(entry, in_place)
 		end
 	end
 	return launch_conversation(host, entry.session_id)
+end
+-- Opening a project opens its coordinator, which the hub creates or resumes first.
+function M.open_project(id)
+	local project = M.project(id)
+	if not project then return nil, "The projects hub does not know this project" end
+	if project.error then return nil, "Project " .. id .. " can't be opened: " .. project.error end
+	if project.archived then return nil, "Project " .. project.name .. " is archived; unarchive it first" end
+	local _, _, hub = M.projects()
+	local wanted, as_client = M.still_here(), mux.keep_client and mux.keep_client()
+	M.hub_request("project.coordinator", { projectId = id }, function(ok, result)
+		if not wanted() then return end
+		if not ok then return tell(result.message) end
+		-- The hub's summaries can still show the coordinator as archived or stopped.
+		local function open() return M.open({ host_id = hub.host_id, session_id = result.sessionId, status = "Idle", resumed = true }) end
+		local opened, err
+		if as_client then opened, err = as_client(open) else opened, err = open() end
+		if not opened then tell(err) end
+	end)
+	return true
 end
 local function saved_request(host, envelope, callback)
 	local key = host.host_id .. "/" .. envelope.id
@@ -909,12 +984,13 @@ end
 function M.history_picker(identity, opts)
 	M.start()
 	opts = opts or {}
-	local group_name = opts.group
+	local project_id = opts.project_id
+	local known_project = M.project(project_id)
 	local function pick(targets, all)
 		if #targets == 0 then notify("No connected hosts; connect/retry in Hosts."); return end
 		local rows, owners, pending = {}, {}, #targets
 		local label = all and "all connected hosts" or host_label(targets[1])
-		if group_name then label = label .. " · group: " .. group_name end
+		if project_id then label = label .. " · " .. (known_project and "project: " .. (known_project.name or project_id) or "no project") end
 		local function reopen(overrides)
 			local next_opts = vim.tbl_extend("force", opts, overrides or {}, { all_hosts = all })
 			M.history_picker(not all and targets[1].host_id or nil, next_opts)
@@ -1006,8 +1082,8 @@ function M.history_picker(identity, opts)
 				elseif not ok then notify(host_label(host) .. ": " .. result.message)
 				else
 					for _, row in ipairs(result.sessions) do
-						if not row.parentSessionId and not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.session_ids or opts.session_ids[row.id])
-							and (not group_name or (row.group or "Ungrouped") == group_name) then
+						if not row.parentSessionId and row.role ~= "coordinator" and not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.session_ids or opts.session_ids[row.id])
+							and (not project_id or (known_project and row.projectId == project_id or not known_project and not M.project(row.projectId))) then
 							table.insert(rows, row); owners[row] = owner
 						end
 					end
@@ -1061,7 +1137,7 @@ function M.maybe_prompt_archive(identity)
 		local cutoff, stale, count = os.date("!%Y-%m-%dT%H:%M:%S", now - days * 86400), {}, 0
 		for _, row in ipairs(result.sessions) do
 			local timestamp = row.lastActivityAt or row.createdAt
-			if not row.parentSessionId and not row.deleted and not row.archived and not row.live and type(timestamp) == "string" and timestamp < cutoff then
+			if not row.parentSessionId and row.role ~= "coordinator" and not row.deleted and not row.archived and not row.live and type(timestamp) == "string" and timestamp < cutoff then
 				stale[row.id], count = true, count + 1
 			end
 		end
@@ -1100,33 +1176,68 @@ local function sorted_hosts()
 	end)
 	return choices
 end
-function M.new_conversation(selected_group)
-	local group = selected_group
-	if group == "Ungrouped" then group = nil end
+-- Checkouts of the project on this host, or its home/ if it has no repositories.
+local function pick_directory(host, project, connection, browse, done)
+	local choices = {}
+	for _, repo in ipairs(project.repos or {}) do
+		local path = type(repo.paths) == "table" and repo.paths[host.host_id]
+		if path then table.insert(choices, { label = path, path = path }) end
+	end
+	if #(project.repos or {}) == 0 then table.insert(choices, { label = "Project home directory (no repositories)", home = true }) end
+	if #choices == 0 then return browse() end
+	table.insert(choices, { label = "Another directory…", browse = true })
+	vim.ui.select(choices, { prompt = "Directory for " .. (project.name or project.id) .. " on " .. host.alias,
+		format_item = function(choice) return choice.label end }, function(choice)
+		if not choice then return end
+		if choice.browse then return browse() end
+		if choice.path then return done(choice.path) end
+		connection.request("host.directories", { projectId = project.id, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
+			if ok then done(page.path) else tell(page.message) end
+		end)
+	end)
+end
+function M.new_conversation(project_id)
+	local project = M.project(project_id)
+	if project and project.error then return tell("Project " .. project.id .. " can't take new threads: " .. project.error) end
+	if project and project.archived then return tell("Project " .. project.name .. " is archived; unarchive it first") end
+	local wanted = M.still_here()
 	M.select_host(function(host)
+		if not wanted() then return end
+		if project and not M.supports(host, "projects") then
+			return tell(host_label(host) .. " does not support projects; update it, or start the thread on another host")
+		end
 		local connection = host.connection
 		local epoch = host.hello.serviceEpoch
 		local function current() return host.connected and host.connection == connection and host.hello.serviceEpoch == epoch end
-		connection.request("sessions", {}, function(ok, result)
-			if not current() then return end
-			if not ok then return notify(result.message) end
-			directories.owner_input({ label = host.alias, key = channel .. "/" .. host.host_id, default = directories.default_cwd(result.sessions, group),
-				current = current, request = function(query, callback)
-					connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
-				end }, function(cwd)
-				if not current() then return end
-				local opened, err = launch_conversation(host, nil, cwd, group)
-				if not opened then notify(err) end
+		local function launch(cwd)
+			if not wanted() then return tell("Something else was opened meanwhile; no conversation was started") end
+			if not current() then return tell("Host connection changed; no conversation was started") end
+			local opened, err = launch_conversation(host, nil, cwd, project and project.id)
+			if not opened then tell(err) end
+		end
+		local function browse()
+			if not current() then return tell("Host connection changed; no conversation was started") end
+			connection.request("sessions", {}, function(ok, result)
+				if not current() or not wanted() then return end
+				if not ok then return tell(result.message) end
+				directories.owner_input({ label = host.alias, key = channel .. "/" .. host.host_id,
+					default = directories.default_cwd(result.sessions, project and project.id),
+					current = current, request = function(query, callback)
+						connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
+					end }, launch)
 			end)
-		end)
-	end, nil, selected_group)
+		end
+		if project then pick_directory(host, project, connection, browse, launch) else browse() end
+	end, nil, project_id)
 end
-function M.new_in_project(entry)
+function M.new_in_directory(entry)
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected" end
 	local cwd = entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
-	return launch_conversation(host, nil, cwd, entry.group)
+	local project_id, problem = M.startable_project(entry.project_id)
+	if problem then tell(problem .. "; the conversation starts without a project.") end
+	return launch_conversation(host, nil, cwd, project_id)
 end
 
 local function save_management(host_id, envelope, receipt)
@@ -1265,21 +1376,32 @@ local function edit(previous)
 		end)
 	end)
 end
-local function group_host_key(group)
-	local newest, key
-	for _, host in pairs(known_hosts()) do
+-- The host of the project's newest session, else one its repositories name.
+local function preferred_host(project_id)
+	local newest, preferred
+	local owners, project = known_hosts(), M.project(project_id)
+	for _, host in pairs(owners) do
 		for _, row in ipairs(host.rows) do
-			if not row.parentSessionId and (row.group or "Ungrouped") == group and directories.newer_session(row, newest) then
-				newest, key = row, host.key
+			if (project and row.projectId == project_id or not project and not M.project(row.projectId))
+				and directories.newer_session(row, newest) then
+				newest, preferred = row, host
 			end
 		end
 	end
-	return key
+	if preferred or not project then return preferred end
+	for _, repo in ipairs(project.repos or {}) do
+		if repo.host and owners[repo.host] then return owners[repo.host] end
+	end
+	for _, repo in ipairs(project.repos or {}) do
+		for identity in pairs(repo.paths or {}) do if owners[identity] then return owners[identity] end end
+	end
+	return hub_host()
 end
-local function pick_host(callback, on_all, group)
+local function pick_host(callback, on_all, project_id)
 	M.start()
 	local choices = sorted_hosts()
-	local preferred = group and group_host_key(group)
+	local preferred = project_id and preferred_host(project_id)
+	preferred = preferred and preferred.key
 	if not preferred then
 		local loaded, recent = pcall(store.load, "last-host", vim.empty_dict())
 		if loaded then preferred = recent.key end
@@ -1302,8 +1424,8 @@ local function pick_host(callback, on_all, group)
 		callback(host)
 	end)
 end
-function M.select_host(callback, on_all, group)
-	pick_host(function(host) with_connected_host(host, callback) end, on_all, group)
+function M.select_host(callback, on_all, project_id)
+	pick_host(function(host) with_connected_host(host, callback) end, on_all, project_id)
 end
 local function restart_supported(host)
 	return host.connected and vim.tbl_contains(host.hello.capabilities or {}, "service.restart")

@@ -25,6 +25,7 @@ function M.save(id, value)
 	assert(ok, err)
 	assert(vim.uv.fs_rename(temporary, path))
 end
+function M.remove(id) vim.uv.fs_unlink(vim.fs.joinpath(directory, id .. ".json")) end
 function M.list()
 	private_directory()
 	local values = {}
@@ -34,7 +35,7 @@ function M.list()
 			local stat = vim.uv.fs_lstat(path)
 			if stat and stat.type == "file" and stat.uid == vim.uv.getuid() and bit.band(stat.mode, 63) == 0 and stat.size < 16 * 1024 * 1024 then
 				local ok, value = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end)
-				if ok then table.insert(values, { path = path, value = value }) end
+				if ok then table.insert(values, { id = name:sub(1, -6), path = path, value = value }) end
 			end
 		end
 	end

@@ -102,6 +102,24 @@ require("render-markdown").setup({
 				background = "PiOrchestratorHeader",
 				foreground = "PiOrchestratorHeader",
 			},
+			pi_coordinator = {
+				pattern = "Coordinator%s*$",
+				icon = "󰚩 ",
+				background = "PiOrchestratorHeader",
+				foreground = "PiOrchestratorHeader",
+			},
+			pi_thread_report = {
+				pattern = "Report from .+ · .+ · %a+%s*$",
+				icon = "󰚩 ",
+				background = "PiOrchestratorHeader",
+				foreground = "PiOrchestratorHeader",
+			},
+			pi_thread_summary = {
+				pattern = "Summary of your conversation in .+ · .+$",
+				icon = "󰚩 ",
+				background = "PiOrchestratorHeader",
+				foreground = "PiOrchestratorHeader",
+			},
 			pi_instructions = {
 				pattern = "Instructions%s*$",
 				background = "PiInstructionHeader",

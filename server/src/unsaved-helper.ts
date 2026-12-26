@@ -1,0 +1,66 @@
+import { join } from "node:path";
+import { PiProcess, type PiExit } from "./pi-process.js";
+import type { HostResources } from "./host-resources.js";
+
+const MAX_BYTES = 1024 * 1024;
+
+/** Its processes were not confirmed finished. */
+export class HelperUnresolved extends Error {}
+
+type HelperRun = {
+  /** `pi/scripts/<name>.ts` registers `/pi-<name>` and answers once with the status `pi-<name>-result`. */
+  name: "host-options" | "thread-report";
+  argument: string;
+  deadlineMs: number;
+  cwd?: string;
+  /** The session whose trust decision applies in `cwd`. Pi does not open it. */
+  sessionFile?: string;
+  ignoreProject?: boolean;
+  provider?: string;
+  model?: string;
+  signal?: AbortSignal;
+  assertExecutionAllowed: () => void;
+};
+
+/** Run one fixed command in a normally initialized, unsaved Pi worker under the host resource fence. */
+export async function runHelper(resources: HostResources, environment: NodeJS.ProcessEnv,
+  { name, argument, deadlineMs, cwd = resources.root, sessionFile, ignoreProject, provider, model, signal, assertExecutionAllowed }: HelperRun): Promise<unknown> {
+  signal?.throwIfAborted();
+  const command = `pi-${name}`;
+  let value: unknown;
+  let received = false;
+  const worker = new PiProcess({ binary: resources.binary, appRoot: resources.appRoot, cwd,
+    sessionDirectory: join(resources.root, "sessions"), workspaceRoot: join(resources.root, "workspaces"),
+    session: sessionFile ? { file: sessionFile } : { id: name }, environment, provider, model, helper: name, ignoreProject,
+    assertExecutionAllowed, onExit: () => {}, onEvent: event => {
+      if (event.type !== "extension_ui_request" || event.method !== "setStatus" || event.statusKey !== `${command}-result`) return;
+      if (received || typeof event.statusText !== "string" || Buffer.byteLength(event.statusText) > MAX_BYTES) {
+        throw new Error("Invalid helper result");
+      }
+      received = true;
+      value = JSON.parse(event.statusText);
+    } });
+  const stop = () => { void worker.stop(); };
+  const deadline = setTimeout(stop, deadlineMs);
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    await worker.ready();
+    const commands = await worker.request({ type: "get_commands" });
+    if (commands.command !== "get_commands" || !commands.data.commands.some(({ name: registered, source, sourceInfo }) => registered === command
+      && source === "extension" && sourceInfo?.path === join(resources.appRoot, "pi", "scripts", `${name}.ts`))) {
+      throw new Error("Missing fixed helper capability");
+    }
+    const response = await worker.request({ type: "prompt", message: `/${command} ${argument}` });
+    if (response.command !== "prompt" || response.data.disposition !== "handled" || !received) throw new Error("Missing helper result");
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener("abort", stop);
+    let exit: PiExit;
+    try {
+      exit = await worker.stop();
+      if (exit.descendantsUnresolved) throw new Error("Unresolved descendants");
+    } catch { throw new HelperUnresolved(`Cleanup of the ${name} helper is unresolved; explicitly reconcile before further execution`); }
+    if (exit.error) throw new Error("The helper process failed");
+  }
+  return value;
+}

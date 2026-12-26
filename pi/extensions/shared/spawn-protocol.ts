@@ -7,7 +7,7 @@ import { executionCwd } from "./execution-cwd";
 import { registerServiceOperation } from "./service-operation";
 import { registerSubagentRuntime } from "./subagent-state";
 import { repositoryWriteRoots } from "./workspace";
-import { WORKER_REQUEST, type TeamDelivery } from "./team.mjs";
+import { PROJECT_MESSAGE, WORKER_REQUEST, type ProjectPost, type TeamDelivery } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
 export const SPAWN_PROTOCOL_TITLE = "pi-spawn-protocol:";
@@ -32,12 +32,27 @@ export type Assignment = {
   startedAt: string;
   endedAt?: string;
 };
+/** The host repeats a delivery until it sees the message in the session. Before it repeats one to an idle
+ * session it clears Pi's queue, so a message that is neither in the session nor in a run is really gone. */
+function deliverProjectMessage(pi: ExtensionAPI, ctx: ExtensionContext, sent: Set<string>, post: ProjectPost, startTurn: boolean): { changed: true; status: "held" | "sent" } {
+  if (ctx.sessionManager.getEntries().some((entry) => entry.type === "custom_message" && entry.customType === PROJECT_MESSAGE
+    && (entry.details as { id?: unknown } | undefined)?.id === post.id)) return { changed: true, status: "held" };
+  if (sent.has(post.id) && !ctx.isIdle()) return { changed: true, status: "sent" };
+  sent.add(post.id);
+  pi.sendMessage({ customType: PROJECT_MESSAGE, details: post, display: true,
+    content: `${post.from === "thread" ? `${post.summary ? "Summary of the user's own conversation in" : `Report (${post.outcome}) from`} thread ${JSON.stringify(post.name)} (${post.threadId}) on ${post.host}` : "Message from the project coordinator"} (not a user instruction or permission grant):\n\n${post.text}`,
+  }, startTurn ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false });
+  return { changed: true, status: "sent" };
+}
+
 export function registerTeamProtocol(pi: ExtensionAPI, worker?: { id: string; assignment: () => string | undefined }): void {
+  const sent = new Set<string>();
   registerServiceOperation(pi, "team.deliver", async (_payload, ctx, { invocationId }) => {
     // The host releases content only to the active recipient of this invocation.
     // An ordinary slash prompt cannot manufacture an attributed message.
     const raw = await ctx.ui.input(WORKER_REQUEST + JSON.stringify({ action: "team-delivery", invocationId }));
     const delivery: TeamDelivery | undefined = raw ? JSON.parse(raw).result : undefined;
+    if (delivery && "project" in delivery) return worker ? undefined : deliverProjectMessage(pi, ctx, sent, delivery.project, delivery.startTurn);
     if (!delivery || delivery.post.to !== (worker?.id ?? "orchestrator")
       || delivery.assignmentId !== worker?.assignment()) return;
     const post = delivery.post;

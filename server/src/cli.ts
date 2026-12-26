@@ -9,6 +9,7 @@ import { catalogOwnerEpochs } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
+import { migrateProjects } from "./project-migration.js";
 import { applicationRoot, defaultRoot, reconcileCommand, requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
 import { LiveWorkersBlockRecovery, reconcileService } from "./service-recovery.js";
@@ -128,6 +129,7 @@ async function main(): Promise<void> {
   const flags = new Map<string, string>();
   let force = false;
   let json = false;
+  let apply = false;
   let startupBinary: string | undefined;
   let systemd = false;
   while (args.length) {
@@ -135,6 +137,7 @@ async function main(): Promise<void> {
     if (key === "--force") { force = true; continue; }
     if (key === "--systemd" && action === "run" && !systemd) { systemd = true; continue; }
     if (key === "--json" && action === "status" && !json) { json = true; continue; }
+    if (key === "--apply" && action === "migrate-projects" && !apply) { apply = true; continue; }
     // Existing startup definitions pinned Pi in argv. New definitions use the
     // captured environment; retain run-only decoding so updates still boot.
     if (action === "run" && key === "--binary" && args.length && startupBinary === undefined) {
@@ -241,7 +244,8 @@ async function main(): Promise<void> {
     finally { view.client.close(); }
     return;
   }
-  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume} [--channel stable|dev] [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
+  if (action === "migrate-projects") { await migrateProjects({ root, channel, apply }); return; }
+  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|migrate-projects} [--channel stable|dev] [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID] [--apply]");
   const { client, hello } = await LocalClient.open(root, channel);
   try {
     let result: unknown;

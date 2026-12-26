@@ -76,7 +76,7 @@ export default function savedSessions(pi: ExtensionAPI) {
           return;
         }
         if (!directory || typeof p.sessionId !== "string" || !/^[\w-]{1,128}$/.test(p.sessionId)
-          || typeof p.action !== "string" || !["preview", "delete"].includes(p.action)
+          || typeof p.action !== "string" || !["preview", "delete", "discard"].includes(p.action)
           || Object.keys(p).some(key => !["action", "sessionId", "expectedVersion", "mode", "confirmed"].includes(key))) throw new Error("Invalid saved-session request");
         const path = join(resolve(directory), p.sessionId + ".jsonl");
         const current = preview(path);
@@ -85,7 +85,8 @@ export default function savedSessions(pi: ExtensionAPI) {
           ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true, ...data }));
           return;
         }
-        if (p.confirmed !== true || p.expectedVersion !== current.version || p.mode !== current.mode) throw new Error("Saved session or linked workspaces changed while confirming; select it again.");
+        const deleting = p.action === "delete";
+        if (deleting && (p.confirmed !== true || p.mode !== current.mode) || p.expectedVersion !== current.version) throw new Error("Saved session or linked workspaces changed while confirming; select it again.");
         // Recovery patches remain in the workspace store, including after partial cleanup.
         // Copied/ignored files have the same explicit loss warning as the legacy picker.
         const records = linked(path);
@@ -96,6 +97,10 @@ export default function savedSessions(pi: ExtensionAPI) {
         for (const record of records) {
           const removed = await removeWorkspace(record.id, record.integration === "applied" || record.integration === "none" ? "integrated" : "discarded", true);
           if (removed.lifecycle === "cleanup_failed") throw new Error(`Could not remove ${record.label}; session file kept. Earlier cleanup may have succeeded. ${removed.integrationReason ?? ""}`);
+        }
+        if (!deleting) {
+          ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true }));
+          return;
         }
         if (linked(path).length || stamp(path) !== current.fileVersion || sideStamp(path) !== current.sideVersion) throw new Error("Session/side conversation/workspaces changed during cleanup; session file kept.");
         // No await between the final inode check and filesystem mutation.

@@ -1,6 +1,7 @@
 -- Organization and interaction semantics shared by the overview and sidebar.
 local hosts = require("pi-integration.service-hosts")
-local organization = require("pi-integration.session-organization")
+local layout = require("pi-integration.project-layout")
+local projects = require("pi-integration.projects")
 local icons = require("pi-integration.status-icons")
 local M = {}
 
@@ -19,7 +20,7 @@ end
 local summary_order = { "Working", "Waiting", "Idle", "Done", "Loading", "Compacting", "Stopping", "Error", "Stopped", "Unknown", "Unstarted" }
 local summary_status = { Retrying = "Working", Busy = "Working", Starting = "Loading", Unresponsive = "Unknown", Disconnected = "Unknown" }
 
-function M.group_summary(node)
+function M.project_summary(node)
 	local counts, parts = {}, {}
 	for _, entry in ipairs(node.entries) do
 		local status = summary_status[entry.status] or entry.status
@@ -28,15 +29,54 @@ function M.group_summary(node)
 	for _, status in ipairs(summary_order) do
 		if counts[status] then table.insert(parts, icons.get(status).icon .. " " .. counts[status]) end
 	end
+	if #node.starts > 0 then table.insert(parts, #node.starts .. " not started") end
 	return parts
 end
 
-function M.group_label(node, compact)
-	local label = " " .. ((node.collapsed or #node.entries == 0) and "▸ " or "▾ ") .. node.name
-	if #node.entries == 0 then return label .. " (empty)" end
-	label = label .. " (" .. #node.entries .. ")"
-	if node.collapsed and not compact then label = label .. " · " .. table.concat(M.group_summary(node), " · ") end
-	return label
+function M.empty(node)
+	return #node.entries == 0 and #node.starts == 0 and #node.problems == 0
+end
+
+-- Returns the label and the byte range and highlight of the coordinator's status in it.
+function M.project_label(node, compact)
+	local label = " " .. ((node.collapsed or M.empty(node)) and "▸ " or "▾ ") .. M.text(node.name)
+	label = label .. (M.empty(node) and " (empty)" or " (" .. #node.entries .. ")")
+	if node.project and node.project.archived then label = label .. " · archived" end
+	if node.offline then label = label .. " · offline" end
+	if node.collapsed and #node.problems > 0 then label = label .. " · ⚠ " .. #node.problems end
+	local span
+	if node.coordinator_status then
+		label = label .. " · "
+		local first = #label
+		label = label .. icons.get(node.coordinator_status).icon .. (compact and "" or " Coordinator " .. node.coordinator_status:lower())
+		span = { first, #label, icons.highlight(node.coordinator_status) }
+	end
+	if node.collapsed and not compact then
+		local summary = M.project_summary(node)
+		if #summary > 0 then label = label .. " · " .. table.concat(summary, " · ") end
+	end
+	return label, span
+end
+
+-- Rows below a project that are not sessions: thread starts no host has accepted, and problems.
+function M.notice_row(node)
+	if node.kind == "problems" then
+		return "   ⚠ " .. M.text(node.problems[1]) .. (#node.problems > 1 and " (+" .. #node.problems - 1 .. " more)" or ""), "DiagnosticWarn"
+	end
+	local start = node.start
+	local label = "   " .. (start.error and "✗ " or "… ") .. M.text(start.name) .. " · "
+	if start.error then return label .. "Failed on " .. M.text(start.hostAlias) .. ": " .. M.text(start.error), "DiagnosticError" end
+	return label .. "Waiting " .. M.text(projects.waits_for(node.project, start)), "Comment"
+end
+
+function M.branch_labels(entry)
+	local labels = {}
+	for _, branch in ipairs(entry.branches or {}) do
+		local repo = M.text(branch.repo):gsub("/+$", ""):gsub("%.git$", ""):match("[^/:]+$") or M.text(branch.repo)
+		table.insert(labels, repo .. ":" .. M.text(branch.ref):gsub("^refs/heads/", "")
+			.. (branch.deleted and " (merged, deleted)" or branch.merged and " (merged)" or ""))
+	end
+	return labels
 end
 
 function M.session_prefix(node)
@@ -50,6 +90,8 @@ function M.command_suffix(entry)
 	local commands, unresolved = tonumber(entry.running_commands) or 0, tonumber(entry.unresolved_commands) or 0
 	if commands > 0 then suffix = suffix .. " · commands " .. commands end
 	if unresolved > 0 then suffix = suffix .. " · unresolved commands " .. unresolved end
+	if entry.check then suffix = suffix .. " · check" end
+	if entry.check_waiting then suffix = suffix .. " · check waiting" end
 	return suffix
 end
 
@@ -115,103 +157,68 @@ function M.worker_rows(node, opts)
 	return { { first, first_spans }, { second, second_spans } }
 end
 
-local function group_input(prompt, default, callback, report)
-	vim.ui.input({ prompt = prompt, default = default }, function(name)
-		if not name then return end
-		if name:find("%c") then return report(nil, "Group names cannot contain control characters") end
-		name = vim.trim(name)
-		if name == "" or #name > 128 or name == "Ungrouped" then
-			return report(nil, "Group name must be nonempty, at most 128 bytes, and not 'Ungrouped'")
-		end
-		callback(name)
-	end)
-end
-
-local function confirm(prompt, callback)
-	vim.ui.select({ "Yes", "No" }, { prompt = prompt, pi_select_layout = "compact" }, function(choice)
-		if choice == "Yes" then callback() end
-	end)
-end
-
-function M.assign_group(entry, report)
-	local function assign(group)
-		report(hosts.organize({ action = "assign", group = group }, entry))
-	end
-	local function create()
-		group_input("New group: ", nil, function(group)
-			if entry then
-				local host = hosts.find(entry.host_id)
-				if not host or not host.connected then return report(nil, "Host disconnected; session was not assigned") end
-			end
-			local ok, err = hosts.organize({ action = "add", group = group })
-			if not ok or not entry then report(ok, err) else assign(group) end
-		end, report)
-	end
-	if not entry then return create() end
-	if not entry.session_id then return report(nil, "Wait for the session to be created first") end
-	local host = hosts.find(entry.host_id)
-	if not host or not host.connected then return report(nil, "Host disconnected; cached sessions cannot be changed") end
-	local entries, err = hosts.list()
-	if not entries then return report(nil, err) end
-	local sections
-	sections, err = organization.sections(entries, hosts.group_counts())
-	if not sections then return report(nil, err) end
-	local group = entry.group or "Ungrouped"
-	local choices = { { name = "Ungrouped" } }
-	for _, section in ipairs(sections) do
-		if section.name ~= "Ungrouped" then table.insert(choices, { name = section.name }) end
-	end
-	table.insert(choices, { name = "+ New group…", create = true })
-	vim.ui.select(choices, {
-		prompt = "Assign session to group",
-		format_item = function(choice) return choice.name .. (not choice.create and choice.name == group and " (current)" or "") end,
-		pi_select_layout = "compact",
-	}, function(choice)
-		if not choice then return end
-		if choice.create then create() else assign(choice.name == "Ungrouped" and vim.NIL or choice.name) end
-	end)
-end
-
 function M.new()
 	local list = {}
 	local collapsed, expanded = {}, {}
 	local host_filter, sections
 
 	function list.build(entries, query, reveal)
-		local err
-		sections, err = organization.sections(entries, hosts.group_counts())
-		if not sections then return nil, err end
+		local rows, offline = hosts.projects()
+		local all, err = layout.sections(entries, rows or {})
+		if not all then return nil, err end
+		-- An archived project stays out of the list unless a thread of it still runs.
+		sections = vim.tbl_filter(function(section)
+			return not (section.project and section.project.archived) or vim.iter(section.entries):any(function(entry) return entry.live end)
+		end, all)
 		local nodes = {}
 		query = (query or ""):lower()
+		local function matches(...)
+			return query == "" or table.concat({ ... }, " "):lower():find(query, 1, true) ~= nil
+		end
 		for _, section in ipairs(sections) do
-			local matching = {}
-			for _, entry in ipairs(section.entries) do
-				local searchable = table.concat({
-					M.text(entry.title), M.text(entry.cwd), M.text(entry.status), M.text(entry.host_name), M.text(entry.host_id), section.name,
-				}, " "):lower()
-				if (not host_filter or host_filter == entry.host_id) and (query == "" or searchable:find(query, 1, true)) then table.insert(matching, entry) end
-				if reveal and entry.id == reveal.id then
-					collapsed[section.name] = false
+			local project = section.project
+			local entries_shown, starts, waiting = {}, {}, {}
+			for _, start in ipairs(project and project.starts or {}) do
+				if start.check and start.requestedBy and not start.error then waiting[start.requestedBy] = true end
+				if (not host_filter or host_filter == start.hostId) and matches(M.text(start.name), M.text(start.hostAlias), section.name) then
+					table.insert(starts, start)
 				end
 			end
-			if query == "" or #matching > 0 then
-				local group = {
-					kind = "group", key = "group:" .. section.name, id = section.name, name = section.name,
-					entries = matching, collapsed = collapsed[section.name] == true,
+			for _, entry in ipairs(section.entries) do
+				if (not host_filter or host_filter == entry.host_id) and matches(M.text(entry.title), M.text(entry.cwd), M.text(entry.status),
+					M.text(entry.host_name), M.text(entry.host_id), section.name) then table.insert(entries_shown, entry) end
+				if reveal and entry.id == reveal.id then collapsed[section.id] = false end
+				entry.check_waiting = waiting[entry.session_id or ""]
+			end
+			if #entries_shown > 0 or #starts > 0 or matches(section.name, section.id) then
+				local color = project and project.color
+				local node = {
+					kind = "project", key = "project:" .. section.id, id = section.id, section = section.id, name = section.name,
+					project = project, color = color, entries = entries_shown, starts = starts, problems = project and projects.problems(project) or {},
+					offline = project ~= nil and offline, coordinator_status = project and hosts.coordinator_status(project),
+					collapsed = collapsed[section.id] == true,
 				}
-				table.insert(nodes, group)
-				if not group.collapsed then
-					for _, entry in ipairs(matching) do
+				table.insert(nodes, node)
+				if not node.collapsed then
+					if #node.problems > 0 then
+						table.insert(nodes, { kind = "problems", key = "problems:" .. section.id, section = section.id, color = color, project = project, problems = node.problems })
+					end
+					for _, start in ipairs(starts) do
+						table.insert(nodes, { kind = "start", key = "start:" .. start.threadId, section = section.id, color = color, project = project, start = start })
+					end
+					for _, entry in ipairs(entries_shown) do
 						local running = entry.subagent_runs or {}
-						local node = {
+						local row = {
 							kind = "session", key = entry.id, entry = entry,
-							group = section.name, neighbors = matching,
+							section = section.id, color = color, neighbors = entries_shown,
 							running = #running,
 							expanded = #running > 0 and expanded[entry.id] == true,
 						}
-						table.insert(nodes, node)
-						if node.expanded then
-							for _, run in ipairs(running) do table.insert(nodes, { kind = "subagent", key = entry.id .. "/" .. run.runId, entry = entry, run = run, group = section.name }) end
+						table.insert(nodes, row)
+						if row.expanded then
+							for _, run in ipairs(running) do
+								table.insert(nodes, { kind = "subagent", key = entry.id .. "/" .. run.runId, entry = entry, run = run, section = section.id, color = color })
+							end
 						end
 					end
 				end
@@ -228,8 +235,8 @@ function M.new()
 		local function toggle()
 			local node = selected()
 			if not node then return end
-			if node.kind == "group" then
-				if #node.entries == 0 then return end
+			if node.kind == "project" then
+				if M.empty(node) then return end
 				collapsed[node.id] = not node.collapsed
 			elseif node.kind == "session" and node.running > 0 then
 				expanded[node.key] = not node.expanded
@@ -251,15 +258,15 @@ function M.new()
 				vim.ui.select(choices, { prompt = "Filter host", format_item = function(choice) return choice.name end }, function(choice)
 					if choice then host_filter = choice.id; refresh() end
 				end)
-			end, "Filter host within groups")
+			end, "Filter host within projects")
 		end
-		map("j", function() navigation.move(vim.v.count1) end, "Next group or session")
-		map("k", function() navigation.move(-vim.v.count1) end, "Previous group or session")
-		map("<Down>", function() navigation.move(vim.v.count1) end, "Next group or session")
-		map("<Up>", function() navigation.move(-vim.v.count1) end, "Previous group or session")
-		map("<C-n>", function() navigation.move(vim.v.count1) end, "Next group or session")
-		map("<C-p>", function() navigation.move(-vim.v.count1) end, "Previous group or session")
-		map("<Tab>", toggle, "Expand/collapse group or subagents")
+		map("j", function() navigation.move(vim.v.count1) end, "Next project or session")
+		map("k", function() navigation.move(-vim.v.count1) end, "Previous project or session")
+		map("<Down>", function() navigation.move(vim.v.count1) end, "Next project or session")
+		map("<Up>", function() navigation.move(-vim.v.count1) end, "Previous project or session")
+		map("<C-n>", function() navigation.move(vim.v.count1) end, "Next project or session")
+		map("<C-p>", function() navigation.move(-vim.v.count1) end, "Previous project or session")
+		map("<Tab>", toggle, "Expand/collapse project or subagents")
 		map("b", function()
 			local node = selected()
 			if node and node.entry then require("pi-integration.team").from_list(node.entry, node.run) end
@@ -267,11 +274,18 @@ function M.new()
 		map("<CR>", function()
 			local node = selected()
 			if node and node.run then return report(hosts.open({ host_id = node.entry.host_id, session_id = node.run.runId })) end
-			if node and node.kind == "group" then return toggle() end
+			if node and node.kind == "project" then
+				if node.id == layout.NONE then return toggle() end
+				return report(hosts.open_project(node.id))
+			end
+			if node and node.kind == "problems" then return projects.show_details(projects.label(node.project), node.problems) end
+			if node and node.kind == "start" then
+				return projects.show_details(M.text(node.start.name), { node.start.error or "Waiting " .. projects.waits_for(node.project, node.start) })
+			end
 			local entry = session()
 			if not entry then return end
 			report(hosts.open(entry))
-		end, "Focus/reopen session or toggle group")
+		end, "Open project coordinator or focus/reopen session")
 		map("p", function()
 			local entry = session()
 			if entry then report(hosts.organize({ action = "pin", pinned = not entry.pinned }, entry)) end
@@ -279,41 +293,25 @@ function M.new()
 		for key, delta in pairs({ J = 1, K = -1 }) do
 			map(key, function()
 				local node = selected()
-				if node and sections then report(organization.move(node, sections, delta * vim.v.count1)) end
-			end, delta == 1 and "Move group/session down" or "Move group/session up")
+				if node and sections then report(layout.move(node, sections, delta * vim.v.count1)) end
+			end, delta == 1 and "Move project/session down" or "Move project/session up")
 		end
-		map("<leader>ga", function()
-			M.assign_group(session(), report)
-		end, "Assign session to group / create group")
-		map("<leader>gc", function()
+		local function section()
 			local node = selected()
-			require("pi-integration.group-colors").pick(node and (node.kind == "group" and node.id or node.group), report)
-		end, "Change group color")
-		map("<leader>gr", function()
-			local node = selected()
-			local group = node and (node.kind == "group" and node.id or node.group)
-			if not group then return end
-			if group == "Ungrouped" then return report(nil, "Ungrouped cannot be renamed") end
-			group_input("Rename group: ", group, function(name)
-				if name == group then return end
-				local entries, err = hosts.list()
-				if not entries then return report(nil, err) end
-				local current
-				current, err = organization.sections(entries, hosts.group_counts())
-				if not current then return report(nil, err) end
-				local function rename()
-					local ok, failure = hosts.organize({ action = "rename", from = group, to = name }, nil, function()
-						if collapsed[group] ~= nil then collapsed[name] = collapsed[group] end
-						report(organization.rename(group, name, current))
-					end)
-					if not ok then report(nil, failure) end
-				end
-				for _, section in ipairs(current) do
-					if section.name == name then return confirm("Merge '" .. group .. "' into '" .. name .. "' on connected hosts?", rename) end
-				end
-				rename()
-			end, report)
-		end, "Rename selected group or session's group")
+			return node and node.section or nil
+		end
+		local function new_thread() hosts.new_conversation(section()) end
+		map("n", new_thread, "New conversation in selected project")
+		map("<leader>pn", new_thread, "New conversation in selected project on chosen host")
+		map("<leader>ga", function() projects.move(session()) end, "Move session to a project or to none")
+		map("<leader>gn", projects.create, "New project")
+		map("<leader>gr", function() projects.rename(section()) end, "Rename project")
+		map("<leader>gc", function() projects.recolor(section()) end, "Change project color")
+		map("<leader>gi", function() projects.edit_instructions(section()) end, "Edit project instructions")
+		map("<leader>ge", function() projects.edit_settings(section()) end, "Edit project settings")
+		map("<leader>gm", function() projects.read_memory(section()) end, "Read a project memory")
+		map("<leader>gx", function() projects.archive(section()) end, "Archive project")
+		map("<leader>gu", projects.unarchive, "Unarchive a project")
 		if config.role == "overview" then
 			map("<Esc><Esc>", function()
 				local entry = session()
@@ -323,18 +321,12 @@ function M.new()
 		map("dd", function()
 			local node = selected()
 			if not node then return end
-			if node.kind == "group" then
-				if node.id == "Ungrouped" then return report(nil, "Ungrouped cannot be deleted") end
-				local count = hosts.group_counts()[node.id] or 0
-				confirm("Delete '" .. node.id .. "' on connected hosts and move " .. count .. " sessions to Ungrouped?", function()
-					report(hosts.organize({ action = "delete", group = node.id }))
-				end)
-				return
-			end
+			if node.kind == "start" then return projects.cancel_start(node.section, node.start) end
+			if node.kind == "project" and node.id ~= layout.NONE then return report(nil, "Projects can't be deleted here; <leader>gx archives one") end
 			local entry = session()
 			if not entry then return end
 			report(hosts.manage(entry, "kill"))
-		end, "Stop session and close controller / delete group (keep sessions)")
+		end, "Stop session and close controller / cancel or dismiss a thread start")
 	end
 
 	return list

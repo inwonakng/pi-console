@@ -3,6 +3,7 @@ import { renderMarkdown } from "./markdown.js";
 import { snapshotQuery, mergeSnapshot } from "./snapshot.js";
 import { exportDiagnostics, clearDiagnostics, recordDiagnostic } from "./diagnostics.js";
 import { setupNotifications } from "./notifications.js";
+import { setupProjects, projectMessageLabel, projectName, projectPalette, projectProblems } from "./projects.js";
 import { buildHistoryTree, historyText, historyTitle, historyView, isTurn } from "./history-tree.js";
 
 const $ = id => document.getElementById(id);
@@ -75,7 +76,7 @@ function bindDiagnostics(panel) {
 bindDiagnostics($("overview-diagnostics"));
 const notifications = setupNotifications($("notification-toggle"), $("notification-status"));
 notifications.onSessionsChange(() => renderOverview());
-const sessionName = row => row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled session";
+const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled session";
 const sessionKey = (hostId, sessionId) => `${hostId}/${sessionId}`;
 const sessionRoute = (host, row) => `#sessions/${host.hostId}/${row.id}`;
 let hosts = [], registryLoaded = false, conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
@@ -132,12 +133,11 @@ function recoverConnections() {
   for (const conversation of conversations.values()) void conversation.recover(check);
   scheduleRecovery(recoveryCheck);
 }
-const expandedSubagents = new Set();
-const ungrouped = "Ungrouped", newGroupOption = "\n";
-const groupOf = row => row.group ?? ungrouped;
-// Workers have no group of their own; they show their orchestrator's.
-const organizationRow = (host, row) => row.parentSessionId && host.sessions.find(item => item.id === row.parentSessionId) || row;
-const layoutKey = `pi-console:${channel}:group-layout`, cacheKey = `pi-console:${channel}:group-discovery`;
+const expandedSubagents = new Set(), expandedProblems = new Set();
+let showArchived = false, openingProject = null;
+// Key of the sessions without a project, in the page and in the saved layout.
+const noProject = "";
+const layoutKey = `pi-console:${channel}:project-layout`, cacheKey = `pi-console:${channel}:project-discovery`;
 function readLocal(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
@@ -147,29 +147,30 @@ function writeLocal(key, value) {
 const savedLayout = readLocal(layoutKey);
 const strings = value => Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
 const hexColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
-const colorMap = value => Object.fromEntries(Object.entries(value && typeof value === "object" ? value : {}).filter(([, color]) => hexColor(color)));
-// Matches the host palette (server/src/catalog-storage.ts).
-const groupPalette = [["Rosewater", "#f2d5cf"], ["Flamingo", "#eebebe"], ["Pink", "#f4b8e4"], ["Mauve", "#ca9ee6"],
-  ["Maroon", "#ea999c"], ["Peach", "#ef9f76"], ["Yellow", "#e5c890"], ["Green", "#a6d189"], ["Teal", "#81c8be"],
-  ["Sky", "#99d1db"], ["Sapphire", "#85c1dc"], ["Blue", "#8caaee"], ["Lavender", "#babbf1"]];
-const groupLayout = {
-  groups: strings(savedLayout?.groups),
-  sessions: new Map(Object.entries(savedLayout?.sessions || {}).map(([name, order]) => [name, strings(order)])),
+// Order and collapse state of this browser, by project ID.
+const projectLayout = {
+  projects: strings(savedLayout?.projects),
+  sessions: new Map(Object.entries(savedLayout?.sessions || {}).map(([id, order]) => [id, strings(order)])),
   collapsed: new Set(strings(savedLayout?.collapsed)),
 };
-function saveGroupLayout() {
-  writeLocal(layoutKey, { groups: groupLayout.groups, sessions: Object.fromEntries(groupLayout.sessions), collapsed: [...groupLayout.collapsed] });
+function saveProjectLayout() {
+  writeLocal(layoutKey, { projects: projectLayout.projects, sessions: Object.fromEntries(projectLayout.sessions), collapsed: [...projectLayout.collapsed] });
 }
-// Cache only the metadata needed to show offline pins. Never use it to connect.
+// In the default order of projects, the same as in Neovim.
+const projectRows = value => (Array.isArray(value) ? value.filter(item => typeof item?.id === "string" && item.id) : []).sort((a, b) => {
+  const left = projectName(a).toLowerCase(), right = projectName(b).toLowerCase();
+  return left === right ? a.id < b.id ? -1 : 1 : left < right ? -1 : 1;
+});
+// Cache only the metadata needed to show offline pins and the hub's last known projects. Never use it to connect.
 const cachedHosts = new Map();
 const savedDiscovery = readLocal(cacheKey);
 for (const saved of Array.isArray(savedDiscovery) ? savedDiscovery : []) {
-  if (saved?.hostId && Array.isArray(saved.groups) && Array.isArray(saved.sessions)) cachedHosts.set(saved.hostId, saved);
+  if (saved?.hostId && Array.isArray(saved.sessions)) cachedHosts.set(saved.hostId, { ...saved, projects: saved.projects && projectRows(saved.projects) });
 }
 function cacheSummaries(host) {
-  const entry = { hostId: host.hostId, key: host.key, alias: host.alias, groups: host.groups, groupColors: host.groupColors,
-    sessions: host.sessions.filter(row => row.pinned && !row.archived)
-      .map(({ id, name, cwd, createdAt, group, pinned }) => ({ id, name, cwd, createdAt, group, pinned }))
+  const entry = { hostId: host.hostId, key: host.key, alias: host.alias, projects: host.projects,
+    sessions: host.sessions.filter(row => row.pinned && !row.archived && row.role !== "coordinator")
+      .map(({ id, name, cwd, createdAt, projectId, pinned, branches }) => ({ id, name, cwd, createdAt, projectId, pinned, branches }))
       .sort((a, b) => a.id.localeCompare(b.id)) };
   if (JSON.stringify(entry) === JSON.stringify(cachedHosts.get(host.hostId))) return;
   for (const [id, saved] of cachedHosts) if (id !== host.hostId && saved.key === host.key) cachedHosts.delete(id);
@@ -188,10 +189,66 @@ function overviewHosts() {
   }
   return [...visible.values()];
 }
-const overviewRows = host => (hostOnline(host) ? host : cachedHost(host))?.sessions ?? [];
+const lastKnown = host => hostOnline(host) ? host : cachedHost(host);
+const overviewRows = host => lastKnown(host)?.sessions ?? [];
+const supports = (host, capability) => host.hello?.capabilities.includes(capability) === true;
+// The hosts that own projects, best first: a connected one, then by host ID like in Neovim. Offline, the cached copy still names it.
+function projectHubs() {
+  return overviewHosts().map(host => ({ host, hostId: lastKnown(host)?.hostId, online: hostOnline(host), projects: lastKnown(host)?.projects }))
+    .filter(hub => hub.projects)
+    .sort((a, b) => Number(b.online) - Number(a.online) || (a.hostId < b.hostId ? -1 : 1));
+}
+const findProject = id => id ? projectHubs()[0]?.projects.find(project => project.id === id) : undefined;
+// Projects of two hubs can have the same ID, so an action names the hub whose data was shown.
+function hubChanged(hostId) {
+  const [hub] = projectHubs();
+  return hostId && hub && hub.hostId !== hostId ? `The projects now come from another hub, ${hub.host.alias}. Nothing was changed.` : "";
+}
+// Sends to the hub, or fails with the reason.
+async function hubRequest(method, payload, hostId, timeout) {
+  const hub = projectHubs()[0], changed = hubChanged(hostId);
+  if (changed) throw new Error(changed);
+  if (!hub) throw new Error("No connected host is a projects hub. Set server.projects.hub on one host.");
+  if (!hub.online) throw new Error(`The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
+  return hub.host.client.request(method, payload, timeout);
+}
+// Why no session can go to this project, by the last known projects.
+function projectProblem(id) {
+  const project = findProject(id);
+  return !project ? `Project ${id} no longer exists` : project.error ? `Project ${id} is invalid on the hub`
+    : project.archived ? `Project ${projectName(project)} is archived` : "";
+}
+// The project if new sessions can start in it, else the reason. Without current rows from the hub it is kept.
+function startableProject(id) {
+  const problem = id && projectHubs()[0]?.online ? projectProblem(id) : "";
+  return problem ? { problem } : { id };
+}
+// Runs one action of the project list at a time. When its row goes, the next one moves under the finger,
+// so further taps are ignored until shortly after the list has been updated.
+let listBusy = false;
+async function listAction(run) {
+  if (listBusy) return;
+  listBusy = true;
+  try {
+    await perform(async () => {
+      await run();
+      const [hub] = projectHubs(), connection = hub?.online && hub.host.client;
+      const summaries = connection && await connection.request("sessions.subscribe").catch(() => null);
+      if (summaries && hub.host.client === connection && !connection.closed) setSummaries(hub.host, summaries);
+    });
+  } finally { setTimeout(() => { listBusy = false; }, 500); }
+}
+function toast(message) {
+  const node = text("div", "", "stop-notice"), label = text("span", message, "stop-message");
+  label.setAttribute("role", "status");
+  node.append(label, button("Dismiss", () => node.remove()));
+  $("stop-notices").append(node);
+  setTimeout(() => node.remove(), 12000);
+}
+const projects = setupProjects({ request: hubRequest, toast });
 const keyOf = (host, row) => sessionKey(host.hostId || cachedHost(host)?.hostId, row.id);
 const findSessionEntry = key => [...$("session-list").querySelectorAll(".session-entry")].find(entry => entry.dataset.key === key);
-let sessionDrag, revealedSession, sessionActionsTarget, groupActionsTarget;
+let sessionDrag, revealedSession, sessionActionsTarget, projectActionsTarget;
 const quickNotifications = notifications.bindSession($("session-actions-notifications"), $("session-actions-notification-status"), () => {
   const { host, id } = sessionActionsTarget || {};
   const hostId = host && (host.hostId || cachedHost(host)?.hostId);
@@ -210,24 +267,30 @@ function renderSessionActions() {
   quickNotifications.render();
   const { host, id } = sessionActionsTarget;
   const row = overviewRows(host).find(row => row.id === id);
-  const issue = sessionOrganizationIssue(host, row);
+  const issue = sessionOrganizationIssue(host, row), projectIssue = issue || sessionProjectIssue(host, row);
   $("session-actions-name").textContent = row ? sessionName(row) : "Session unavailable";
-  $("session-actions-project").textContent = sessionLocation(host, row?.live?.project || row?.cwd);
-  $("session-actions-current-group").textContent = row ? groupOf(row) : "";
+  $("session-actions-directory").textContent = sessionLocation(host, row?.live?.project || row?.cwd);
+  $("session-actions-current-project").textContent = row ? projectLabel(row.projectId) : "";
   $("session-actions-status").textContent = issue;
+  const selected = $("session-actions-project").value, unusable = projectIssue ? "" : moveProblem(row, selected, sessionActionsTarget.hubId);
+  $("session-actions-project-status").textContent = issue ? "" : projectIssue || unusable;
+  $("session-actions-extra").replaceChildren(...(row ? [...branchLabels(row).map(label => `Branch ${label}`),
+    ...waitingChecks(row).map(({ project, start }) => `${start.name}: waiting ${waitsFor(project, start)}`)] : []).map(line => text("p", line, "muted")));
   $("session-actions-create").disabled = !hostOnline(host) || !row;
   $("session-actions-stop").disabled = !canRequestSessionStop(host, row);
   $("session-actions-pin").textContent = row?.pinned ? "Unpin session" : "Pin session";
-  $("session-actions-pin").disabled = $("session-actions-group").disabled = $("session-actions-move").disabled = Boolean(issue);
-  fillGroupOptions($("session-actions-group"), $("session-actions-group").value, true);
+  $("session-actions-pin").disabled = Boolean(issue);
+  $("session-actions-project").disabled = Boolean(projectIssue);
+  $("session-actions-move").disabled = Boolean(projectIssue || unusable);
+  fillProjectOptions($("session-actions-project"), selected, row?.projectId);
 }
 function showSessionActions(host, row) {
-  sessionActionsTarget = { host, id: row.id, key: keyOf(host, row) };
-  $("session-actions-dialog").querySelector(".move-to-group").open = false;
+  sessionActionsTarget = { host, id: row.id, key: keyOf(host, row), hubId: projectHubs()[0]?.hostId };
+  $("session-actions-dialog").querySelector(".move-to-project").open = false;
   $("session-actions-dialog").showModal();
   void notifications.refresh();
+  fillProjectOptions($("session-actions-project"), row.projectId, row.projectId);
   renderSessionActions();
-  $("session-actions-group").value = row.group ?? "";
 }
 function prepareSessionStop(host, row, pending = {}) {
   const key = sessionKey(host.hello.hostId, row.id);
@@ -297,28 +360,28 @@ function moveItem(order, key, target, after) {
   next.splice(index + Number(after), 0, key);
   return next;
 }
-function sessionOrderFor(group, keys) { return ordered(groupLayout.sessions.get(group), keys); }
-function saveSessionOrder(group, order) {
-  groupLayout.sessions.set(group, order);
-  saveGroupLayout();
+function sessionOrderFor(projectId, keys) { return ordered(projectLayout.sessions.get(projectId), keys); }
+function saveSessionOrder(projectId, order) {
+  projectLayout.sessions.set(projectId, order);
+  saveProjectLayout();
 }
-function bindSessionReorder(link, key, name, group, keys, canStop) {
+function bindSessionReorder(link, key, name, projectId, keys, canStop) {
   link.setAttribute("aria-describedby", "reorder-help");
-  link.title = `Drag to reorder within this group (press and hold on touch). Arrow keys: up/down to reorder.${canStop ? " Swipe left or press Left Arrow for Stop." : ""}`;
+  link.title = `Drag to reorder within this project (press and hold on touch). Arrow keys: up/down to reorder.${canStop ? " Swipe left or press Left Arrow for Stop." : ""}`;
   link.addEventListener("keydown", event => {
     if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
     const after = event.key === "ArrowDown";
-    const visible = [...link.closest(".group-rows").children].map(node => node.dataset.key);
+    const visible = [...link.closest(".project-threads").children].map(node => node.dataset.key);
     const adjacent = visible[visible.indexOf(key) + (after ? 1 : -1)];
     if (!adjacent) return;
-    saveSessionOrder(group, moveItem(sessionOrderFor(group, keys), key, adjacent, after));
+    saveSessionOrder(projectId, moveItem(sessionOrderFor(projectId, keys), key, adjacent, after));
     renderOverview();
     findSessionEntry(key)?.querySelector(".session-row").focus();
     $("reorder-status").textContent = `${name} moved ${after ? "down" : "up"}.`;
   });
 }
-function bindSessionDrag(heading, key, group, keys, stop, onStop) {
+function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
   const list = $("session-list"), swipe = heading.parentElement;
   const revealWidth = 88;
   let holdTimer;
@@ -357,7 +420,7 @@ function bindSessionDrag(heading, key, group, keys, stop, onStop) {
   }, true);
   const start = (point, touch) => {
     sessionDrag = { key, entry: heading.closest(".session-entry"), pointerId: point.pointerId,
-      startX: point.clientX, startY: point.clientY, touch, active: false, order: sessionOrderFor(group, keys), moved: false,
+      startX: point.clientX, startY: point.clientY, touch, active: false, order: sessionOrderFor(projectId, keys), moved: false,
       revealed: revealedSession === key, swiping: false, offset: revealedSession === key ? revealWidth : 0 };
     window.addEventListener("blur", cancel);
   };
@@ -430,7 +493,7 @@ function bindSessionDrag(heading, key, group, keys, stop, onStop) {
     document.removeEventListener("touchend", touchFinish);
     document.removeEventListener("touchcancel", touchFinish);
     if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
-    if (!cancelled && drag.moved && !drag.swiping) saveSessionOrder(group, drag.order);
+    if (!cancelled && drag.moved && !drag.swiping) saveSessionOrder(projectId, drag.order);
     swipe.classList.remove("swiping", "stop-ready");
     stop.textContent = "Stop";
     if (drag.swiping) reveal(cancelled ? drag.revealed : drag.offset >= revealWidth / 2);
@@ -538,8 +601,7 @@ function setSummaries(host, value) {
     return false;
   }
   host.sessions = value.sessions;
-  host.groups = strings(value.groups);
-  host.groupColors = colorMap(value.groupColors);
+  host.projects = supports(host, "projects.hub") ? projectRows(value.projects) : undefined;
   cacheSummaries(host);
   for (const conversation of conversations.values()) {
     if (conversation.identity === host.hello.hostId && (!conversation.host.connected || !hosts.includes(conversation.host))) conversation.rebind(host);
@@ -819,75 +881,117 @@ function renderHostOptions() {
       return existing.value !== option.value || existing.text !== option.text || existing.disabled !== option.disabled;
     })) select.replaceChildren(...choices);
     const nextValue = replacement?.key || value;
-    if (choices.some(option => option.value === nextValue && !option.disabled)) select.value = nextValue;
+    // Keep an unavailable host selected: starting there is refused, never redirected to another one.
+    if (id === "create-host" || choices.some(option => option.value === nextValue)) select.value = nextValue;
   }
 }
-const matchesSession = (host, row, query) => `${sessionName(row)} ${row.cwd} ${host.alias}`.toLowerCase().includes(query);
-const groupsFor = host => (hostOnline(host) ? host : cachedHost(host))?.groups ?? [];
-// Hosts may disagree after offline changes; the first host decides. Ungrouped is gray.
-function groupColor(name) {
-  if (name === ungrouped) return "var(--ungrouped)";
-  for (const host of overviewHosts()) {
-    const color = colorMap((hostOnline(host) ? host : cachedHost(host))?.groupColors)[name];
-    if (color) return color;
+const matchesSession = (host, row, query, project = "") => `${sessionName(row)} ${row.cwd} ${host.alias} ${project}`.toLowerCase().includes(query);
+const projectLabel = id => { const project = findProject(id); return project ? projectName(project) : "No project"; };
+// Malformed projects have no color; sessions without a project are gray.
+function setProjectColor(element, id) {
+  const project = findProject(id), color = project ? project.color : "var(--no-project)";
+  if (!project || hexColor(color)) element.style.setProperty("--project-color", color); else element.style.removeProperty("--project-color");
+}
+// Sessions can move to and start in active projects. The selected and the current one stay listed when they
+// become unusable, so a select never falls back to another project.
+function fillProjectOptions(select, value, current) {
+  const usable = (projectHubs()[0]?.projects ?? []).filter(project => !project.archived && !project.error);
+  const choices = [new Option("No project", noProject), ...usable.map(project => new Option(projectName(project), project.id))];
+  for (const id of new Set([value, current].filter(Boolean))) {
+    if (usable.some(project => project.id === id)) continue;
+    const project = findProject(id);
+    choices.push(new Option(project ? `${projectName(project)} (${project.error ? "invalid" : "archived"})` : `${id} (unknown project)`, id));
   }
-  return null;
-}
-function setGroupColor(element, name) {
-  const color = groupColor(name);
-  if (color) element.style.setProperty("--group-color", color); else element.style.removeProperty("--group-color");
-}
-async function colorGroup(name, color) {
-  const targets = uniqueHosts().filter(host => hostOnline(host) && host.groups.includes(name));
-  if (!targets.length) throw new Error("No connected host has this group.");
-  const errors = await Promise.all(targets.map(async host => {
-    try {
-      if (!host.hello.capabilities.includes("host.organize.color")) throw new Error("Update this host to change group colors.");
-      await organizeHost(host, { action: "color", group: name, color });
-    } catch (error) { return `${host.alias}: ${error.message}`; }
-  }));
-  if (errors.some(Boolean)) throw new Error(errors.filter(Boolean).join(" · "));
-}
-function groupNames() {
-  const current = new Set(overviewHosts().flatMap(groupsFor));
-  return ordered(groupLayout.groups, [...current].sort()).filter(name => current.has(name));
-}
-function fillGroupOptions(select, value, allowNew = false) {
-  const choices = [new Option(ungrouped, ""), ...groupNames().map(name => new Option(name, name))];
-  if (allowNew) choices.push(new Option("+ New group…", newGroupOption));
-  if (select.length !== choices.length || choices.some((option, index) => option.value !== select.options[index].value)) {
+  if (select.length !== choices.length || choices.some((option, index) => option.value !== select.options[index].value || option.text !== select.options[index].text)) {
     select.replaceChildren(...choices);
   }
-  select.value = choices.some(option => option.value === value) ? value : "";
+  select.value = choices.some(option => option.value === (value ?? noProject)) ? value ?? noProject : noProject;
 }
 function overviewSections() {
-  const byGroup = new Map([...groupNames(), ungrouped].map(name => [name, []]));
+  const hubProjects = projectHubs()[0]?.projects ?? [];
+  const known = new Map(hubProjects.map(project => [project.id, project]));
+  const byProject = new Map([...ordered(projectLayout.projects, known.keys()).filter(id => known.has(id)), noProject].map(id => [id, []]));
   for (const host of overviewHosts()) {
     for (const row of overviewRows(host)) {
-      if (row.parentSessionId || row.archived || !(row.live || row.pinned)) continue;
-      byGroup.get(groupOf(row))?.push({ host, row, key: keyOf(host, row) });
+      if (row.parentSessionId || row.archived || row.role === "coordinator" || !(row.live || row.pinned)) continue;
+      (byProject.get(row.projectId) || byProject.get(noProject)).push({ host, row, key: keyOf(host, row) });
     }
   }
-  const sections = [...byGroup].map(([name, entries]) => {
+  return [...byProject].map(([id, entries]) => {
     // Keep first-time rows stable even when the host sorts summaries by activity.
     entries.sort((a, b) => (a.row.createdAt ?? "").localeCompare(b.row.createdAt ?? "") || a.key.localeCompare(b.key));
     const byKey = new Map(entries.map(entry => [entry.key, entry]));
-    return { name, entries: sessionOrderFor(name, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
-  });
-  const named = sections.slice(0, -1);
-  return [...named.filter(section => section.entries.length), ...named.filter(section => !section.entries.length), sections.at(-1)];
+    return { id, project: known.get(id), entries: sessionOrderFor(id, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
+  }).filter(({ project, entries }) => !project?.archived || entries.some(({ host, row }) => hostOnline(host) && row.live));
+}
+function renderHubStatus() {
+  const hubs = projectHubs(), [hub] = hubs;
+  // A first connection attempt in progress is not reported as offline.
+  const starting = hub && navigator.onLine !== false && (registryLoaded ? hub.host.connecting && !hub.host.recovery.attempt : connecting);
+  const offline = Boolean(hub && !hub.online && !starting);
+  const online = hubs.filter(item => item.online);
+  const message = offline ? `The projects hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
+    : online.length > 1 ? `More than one connected host is a projects hub: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Keep server.projects.hub on one host only.` : "";
+  if ($("hub-status").textContent !== message) $("hub-status").textContent = message;
+  return { hub, offline };
+}
+const waitsFor = (project, start) => project.archived ? "until the project is unarchived" : `for ${start.hostAlias}`;
+// Rows below a project that are not sessions: problems, and thread starts no host has accepted.
+function renderProjectNotes(project, starts, hub) {
+  const problems = projectProblems(project), nodes = [];
+  if (problems.length) {
+    const node = text("details", "", "project-note"), summary = text("summary", "");
+    node.dataset.kind = "problem";
+    node.open = expandedProblems.has(project.id);
+    node.addEventListener("toggle", () => { if (node.open) expandedProblems.add(project.id); else expandedProblems.delete(project.id); });
+    summary.append(text("span", `⚠ ${problems[0]}`), ...(problems.length > 1 ? [text("span", `+${problems.length - 1}`)] : []));
+    summary.dataset.focus = `problems:${project.id}`;
+    node.append(summary, ...problems.slice(1).map(problem => text("p", problem)));
+    nodes.push(node);
+  }
+  for (const start of starts) {
+    const node = text("div", "", "project-note"), label = text("div", "");
+    node.dataset.kind = start.error ? "failed" : "waiting";
+    label.append(text("span", start.name),
+      text("span", start.error ? `Failed on ${start.hostAlias}: ${start.error}` : `Waiting ${waitsFor(project, start)}`, `project-note-state${start.error ? "" : " muted"}`));
+    const cancel = button(start.error ? "Dismiss" : "Cancel", () => listAction(async () => {
+      if (!start.error && !confirm(`Cancel "${start.name}", which is waiting ${waitsFor(project, start)}?`)) return;
+      await hubRequest("thread.cancel", { projectId: project.id, threadId: start.threadId }, hub.hostId);
+    }), !hub?.online, "button");
+    cancel.setAttribute("aria-label", `${start.error ? "Dismiss failed start" : "Cancel start"} ${start.name}`);
+    cancel.dataset.focus = `start:${start.threadId}`;
+    node.append(label, cancel);
+    nodes.push(node);
+  }
+  return nodes;
+}
+function renderArchivedProjects(query, hub) {
+  const archived = (hub?.projects ?? []).filter(project => project.archived
+    && `${projectName(project)} ${project.id}`.toLowerCase().includes(query));
+  if (!archived.length) return [];
+  const node = text("details", "", "archived-projects"), summary = text("summary", `Archived projects (${archived.length})`);
+  node.open = showArchived;
+  node.addEventListener("toggle", () => { showArchived = node.open; });
+  summary.dataset.focus = "archived";
+  node.append(summary, ...archived.map(project => {
+    const row = text("div", "", "project-note");
+    setProjectColor(row, project.id);
+    const unarchive = button("Unarchive", () => listAction(() => projects.change(project.id, { action: "archive", archived: false }, hub.hostId)), !hub.online);
+    unarchive.setAttribute("aria-label", `Unarchive ${projectName(project)}`);
+    unarchive.dataset.focus = `unarchive:${project.id}`;
+    row.append(text("span", projectName(project)), unarchive);
+    return row;
+  }));
+  return [node];
 }
 function renderOverview() {
-  const knownGroups = ordered(groupLayout.groups, groupNames());
-  if (knownGroups.length > groupLayout.groups.length) { groupLayout.groups = knownGroups; saveGroupLayout(); }
   const visible = uniqueHosts();
   const connected = visible.filter(hostOnline).length;
-  const selectedHost = $("create-host").value;
   renderHostOptions();
   if ($("create-dialog").open) {
-    const selection = $("create-group").value;
-    fillGroupOptions($("create-group"), selection);
-    if ($("create-host").value !== selectedHost || $("create-group").value !== selection) refreshCreateDirectory();
+    const selection = $("create-project").value;
+    fillProjectOptions($("create-project"), selection, selection);
+    renderCreateProject();
   }
   $("connection-state").textContent = `${connected}/${visible.length} connected`;
   $("connection-state").className = connected ? "connected" : "";
@@ -895,7 +999,8 @@ function renderOverview() {
   $("connect").disabled = connecting || updating;
   $("update-hosts").disabled = updating || connecting || !connected || hosts.some(host => host.restarting);
   $("new-session").disabled = !connected;
-  $("new-group").disabled = !visible.some(host => hostOnline(host) && host.hello.capabilities.includes("host.organize"));
+  const { hub, offline } = renderHubStatus();
+  $("new-project").disabled = !hub?.online;
   renderSessionActions();
   $("hosts").replaceChildren(...visible.map(host => {
     const node = text("div", "", "host-state");
@@ -918,52 +1023,136 @@ function renderOverview() {
     return node;
   }));
   if (sessionDrag) return;
-  const focus = document.activeElement, entry = focus.closest("#session-list .session-entry"), section = focus.closest("#session-list .session-group");
+  const focus = document.activeElement, entry = focus.closest("#session-list .session-entry");
   const rowControl = ["session-row", "session-stop", "session-menu"].find(name => focus.classList.contains(name));
-  const groupControl = ["group-toggle", "group-menu"].find(name => focus.classList.contains(name));
+  const focusKey = focus.closest("#session-list [data-focus]")?.dataset.focus;
   const query = $("search").value.toLowerCase(), filter = $("host-filter").value;
-  const sections = overviewSections();
+  const filterHost = filter && lastKnown(hosts.find(host => host.key === filter) || {})?.hostId;
+  const matches = (...values) => values.join(" ").toLowerCase().includes(query);
   let count = 0;
-  $("session-list").replaceChildren(...sections.map(({ name, entries }, index) => {
+  const sections = overviewSections().map((section, index) => {
+    const { id, project, entries } = section, name = project ? projectName(project) : "No project";
     const matching = entries.filter(({ host, row, key }) => (!filter || host.key === filter)
-      && matchesSession(host, row, query) && !pendingStops.get(key)?.message);
+      && matchesSession(host, row, query, name) && !pendingStops.get(key)?.message);
+    const starts = (project?.starts || []).filter(start => (!filter || start.hostId === filterHost) && matches(start.name, start.hostAlias, name));
+    if (!matching.length && !starts.length && !matches(name, id)) return null;
     count += matching.length;
-    const group = text("section", "", "session-group");
-    group.dataset.group = name;
-    const header = text("header", "", "group-heading");
-    const rows = text("div", "", "group-rows");
-    rows.id = `group-rows-${index}`;
-    const toggle = button("", () => {
-      if (rows.hidden) groupLayout.collapsed.delete(name); else groupLayout.collapsed.add(name);
-      saveGroupLayout();
-      renderOverview();
-    }, false, "group-toggle");
-    rows.hidden = groupLayout.collapsed.has(name);
-    toggle.setAttribute("aria-controls", rows.id);
-    toggle.setAttribute("aria-expanded", String(!rows.hidden));
-    const label = text("span", name, "group-name");
-    setGroupColor(group, name);
-    const size = text("span", String(matching.length), "group-count");
-    const arrow = text("span", rows.hidden ? "▸" : "▾", "group-chevron");
-    arrow.setAttribute("aria-hidden", "true");
-    toggle.append(arrow, label, size);
-    const menu = button("", () => showGroupActions(name), false, "button icon-button group-menu");
-    menu.append($("menu-icon").content.cloneNode(true));
-    menu.setAttribute("aria-label", `Actions for ${name}`);
-    menu.setAttribute("aria-haspopup", "dialog");
-    menu.setAttribute("aria-controls", "group-actions-dialog");
-    header.append(toggle, menu);
-    const keys = entries.map(entry => entry.key);
-    if (!rows.hidden) rows.append(...matching.map(entry => renderSessionEntry(entry, name, keys)));
-    group.append(header, rows);
-    return group;
-  }));
+    return renderSection(section, index, matching, starts, hub, offline);
+  }).filter(Boolean);
+  $("session-list").replaceChildren(...sections);
   if (!count) $("session-list").append(text("p", "No matching live or pinned sessions. Start a session or open History to resume one.", "empty"));
+  $("session-list").append(...renderArchivedProjects(query, hub));
   if (entry && rowControl) findSessionEntry(entry.dataset.key)?.querySelector(`.${rowControl}`).focus({ preventScroll: true });
-  if (section && groupControl) findGroupSection(section.dataset.group)?.querySelector(`.${groupControl}`).focus({ preventScroll: true });
+  if (focusKey) findProjectControl(focusKey)?.focus({ preventScroll: true });
 }
-function findGroupSection(name) {
-  return [...$("session-list").querySelectorAll(".session-group")].find(section => section.dataset.group === name);
+// A project's name opens its coordinator; the arrow beside it collapses the section.
+function renderSection({ id, project, entries }, index, matching, starts, hub, offline) {
+  const name = project ? projectName(project) : "No project";
+  const node = text("section", "", "project-section"), header = text("header", "", "project-heading"), body = text("div", "");
+  node.setAttribute("aria-label", name);
+  setProjectColor(node, id);
+  body.id = `project-body-${index}`;
+  body.hidden = projectLayout.collapsed.has(id);
+  const toggle = button("", () => {
+    if (body.hidden) projectLayout.collapsed.delete(id); else projectLayout.collapsed.add(id);
+    saveProjectLayout();
+    renderOverview();
+  }, false, "project-toggle");
+  toggle.dataset.focus = `toggle:${id}`;
+  toggle.setAttribute("aria-controls", body.id);
+  toggle.setAttribute("aria-expanded", String(!body.hidden));
+  const arrow = text("span", body.hidden ? "▸" : "▾", "project-chevron");
+  arrow.setAttribute("aria-hidden", "true");
+  toggle.append(arrow);
+  const label = [text("span", name, "project-name"), text("span", String(matching.length), "project-count")];
+  header.append(toggle);
+  if (project) {
+    toggle.setAttribute("aria-label", `Threads of ${name}`);
+    const open = button("", () => perform(() => openProject(id, hub.hostId)), false, "project-open");
+    open.dataset.focus = `open:${id}`;
+    const hidden = projectProblems(project).length + starts.length;
+    if (body.hidden && hidden) label.push(text("span", `⚠ ${hidden}`, "project-warning"));
+    const status = text("span", "", "status"), coordinator = coordinatorRow(project, hub);
+    if (openingProject === id) setStatus(status, "Opening…");
+    else if (offline) setStatus(status, "Offline");
+    else if (project.archived) setStatus(status, "Archived");
+    else if (coordinator?.live) setStatus(status, sessionStatus(hub.host, coordinator), coordinator.live);
+    if (status.textContent) label.push(status);
+    open.setAttribute("aria-label", [`Open project ${name}`, `${matching.length} ${matching.length === 1 ? "thread" : "threads"}`,
+      body.hidden && hidden ? `${hidden} not started or with problems` : "", status.textContent && `coordinator: ${status.textContent}`].filter(Boolean).join(", "));
+    open.append(...label);
+    header.append(open);
+  } else {
+    toggle.classList.add("wide");
+    toggle.append(...label);
+  }
+  const menu = button("", () => showProjectActions(id), false, "button icon-button project-menu");
+  menu.dataset.focus = `menu:${id}`;
+  menu.append($("menu-icon").content.cloneNode(true));
+  menu.setAttribute("aria-label", `Actions for ${name}`);
+  menu.setAttribute("aria-haspopup", "dialog");
+  menu.setAttribute("aria-controls", "project-actions-dialog");
+  header.append(menu);
+  if (!body.hidden) {
+    const threads = text("div", "", "project-threads"), keys = entries.map(entry => entry.key);
+    if (project) {
+      const notes = text("div", "", "project-notes");
+      notes.append(...renderProjectNotes(project, starts, hub));
+      body.append(notes);
+    }
+    threads.append(...matching.map(entry => renderSessionEntry(entry, id, keys)));
+    body.append(threads);
+  }
+  node.append(header, body);
+  return node;
+}
+const findProjectControl = key => [...$("session-list").querySelectorAll("[data-focus]")].find(node => node.dataset.focus === key);
+const coordinatorRow = (project, hub = projectHubs()[0]) => hub?.online && project.coordinatorSessionId
+  ? hub.host.sessions.find(row => row.id === project.coordinatorSessionId) : undefined;
+// Late replies must not open anything once the user went somewhere else.
+let navigations = 0;
+function stillHere() {
+  const mine = ++navigations;
+  return () => navigations === mine && !document.querySelector("dialog[open]");
+}
+// Opening a project opens its coordinator, which the hub creates or resumes first.
+async function openProject(id, hubId) {
+  const [hub] = projectHubs(), project = findProject(id), changed = hubChanged(hubId);
+  if (changed) throw new Error(changed);
+  if (!project) throw new Error("The projects hub does not know this project.");
+  if (project.error) throw new Error(`Project ${id} can't be opened: ${project.error}`);
+  if (project.archived) throw new Error(`Project ${projectName(project)} is archived; unarchive it first.`);
+  const wanted = stillHere(), wasLive = Boolean(coordinatorRow(project)?.live);
+  openingProject = id;
+  renderOverview();
+  try {
+    const { sessionId } = await hubRequest("project.coordinator", { projectId: id }, hubId, 120000);
+    const { host, hostId } = hub, connection = host.client;
+    // The hub's summaries can still show the coordinator as absent or stopped.
+    for (let attempt = 0; ; attempt++) {
+      const summaries = await connection.request("sessions.subscribe");
+      if (host.client !== connection || !setSummaries(host, summaries)) throw new Error("Host connection changed.");
+      if (host.sessions.some(row => row.id === sessionId && row.live)) break;
+      if (attempt === 10) throw new Error(`The coordinator of ${projectName(project)} stopped again. Open the project once more.`);
+      await sleep(300);
+    }
+    if (!wanted()) return;
+    const old = conversations.get(sessionKey(hostId, sessionId));
+    if (old && !old.connected()) await old.reconnect();
+    if (!wanted()) return;
+    navigate(sessionRoute(host, { id: sessionId }));
+    const conversation = conversations.get(sessionKey(hostId, sessionId));
+    if (wasLive || !conversation) return;
+    // Like a new session: this tap started it, so it can be written to at once.
+    await conversation.reconnect();
+    if (conversation.connected()) await conversation.acquireInitialControl();
+  } catch (error) {
+    if (wanted()) throw error;
+    toast(`Project ${projectName(project)}: ${error.message}`);
+  } finally {
+    if (openingProject === id) openingProject = null;
+    renderOverview();
+  }
 }
 function updateBookmark(icon, pinned) {
   icon.dataset.pinned = String(Boolean(pinned));
@@ -980,10 +1169,12 @@ function sessionBell(enabled) {
   icon.querySelector("title").textContent = enabled ? "Notifications on" : "Notifications off";
   return icon;
 }
-function updateGroupLabel(label, host, row) {
-  const group = groupOf(organizationRow(host, row));
-  label.textContent = group;
-  setGroupColor(label, group);
+function updateProjectLabel(label, row) {
+  label.textContent = projectLabel(row.projectId);
+  label.disabled = !findProject(row.projectId) || row.role === "coordinator";
+  label.title = label.disabled ? "" : "Open project coordinator";
+  label.dataset.hub = projectHubs()[0]?.hostId ?? "";
+  setProjectColor(label, row.projectId);
 }
 function sessionLocation(host, directory) {
   return [host.alias, directory].filter(Boolean).join(" · ");
@@ -993,7 +1184,12 @@ function sessionMetadata(row, location) {
   meta.append(sessionBookmark(row.pinned), text("span", location, "row-directory"));
   return meta;
 }
-function renderSessionEntry({ host, row, key }, name, keys) {
+const branchLabels = row => (row.branches || []).map(({ repo, ref, merged, deleted }) =>
+  `${/[^/:]+$/.exec(repo.replace(/\/+$/, "").replace(/\.git$/, ""))?.[0] ?? repo}:${ref.replace(/^refs\/heads\//, "")}${deleted ? " (merged, deleted)" : merged ? " (merged)" : ""}`);
+// Checks this thread asked for that no host has accepted yet.
+const waitingChecks = row => (projectHubs()[0]?.projects ?? []).flatMap(project => (project.starts || [])
+  .filter(start => start.check && !start.error && start.requestedBy === row.id).map(start => ({ project, start })));
+function renderSessionEntry({ host, row, key }, projectId, keys) {
   const online = hostOnline(host);
   const link = text("a", "", "session-row");
   if (online) link.href = `${sessionRoute(host, row)}${conversations.get(key)?.historyOpen() ? "/history" : ""}`;
@@ -1013,12 +1209,15 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   const hostId = host.hostId || cachedHost(host)?.hostId;
   link.append(sessionBookmark(row.pinned), heading, sessionBell(notifications.enabledFor({ hostId, sessionId: row.id })),
     text("span", sessionLocation(host, row.live?.project || row.cwd), "row-directory"));
+  const branches = branchLabels(row);
+  const extra = [waitingChecks(row).length ? "check waiting" : "",
+    branches.length ? `${branches.length === 1 ? "branch" : `${branches.length} branches`}: ${branches.join(", ")}` : ""].filter(Boolean).join(" · ");
+  if (extra) link.append(text("span", extra, "session-extra"));
   const entry = text("div", "", "session-entry");
   entry.dataset.key = key;
-  setGroupColor(entry, name);
   const headingRow = text("div", "", "session-entry-heading");
   const canStop = canRequestSessionStop(host, row);
-  bindSessionReorder(link, key, sessionName(row), name, keys, canStop);
+  bindSessionReorder(link, key, sessionName(row), projectId, keys, canStop);
   const actions = button("", () => showSessionActions(host, row), false, "button icon-button session-menu");
   actions.append($("menu-icon").content.cloneNode(true));
   actions.setAttribute("aria-label", `Actions for ${sessionName(row)}`);
@@ -1030,7 +1229,7 @@ function renderSessionEntry({ host, row, key }, name, keys) {
   stop.setAttribute("aria-label", `Stop ${sessionName(row)}; history is kept`);
   swipe.append(stop, headingRow);
   entry.append(swipe);
-  bindSessionDrag(headingRow, key, name, keys, stop, () => queueSessionStop(host, row));
+  bindSessionDrag(headingRow, key, projectId, keys, stop, () => queueSessionStop(host, row));
   const runs = online ? teamMembers(host, row.id) : [];
   if (!runs.length) return entry;
   const details = text("details", "", "subagent-runs");
@@ -1077,11 +1276,11 @@ async function openHistorySession(host, row) {
 function renderHistory() {
   const query = $("history-search").value.toLowerCase(), filter = $("history-host").value;
   const sources = filter ? hosts.filter(host => host.key === filter) : uniqueHosts();
-  const entries = sources.flatMap(host => host.sessions.filter(row => !row.parentSessionId && matchesSession(host, row, query)).map(row => ({ host, row })));
+  const entries = sources.flatMap(host => host.sessions.filter(row => !row.parentSessionId && row.role !== "coordinator" && matchesSession(host, row, query, row.projectId && projectLabel(row.projectId))).map(row => ({ host, row })));
   $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
-    const location = [sessionLocation(host, row.cwd), sessionStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
+    const location = [findProject(row.projectId) ? projectLabel(row.projectId) : "", sessionLocation(host, row.cwd), sessionStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
     description.append(text("div", sessionName(row)), sessionMetadata(row, location));
     const open = button(row.live ? "Open" : "Resume", () => perform(() => openHistorySession(host, row)),
       !hostOnline(host) || host.busy || Boolean(row.archived));
@@ -1094,156 +1293,159 @@ function showHistory() {
   renderHostOptions(); renderHistory();
   $("history-dialog").showModal();
 }
-function promptGroupName(label, current = "") {
-  const answer = prompt(label, current);
-  if (answer === null) return null;
-  const name = answer.trim();
-  if (!name || name === ungrouped || new TextEncoder().encode(name).length > 128 || /[\p{Cc}\p{Cs}]/u.test(name)) {
-    throw new Error("Use a nonempty group name up to 128 UTF-8 bytes, without control characters. Ungrouped is reserved.");
-  }
-  return name;
-}
 async function organizeHost(host, change) {
-  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing sessions or groups.");
+  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing sessions.");
   if (!host.hello.capabilities.includes("host.organize")) throw new Error("Session organization is not supported.");
   await host.client.request("host.organize", { serviceEpoch: host.hello.serviceEpoch, ...change });
 }
-async function organizeGroups(change, onChanged) {
-  const targets = uniqueHosts().filter(hostOnline);
-  if (!targets.length) throw new Error("Connect to an execution host first.");
-  const source = change.action === "rename" ? change.from : change.action === "delete" ? change.group : null;
-  if (source && !targets.some(host => host.groups.includes(source))) throw new Error("No connected host has this group.");
-  const errors = await Promise.all(targets.map(async host => {
-    const hadSource = source && host.groups.includes(source);
-    try {
-      await organizeHost(host, change);
-      if (hadSource && onChanged) { onChanged(); onChanged = null; }
-    } catch (error) { return `${host.alias}: ${error.message}`; }
-  }));
-  if (errors.some(Boolean)) throw new Error(errors.filter(Boolean).join(" · "));
-}
-function renameGroupLayout(from, to, sections) {
-  groupLayout.groups = ordered(groupLayout.groups, sections.map(section => section.name).filter(name => name !== ungrouped))
-    .filter(name => name !== to).map(name => name === from ? to : name);
-  const orderFor = name => sessionOrderFor(name, sections.find(section => section.name === name)?.entries.map(entry => entry.key) ?? []);
-  groupLayout.sessions.set(to, ordered(orderFor(from), orderFor(to)));
-  groupLayout.sessions.delete(from);
-  if (groupLayout.collapsed.delete(from)) groupLayout.collapsed.add(to); else groupLayout.collapsed.delete(to);
-  saveGroupLayout();
-  renderOverview();
-}
-function moveGroup(name, delta) {
-  const target = neighboringGroup(name, delta);
+function moveProject(id, delta) {
+  const target = neighboringProject(id, delta);
   if (!target) return;
-  const next = ordered(groupLayout.groups, groupNames());
-  const from = next.indexOf(name), to = next.indexOf(target);
-  [next[from], next[to]] = [next[to], next[from]];
-  groupLayout.groups = next;
-  saveGroupLayout();
+  projectLayout.projects = moveItem(ordered(projectLayout.projects, (projectHubs()[0]?.projects ?? []).map(project => project.id)), id, target, delta > 0);
+  saveProjectLayout();
   renderOverview();
 }
-function neighboringGroup(name, delta) {
-  const sections = overviewSections(), source = sections.find(section => section.name === name);
-  if (!source || name === ungrouped) return;
-  // Empty groups stay after populated groups, regardless of local ordering.
-  const peers = sections.filter(section => section.name !== ungrouped && Boolean(section.entries.length) === Boolean(source.entries.length));
-  return peers[peers.indexOf(source) + delta]?.name;
+function neighboringProject(id, delta) {
+  const ids = overviewSections().map(section => section.id).filter(Boolean);
+  return ids[ids.indexOf(id) + delta];
 }
-function showGroupActions(name) {
-  groupActionsTarget = name;
-  const dialog = $("group-actions-dialog");
-  const online = uniqueHosts().filter(hostOnline);
-  const canOrganize = online.some(host => host.hello.capabilities.includes("host.organize"));
-  const editable = canOrganize && online.some(host => host.groups.includes(name));
+function showProjectActions(id) {
+  const [hub] = projectHubs(), project = findProject(id);
+  if (id && !project) return;
+  projectActionsTarget = id;
+  const dialog = $("project-actions-dialog"), name = project ? projectName(project) : "No project";
+  const online = hub?.online === true, editable = online && !project?.error;
   const action = (label, run, disabled = false) => button(label, () => {
     dialog.close();
     void perform(run);
   }, disabled);
-  const choices = [action("New session here", () => showCreate({ group: name }), !online.length)];
-  if (name !== ungrouped) {
-    choices.push(action("Rename group", async () => {
-      const to = promptGroupName("Rename group on connected hosts", name);
-      if (!to || to === name) return;
-      if (groupNames().includes(to) && !confirm(`Merge "${name}" into "${to}" on connected hosts?`)) return;
-      const sections = overviewSections();
-      await organizeGroups({ action: "rename", from: name, to }, () => renameGroupLayout(name, to, sections));
-    }, !editable), action("Move up", () => moveGroup(name, -1), !neighboringGroup(name, -1)),
-    action("Move down", () => moveGroup(name, 1), !neighboringGroup(name, 1)));
-    const remove = action("Delete group", async () => {
-      const count = uniqueHosts().filter(hostOnline).reduce((total, host) => total + host.sessions.filter(row => row.group === name).length, 0);
-      if (!confirm(`Delete "${name}" on connected hosts and move ${count} ${count === 1 ? "session" : "sessions"} to Ungrouped?`)) return;
-      await organizeGroups({ action: "delete", group: name });
-      if (overviewHosts().some(host => !hostOnline(host) && groupsFor(host).includes(name))) return;
-      groupLayout.groups = groupLayout.groups.filter(group => group !== name);
-      groupLayout.sessions.delete(name);
-      groupLayout.collapsed.delete(name);
-      saveGroupLayout();
-      renderOverview();
-    }, !editable);
-    remove.classList.add("danger");
-    choices.push(remove);
-  }
-  const current = groupColor(name);
-  const colorable = online.some(host => host.groups.includes(name) && host.hello.capabilities.includes("host.organize.color"));
-  const pickColor = color => { dialog.close(); void perform(() => colorGroup(name, color)); };
-  const swatches = groupPalette.map(([label, color]) => {
-    const swatch = button("", () => pickColor(color), !colorable, "group-swatch");
+  const choices = [];
+  if (project) {
+    choices.push(action("Open coordinator", () => openProject(id, hub.hostId), !editable || project.archived),
+      action("New thread", () => showCreate({ projectId: id }), Boolean(project.error || project.archived) || !uniqueHosts().some(hostOnline)),
+      action("Edit instructions", () => projects.showEditor(project, "instructions", hub.hostId), !editable || project.archived),
+      action("Rename project", () => projects.showEditor(project, "name", hub.hostId), !editable || project.archived),
+      action("Move up", () => moveProject(id, -1), !neighboringProject(id, -1)),
+      action("Move down", () => moveProject(id, 1), !neighboringProject(id, 1)),
+      action(project.archived ? "Unarchive project" : "Archive project", () => listAction(async () => {
+        if (!project.archived && !confirm(`Archive project ${name}? Its threads keep running and its reports wait. Unarchive it from the end of the list.`)) return;
+        await projects.change(id, { action: "archive", archived: !project.archived }, hub.hostId);
+      }), !editable));
+  } else choices.push(action("New session here", () => showCreate(), !uniqueHosts().some(hostOnline)));
+  const colorable = editable && !project?.archived;
+  const pickColor = color => { dialog.close(); void perform(() => projects.change(id, { action: "update", color }, hub.hostId)); };
+  const swatches = projectPalette.map(([label, color]) => {
+    const swatch = button("", () => pickColor(color), !colorable, "project-swatch");
     swatch.style.setProperty("--swatch", color);
     swatch.setAttribute("aria-label", label);
     swatch.title = `${label} ${color}`;
-    swatch.setAttribute("aria-pressed", String(color === current));
+    swatch.setAttribute("aria-pressed", String(color === project?.color));
     return swatch;
   });
   const custom = document.createElement("input");
   custom.type = "color";
-  custom.className = "group-custom-color";
-  custom.value = hexColor(current) ? current : "#8caaee";
+  custom.className = "project-custom-color";
+  custom.value = hexColor(project?.color) ? project.color : "#8caaee";
   custom.disabled = !colorable;
   custom.title = "Custom color";
   custom.setAttribute("aria-label", "Custom color");
   custom.addEventListener("change", () => pickColor(custom.value.toLowerCase()));
-  $("group-actions-colors").replaceChildren(...swatches, custom);
-  $("group-actions-colors").hidden = name === ungrouped;
-  $("group-actions-name").textContent = name;
-  $("group-actions-status").textContent = name === ungrouped ? ""
-    : !canOrganize ? "Connect to a host that supports session organization to edit this group."
-    : !editable ? "No connected host has this group."
-    : overviewHosts().some(host => !hostOnline(host) && groupsFor(host).includes(name))
-      ? "Group changes apply only to connected hosts. Offline copies stay unchanged." : "";
-  $("group-actions-buttons").replaceChildren(...choices);
+  $("project-actions-colors").replaceChildren(...swatches, custom);
+  $("project-actions-colors").hidden = !project;
+  $("project-actions-name").textContent = name;
+  $("project-actions-status").textContent = !project ? "" : !online ? `The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
+    : project.error ? `Invalid on the hub; repair its files there: ${project.error}`
+    : [`ID ${id}`, project.archived ? "archived" : "", ...(project.repos || []).map(repo => repo.remote)].filter(Boolean).join(" · ");
+  $("project-actions-buttons").replaceChildren(...choices);
   dialog.showModal();
 }
 function createHost() { return hosts.find(host => host.key === $("create-host").value); }
-function defaultDirectory(rows, group) {
-  let newest, matching;
-  const later = (row, previous) => {
-    if (!previous) return true;
-    const createdAt = row.createdAt ?? "", previousCreatedAt = previous.createdAt ?? "";
-    return createdAt > previousCreatedAt || (createdAt === previousCreatedAt && row.id < previous.id);
-  };
+function newestSession(rows) {
+  let newest;
   for (const row of rows) {
-    // Workers can run in temporary task worktrees.
-    if (row.parentSessionId || row.archived) continue;
-    if (later(row, newest)) newest = row;
-    if (groupOf(row) === group && later(row, matching)) matching = row;
+    // Workers can run in temporary task worktrees, and a coordinator has no checkout.
+    if (row.parentSessionId || row.archived || row.role === "coordinator") continue;
+    const createdAt = row.createdAt ?? "", previous = newest?.createdAt ?? "";
+    if (!newest || createdAt > previous || createdAt === previous && row.id < newest.id) newest = row;
   }
-  return matching?.cwd ?? newest?.cwd ?? "";
+  return newest;
 }
-function showCreate({ host = null, directory = "", group = ungrouped } = {}) {
+function defaultDirectory(rows, projectId) {
+  return (newestSession(rows.filter(row => (row.projectId ?? noProject) === projectId)) ?? newestSession(rows))?.cwd ?? "";
+}
+// The host of the project's newest thread, else one its repositories name, else the hub.
+function defaultHost(projectId) {
+  const online = uniqueHosts().filter(hostOnline), project = findProject(projectId);
+  if (!project) return online[0];
+  const usable = online.filter(host => supports(host, "projects"));
+  const newest = newestSession(usable.flatMap(host => host.sessions).filter(row => row.projectId === projectId));
+  const repos = project.repos || [];
+  return usable.find(host => newest && host.sessions.includes(newest))
+    || usable.find(host => repos.some(repo => repo.host === host.hostId))
+    || usable.find(host => repos.some(repo => repo.paths?.[host.hostId]))
+    || usable.find(host => host === projectHubs()[0]?.host) || usable[0] || online[0];
+}
+// `createOpening` tells one opening of the dialog from the next, so a late reply finds only its own.
+let createNote = "", createHub, createOpening = 0, submittedOpening;
+const placeOther = "other", placeHome = "home", placePath = "path:";
+function showCreate({ host = null, directory = "", projectId = noProject } = {}) {
+  const { id = noProject, problem } = startableProject(projectId);
+  // Only a session started from an existing one goes on without its project.
+  if (problem && !host) throw new Error(`${problem}.`);
+  createNote = problem ? `${problem}; the session starts without a project.` : "";
   renderHostOptions();
-  host ||= uniqueHosts().find(hostOnline);
+  host ||= defaultHost(id);
   if (!host || !hostOnline(host)) { notice("Connect to an execution host first."); return; }
   $("create-host").value = host.key;
-  fillGroupOptions($("create-group"), group);
+  fillProjectOptions($("create-project"), id, id);
+  createHub = projectHubs()[0]?.hostId;
+  createOpening++;
   directoryEdited = false;
-  $("cwd").value = directory || defaultDirectory(host.sessions, $("create-group").value || ungrouped);
+  $("create-status").textContent = "";
+  $("cwd").value = directory || defaultDirectory(host.sessions, id);
   $("cwd").setCustomValidity("");
+  renderCreateProject(directory);
   $("create-dialog").showModal();
   refreshDirectories();
 }
+// Checkouts of the project on this host, or its home/ if it has no repositories.
+function projectPlaces(host, project) {
+  const repos = project.repos || [];
+  if (!repos.length) return [[placeHome, "Project home directory (no repositories)"]];
+  return [...new Set(repos.map(repo => repo.paths?.[host.hostId]).filter(Boolean))].map(path => [placePath + path, path]);
+}
+function renderCreateProject(directory) {
+  const host = createHost(), id = $("create-project").value, project = findProject(id);
+  const unsupported = Boolean(id && host && hostOnline(host) && !supports(host, "projects"));
+  const problem = id && startableProject(id).problem;
+  const status = !host || !hostOnline(host) ? `${host?.alias ?? "The host"} is not connected. Wait for it, or choose another host.`
+    : unsupported ? `${host.alias} does not support projects. Update it, or choose another host.`
+    : id ? hubChanged(createHub) || (problem ? `${problem}. Choose another one.` : "") : createNote;
+  if ($("create-project-status").textContent !== status) $("create-project-status").textContent = status;
+  $("create-title").textContent = id ? "New thread" : "New session";
+  $("create-submit").textContent = id ? "Start thread" : "Create session";
+  $("create-submit").disabled = submittedOpening === createOpening || Boolean(status && status !== createNote);
+  const places = host && project ? projectPlaces(host, project) : [], select = $("create-place");
+  // Keep a chosen place that the project no longer lists, instead of moving on to another one.
+  const chosen = directory === undefined && id ? select.selectedOptions[0] : undefined;
+  if (chosen && chosen.value !== placeOther && !places.some(([value]) => value === chosen.value)) places.push([chosen.value, chosen.text]);
+  if (places.length) places.push([placeOther, "Another directory…"]);
+  const selected = directory === undefined ? select.value
+    : directory && !places.some(([value]) => value === placePath + directory) ? placeOther : placePath + directory;
+  if (select.length !== places.length || places.some(([value], index) => select.options[index].value !== value)) {
+    select.replaceChildren(...places.map(([value, label]) => new Option(label, value)));
+  }
+  if (places.length) select.value = places.some(([value]) => value === selected) ? selected : places[0][0];
+  const other = !places.length || select.value === placeOther;
+  $("create-place-field").hidden = !places.length;
+  // A closed select cuts off long paths.
+  $("create-place-path").textContent = select.value.startsWith(placePath) ? select.value.slice(placePath.length) : "";
+  $("cwd-field").hidden = $("cwd").disabled = !other;
+}
 function refreshCreateDirectory() {
-  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.sessions ?? [], $("create-group").value || ungrouped);
+  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.sessions ?? [], $("create-project").value);
   $("cwd").setCustomValidity("");
+  renderCreateProject("");
   refreshDirectories();
 }
 
@@ -1288,7 +1490,7 @@ function renderDirectories(paths) {
 }
 function refreshDirectories() {
   clearDirectories();
-  if (!$("create-dialog").open) return;
+  if (!$("create-dialog").open || $("cwd-field").hidden) return;
   const host = createHost();
   if (!host || !hostOnline(host)) { directoryStatus("Connect to this host while online for suggestions."); return; }
   const value = $("cwd").value.trim();
@@ -1355,6 +1557,7 @@ function route() {
     activeKey = null; activeScreen = "overview";
     renderScreens();
     if (previousKey) {
+      navigations++;
       ([...$("session-list").querySelectorAll("a")].find(link => link.dataset.key === previousKey) || $("overview")).focus({ preventScroll: true });
     }
     return;
@@ -1367,6 +1570,7 @@ function route() {
     if (!host || !row?.live && !row?.parentSessionId) {
       activeKey = null; activeScreen = "overview"; renderScreens();
       if (!connecting) notice(!host ? "This host is unavailable. Reconnect it from Overview."
+        : row?.role === "coordinator" ? "This project's coordinator is stopped. Open the project to start it."
         : "This session is stopped or unavailable. Open History to resume it explicitly.");
       return;
     }
@@ -1377,6 +1581,7 @@ function route() {
   }
   activeKey = key;
   activeScreen = match[3] || "conversation";
+  if (previousKey !== key) navigations++;
   renderScreens();
   if (previousKey !== key || previousScreen !== activeScreen) conversation.show();
   renderOverview();
@@ -1483,11 +1688,8 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
 });
 $("connection-form").addEventListener("submit", event => { event.preventDefault(); perform(connectAll); });
 $("update-hosts").addEventListener("click", () => perform(updateHosts));
-$("new-session").addEventListener("click", () => showCreate());
-$("new-group").addEventListener("click", () => perform(async () => {
-  const group = promptGroupName("New group on connected hosts");
-  if (group) await organizeGroups({ action: "add", group });
-}));
+$("new-session").addEventListener("click", () => perform(() => showCreate()));
+$("new-project").addEventListener("click", () => perform(() => projects.showCreate(projectHubs()[0]?.hostId)));
 // Every floating panel is a modal <dialog>, and any of them closes on a tap outside it. A tap on the
 // backdrop targets the dialog itself, as does a tap in its padding, so compare against its bounds.
 // Both pointerdown and click must be outside so a drag out of the dialog doesn't close it.
@@ -1505,11 +1707,12 @@ document.addEventListener("click", event => {
   if (dialog && dialog === backdropPressed) dialog.close();
   backdropPressed = null;
 });
-$("group-actions-close").addEventListener("click", () => $("group-actions-dialog").close());
-$("group-actions-dialog").addEventListener("close", () => {
-  const name = groupActionsTarget;
-  groupActionsTarget = null;
-  if (!$("create-dialog").open) (findGroupSection(name)?.querySelector(".group-menu") || $("overview")).focus({ preventScroll: true });
+$("project-actions-close").addEventListener("click", () => $("project-actions-dialog").close());
+$("project-actions-dialog").addEventListener("close", () => {
+  const id = projectActionsTarget;
+  projectActionsTarget = null;
+  // A chosen action may have opened the next dialog, or left the overview.
+  if (!activeKey && !document.querySelector("dialog[open]")) (findProjectControl(`menu:${id}`) || $("overview")).focus({ preventScroll: true });
 });
 $("session-actions-close").addEventListener("click", () => $("session-actions-dialog").close());
 $("session-actions-dialog").addEventListener("close", () => {
@@ -1527,13 +1730,20 @@ $("session-actions-create").addEventListener("click", () => {
   const row = host.sessions.find(row => row.id === id);
   if (!row || !hostOnline(host)) return;
   $("session-actions-dialog").close();
-  showCreate({ host, directory: row.live?.project || row.cwd, group: groupOf(row) });
+  void perform(() => showCreate({ host, directory: row.live?.project || row.cwd, projectId: row.projectId }));
 });
 function sessionOrganizationIssue(host, row) {
   return !hostOnline(host) ? "Host offline. Reconnect before changing this session."
     : !row || row.archived ? "Session unavailable."
-    : row.parentSessionId ? "Workers use their orchestrator's group."
+    : row.parentSessionId ? "Workers follow their orchestrator."
     : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
+}
+// Why this session can't move to another project. Hosts without the capability never get the request.
+function sessionProjectIssue(host, row) {
+  return row.role === "coordinator" ? "A project's coordinator can't be moved to another project."
+    : row.check ? "A check stays in its project."
+    : !supports(host, "projects") ? `${host.alias} does not support projects. Update it first.`
+    : !projectHubs().length ? "No connected host is a projects hub. Set server.projects.hub on one host." : "";
 }
 async function organizeSession(host, id, change) {
   if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this session.");
@@ -1541,12 +1751,16 @@ async function organizeSession(host, id, change) {
   if (!row) throw new Error("Session unavailable.");
   await change(host, row);
 }
-async function assignSessionGroup(host, row, selected) {
-  const assign = group => organizeHost(host, { action: "assign", sessionId: row.id, group });
-  if (selected === newGroupOption) {
-    const group = promptGroupName("New group on connected hosts");
-    if (group) await Promise.all([organizeGroups({ action: "add", group }), assign(group)]);
-  } else if ((selected || null) !== (row.group ?? null)) await assign(selected || null);
+// Why the chosen destination can't take the session. Only the hub itself would refuse it.
+function moveProblem(row, projectId, hubId) {
+  if (!projectId || projectId === row.projectId) return "";
+  const problem = projectProblem(projectId);
+  return hubChanged(hubId) || problem && `${problem}. Choose another one.`;
+}
+async function moveSession(host, row, projectId, hubId) {
+  const issue = sessionProjectIssue(host, row) || moveProblem(row, projectId, hubId);
+  if (issue) throw new Error(issue);
+  if ((projectId || null) !== (row.projectId ?? null)) await organizeHost(host, { action: "project", sessionId: row.id, projectId: projectId || null });
 }
 function changeSessionOrganization(change) {
   if (!sessionActionsTarget) return;
@@ -1557,8 +1771,12 @@ function changeSessionOrganization(change) {
 $("session-actions-pin").addEventListener("click", () => changeSessionOrganization((host, row) =>
   organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
 $("session-actions-move").addEventListener("click", () => {
-  const selected = $("session-actions-group").value;
-  changeSessionOrganization((host, row) => assignSessionGroup(host, row, selected));
+  const selected = $("session-actions-project").value, hubId = sessionActionsTarget?.hubId;
+  changeSessionOrganization((host, row) => moveSession(host, row, selected, hubId));
+});
+$("session-actions-project").addEventListener("change", () => {
+  if (sessionActionsTarget) sessionActionsTarget.hubId = projectHubs()[0]?.hostId;
+  renderSessionActions();
 });
 $("session-actions-stop").addEventListener("click", () => {
   if (!sessionActionsTarget) return;
@@ -1574,30 +1792,37 @@ $("session-actions-stop").addEventListener("click", () => {
 });
 $("cancel-create").addEventListener("click", () => $("create-dialog").close());
 $("create-host").addEventListener("change", refreshCreateDirectory);
-$("create-group").addEventListener("change", refreshCreateDirectory);
+$("create-project").addEventListener("change", () => { createHub = projectHubs()[0]?.hostId; refreshCreateDirectory(); });
+$("create-place").addEventListener("change", () => { renderCreateProject(); refreshDirectories(); });
 $("create-dialog").addEventListener("close", clearDirectories);
 $("create-form").addEventListener("submit", event => {
   event.preventDefault();
   const host = createHost();
-  const group = $("create-group").value;
-  const cwd = $("cwd").value.trim();
-  if (!cwd.startsWith("/") && cwd !== "~" && !cwd.startsWith("~/")) {
+  const projectId = $("create-project").value, cwd = $("cwd").value.trim();
+  const place = $("create-place-field").hidden ? placeOther : $("create-place").value;
+  if (place === placeOther && !cwd.startsWith("/") && cwd !== "~" && !cwd.startsWith("~/")) {
     $("cwd").setCustomValidity("Use an absolute directory path or ~/ on the host.");
     $("cwd").reportValidity();
     return;
   }
-  const submit = $("create-form").querySelector('[type="submit"]');
-  if (submit.disabled) return;
-  submit.disabled = true;
-  perform(async () => {
+  if (submittedOpening === createOpening) return;
+  const opening = submittedOpening = createOpening, current = () => createOpening === opening && $("create-dialog").open;
+  renderCreateProject();
+  $("create-status").textContent = "Starting…";
+  void (async () => {
     try {
       if (!host || !hostOnline(host)) throw new Error("Connect to this host while online first.");
+      if (projectId && !supports(host, "projects")) throw new Error(`${host.alias} does not support projects.`);
       const connection = host.client, epoch = host.hello.serviceEpoch;
-      const path = cwd.startsWith("~")
-        ? (await connection.request("host.directories", { serviceEpoch: epoch, path: cwd })).path : cwd;
+      const directories = query => connection.request("host.directories", { serviceEpoch: epoch, ...query });
+      const path = place === placeHome ? (await directories({ projectId })).path
+        : place !== placeOther ? place.slice(placePath.length)
+        : cwd.startsWith("~") ? (await directories({ path: cwd })).path : cwd;
       if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the session again.");
-      const id = await hostCommand(host, "host.create", { cwd: path, ...(group && { group }) });
+      const id = await hostCommand(host, "host.create", { cwd: path, ...(projectId && { projectId }) });
       setSummaries(host, await host.client.request("sessions.subscribe"));
+      // The user may have closed the dialog, or opened it again for something else.
+      if (!current()) { toast(`The new session on ${host.alias} was started. It is in Overview.`); return; }
       $("create-dialog").close();
       navigate(sessionRoute(host, { id }));
       const conversation = conversations.get(sessionKey(host.hello.hostId, id));
@@ -1605,8 +1830,14 @@ $("create-form").addEventListener("submit", event => {
         await conversation.reconnect();
         if (conversation.connected()) await conversation.acquireInitialControl();
       }
-    } finally { submit.disabled = false; }
-  });
+    } catch (error) {
+      if (current()) $("create-status").textContent = error.message;
+      else toast(`New session: ${error.message}`);
+    } finally {
+      if (submittedOpening === opening) submittedOpening = undefined;
+      if (createOpening === opening) renderCreateProject();
+    }
+  })();
 });
 $("cwd").addEventListener("input", () => { directoryEdited = true; $("cwd").setCustomValidity(""); refreshDirectories(); });
 $("cwd").addEventListener("focus", () => { pressingDirectory = false; refreshDirectories(); });
@@ -1702,7 +1933,7 @@ function createConversation(host, row) {
   $("handoff-label").htmlFor = $("handoff-instructions").id;
   const bookmark = sessionBookmark(row.pinned);
   $("session-meta").prepend(bookmark);
-  updateGroupLabel($("session-group"), host, row);
+  updateProjectLabel($("session-project"), row);
   $("session-title").textContent = sessionName(row);
   $("session-directory").textContent = sessionLocation(host, row.cwd);
   const selectedId = row.id;
@@ -1743,26 +1974,61 @@ function createConversation(host, row) {
     () => ({ hostId: identity, sessionId: selectedId }));
   const headerNotifications = notifications.bindSession($("quick-notifications"), $("quick-notification-status"),
     () => ({ hostId: identity, sessionId: selectedId }));
+  const coordinator = row.role === "coordinator";
+  let reporting = false;
   function renderOrganization() {
-    const issue = sessionOrganizationIssue(host, row);
+    const issue = sessionOrganizationIssue(host, row), projectIssue = issue || sessionProjectIssue(host, row);
     $("session-pin").setAttribute("aria-checked", String(Boolean(row.pinned)));
-    $("session-pin").disabled = $("session-group-select").disabled = Boolean(issue);
-    fillGroupOptions($("session-group-select"), organizationRow(host, row).group ?? "", true);
-    $("organization-status").textContent = issue;
+    $("session-pin").disabled = Boolean(issue);
+    $("session-project-select").disabled = Boolean(projectIssue);
+    fillProjectOptions($("session-project-select"), row.projectId, row.projectId);
+    $("organization-status").textContent = projectIssue;
+    $("project-actions").hidden = !row.projectId;
+    $("open-coordinator").disabled = !findProject(row.projectId);
+    $("report-thread").disabled = reporting || !hostOnline(host) || !supports(host, "projects");
   }
   function changeOrganization(change) {
     notice();
-    // Host summaries re-render on success; restore the controls only after a failure or a cancelled new-group prompt.
-    void organizeSession(host, selectedId, change).then(() => {
-      if ($("session-group-select").value === newGroupOption) renderOrganization();
-    }, error => { notice(error.message); renderOrganization(); });
+    // Host summaries re-render on success; restore the controls only after a failure.
+    void organizeSession(host, selectedId, change).catch(error => { notice(error.message); renderOrganization(); });
   }
   $("session-pin").addEventListener("click", () => changeOrganization((host, row) =>
     organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
-  $("session-group-select").addEventListener("change", event => {
+  $("session-project-select").addEventListener("change", event => {
     const selected = event.target.value;
-    changeOrganization((host, row) => assignSessionGroup(host, row, selected));
+    changeOrganization((host, row) => moveSession(host, row, selected));
   });
+  const attempt = async action => {
+    notice();
+    try { await action(); } catch (error) { notice(error.message); }
+  };
+  for (const id of ["session-project", "open-coordinator"]) $(id).addEventListener("click", () => attempt(() => openProject(row.projectId, $("session-project").dataset.hub)));
+  $("report-thread").addEventListener("click", async () => {
+    if (reporting || !hostOnline(host)) return;
+    const name = sessionName(row);
+    let message;
+    reporting = true;
+    $("report-status").textContent = "Reporting… This can take a few minutes. You can go on working.";
+    renderOrganization();
+    try {
+      // The host answers when its summary run is over, and runs one at a time.
+      const result = await host.client.request("thread.report", { sessionId: selectedId }, 3600000);
+      message = result.status === "stored" ? "Reported to its project." : result.status === "nothing" ? "Nothing new to report."
+        : `Report failed: ${result.error}`;
+    } catch (error) {
+      message = error.delivery === "uncertain" ? "Connection lost. The report may still be made; its result is not shown here." : `Not reported: ${error.message}`;
+    }
+    reporting = false;
+    $("report-status").textContent = message;
+    if (disposed || activeKey !== key || screen !== "options") toast(`${name}: ${message}`);
+    if (!disposed) renderOrganization();
+  });
+  if (coordinator) {
+    bookmark.remove();
+    $("organization").hidden = $("handoff").hidden = $("rename").hidden = $("choose-directory").hidden = true;
+    $("history-fork").hidden = $("history-clone").hidden = true;
+    $("new-session").textContent = "New thread in this project";
+  }
   renderOrganization();
   const settingFields = new Map();
   let models = [], thinkingLevels = [], optionsKey = "", optionsLoad = null, optionsError = "";
@@ -2063,7 +2329,7 @@ function createConversation(host, row) {
     $("abort").hidden = Boolean(parentId) || !controlled || !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
-    $("new-project").disabled = !host.connected || navigator.onLine === false || !projectDirectory();
+    $("new-session").disabled = !host.connected || navigator.onLine === false || !coordinator && !workingDirectory();
     $("rename").disabled = !controlled || busy;
     const ready = owner?.phase === "ready";
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
@@ -2071,7 +2337,8 @@ function createConversation(host, row) {
     $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
     renderSend(controlled, ready);
     $("composer-hint").textContent = navigator.onLine === false ? "Offline. Recovery resumes when online."
-      : !row.live && host.connected ? parentId ? "Worker stopped. Transcript only." : "Session stopped. Resume it from History."
+      : !row.live && host.connected ? parentId ? "Worker stopped. Transcript only."
+        : coordinator ? "Coordinator stopped. Open the project to start it." : "Session stopped. Resume it from History."
       : !host.connected || !connected ? host.recovery.blocked || recovery.blocked || !recoveryAllowed
         ? "Disconnected. Review the host registration or reconnect explicitly."
         : "Disconnected. Reconnecting..."
@@ -2323,7 +2590,7 @@ function createConversation(host, row) {
 
   let teamView;
   if (parentId) {
-    $("session-group").hidden = true;
+    $("session-project").hidden = true;
     bookmark.remove();
     $("team-actions").hidden = false;
     $("prompt-label").textContent = "Message to worker";
@@ -2512,18 +2779,16 @@ function createConversation(host, row) {
     if (optionsKey !== settingsKey()) void loadSettings();
   }
   new ResizeObserver(() => { if ($("quick-panel").open) placeQuickPanel(); }).observe(element.querySelector(".screen-header"));
-  // The badge never shrinks, so its last value is never cut off. Show the model only when the whole
-  // group label fits; then drop the model, then the group label (rather than leave a sliver of it),
-  // then shorten the values. Each step is kept only if the status line no longer overflows.
+  // The badge never shrinks, so its last value is never cut off. Drop the model, then shorten the
+  // values, until the status line no longer overflows.
   function fitQuickBadge() {
-    const badge = $("quick-badge"), meta = $("session-meta"), group = $("session-group");
+    const badge = $("quick-badge"), meta = $("session-meta");
     if (badge.hidden) { delete meta.dataset.fit; return; }
     if (!meta.clientWidth) return;
-    for (const fit of ["full", "no-model", "no-group", "short"]) {
+    for (const fit of ["full", "no-model", "short"]) {
       meta.dataset.fit = fit;
       for (const part of badge.querySelectorAll("[data-setting]")) part.textContent = part.dataset[fit === "short" ? "short" : "long"] ?? "";
-      const groupFits = fit === "full" ? group.scrollWidth <= group.clientWidth : fit !== "no-model" || !group.textContent || group.clientWidth >= 32;
-      if (meta.scrollWidth <= meta.clientWidth && groupFits) return;
+      if (meta.scrollWidth <= meta.clientWidth) return;
     }
   }
   new ResizeObserver(fitQuickBadge).observe($("session-meta"));
@@ -2538,10 +2803,10 @@ function createConversation(host, row) {
   }
   function renderSession() {
     const currentRow = host.sessions.find(item => item.id === selectedId) || row;
-    $("session-title").textContent = snapshot.piState?.sessionName || sessionName(currentRow);
+    $("session-title").textContent = coordinator ? sessionName(row) : snapshot.piState?.sessionName || sessionName(currentRow);
     $("options-title").textContent = $("session-title").textContent;
     $("session-directory").textContent = sessionLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
-    updateGroupLabel($("session-group"), host, currentRow);
+    updateProjectLabel($("session-project"), currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
     renderTranscript();
     scheduleViewedResponse();
@@ -2775,6 +3040,10 @@ function createConversation(host, row) {
             if (message.customType === "team_message" && message.details?.text) {
               const { from, text: body } = message.details;
               article.append(text("div", memberName(from), "message-label"), ...contentNodes(body, key, true));
+              return article;
+            }
+            if (message.customType === "project_message" && message.details?.text) {
+              article.append(text("div", labelText(projectMessageLabel(message.details)), "message-label"), ...contentNodes(message.details.text, key, true));
               return article;
             }
             const context = message.role === "custom" && agentContext(content);
@@ -3160,12 +3429,11 @@ function createConversation(host, row) {
       prompt.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
-  function projectDirectory() { return row.live?.project || owner?.workspace?.project; }
-  $("new-project").addEventListener("click", () => {
-    const project = projectDirectory();
-    if (project) showCreate({ host, directory: project, group: groupOf(organizationRow(host, row)) });
-  });
-  $("choose-directory").addEventListener("click", () => showCreate({ host, group: groupOf(organizationRow(host, row)) }));
+  function workingDirectory() { return row.live?.project || owner?.workspace?.project; }
+  // A coordinator's own directory is not where its threads work, so offer the project's.
+  $("new-session").addEventListener("click", () => attempt(() => showCreate(coordinator ? { projectId: row.projectId }
+    : { host, directory: workingDirectory(), projectId: row.projectId })));
+  $("choose-directory").addEventListener("click", () => attempt(() => showCreate({ host, projectId: row.projectId })));
   $("back").addEventListener("click", () => backTo(""));
   $("options").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/options`));
   $("options-back").addEventListener("click", () => backTo(sessionRoute(host, row)));
@@ -3270,7 +3538,7 @@ function createConversation(host, row) {
         const currentRow = target.sessions.find(item => item.id === selectedId);
         if (!currentRow?.live && !currentRow?.parentSessionId) {
           recoveryAllowed = false;
-          if (!automatic) notice("This session is stopped. Open History to resume it explicitly.");
+          if (!automatic) notice(coordinator ? "This coordinator is stopped. Open the project to start it." : "This session is stopped. Open History to resume it explicitly.");
           return;
         }
         client?.close(undefined, "session_reconnect");
@@ -3371,7 +3639,7 @@ function createConversation(host, row) {
     syncRow(value) {
       row = value || { ...row, live: undefined };
       updateBookmark(bookmark, row.pinned);
-      updateGroupLabel($("session-group"), host, row);
+      updateProjectLabel($("session-project"), row);
       renderOrganization();
       observeControlOwner();
       if (!attachable()) {

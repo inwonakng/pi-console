@@ -6,7 +6,7 @@ local build_info = require("pi-integration.build-info")
 local session_list = require("pi-integration.session-list")
 local list_cursor = require("pi-integration.list-cursor")
 local icons = require("pi-integration.status-icons")
-local group_colors = require("pi-integration.group-colors")
+local project_colors = require("pi-integration.project-colors")
 local session_navigation = require("pi-integration.session-navigation")
 local M = {}
 
@@ -70,7 +70,7 @@ function M.open(config)
 		vim.api.nvim_buf_clear_namespace(buf, selection_ns, 0, -1)
 		local row = vim.api.nvim_win_get_cursor(win)[1]
 		local node = rows[row]
-		if not node or node.kind == "group" then return end
+		if not node or node.kind ~= "session" and node.kind ~= "subagent" then return end
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(buf, selection_ns, line - 1, 0, {
 				end_row = line, end_col = 0, hl_group = "CursorLine", hl_eol = true, priority = 200,
@@ -78,7 +78,7 @@ function M.open(config)
 		end
 	end
 	local function notify(err)
-		require("pi-integration.logs").notify(err or "Session operation failed", vim.log.levels.WARN, { title = "Pi sidebar" })
+		require("pi-integration.logs").notify(err or "Session operation failed", vim.log.levels.WARN, { title = "Pi sidebar", show = true })
 	end
 	local function render(instances, err)
 		if closed or not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(buf) then
@@ -118,14 +118,19 @@ function M.open(config)
 		local stripes = {}
 		local cursor, focused_row
 		for _, node in ipairs(nodes) do
-			if node.kind == "group" and #starts > 0 then table.insert(lines, "") end
+			if node.kind == "project" and #starts > 0 then table.insert(lines, "") end
 			local row = #lines + 1
-			if node.kind == "group" then
-				table.insert(lines, truncate(session_list.group_label(node, true), width))
-				highlight(row, 0, #lines[row], group_colors.highlight(node.id, nil, true) or "Title")
-				if node.collapsed and #node.entries > 0 then
+			if node.kind == "project" then
+				local label, status = session_list.project_label(node, true)
+				table.insert(lines, truncate(label, width))
+				highlight(row, 0, #lines[row], project_colors.highlight(node.color, true))
+				if status and lines[row] == label then
+					highlight(row, status[1], status[2], status[3])
+					table.insert(status_icons, { row = row - 1, col = status[1], status = node.coordinator_status, icon = label:sub(status[1] + 1, status[2]) })
+				end
+				if node.collapsed and #node.entries + #node.starts > 0 then
 					local summary = "   "
-					for _, part in ipairs(session_list.group_summary(node)) do
+					for _, part in ipairs(session_list.project_summary(node)) do
 						local separator = summary == "   " and "" or " · "
 						if vim.fn.strdisplaywidth(summary .. separator .. part) > width then
 							table.insert(lines, summary)
@@ -137,6 +142,11 @@ function M.open(config)
 					table.insert(lines, summary)
 					highlight(#lines, 0, #summary, "Comment")
 				end
+			elseif node.kind == "start" or node.kind == "problems" then
+				local text_row, hl = session_list.notice_row(node)
+				table.insert(lines, truncate(text_row, width))
+				highlight(row, 0, #lines[row], hl)
+				table.insert(stripes, { row = row - 1, color = node.color })
 			elseif node.kind == "subagent" then
 				local worker_rows = session_list.worker_rows(node, { width = width, truncate = truncate,
 					access = function(mode) return require("pi-integration.statusline").status_indicators({ access_mode = mode })[1] end })
@@ -145,7 +155,7 @@ function M.open(config)
 					for _, span in ipairs(worker_row[2]) do
 						if span[1] < #worker_row[1] then highlight(row + offset - 1, span[1], math.min(span[2], #worker_row[1]), span[3]) end
 					end
-					table.insert(stripes, { row = row + offset - 2, group = node.group })
+					table.insert(stripes, { row = row + offset - 2, color = node.color })
 				end
 			else
 				local entry = node.entry
@@ -165,8 +175,8 @@ function M.open(config)
 				table.insert(lines, lead .. truncate(detail, width - 5 - vim.fn.strdisplaywidth(suffix)) .. suffix)
 				highlight(row + 1, #lead, #lines[row + 1] - #suffix, "Comment")
 				if bell_hl then highlight(row + 1, 1, 1 + bell_bytes, bell_hl) end
-				table.insert(stripes, { row = row - 1, group = node.group })
-				table.insert(stripes, { row = row, group = node.group })
+				table.insert(stripes, { row = row - 1, color = node.color })
+				table.insert(stripes, { row = row, color = node.color })
 				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "PiSubagent") end
 				if reveal and entry.id == reveal.id then focused_row = row end
 			end
@@ -194,7 +204,7 @@ function M.open(config)
 		for _, hl in ipairs(highlights) do
 			vim.api.nvim_buf_set_extmark(buf, ns, hl.row, hl.start, { end_col = hl.finish, hl_group = hl.group })
 		end
-		for _, stripe in ipairs(stripes) do group_colors.stripe(buf, ns, stripe.row, stripe.group) end
+		for _, stripe in ipairs(stripes) do project_colors.stripe(buf, ns, stripe.row, stripe.color) end
 		-- Keep the viewport stable unless the selected session moves out of view.
 		local height = vim.api.nvim_win_get_height(win)
 		if cursor < view.topline then
@@ -243,10 +253,6 @@ function M.open(config)
 		vim.ui.input({ prompt = "Filter sessions/hosts: ", default = query }, function(value) if value then query = value; refresh() end end)
 	end, "Search sessions/hosts")
 	map("c", function() query = ""; refresh() end, "Clear search")
-	map("<leader>pn", function()
-		local node = selected()
-		require("pi-integration.service-hosts").new_conversation(node and (node.kind == "group" and node.id or node.group) or nil)
-	end, "New conversation on chosen host in selected group")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Sidebar", "", "## Keys", "" }
 		for _, spec in ipairs(mapping_specs) do

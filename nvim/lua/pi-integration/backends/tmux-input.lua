@@ -59,16 +59,23 @@ function M.dispatch()
 	if not context then return end
 	local callback = callbacks[vim.api.nvim_get_current_buf()]
 	if callback and buf == vim.api.nvim_get_current_buf() and vim.fn.mode(1) == "n" then
-		local previous = current_client
-		current_client = context
-		local ok, err = xpcall(callback, debug.traceback)
-		current_client = previous
+		local ok, err = pcall(M.with_client, context, callback)
 		if not ok then require("pi-integration.logs").notify(err, vim.log.levels.ERROR, { title = "Pi Enter" }) end
 	end
 end
 
 function M.client()
 	return current_client
+end
+
+-- Run fn as an action of this client.
+function M.with_client(context, fn)
+	local previous = current_client
+	current_client = context
+	local result = { xpcall(fn, debug.traceback) }
+	current_client = previous
+	if not result[1] then error(result[2], 0) end
+	return unpack(result, 2, table.maxn(result))
 end
 
 -- Called only over the pane's RPC endpoint. Do not select a row here: movement

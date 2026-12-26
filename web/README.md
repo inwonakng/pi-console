@@ -35,7 +35,7 @@ or encryption.** Use only trusted internal networks/VPNs and firewall rules.
 ## Listener integration
 
 When enabled, the listener serves `/` (`index.html`), `/app.js`, `/client.js`,
-`/history-tree.js`, `/style.css`, and the read-only `/v1/hosts` registry. Browser WebSockets at
+`/projects.js`, `/history-tree.js`, `/style.css`, and the read-only `/v1/hosts` registry. Browser WebSockets at
 `/v1/stream` and `/v1/hosts/<key>/stream` use the page's origin. The listener accepts
 HTTP or HTTPS origins matching the request Host only;
 connections initiated by unrelated websites are rejected. Registered streams relay
@@ -74,10 +74,33 @@ reconnect. Last restart reads the latest durable outcome, including after a page
 reload. If the server cannot return, inspect its private service.log and
 service-restart.json on that host before retrying.
 
-The permanent Overview tab shows open sessions across the serving host and its
-registered hosts, with search and host filtering. Stopped sessions are available
+The permanent Overview tab shows open and pinned sessions of the serving host and its
+registered hosts by [project](../docs/PROJECTS.md), with search and host filtering.
+Sessions without a project come last, under **No project**. Project names, problems and
+thread starts come from the hub, which need not be the host serving the page. Order and
+collapse state are kept in this browser by project ID. Stopped sessions are available
 only in History; resuming one requires an explicit action and confirmation.
 Archived entries are read-only in this picker.
+
+The folder button beside the host filter creates a project. Tap a project to open its
+coordinator, which the hub creates or resumes if needed; the arrow beside it collapses
+the project. Its **...** menu starts a thread by hand, edits the instructions, name and
+color, moves it in the list, and archives it. Archived projects are at the end of the
+list, and also in place while one of their threads runs. If the instructions changed on
+the hub meanwhile, your text stays and the current version is shown below it. Unsaved
+text survives closing the dialog, but not a page reload. Repositories, tools, the merge
+setting and memories are changed in Neovim or in the project's files.
+
+With the hub offline, the last known projects are shown. Threads on connected hosts keep
+working and can be started or moved; anything the hub itself does is refused. Hosts too
+old for projects never receive project requests.
+
+A thread's row shows its published branches and whether a check it asked for is waiting;
+its **...** menu lists them in full.
+
+In a thread, the project name in the header opens the coordinator. **Report to project
+now** and the project selection are in Session settings. A coordinator can't be cloned,
+forked, handed off or moved.
 
 Opening a conversation creates a tab, or focuses its existing tab. Each tab retains
 its attachment, control grant, prompt/answer drafts, expanded output and scroll
@@ -96,10 +119,10 @@ the registry without replacing unchanged tab attachments. Internal empty system
 prompt patches and hidden custom messages are omitted from the transcript.
 
 Actions have on-screen controls. The custom keys apply to a focused Overview
-session row: Up/Down reorder it within its group, Left reveals Stop on a running
-session, and Right or Escape hides it. Use Send to submit a prompt, and the
-conversation's Actions menu to rename, stop, or create a new session in the same
-workspace. Standard browser keyboard navigation remains
+session row: Up/Down reorder it within its project, Left reveals Stop on a running
+session, and Right or Escape hides it. Use Send to submit a prompt, and Session
+settings > Session actions to rename, stop, or create a new session in the same
+directory. Standard browser keyboard navigation remains
 available. Settings opens a modal with host connection status and reconnection
 controls; registrations for the same host share a single display entry.
 

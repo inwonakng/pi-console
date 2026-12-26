@@ -11,6 +11,7 @@ import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { getInteractionMode } from "./interaction-mode";
 import { notifyPiToolApproval } from "./notifications";
 import { reviewPermission } from "./auto-permission";
+import { projectMemory } from "./project-memory";
 
 export type Permission = {
   kind: "read" | "write" | "network" | "tool" | "unix-socket";
@@ -220,7 +221,8 @@ export function baselinePaths(cwd: string): { read: string[]; write: string[] } 
     join(agentDir, "AGENTS.md"), join(agentDir, "agents"), join(agentDir, "prompts"), join(agentDir, "skills"),
     ...(accessSettings?.["read-paths"] ?? ["/"]).map((path) => resolveToolPath(path, cwd))];
   const write = writeBaseline(cwd, accessSettings);
-  return { read: [...read, ...write], write };
+  const memory = projectMemory();
+  return { read: [...read, ...(memory ? [memory] : []), ...write], write };
 }
 
 export function baselineReadPaths(cwd: string): string[] {
@@ -338,7 +340,9 @@ export function requestPermission(
   userPreview: PermissionPreview | (() => PermissionPreview),
   onSessionGrant: () => void,
   remember = true,
-  options?: { authorityCwd?: string; provenance?: Record<string, unknown>; modelPreview?: PermissionPreview; onPrompt?: () => void },
+  options?: { authorityCwd?: string; provenance?: Record<string, unknown>; modelPreview?: PermissionPreview; onPrompt?: () => void;
+    /** Always put this question to the user, whatever the access mode or earlier grants allow. */
+    question?: string },
 ): Promise<PermissionAuthorization> {
   const requestedGeneration = accessGeneration();
   const scopeLabel = permission.kind === "network" && permission.scope === "*"
@@ -370,8 +374,9 @@ export function requestPermission(
         }, finish: () => { finished = true; } };
       } };
     };
-    if (hasPermission(permission, authorityCwd)) return authorization();
-    if (getAccessMode() === "readonly") throw new Error(`${permission.kind} access is blocked in readonly mode: ${scopeLabel}`);
+    const question = options?.question;
+    if (!question && hasPermission(permission, authorityCwd)) return authorization();
+    if (!question && getAccessMode() === "readonly") throw new Error(`${permission.kind} access is blocked in readonly mode: ${scopeLabel}`);
     if (state.router && process.env.PI_SPAWN_WORKER_ID) {
       const contents = typeof userPreview === "function" ? userPreview() : userPreview;
       const routed = await state.router({ ...ctx, signal }, { permission, tool, preview: modelPreview, cwd: canonicalPath(ctx.cwd), remember }, contents);
@@ -385,9 +390,9 @@ export function requestPermission(
         },
       };
     }
-    const summary = permissionSummary(permission);
+    const summary = question ?? permissionSummary(permission);
     let reviewNote = "";
-    if (getAccessMode() === "auto") {
+    if (!question && getAccessMode() === "auto") {
       try {
         const review = await reviewPermission(ctx, {
           access: reviewAccess(permission), tool, action: modelPreview.text, directory: ctx.cwd, fromSubagent: !!options?.provenance?.workerId,
@@ -446,7 +451,7 @@ export function requestPermission(
     try {
       choice = await serviceUi(ctx).select(title, choices, { signal });
       assertCurrent();
-      if (getAccessMode() === "readonly") throw new Error("Permission request cancelled because access mode changed to readonly.");
+      if (!question && getAccessMode() === "readonly") throw new Error("Permission request cancelled because access mode changed to readonly.");
       const grant = remember && choice ? sessionChoices.get(choice) : undefined;
       if (choice !== "Allow once" && !grant) {
         const decision = choice === "Deny" ? "denied" : "cancelled";

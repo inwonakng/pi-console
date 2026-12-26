@@ -105,6 +105,12 @@ function M.is_visible_async(callback)
 	if not ok then vim.schedule(function() callback(nil, tostring(process)) end) end
 end
 
+-- For actions that focus a pane after a reply: the client that pressed Enter now.
+function M.keep_client()
+	local context = input.client()
+	return function(fn) return input.with_client(context, fn) end
+end
+
 function M.focus(id)
 	if not id:match("^%%%d+$") then
 		return nil, "Invalid tmux pane ID"

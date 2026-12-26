@@ -26,7 +26,7 @@ local function file_reference_range(ctx)
 	end
 
 	return {
-		-- Relative @ references use the full project index; Blink does the fuzzy filtering.
+		-- Relative @ references use the full directory index; Blink does the fuzzy filtering.
 		prefix = explicit_path(typed) and (typed == "~" and "~/" or typed:match("^(.*/)")) or "",
 		marker = marker,
 		range = {
@@ -105,7 +105,7 @@ function source:get_completions(ctx, callback)
 		if cancelled or query ~= self.query then return end
 		local warning = data.error
 		if not warning and data.truncated then
-			warning = (data.truncationReason or "Project scan limit reached") .. "; use an explicit path (e.g. @./src/) for omitted files."
+			warning = (data.truncationReason or "Directory scan limit reached") .. "; use an explicit path (e.g. @./src/) for omitted files."
 		end
 		if warning and warning ~= self.last_error then require("pi-integration.logs").notify("File completion: " .. warning, vim.log.levels.WARN) end
 		self.last_error = warning

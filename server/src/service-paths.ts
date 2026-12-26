@@ -12,6 +12,7 @@ export const serverCommand = (channel: Channel, root: string, action: string): s
   `${channel === "dev" ? "pi-console-dev" : "pi-console"} server ${action}`
   + (root === defaultRoot(channel) ? "" : ` --root ${shellQuote(root)}`);
 export const reconcileCommand = (channel: Channel, root: string): string => serverCommand(channel, root, "reconcile");
+export const migrateCommand = (channel: Channel, root: string): string => serverCommand(channel, root, "migrate-projects");
 export const applicationRoot = (): string => fileURLToPath(new URL("../../", import.meta.url));
 // Service profiles are HOME-based, independent of XDG_STATE_HOME; --root is explicit.
 export const defaultRoot = (channel: Channel): string => join(homedir(), ".local/state/pi-console/service", channel);

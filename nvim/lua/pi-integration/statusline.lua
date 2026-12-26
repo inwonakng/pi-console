@@ -11,7 +11,7 @@ local header = { buf = "header_buf", win = "header_win", name = "pi://header", s
 local service_bars = { header, footer }
 
 local icons = require("pi-integration.status-icons")
-local group_colors = require("pi-integration.group-colors")
+local project_colors = require("pi-integration.project-colors")
 local local_activity = require("pi-integration.local-activity")
 local activity_spinner_frames = icons.working_frames
 
@@ -631,11 +631,11 @@ local client_highlights = {
 	["session failed"] = "PiStatusError", ["session unavailable"] = "PiStatusError", ["stop outcome unknown"] = "PiStatusError",
 }
 
-local function project_name(state)
-	local project = state.workspace and state.workspace.project
-	if type(project) ~= "string" or project == "" then project = state.session_cwd end
-	if type(project) ~= "string" or project == "" then return "--" end
-	return vim.fs.basename((project:gsub("/+$", ""))) or project
+local function directory_name(state)
+	local directory = state.workspace and state.workspace.project
+	if type(directory) ~= "string" or directory == "" then directory = state.session_cwd end
+	if type(directory) ~= "string" or directory == "" then return "--" end
+	return vim.fs.basename((directory:gsub("/+$", ""))) or directory
 end
 
 local function header_formats(state, width)
@@ -664,14 +664,14 @@ local function header_formats(state, width)
 		pin, pin_width = statusline_text(" " .. icon, hl), 1 + vim.fn.strdisplaywidth(icon)
 	end
 	local left_width = math.max(0, width - vim.fn.strdisplaywidth(right_plain) - 4 - pin_width)
-	local project = truncate_plain_to_width(single_line(project_name(state)), left_width)
-	local details = pin .. statusline_text(" " .. project, "PiUsageStats")
-	-- The group gives way before the project name.
-	local group_width = left_width - vim.fn.strdisplaywidth(project) - 3
-	if state.group and group_width > 0 then
-		local group_hl = group_colors.highlight(state.group.name, state.group.color) or "PiUsageStats"
+	local directory = truncate_plain_to_width(single_line(directory_name(state)), left_width)
+	local details = pin .. statusline_text(" " .. directory, "PiUsageStats")
+	-- The project gives way before the directory name.
+	local project_width = left_width - vim.fn.strdisplaywidth(directory) - 3
+	if state.project and project_width > 0 then
+		local label = state.project.name or "No project"
 		details = details .. "%#PiStatusSeparator# · "
-			.. statusline_text(truncate_plain_to_width(single_line(state.group.name), group_width), group_hl)
+			.. statusline_text(truncate_plain_to_width(single_line(label), project_width), project_colors.highlight(state.project.color))
 	end
 	details = details .. "%=" .. right .. "%#PiUsageStats# %*"
 	return statusline_text(" " .. truncate_plain_to_width(title, math.max(0, width - 2)), "PiSessionTitle") .. "%*", details

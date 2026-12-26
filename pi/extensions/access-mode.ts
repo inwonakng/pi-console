@@ -38,6 +38,7 @@ import {
 import { classifierConfigured, classifierProblem } from "./shared/auto-permission";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
+import { COORDINATOR_TOOLS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { workspaceToolBlock } from "./shared/workspace-policy";
 import { findGitRoot, loadWorkspace } from "./shared/workspace";
 import { bashJobs, initializeBashJobs, shutdownBashJobs, BashJobLaunchSchema, BashControlResultSchema, assertBashTransitionAllowed, reserveBashTransition, releaseBashTransition, type BashControlResult } from "./shared/bash-jobs";
@@ -55,6 +56,7 @@ const KNOWN_TOOLS = new Set([
   ...MUTATION_TOOLS,
   "bash",
   "workspace",
+  "check_on_host",
   "spawn",
   "spawn_control",
 ]);
@@ -533,6 +535,9 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     const mode = getAccessMode();
     // Codemode's nested tool calls pass through this hook and enforce their own permissions.
     if (mode === "full" || event.toolName === "bash" || event.toolName === "codemode") return undefined;
+
+    // project_instructions asks the user itself, in every mode.
+    if (process.env[PROJECT_ROLE] === "coordinator" && COORDINATOR_TOOLS.includes(event.toolName)) return undefined;
 
     const input = event.input as Record<string, unknown>;
     if (event.toolName === "workspace" && workspaceManagesApproval(input, ctx)) {

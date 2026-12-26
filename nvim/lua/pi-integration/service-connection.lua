@@ -7,6 +7,7 @@ local labels = {
 	sessions = "loading sessions", ["snapshot.history"] = "loading history", ["host.history"] = "loading preview",
 	["host.directories"] = "listing directories", ["host.saved"] = "checking sessions", ["host.command"] = "updating sessions",
 	["host.organize"] = "organizing sessions",
+	["project.coordinator"] = "opening project", ["project.read"] = "loading project", ["project.edit"] = "saving project",
 	["host.status"] = "checking status", ["session.manage"] = "updating session", ["session.manage.status"] = "checking status",
 	["service.restart"] = "restarting server", ["service.restart.status"] = "checking restart",
 }

@@ -3,12 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PiProcess, type PiProcessOptions } from "./pi-process.js";
 import { object } from "./pi-records.js";
+import type { ThreadBranch } from "./thread-branches.js";
 
 export class SavedHelperUnresolved extends Error {}
 
 export type SavedPreview = { success: true; version: string; archiveBlocked: boolean; mode: "trash" | "permanent";
-  workspaces: { id: string; label: string; retained: boolean; worktreePath: string; resultPatchPath: string }[] };
+  workspaces: { id: string; label: string; retained: boolean; worktreePath: string; resultPatchPath: string }[];
+  /** Added by the service: the session's branches that stay on their remotes. */
+  branches?: ThreadBranch[] };
 type SavedFailure = { success: false; mutated: boolean; error: string };
+/** Removes the session's worktrees and keeps the session. */
+type DiscardPayload = { action: "discard"; sessionId: string; expectedVersion: string };
 export type SavedResult = SavedPreview | { success: true; deleted: true; mode: "trash" | "permanent" } | SavedFailure;
 export type SavedBatchResult = { success: true; sessions: { sessionId: string; result: SavedPreview | SavedFailure }[] } | SavedFailure;
 
@@ -21,6 +26,7 @@ export type SavedSessionRequest = {
   (payload: SavedPayload): Promise<SavedResult>;
   (payload: BatchPayload): Promise<SavedBatchResult>;
   (payload: CleanupPayload): Promise<CleanupResult>;
+  (payload: DiscardPayload): Promise<{ success: true } | SavedFailure>;
 };
 
 function validFailure(data: Record<string, unknown>): boolean {
@@ -39,7 +45,7 @@ function validPreview(data: Record<string, unknown>): boolean {
 export async function withSavedSessionHelper<T>(options: HelperOptions, run: (request: SavedSessionRequest) => Promise<T>): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "pi-saved-"));
   let worker: PiProcess | undefined;
-  let pending: SavedPayload | BatchPayload | CleanupPayload | undefined;
+  let pending: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload | undefined;
   let result: SavedResult | SavedBatchResult | CleanupResult | undefined;
   try {
     const helper = worker = new PiProcess({ ...options, cwd: directory, session: { id: "saved-session-helper" }, savedSessionHelper: true,
@@ -54,7 +60,7 @@ export async function withSavedSessionHelper<T>(options: HelperOptions, run: (re
               ? Array.isArray(data.sessions) && data.sessions.length === pending.sessionIds.length
                 && data.sessions.every((entry, index) => object(entry) && pending?.action === "previews"
                   && entry.sessionId === pending.sessionIds[index] && object(entry.result) && (validPreview(entry.result) || validFailure(entry.result)))
-              : pending.action === "preview" ? validPreview(data)
+              : pending.action === "discard" ? true : pending.action === "preview" ? validPreview(data)
                 : data.deleted === true && (data.mode === "trash" || data.mode === "permanent")))) throw new Error("Invalid saved-session result");
           result = data as SavedResult | SavedBatchResult | CleanupResult;
         }
@@ -62,7 +68,7 @@ export async function withSavedSessionHelper<T>(options: HelperOptions, run: (re
     const commands = await helper.request({ type: "get_commands" });
     if (commands.command !== "get_commands" || !commands.data.commands.some(command => command.name === "pi-saved-session"
       && command.source === "extension" && command.sourceInfo?.path === join(options.appRoot, "pi", "scripts", "saved-sessions.ts"))) throw new Error("Missing fixed saved-session helper capability");
-    const request = async (payload: SavedPayload | BatchPayload | CleanupPayload) => {
+    const request = async (payload: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload) => {
       if (pending) throw new Error("Saved-session helper requests must be sequential");
       pending = payload;
       result = undefined;

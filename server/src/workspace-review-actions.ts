@@ -1,4 +1,4 @@
-import { constants, closeSync, fchmodSync, fstatSync, ftruncateSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { constants, closeSync, fchmodSync, fstatSync, ftruncateSync, fsyncSync, futimesSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fingerprint } from "./resource-reads.js";
@@ -8,7 +8,8 @@ const FILE_BYTES = 1024 * 1024;
 const TOTAL_BYTES = 4 * FILE_BYTES;
 const INDEX_BYTES = 16 * FILE_BYTES;
 type FileState = { path: string; version: string; bytes?: Buffer; mode: number; parents: string[] };
-type Regular = { version: string; bytes?: Buffer; mode: number };
+/** `time` is the modification time in whole seconds, rounded down. */
+type Regular = { version: string; bytes?: Buffer; mode: number; time?: number };
 type GitState = { directory: string; repositoryRoot: string; index: Regular; head: string; version: string };
 export type ActionSnapshot = { version: string; files: FileState[]; git: GitState };
 export type ReviewAction = "stage" | "unstage" | "restore";
@@ -43,7 +44,7 @@ function regular(path: string, maximum: number, optional = false): Regular {
     if (stamp.size > BigInt(maximum)) throw new CommandError("resource_limit", "Review action exceeds its file/index byte limit");
     const bytes = readExact(fd, Number(stamp.size)), version = fingerprint(stamp);
     if (fingerprint(fstatSync(fd, { bigint: true })) !== version || fingerprint(lstatSync(path, { bigint: true })) !== version) conflict();
-    return { bytes, mode: Number(stamp.mode & 0o777n), version: digest([version, bytes.toString("base64")]) };
+    return { bytes, mode: Number(stamp.mode & 0o777n), time: Number(stamp.mtimeNs / 1_000_000_000n), version: digest([version, bytes.toString("base64")]) };
   } catch (error) {
     if (optional && missing(error)) return { version: "missing", mode: 0 };
     if (error instanceof Error && "code" in error && ["ELOOP", "EACCES", "EPERM"].includes(String(error.code))) throw new CommandError("resource_denied", "Review action path is inaccessible or symbolic");
@@ -130,6 +131,11 @@ function write(fd: number, bytes: Buffer): void {
   let offset = 0;
   while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
 }
+/** Keep the time of the index the bytes came from. With a later one, Git would miss edits that keep a file's size. */
+function writeIndex(fd: number, { bytes, time }: Regular): void {
+  write(fd, bytes!);
+  futimesSync(fd, time!, time!);
+}
 function syncDirectory(path: string): void {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
@@ -160,7 +166,7 @@ export async function applyReviewAction(root: string, workspaceRoot: string, bef
     const prepared = join(temporary, "index");
     if (snapshot.git.index.bytes) {
       const fd = openSync(prepared, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-      try { write(fd, snapshot.git.index.bytes); } finally { closeSync(fd); }
+      try { writeIndex(fd, snapshot.git.index); } finally { closeSync(fd); }
     } else await git(["read-tree", "--empty"], prepared);
     const paths = snapshot.files.map((file) => file.path);
     let restored: Buffer | undefined, restoreMode = 0o644;
@@ -188,11 +194,11 @@ export async function applyReviewAction(root: string, workspaceRoot: string, bef
       const original = snapshot.files[0];
       await preserve({ path: original.path, existed: original.bytes !== undefined, encoding: "base64", content: original.bytes?.toString("base64") ?? "", mode: original.mode });
     }
-    const preparedIndex = regular(prepared, INDEX_BYTES).bytes!;
+    const preparedIndex = regular(prepared, INDEX_BYTES);
     // All awaits, including the durable recovery checkpoint, finish before here.
     check();
     if (!sameLock() || currentVersion() !== snapshot.version) conflict();
-    write(lockFd, preparedIndex); fsyncSync(lockFd);
+    writeIndex(lockFd, preparedIndex); fsyncSync(lockFd);
     check();
     if (!sameLock() || currentVersion() !== snapshot.version) conflict();
     if (operation === "restore") {

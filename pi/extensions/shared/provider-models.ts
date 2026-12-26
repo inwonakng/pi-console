@@ -9,9 +9,16 @@ export function availableTextModels(ctx: ExtensionContext, provider: string): Pr
 		.filter((model) => model.provider === provider && model.input.includes("text"));
 }
 
+/** The fallback without configuration. Equal input/output token weighting; catalog prices may not reflect subscription quotas. */
+export function cheapestModel(ctx: ExtensionContext, provider: string): ProviderModel | undefined {
+	return availableTextModels(ctx, provider)
+		.filter(({ cost }) => Number.isFinite(cost.input) && cost.input >= 0 && Number.isFinite(cost.output) && cost.output >= 0)
+		.sort((a, b) => (a.cost.input + a.cost.output) - (b.cost.input + b.cost.output) || a.id.localeCompare(b.id))[0];
+}
+
 /** Configured candidates in order, plus failures already known for skipped ones.
  * Undefined means the section has no entry for this provider. */
-export function configuredModels(ctx: ExtensionContext, section: "auto-title" | "auto-permission", provider: string):
+export function configuredModels(ctx: ExtensionContext, section: "auto-title" | "auto-permission" | "thread-report", provider: string):
 	{ models: ProviderModel[]; failures: string[] } | undefined {
 	const providerModels = readExtensionSettings()[section]?.["provider-models"];
 	if (!providerModels || !Object.hasOwn(providerModels, provider)) return undefined;

@@ -1,12 +1,14 @@
 // Scenario helpers for screenshots.sh.
 //   prompts                 print "dir<TAB>prompt" per session
 //   titled < status.json    print how many scenario sessions have their title
-//   groups APP < status     assign the scenario groups on the running service
+//   projects APP < status   create the projects, assign the sessions and ask the coordinator
 //   conversation            print "index<TAB>title" of the conversation to show
 //   accepted < status       print how many sessions accepted a prompt
 //   diagnose < status       print each session's state, for timeouts
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const [mode, app] = process.argv.slice(2);
@@ -19,19 +21,46 @@ function rowsByTitle(state) {
 	return scenario.sessions.map((session) => rows.get(session.title));
 }
 
+async function until(description, check) {
+	for (let attempt = 0; attempt < 120; attempt++) {
+		if (await check()) return;
+		await sleep(500);
+	}
+	throw new Error(`Timed out waiting for ${description}`);
+}
+
+// The coordinator asks for a thread on a host that is offline, so the overview shows a waiting start.
+async function askCoordinator(client, serviceEpoch) {
+	const { project: projectId, prompt } = scenario.coordinator;
+	const { sessionId } = await client.request("project.coordinator", { projectId });
+	await client.request("attach", { sessionId, label: "screenshots" });
+	await until("the coordinator to start", async () => (await client.request("snapshot")).phase === "ready");
+	const command = async (operation, payload, controlToken) => client.request("command", { version: 1, id: randomUUID(), sessionId, serviceEpoch,
+		runtimeRevision: (await client.request("snapshot")).runtimeRevision, operation, payload, ...(controlToken && { controlToken }) });
+	await command("control.acquire", {});
+	await command("prompt.submit", { text: prompt }, (await client.request("grant")).token);
+	await until("the coordinator's thread start", async () => {
+		const { projects, sessions } = await client.request("sessions.subscribe");
+		return projects.find((project) => project.id === projectId).starts?.length
+			&& ["Done", "Idle"].includes(sessions.find((row) => row.id === sessionId).live?.status);
+	});
+}
+
 if (mode === "prompts") {
 	for (const session of scenario.sessions) console.log(`${session.dir}\t${session.prompt}`);
 } else if (mode === "titled") {
 	console.log(rowsByTitle(status()).filter(Boolean).length);
-} else if (mode === "groups") {
-	const state = status();
+} else if (mode === "projects") {
+	const state = status(), { serviceEpoch } = state;
 	const rows = rowsByTitle(state);
 	const { LocalClient } = await import(pathToFileURL(join(app, "server/dist/local-client.js")));
 	const { client } = await LocalClient.open(dirname(state.endpoint), state.channel);
 	try {
-		for (const [index, { group }] of scenario.sessions.entries()) {
-			if (group) await client.request("host.organize", { serviceEpoch: state.serviceEpoch, action: "assign", sessionId: rows[index].id, group });
+		for (const { id, name } of scenario.projects) await client.request("project.edit", { action: "create", projectId: id, name });
+		for (const [index, { project }] of scenario.sessions.entries()) {
+			if (project) await client.request("host.organize", { serviceEpoch, action: "project", sessionId: rows[index].id, projectId: project });
 		}
+		await askCoordinator(client, serviceEpoch);
 	} finally {
 		client.close();
 	}

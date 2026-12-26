@@ -63,6 +63,7 @@ bin/pi-console server run
 bin/pi-console server start
 bin/pi-console server status
 bin/pi-console server list
+bin/pi-console server migrate-projects  # see "Migrating session groups"
 bin/pi-console server create --cwd /absolute/project --id explicit-request-id
 # Full client: new in this directory, discovery only, or resume a conversation.
 bin/pi-console
@@ -87,7 +88,9 @@ work, accepted queues, approvals, startup/transitions or known managed nested wo
 An intentional `--force` interrupts owned work, retains history/workspaces and waits
 for managed cleanup. Cleanup failure exits the owner with its claim retained; it does
 not leave a falsely healthy listener or authorize replacement. SIGTERM/SIGINT are
-explicit forced administrative shutdown, not frontend detach. Headless installation
+explicit forced administrative shutdown, not frontend detach. They stop background project work and wait for
+sessions being created or opened at that moment, where a stop request refuses instead; pending project work
+continues after the next start. Headless installation
 is available through `--server-only`. Confirmed session restart/kill
 are attachment-bound commands, separate from these service administration actions.
 
@@ -483,7 +486,8 @@ confirmed: true}` use the existing durable IDs/status lookup and serialized life
 lane. Archival is catalog metadata; session paths and workspace associations stay
 unchanged. Deleted identities retain receipts/queue recovery data but cannot resume.
 
-Deletion confirmation lists linked worktrees, recovery patches and ignored-file loss.
+Archiving and deleting never remove a thread's remote branches; the preview and the deletion result
+list them as `branches`. Deletion confirmation lists linked worktrees, recovery patches and ignored-file loss.
 The owner revalidates the preview before admission and again inside its fixed unsaved
 Pi helper. Linked workspaces in use, retained child workspaces and unresolved managed
 writers block removal. Recovery capture and removal share the workspace lock. A
@@ -583,7 +587,7 @@ reports capabilities, host/channel, service epoch, resolved application path, ru
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `sessions`, `sessions.subscribe`, `host.organize`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `sessions`, `sessions.subscribe`, `host.organize`, `project.read`, `project.edit`, `project.coordinator`, `project.mirror`, `thread.start`, `thread.message`, `thread.read`, `thread.cancel`, `thread.reports`, `thread.reports.ack`, `thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `session.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
 owns at most one session attachment. `command` accepts the existing version-1 session
@@ -594,36 +598,421 @@ before strictly newer updates. Detach or slow-view eviction revokes that attachm
 not accepted work. UI snapshot replacement is a pure render coalesced after updates.
 `health` returns an empty `sessions` array for compatibility; use the `sessions` method to list sessions.
 
-`sessions.subscribe` takes `{}` and returns `{hostId,channel,serviceEpoch,groups,sessions}`.
+`sessions.subscribe` takes `{}` and returns `{hostId,channel,serviceEpoch,groups,groupColors,sessions}`.
 The owner pushes the same shape as `{type:"summaries",result}` when it changes.
-`groups` is the host's group-name list, including empty groups. Rows include all
+`groups`, `groupColors` and a row's `group` are what is left of the session groups that projects replaced.
+They no longer change, and only [migration](#migrating-session-groups) reads them. Rows include all
 non-deleted sessions, including stopped, provisional, and archived sessions.
 Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
-`group`, `pinned: true`, `archived: true`, and `live` (current runtime summary).
+`group`, `pinned: true`, `archived: true`, `projectId`, `role: "coordinator"`,
+`origin: "user"|"coordinator"`, `check: true` (see [Checks on another host](#checks-on-another-host)), `branches` (see [Thread branches](#thread-branches)), and `live` (current runtime summary). Worker rows have no
+`projectId`; they follow the session in `parentSessionId`. The hub also sends `projects`
+(see [Projects](#projects)).
 
 The `host.organize` capability and request are available locally and remotely.
 Each payload includes the current `serviceEpoch` and exactly the fields for its action:
 
-- `{action:"assign",sessionId,group}`: set the session's group, adding the name if needed; `null` ungroups it.
+- `{action:"project",sessionId,projectId}`: move the session to a project and set its `origin` to `user`; `null` removes it from its project. Requires the `projects` capability. Workers and coordinators are refused.
 - `{action:"pin",sessionId,pinned}`: set or clear the pin with a boolean.
-- `{action:"add",group}`: add a group if it does not exist.
-- `{action:"rename",from,to}`: rename a group and its sessions, merging into `to` if it exists.
-- `{action:"delete",group}`: remove a group and ungroup its sessions.
 
-Group names are case-sensitive, trimmed, nonempty, at most 128 UTF-8 bytes, and
-cannot contain control characters or be `Ungrouped`. Missing source groups in
-rename/delete are no-ops. Assign/pin reject unknown and deleted sessions; archiving
-keeps organization. Success returns `{}` without a command receipt.
+Unknown and deleted sessions are refused; archiving keeps organization. Any other action, such as the
+group actions of older clients, fails with `invalid_command`. Success returns `{}` without a command receipt.
 
 Host `host.create` / `host.resume` commands contain `{id,serviceEpoch,operation,payload}`.
-`host.create` accepts `{cwd,group?}` (and `provisional: true` for `window.open`).
-The optional group is validated and committed with the allocation, including for
-provisional sessions. It is part of the command fingerprint.
+`host.create` accepts `{cwd,projectId?}` (and `provisional: true` for `window.open`).
+The optional project is validated and committed with the allocation, including
+for provisional sessions. It is part of the command fingerprint. `projectId` requires
+the `projects` capability. For a thread without a checkout, `host.directories` with `projectId`
+instead of `path` returns the project's `home/` on that host, creating it if needed; its `path` is
+then the `cwd`. This also requires the `projects` capability, and the project must be active there.
 Their receipt means allocation/scheduling, **not startup readiness or completed agent work**.
 Same ID/payload resolves disk state without launching twice; changed payload conflicts.
 Use status lookups for lost acknowledgments. New epochs never reauthorize old envelopes.
 No client automatically retries a mutation. Administrative stop is separately guarded
 by the current service epoch and an explicit boolean `force`; it is not a Pi RPC call.
+
+#### Projects
+
+[PROJECTS.md](../docs/PROJECTS.md) describes the design. One host is the hub. Set this in
+its `config.yaml` (`config-dev.yaml` for dev), then restart the service.
+
+```yaml
+server:
+  projects:
+    hub: true
+```
+
+- **Older builds:** a build without projects does not start while `server.projects` or
+  `thread-report` is set. Upgrade before setting them, and remove both before going back.
+- **Shared config:** do not share the hub's config file with other machines, for example
+  through a dotfiles repository. Each of them would become a hub.
+- **After the update:** reopen running frontends and reload web pages. Old ones still offer
+  groups, and the service refuses their changes.
+
+Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
+live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are
+picked up without a restart, and `memory/MEMORY.md` is regenerated from the memory files.
+Directories whose name is not a project ID are ignored. A project whose `project.yaml` or
+`INSTRUCTIONS.md` is invalid is listed with its error and does not affect the others. An
+invalid memory file is only left out of the index and reported in `memoryErrors`; writing
+or deleting that memory repairs it.
+
+An ID is lowercase words joined by hyphens, at most 64 characters. A project value is
+`{projectId,name,color,merge,tools,repos,archived?,instructions,memories,memoryErrors?,revision,contentRevision}`,
+with `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
+covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memory.
+
+- `project.read` `{projectId}` returns the project value. With `memory: NAME` it returns
+  `{projectId,name,content}` for that memory.
+- `project.edit` (hub only) returns the new project value:
+  - `{action:"create",projectId,name,color?,merge?,tools?,repos?,instructions?}`
+  - `{action:"update",projectId,expectedRevision,name?,color?,merge?,tools?,repos?}`; each
+    field present replaces the stored one.
+  - `{action:"instructions",projectId,expectedRevision,instructions}`
+  - `{action:"archive",projectId,expectedRevision,archived}`
+- `project.coordinator` (hub only) `{projectId}` returns `{sessionId}`. It resumes the
+  project's coordinator, creating or unarchiving it first if needed. Concurrent calls get
+  the same session.
+
+`tools` has one of two forms; a list that mixes them is refused:
+
+- Only plain names, such as `[codemode, question]`: a thread gets exactly these tools. This also removes pi-console's own
+  tools, such as `bash_control`, unless they are listed. MCP is off unless an entry names an MCP tool.
+- Only `+name` and `-name`: these change the user's default tools.
+
+An empty list means the normal tools. The list is read whenever a thread's Pi process starts, so a change takes effect at
+the next start of a thread; if the project cannot be read then, the thread gets the normal tools. It is a convenience, not a
+security boundary: subagents keep the tools of their profile, and it does not apply to side chats or the coordinator.
+
+An `expectedRevision` other than the current `revision`, or creating an ID that exists,
+fails with `resource_conflict` and changes nothing. Unknown, malformed and archived projects
+fail with `resource_unavailable`. The hub also checks this when a session is created in or
+moved to a project; other hosts check only the ID format.
+
+The hub's summaries include `projects`, sorted by ID:
+`{id,name,color,repos,archived?,memoryErrors?,coordinatorSessionId?,starts?,hostErrors?}`, or
+`{id,error,coordinatorSessionId?,starts?,hostErrors?}` for a malformed project. Changes made through
+`project.edit` are pushed like session changes; hand edits take a few seconds.
+
+- `starts` `[{threadId,name,hostId,hostAlias,error?,check?,requestedBy?}]` lists the thread starts that no host has
+  accepted, without their tasks. Show one without `error` as `Waiting for <hostAlias>`; `error` means
+  it failed for good. `check: true` marks a check, and `requestedBy` is the thread that asked for it.
+- `hostErrors` `[{hostId,hostAlias,error}]` lists connected hosts that cannot take the project or its requests,
+  for example because its memories are too large to copy, pi-console there is too old for a waiting start, or the
+  host's own project storage fails. An entry disappears once the host accepts.
+
+`thread.cancel` (hub only) `{projectId,threadId}` returns `{}`. It cancels a waiting start, with any messages
+queued behind it, or dismisses a failed one. It fails with `resource_conflict` once a start is accepted, and also
+while a start was sent but not confirmed, because the host may already be running it. That entry
+settles by itself when the host answers. If the host will not return, remove or disable it in Hosts, then cancel. The
+coordinator gets an `aborted` report when a user cancels a waiting start this way, and if the thread did run, its own
+report still arrives when the host returns.
+
+A host counts as removed only if the hub can tell. While an enabled host without a pinned ID has not connected since the hub
+started, it could be any host the hub no longer finds, so messages are queued and such a cancel is refused.
+
+The hub uses these methods on every thread host. All need the `projects` capability:
+
+- `project.mirror` `{projectId,contentRevision,content?}` returns `{current}`. Without `content` it
+  only asks whether the host's copy has that revision. `content` is
+  `{definition,instructions,memories:[{name,content}]}`, where `definition` holds the
+  `project.yaml` settings without `version`, including `archived`. It replaces the copy and never
+  touches `home/` or anything else there. A hub refuses it. The whole request must fit the 2 MiB request limit.
+- `thread.start` `{threadId,projectId,name,repo,task,model?:{provider,modelId},thinking?,check?:{ref,commit}}` returns
+  `{threadId}`. The caller chooses `threadId`, a UUID that becomes the session ID. `repo` is
+  one of the project's remotes, or `null` for the project's `home/`. The host finds the directory
+  in its own copy of the project, so mirror first. The session has origin `coordinator`,
+  edit access and the project's `merge` as integration mode. `check` makes it a check thread.
+- `thread.message` `{messageId,threadId,text,report?:{threadId,name,host,outcome}}` returns `{messageId}`. With `report`, the
+  text is the result of a check that the thread asked for.
+- `thread.read` `{threadId}` returns `{reply?}`, the thread's latest reply so far, cut like a report.
+- `thread.reports` `{}` returns `{reports:[{id,projectId,threadId,outcome,summary?,text,time}],more}`, oldest
+  first, at most 32. `outcome` is `completed`, `error` or `aborted`. `summary: true` marks a summary of the
+  user's own conversation, always `completed`. An entry can also be a request for a check:
+  `{id,projectId,threadId,time,check:{name,host?,repo,ref,commit,run,expect}}`.
+- `thread.reports.ack` `{reportIds}` deletes up to 128 collected reports and returns `{}`.
+
+A reply to `thread.start` or `thread.message` means "stored". Repeating a request with the same
+ID does nothing more, also after a restart; other content under the same ID fails with
+`command_conflict`. `storage_pressure`, `queue_limit` and a lost connection are worth
+retrying; other errors are final. The host delivers a stored request until the session's history contains
+its ID: it steers a busy session, wakes an idle one and resumes a stopped one, without taking
+control. If the user presses Stop before a queued message is read, it is added to the history
+without starting a turn and reported as `aborted`. Killing a thread does not cancel its queued
+messages: the host reopens it to deliver them. In the transcript it is a custom message of
+type `project_message` with `details: {id,from:"coordinator",text,time}`, or for the result of a check with the details of a
+report (see [Hub link](#hub-link)). `thread.message` refuses a
+coordinator session.
+
+A turn that included such a message is reported once it settles, no subagent or background command
+is still running, and nothing has happened for a second, so the follow-up turn of a finished subagent or
+command is included. If only background commands remain after 10 minutes, one interim report
+gives the latest reply and `N background command(s) still running`; the final report still follows. Text over 32 KiB is cut and ends with `[Report truncated: N bytes in total]`. A
+thread that stops mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be delivered as `error`.
+
+`projects/projects.sqlite` holds this state, apart from the session catalog. If it is damaged,
+the thread methods except `project.mirror` fail with `storage_pressure` and sessions keep working. `deliveries` has a row
+per request: `pending`, `delivered` (in the session, not reported yet), `finished` or `failed`. Request
+text is dropped on delivery, and the newest 10,000 ended rows are kept to recognize repeats.
+`reports` holds up to 1,000 uncollected reports; beyond that the oldest are dropped and logged.
+At most 256 requests can be unfinished. `report_positions` and `report_start` say how far threads are summarized.
+
+##### Summaries of the user's own conversation
+
+What a user does in a thread directly is summed up once the thread has been idle for an hour, or on request:
+
+- `thread.report` `{sessionId}` goes to the thread's own host, needs no control lease and answers when the run is over:
+  `{status:"stored"}`, `{status:"nothing"}` if there was nothing new or nothing worth keeping, or
+  `{status:"failed",error}`. Requests for the same thread share one run; if that run had started before the newest turn ended,
+  they wait for it and share a second one. It fails with `session_busy` while the thread is
+  in a turn, waits for an answer or works for the coordinator, and with `session_unavailable` for anything but an
+  unarchived thread of a project. The answer can take a few minutes, because runs are done one at a time.
+
+`src/thread-summaries.ts` looks for due threads every minute, live or stopped. A thread with active subagents and threads of an
+archived project wait. An unsaved Pi process (`pi/scripts/thread-report.ts`, no tools or MCP, started twice, at most 3 minutes each) reads the session file,
+makes the model call and returns the text; it never opens the session or writes to its file. The text is stored like any
+other report, with `summary: true`, and the coordinator sees it as `Summary of the user's own conversation in thread …`.
+
+- **What is new:** everything on the current branch after the last covered entry, also across compactions. After a jump in the
+  history tree, it starts at the nearest shared ancestor; if that entry was deleted, its time decides. The position, an entry and
+  the file's size, is stored in the same transaction as the report, or alone when there was nothing to report. A thread whose
+  file still has that size is not due.
+- **Coordinator turns** are left out, from the coordinator's message up to the user's next message, since they have their own report.
+- **Earlier history** counts as reported when a session is moved to a project and in the destination of a
+  clone, fork or handoff: `projectBaseline` in its catalog metadata is the position at that moment. In sessions older than
+  `projects.sqlite` or its upgrade to version 3, everything before that time counts as reported.
+- **Input:** messages up to 8,000 characters each, tool calls and results up to 400, 120,000 in total. Every cut leaves a marker.
+- **Model:** `thread-report.provider-models` for the provider the thread used last, else that provider's cheapest text model. The
+  conversation never goes to another provider: without a usable model, or if no reply names a provider, the run fails.
+- **Project settings** can change what a provider is, so the helper runs in the thread's directory (its task workspace, if it is in one)
+  with the trust decision that applies to that thread. After "Do not trust" it uses the global settings, as the thread does. It never
+  asks, changes a decision or installs project packages: a first start outside the project checks all this, and the run fails if the directory
+  is gone, if there is no decision about its project settings or it cannot be read, or if a package of a trusted project is not installed.
+  A summary uses the project's settings as they are at that time, so if they changed since the last turn it uses the new endpoint, as
+  reopening the thread would.
+- **Failures** are logged as `thread_summary_delayed` with the model and an HTTP status, but not the provider's message, which can quote the
+  conversation; only the client that asked gets it. They keep the position and are retried after 5 minutes, doubling up to 4 hours.
+  Shutdown stops a running helper, and the thread is due again after the restart.
+
+##### What sessions are told
+
+Before every run, the bundled `pi/extensions/project.ts` asks its own service for the session's project and puts the answer in
+the `project` section of the system prompt: name, instructions, repositories with this host's checkouts, and the first line of
+each memory with the directory to read the rest from. It is read from this host's copy each time, so edits and moves to
+another project apply from the next run. A worker gets the section of its orchestrator's project. If the project is missing or
+malformed, or cannot be read within 5 seconds, the section says so and the run continues; Stop also ends that wait. Pi records system prompt sections in the session file like all others;
+they are not conversation messages. Sessions without a project get no section.
+
+A session can read its project's memory directory in every access mode without a prompt, also when `access-mode.read-paths` is
+restricted. `edit` and `write` refuse every project's `memory/` and `coordinator/` in every mode. Sandboxed Bash cannot write there either: when
+one of its writable paths contains `projects/`, all of `projects/` is read-only for it, and when one contains a single
+project's directory, that directory is. This includes `home/`, so Bash in a session that works in a project's `home/` loses
+write access there while a directory above `projects/` is writable too, for example after approving `~`; `edit` and `write` still work, and on its own `home/` is writable. A `writePaths` request for
+a path that stays read-only is refused without asking the user. Bash without the sandbox, in full mode or after an unsandboxed
+approval, is not restricted.
+
+##### Thread branches
+
+The workspace tool's `publish` action exists only in a project's threads, not in coordinators, subagents or sessions without a
+project. The extension asks its service for the calling thread's ID, name, project and repositories. It then pushes from the
+extension process, never through Bash:
+
+- **Destination:** the Git remote whose URL matches one of the project's repositories; SSH and HTTPS forms are equal. If the project lists
+  this checkout for this host and it has only one remote, the host may differ, as with an SSH host alias, but not the path. This is checked
+  on every publish; the remote's name stays the one of the first publish. Any other checkout is refused, and
+  so is a mirror or a remote with a separate push URL.
+- **Commit:** the workspace's changes merged onto the commit that was `HEAD` when the workspace was created, with the user's Git identity,
+  on top of the last published commit. The user's uncommitted edits stay out; if the changes conflict with them, nothing is pushed.
+  This merge ignores `merge=union`, custom drivers, `merge.default` and rename settings, which could keep those edits; integration honours them.
+  Ignored files are not included, and the publish is refused if a carried-over one is no longer ignored.
+- **Unpushed commits** below that commit are compared with the remote's current branches and need the user's confirmation, which covers
+  only the commits shown.
+- **Push:** with a lease on the last published commit. A branch that someone else moved is refused, and so is a
+  second checkout of the same repository in one thread, such as a linked worktree; one deleted on the remote is created again.
+- **Record:** `threadBranch` in the workspace record holds `{remote,ref,repo,at,published?:{commit,tree},attempts?,updatedAt}`. `at` is
+  the host and path of the Git remote at the last publish, never its URL, which can contain a password. A push is added to
+  `attempts` first, so the next publish recognizes one whose reply was lost. A later workspace of the thread in the same checkout continues the
+  branch of the newest record published where the Git remote still points. Records with another `at` are left as they are, so a publish
+  after a re-point starts a separate branch. It is refused from a workspace whose own branch is still open elsewhere, because a record
+  holds one branch. `refs/pi/workspaces/<id>/thread-branch` keeps the commit.
+- **Deletion:** `deleteFinishedBranches` runs in the background after every integration and when a workspace is entered, for all
+  branches published from that checkout. A branch goes, with a lease on the recorded commit, when every workspace that published to it
+  is merged. That includes workspaces that a handoff moved to another session, and records with another URL of the repository.
+  Merged means: its recorded integration commit is in a remote-tracking ref outside `pi/`, was not undone, and no later
+  commit reverts it (`Pi-Reverts:` or `This reverts commit` with at least 7 characters of the ID, unless that one is reverted too). Without a recorded commit the branch stays.
+  Two known limits: reverting a merge commit that brought the work in (`git revert -m`) is not noticed. And only the local remote-tracking
+  refs are looked at, so after re-pointing the Git remote and pointing it back without a fetch, a merge pushed to the other address can count.
+  Only refs of the exact form `refs/heads/pi/<project>/<thread-name>-<short-id>` are ever deleted, whatever the record says. The user's
+  pre-push hook does not run. The network is used without the destination lock, and the Git processes end with the session's process;
+  returning to the checkout after an integration does not stop them. The record gets `merged`, and then `closed: "deleted"`, `closed: "moved"` if
+  someone else changed the branch, or `deletionFailedAt`, which the next run tries again. Workspace cleanup keeps
+  a record whose branch is not `closed`. If the Git remote points to another host or path than at the last publish, or is gone, it is not
+  contacted; the record stays open and the deletion is tried again, which succeeds once the remote points back. A change
+  from an SSH alias to the full host name looks the same: the old record stays open and listed, and publishing is refused while its branch is
+  still on the remote, until the remote points back or the branch is removed.
+- **Discard:** the confirmation offers to delete a branch whose work is not merged. That sets `abandoned` on every workspace that published
+  to it, so a failed deletion is also tried again. Pre-authorized and unattended discards keep the branch.
+- **Starting from a branch:** `createBranchWorkspace` creates a task workspace at exactly the tip of a
+  `refs/heads/pi/<project>/…` ref, for a remote that the project lists and an expected commit. It fetches only that ref and does not
+  change the user's checkout, index, branches or `FETCH_HEAD`. Ignored files, such as a local `AGENTS.md`, are not carried over. The record has
+  `startedFrom: {repo,ref,commit}`. Because the files can come from another host, Git commands that pi-console runs in such a
+  worktree, or in a child workspace of it, run no hooks, fsmonitor command or external diff, and integrating a child workspace into it
+  ignores merge drivers, as publishing does. The start is refused if a configured `clean`, `smudge` or `process` filter other than
+  Git LFS's standard commands applies to a file of the commit. This is checked in the new worktree before any file is checked out. With
+  `ancestor`, the branch may have moved on as long as it still contains the commit; checks use that.
+- **Shown to clients:** `src/thread-branches.ts` reads the workspace records, which outlive the process and the session. A project thread's
+  summary row has `branches` `[{repo,ref,commit,merged,deleted?}]`, at most 16, one per repository; `repo` is the remote as the project lists it.
+  The hub keeps them with the rest of the row, so `thread_list` and `thread_read` also show them for stopped threads and offline
+  hosts. `merged` is what the last deletion run in that checkout recorded. The `host.saved` preview and the
+  `host.delete` result list the `branches` that stay on a remote.
+
+##### Checks on another host
+
+A project's thread with the `workspace` tool also has `check_on_host` `{host?,run,expect}`. A plain `tools` list that names
+`workspace` includes it. Its permission rules are those of `publish`. The path of a check:
+
+1. The tool asks its own service whether the check can run (`check_target`), publishes the active workspace, and stores the request
+   (`check`). It returns at once. Refused before anything is pushed: no active workspace, an archived project, a repository outside the project, no
+   named host where the repository has no `checks` host, the thread's own host, and a host without a checkout. The hub also refuses
+   names that are not registered or are disabled. Other hosts do not know the names, so there the hub's answer arrives as a message.
+2. The request waits in `reports` until the hub collects it. At most 256 can wait. Its ID, derived from the tool call, becomes the ID of the check
+   thread, so repeating any step starts nothing twice. The hub stores the start before it acknowledges the request.
+3. The hub sends `thread.start` with `check`. The session is created in the user's checkout. After the access and integration
+   modes, and before the task is delivered, the private operation `workspace.checkout` creates the worktree in the thread's own Pi process
+   with `createBranchWorkspace` and moves the session there without starting a turn. After a retry or a restart it finds the worktree
+   of the first attempt. If the branch no longer contains the commit, or the worktree cannot be created, nothing is run.
+4. The report of a check thread goes to the thread that asked: `HubStore.receive` stores it as delivered to the coordinator, and queues a
+   `thread.message` with the report's ID in the same transaction. A start that fails or is cancelled is answered the same way and never needs to be
+   dismissed. If the asking thread is archived or deleted by then, the result is only kept for `thread_read`. A thread that has left the
+   project still gets it.
+
+Every check has one result, with two exceptions. A check with a long background command can send an interim report first, like any
+thread. And after cancelling a start that was sent but not confirmed, which the message says, a real result can still arrive.
+
+The answer starts a turn in the asking thread, which is reported to the coordinator like any turn after a project message, also for a thread
+the user started. Its earlier turn, which ended while the check was pending, has its own report.
+
+A check thread has `check: true`, origin `coordinator`, edit access, integration mode `ask`, the host's default model and the project's
+tools without `workspace`. The service refuses its requests to publish or to start checks, and clients' workspace operations, clones, forks,
+handoffs and project changes. The coordinator cannot message it.
+
+Once its result is stored, the service stops the thread, removes its worktree and archives it. This waits until no client has had it open for a
+minute, for a minute after a service restart, so that clients can reconnect, and while another session on the host is starting or switching
+workspaces, for example at a trust question. Its edits stay in the workspace's `result.patch` until workspace cleanup removes that record. A
+failure is logged as `check_cleanup_failed` and not tried again until the service restarts; the 7-day workspace cleanup still applies.
+Unarchived checks are archived again after a restart. A check whose edit subagent was never accepted stays until that worker is closed or the
+service restarts.
+
+Limits: `run` and `expect` 16 KiB each. Git commands in a service session end after 10 seconds, and those that use the network after 30, so a
+very large checkout can fail; the asking thread is told.
+
+##### Coordinator
+
+A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_list`,
+`thread_read`, `thread_cancel`, `project_memory` and `project_instructions`, plus `--no-mcp`. This follows from the stored
+role at every start, whatever the user's settings add. Side chats, workspaces, workers, cloning, forking and handoff are refused.
+
+The tools call the service through the private channel of the `team` tool. The calling session, and so its project, is the one
+that owns the process, never a field of the request. `thread_start` and `thread_message` use an ID derived from the tool call, so
+repeating that request does nothing more. Only `project_instructions` asks the user: it shows the change as a diff in every
+access mode, including auto and full, and waits until someone answers. The change must quote the current `revision`, which is
+checked before asking and again when writing. `thread_read` returns the last 5 reports and the latest reply, each cut to 8 KiB
+with a marker.
+
+##### Hub link
+
+The hub keeps one outbound connection to each enabled remote host in its hosts file, with the same
+host ID checks as remote notifications and a backoff of up to 30 seconds. Thread hosts never dial the hub. A host without the
+`projects` capability, or one that is a hub itself, is logged as `project_host_error` and gets no project
+methods. A hub without any project makes no connections. Every 5 seconds, and whenever a project, a request or a
+project thread changes, the hub does the following for each connected host:
+
+1. Mirror each project whose `contentRevision` that host has not confirmed on this connection. A refused
+   or oversized project becomes a `hostErrors` entry and is tried again only after it changes or the host reconnects.
+2. Send queued starts and messages, in order for each thread. They wait while the project is archived,
+   malformed or not mirrored.
+3. Collect reports, store them, then acknowledge them.
+
+A temporary refusal in step 1 or 2 is also shown in `hostErrors`, logged once, and tried again after 30 seconds. An
+edit of the project or a reconnect tries its copy again at once.
+
+The hub's own threads take steps 2 and 3 in process. Hosts are asked for reports, so one can take 5 seconds to arrive.
+
+A start runs on the host named in the request, else the repository's `host`, else the hub, and never on another one
+instead. An unknown or disabled host, or a missing checkout path, is refused at once, and so is a message to a thread on
+a host that was removed or disabled. A host without a pinned ID that has not connected since the hub started is also waited for. By name, this needs
+an earlier request to that name, and exactly one registered host that has the name now; if the ID from that request belongs to another registered
+host, the name is refused. By ID, such as a project's default host, a removed host cannot be told from one that was not reached yet, so the start waits until it is cancelled. If a host without a pinned ID is renamed and another new host takes its old name before the hub has reached either, a request by that name can wait for the renamed one; it can be cancelled. Messages queued before that stay queued and are sent if the host returns; they are
+not shown in the summary. A request that a host refuses for good
+becomes an `error` report to the coordinator.
+
+A report starts a turn in the project's coordinator, which is created, unarchived or resumed as needed. It is the same
+custom message, with `details: {id,from:"thread",threadId,name,host,outcome,summary?,text,time}`. Reports of an
+archived project are held and delivered in order once it is unarchived. Reports of a deleted project are never delivered.
+
+There is no delete operation. Removing a project's directory on the hub fails its queued requests, whether or not their hosts are connected, but leaves
+the copies on other hosts, which can be removed by hand.
+
+The hub's tables are also in `projects.sqlite`. `hub_requests` has a row per request: `queued` (with `sent` once
+it may have reached the host), `accepted`, `started`, `failed`, `cancelled` or `dismissed`. `requester` names the thread a check
+belongs to. At most 256 can be queued, not counting the results of checks. `hub_reports` is `waiting` or `delivered`; the newest 2,000 delivered ones are kept, and at most
+1,000 per project wait, beyond which the oldest are dropped and logged. `hub_threads` keeps each remote host's last known threads for when it is offline.
+An older build cannot use the project features of an upgraded `projects.sqlite`; its sessions keep working.
+
+Limits: tasks and messages 256 KiB; `project.yaml`, instructions and each memory 64 KiB; the memory index 200 lines and
+25 KiB; all memories of a project 1 MiB as JSON; 64 repositories. Remotes must be SSH, HTTP or git, without credentials.
+
+##### Migrating session groups
+
+`pi-console server migrate-projects [--apply]` runs on the hub, with its server running. It connects to every enabled
+remote host itself, needs no other service method than those above, and calls no model.
+
+- **Without `--apply`** it writes `<service root>/project-migration.yaml` (mode 0600), or adds what that file lacks, and
+  prints what would happen to the sessions of each host, archived ones included. No session or project changes.
+- **With `--apply`** it checks the whole file, creates missing projects, adds missing repositories and paths to existing ones,
+  then moves the sessions of one host after another with `host.organize`. A mistake in the file is refused before any change,
+  with its key or line. The name, color, tools and instructions of an existing project never change.
+
+```yaml
+version: 1
+hosts:                       # the names used below; the IDs must match the connected hosts
+  localhost: 11111111-1111-4111-8111-111111111111
+  laptop: 0b6f2c1e-5d0a-4c7e-9a43-2f1d8e7c6b50
+projects:                    # project ID: the fields of project.edit's create action, with host names in paths
+  pi-console:
+    name: pi-console
+    color: "#81c8be"
+    repos:
+      - remote: git@github.com:inwonakng/pi-console.git
+        paths:
+          localhost: /home/me/pi-console
+          laptop: /Users/me/pi-console
+groups:                      # group on any host: project ID or null
+  pi-console: pi-console     # localhost 86, laptop 30
+ungrouped:                   # sessions without a group, by host and directory
+  localhost:
+    /home/me/pi-console: pi-console
+    /home/me: null
+```
+
+- **Proposal:** each group with sessions becomes a project; groups whose names give the same ID share one, and the hub's
+  color wins. A repository is proposed for each directory on the hub that is the top of a checkout with a usable `origin`; a
+  worktree counts as its main checkout, and credentials are removed from the URL. A checkout named like the group comes first, even if
+  only sessions outside the group use it. On another host only the directory name is
+  compared with the hub's, so check those paths. A group without a repository whose sessions on the hub share one directory gets the text of that
+  directory's `AGENTS.md` and `.pi/SYSTEM.md` as instructions, and `defaultTools` from its `.pi/settings.json` as tools. An ungrouped directory gets
+  the project that has its repository, else `null`.
+- **Running it again** adds lines for new groups, directories and hosts, and a new host's paths. Edits, comments and `null`
+  stay; a deleted line is proposed again while a session without a project needs it. If the file is edited during the run, it is not written. A project that no line uses is not created.
+- **Left alone:** subagents, coordinators and checks, and any session that already has a project, unless this command put it there.
+  `<service root>/project-migration.json` records that, so changing a line and applying again moves those sessions, and
+  `null` takes them out again. A session that the user moved or took out by hand stays as it is. A session without a project that
+  this command never assigned follows its line, even if the user took it out of a project by hand, so check the preview. Without the
+  record, sessions assigned earlier count as changed by hand.
+- **Skipped, with a message:** hosts that are not connected or run an older build, sessions in the middle of a turn, and sessions a
+  host refuses. Run the command again for them; for a host that was not connected, first without `--apply`, to review its new lines. The exit status is 1 if something failed, but not for busy sessions and hosts that were not reached.
+
+The old group data stays in the catalog.
 
 Input is strict UTF-8/LF JSONL, limited to 2 MiB/request; output frames to 80 MiB for
 bounded materialized snapshots/recovery. There are 64 connections, 32 in-flight requests
@@ -672,6 +1061,18 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
   before a first prompt. `src/catalog-storage.ts` defines the schema, validates
   and converts the former service JSON catalog, and guards activation. Neither
   starts Pi or changes legacy editor-owned state.
+- `src/project-store.ts` reads and writes project files on one host; other hosts than the hub
+  only replace their mirror.
+- `src/thread-host.ts` delivers the hub's starts and messages to sessions and stores reports.
+  `src/thread-store.ts` holds its state; `src/thread-requests.ts` validates its requests. `src/thread-summaries.ts`
+  runs the summaries of the user's own conversation.
+- `src/unsaved-helper.ts` runs one fixed command in an unsaved Pi process, for host options and summaries.
+- `src/project-hub.ts` is the hub's side: mirrors, requests, reports, and the calls behind the coordinator's
+  tools. `src/host-links.ts` holds its connections and `src/hub-store.ts` its state. `src/project-database.ts`
+  opens `projects.sqlite` for both sides.
+  `src/project-definition.ts` validates `project.yaml` and `project.edit` requests.
+  `src/project-section.ts` writes the project section of the system prompt.
+- `src/project-migration.ts` is the `server migrate-projects` command, a client of the hub and of every other host.
 - `src/pi-records.ts` uses Pi's exported types and checks raw record envelopes.
   It is **not** an application-protocol validator or a client-command allowlist.
 

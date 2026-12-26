@@ -5,6 +5,7 @@ releases, see [Maintaining pi-console](../MAINTAINING.md).
 
 - [Conversation controls](#conversation-controls)
 - [Sessions and dialogs](#sessions-and-dialogs)
+- [Projects](#projects)
 - [tmux integration](#tmux-integration)
 - [Configuration](#configuration)
 - [Access modes](#access-modes)
@@ -28,9 +29,9 @@ by the service. `:PiHosts` / `<leader>ph` manages local or saved HTTP hosts. Sel
 a host, then "Attach current frontend" to switch this conversation frontend to it,
 or choose a connection, editing or forgetting action. `:PiCd` / `<leader>pD` chooses
 a directory on that host. These selections leave existing sessions running. Explicit remote
-launches accept `--remote http://HOST:8443`; remote creation selects a directory on
+launches accept `--remote http://HOST:8444`; remote creation selects a directory on
 that host, never this machine's cwd. Every service listens on all IPv4 interfaces,
-port `8443` by default (`server start/restart/enable --port PORT` overrides it). There
+port `8444` by default (`8443` for dev; `server start/restart/enable --port PORT` overrides it). There
 is no authentication or encryption: restrict access using your trusted network/VPN
 and firewall. `server status` reports candidate connection URLs. Forgetting a host
 only disconnects and removes its saved entry. See [service usage](../server/README.md).
@@ -76,7 +77,7 @@ To stop the current run, press Escape twice in the transcript buffer.
 
 Pi compacts model context automatically when it is nearly full. To hand off an
 idle session, use `<leader>pH` or `:PiHandoff` in Neovim, or **Handoff** under
-**Options** in the web UI. You can add optional instructions. Writing the
+**Session settings > Session actions** in the web UI. You can add optional instructions. Writing the
 briefing runs as a normal turn in the source session and can reuse its prompt cache.
 While it runs, you can't submit or queue input. Use the normal Stop action to
 cancel without creating a new session.
@@ -157,44 +158,53 @@ It lists open sessions, whether they're working, idle, done, or waiting for me,
 and their directories and workspaces. `Done` means a turn finished normally while
 I was elsewhere; focusing that conversation clears it to `Idle`. `Waiting` means
 an outstanding question or approval still needs a response. Reopened sessions
-start idle; unread status is not saved. Execution hosts store groups and pins;
-the overview and sidebar share local display ordering. Pins (``) stay within
-their groups. Press `p` in the list or `<leader>pp` in the session view to pin a
+start idle; unread status is not saved.
+
+Sessions are listed by [project](#projects), with threads of every host together and
+sessions without a project last, under `No project`. A project's row shows the status of
+its coordinator. The rows below it show problems, and threads that wait for a host or
+failed to start. In the overview, a session's second row also shows the branches it published.
+
+The overview and sidebar share a local display order. Pins (``) stay within
+their projects. Press `p` in the list or `<leader>pp` in the session view to pin a
 saved session and keep it visible after its window closes and across restarts,
-with status `Not Open`. Enter attaches here to an open session or explicitly
+with status `Stopped`. Enter attaches here to an open session or explicitly
 resumes a stopped pin on its owning host.
-Unpinning a closed session hides it, without removing its history or group assignment.
+Unpinning a closed session hides it, without removing its history or project.
 
 Both lists use the same controls:
 
 | Binding | Action |
 |---|---|
-| `j` / `k`, arrows | Select a group or session; skip display-only rows |
-| `Tab` | Expand/collapse a group or a session's running subagents |
-| `Enter` | Focus/reopen a session, or expand/collapse a group |
-| `J` / `K` | Move a session within its group, or reorder a selected group |
-| `<leader>ga` | Assign a session to an existing/new group; on a header, create an empty group |
-| `<leader>gr` | Rename the selected group or the selected session's group (except Ungrouped) |
-| `<leader>gc` | Change the selected group's color from the palette or a custom `#rrggbb` (except Ungrouped) |
+| `j` / `k`, arrows | Select a project, a session or a row below a project |
+| `Tab` | Expand/collapse a project or a session's running subagents |
+| `Enter` | Open a project's coordinator, focus/reopen a session, or show a problem or waiting start in full |
+| `J` / `K` | Move a session within its project, or reorder a selected project |
+| `n` or `<leader>pn` | Start a thread yourself in the selected project |
+| `<leader>pN` | Overview only: new conversation with the selected session's host, directory and project |
+| `<leader>gs` | Overview only: search the project's sessions, including stopped ones |
+| `<leader>ga` | Move a session to a project or to none |
+| `<leader>gn` | Create a project |
+| `<leader>gr` / `<leader>gc` | Rename the project / change its color |
+| `<leader>gi` / `<leader>ge` | Edit the project's instructions / its repositories, tools and merge setting |
+| `<leader>gm` | Read one of the project's memories |
+| `<leader>gx` / `<leader>gu` | Archive the project / unarchive one from a list |
 | `p` | Toggle a session's pin |
-| `dd` | Kill/close a session, or delete a group without killing its sessions |
+| `dd` | Kill/close a session, cancel a waiting start, or dismiss a failed one |
+| `H` | Show one host only |
 | `<leader>?` | Show the list's keys |
 
-Deleting a group asks for confirmation and moves its sessions on connected hosts,
-including closed sessions, to Ungrouped. Pins are preserved.
-Ungrouped cannot be deleted or reordered and stays last;
-it hides when empty. Explicit groups remain even when empty. Closing an unpinned
-session hides its row but preserves its group and position for reopening.
-Hosts give each new group the least-used palette color. The color shows on group
-headers, as a side bar on session rows, and after the project in the session header.
+Project keys act on the project of the selected row. Closing an unpinned session hides
+its row but preserves its project and position for reopening. The project's color shows
+on its row, as a side bar on session rows, and after the directory in the session header.
 
-Collapsed groups show session-status icon counts. Collapsed sessions show their
+Collapsed projects show session-status icon counts. Collapsed sessions show their
 running-subagent count; expanded sessions show one display-only row per running
 subagent. Collapse state is independent in each viewer. These are highlight-only
 lists, with the normal cursor restored in inputs and dialogs. Ordinary Neovim
 scrolling is unchanged; there are no Shift-Enter or Ctrl-x list bindings.
 The overview also provides `/` to filter and `c` to clear the filter. Filtering
-hides groups without matching sessions but never deletes them. I keep the overview
+hides projects without a match. I keep the overview
 bound to `<prefix>o` so I don't have to remember where each conversation lives.
 
 <details>
@@ -280,6 +290,196 @@ separately installed extension.
 
 </details>
 
+## Projects
+
+A project keeps related sessions together, across directories and hosts. It has
+instructions, repositories, settings and a memory that its sessions share.
+
+- A **thread** is an ordinary session that belongs to a project. It works in one
+  directory on one host. You can open any thread and talk to it.
+- The **coordinator** is one special session per project. Tell it what you want done: it
+  starts threads for the work, reads their reports and keeps the memory. It has no file,
+  shell or web tools.
+- The **hub** is the one host that stores the projects and runs their coordinators.
+
+Projects are optional. Without a hub, every session is under `No project`.
+[PROJECTS.md](PROJECTS.md) explains the design, and the
+[service reference](../server/README.md#projects) has the files, limits and exact rules.
+For the browser, see the [web UI](../web/README.md#behavior).
+
+### Set up the hub
+
+Choose a host that is usually on. Update pi-console on all your hosts, then add this to
+`config.yaml` (`config-dev.yaml` for dev) on that host only:
+
+```yaml
+server:
+  projects:
+    hub: true
+```
+
+Run `pi-console server restart` there. Threads can run on the hub and on every enabled
+host in the hub's own [hosts file](#configuration). To see the projects elsewhere, add
+the hub to the hosts of that machine.
+
+- After the update, reopen running frontends and reload web pages.
+- Don't share the hub's config file with other machines, for example through a dotfiles
+  repository. Each of them would become a hub.
+- A version without projects doesn't start while `server.projects` or `thread-report` is set.
+  Remove both before you go back to one.
+
+### Create a project
+
+Press `<leader>gn` in the overview and enter a name and an ID. The ID is used in file and
+branch names and can't be changed later. Then press `<leader>ge` to add repositories:
+
+```yaml
+merge: ask
+tools: []
+repos:
+  - remote: git@github.com:me/app.git
+    paths:
+      <host ID>: /home/me/app
+    host: <host ID>
+    checks: <host ID>
+```
+
+- `paths` has the checkout on each host. The IDs of your hosts are listed at the top of the text.
+- `host` is where the coordinator starts threads for this repository unless you name
+  another host. Without it, that is the hub.
+- `checks` is the host for [checks](#check-on-another-host). Both are optional.
+- `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
+  or `allowed-push` to also commit and push.
+- `tools` is empty for your default tools. Plain names are the only tools a thread gets;
+  `+name` and `-name` change the defaults. For example, `[+workspace]` turns on the
+  [workspace tool](#bundled-pi-extensions) for this project.
+
+A project needs no repository. Its threads then start in a directory that pi-console keeps
+for the project on each host.
+
+Here and in the instructions, `:w` saves to the hub. If someone changed the same text
+there meanwhile, yours is kept and the current version opens beside it: merge, then `:w`
+again. `:w FILE` only writes a copy. Unsaved text survives closing the pane and is offered
+the next time.
+
+`<leader>gx` archives a project. It is hidden except while one of its threads is running,
+and its reports wait until you unarchive it with `<leader>gu`.
+
+### Talk to the coordinator
+
+Press Enter on a project, or `<leader>gg` in one of its threads. The first time, this
+creates the coordinator. Describe the work as you would to any session. You can name a
+host, ask how a thread is doing, or have it send a thread a follow-up.
+
+Threads that it starts appear in the project and can edit files in their workspace. Each one
+reports back when it is done, which starts a turn in the coordinator. Messages between them
+never count as your approval, so permission questions still come to you. The coordinator can't
+stop a running thread; open the thread and stop it there.
+
+A coordinator can't be cloned, forked, handed off or moved, and has no side chat or workspace.
+
+### Start a thread yourself
+
+Press `n` on a project, or `<leader>pn` in its coordinator. Choose a host, then one of the
+project's checkouts there or another directory. In a thread, `<leader>pN` opens a new one
+with the same host, directory and project.
+
+`<leader>ga` moves an existing session to a project or to none. What was said before the
+move is not reported to the coordinator.
+
+### Instructions and memory
+
+Instructions are yours: what every session of the project should know or do. Edit them with
+`<leader>gi`. The coordinator can propose a change, but you always decide.
+
+Memory is the coordinator's: short notes about decisions and results. Every session sees the
+first line of each note and can read the rest. Ask the coordinator to add, correct or delete
+one. `<leader>gm` shows a note.
+
+Changes reach a session with its next turn.
+
+### Reports
+
+A thread that works for the coordinator reports by itself when it is done, including its
+subagents and background commands. What you discuss with a thread yourself is summarized for
+the coordinator after the thread was idle for an hour. Press `<leader>gp` in the thread to
+report now. If there is nothing new or nothing worth keeping, no report is made.
+
+The summary is written by a model of the provider that the thread used last, by default the
+cheapest one. Set `thread-report.provider-models` on the thread's host to choose another; see the
+[example configuration](../pi/pi-console-config.example.yaml).
+
+### Threads on other hosts
+
+If the coordinator starts a thread on a host that is offline, the start waits. The project
+shows it as `Waiting for <host>`, and it runs when the host returns, never on another host.
+`dd` cancels a waiting start or dismisses a failed one, and Enter shows why it failed.
+
+If the hub is offline, the last known projects are marked `offline`. Threads on connected
+hosts keep working, but you can't open coordinators or change projects.
+
+### Publish a branch
+
+When another host needs unfinished work, a thread can push its active workspace to a branch
+of its own, `pi/<project>/<thread-name>-<short-id>`. Ask for it, or let the agent use
+`workspace action=publish`. This integrates nothing and leaves your checkout alone. The
+remote must belong to one of the project's repositories, and a branch that someone else
+changed is not overwritten.
+
+- **Your uncommitted edits** are not published. Where the thread changed the same lines,
+  nothing is pushed and the conflict is reported. One case can't be told apart: if the thread
+  copies uncommitted text of yours to another place, or moves an untracked file of yours and
+  rewrites most of it, that text counts as the thread's work and is published.
+- **Your commits** that the remote does not have are shown to you first, in every access mode.
+- **Access modes:** otherwise `edit`, `auto` and `full` publish without asking, `ask` asks,
+  and `readonly` refuses.
+
+The remote branch is deleted once all its work is integrated, committed and pushed. If you
+push later, it goes the next time a thread enters or integrates a workspace in that
+checkout. It stays when its work is not merged, was undone or reverted, or when someone else
+changed it. An integration that you committed yourself is not recognized; delete that branch
+yourself. Archiving or deleting the thread keeps the branch. Discarding a workspace asks
+about it, and keeps it when no question is shown, as in integration mode `allowed`.
+
+Undo and revert do not bring back a deleted branch. Its last commit stays in your checkout
+for at least 7 days, in `refs/pi/workspaces/<id>/thread-branch`.
+
+### Check on another host
+
+A thread can have something checked on another host, for example a test that only runs on a
+Mac. Ask for it; the agent uses `check_on_host`. This publishes the active workspace as above,
+and a separate thread on that host runs the check at exactly that commit. The result comes
+back as a message. If the host is offline, the check waits for it. Without a named host, the
+repository's `checks` host is used.
+
+The check has its own worktree with edit access, without your ignored files or installed
+dependencies. If a command needs approval, such as for network access, that thread waits for you.
+Its edits are never integrated. When it is done and nobody has it open, its worktree is
+removed and the thread is archived. If the branch was deleted or restarted before the check
+began, nothing is run and the thread that asked is told so.
+
+### Moving from groups to projects
+
+Projects replace session groups. To turn your groups into projects:
+
+1. Update pi-console on every host and [set up the hub](#set-up-the-hub).
+2. On that host, with your other hosts connected, run `pi-console server migrate-projects`.
+   It writes a file with a proposal, prints its path and what would happen to your sessions,
+   and changes nothing else.
+3. Review the file. It has a line for each group, and for each directory with ungrouped
+   sessions, with a project ID or `null` for no project. Check the project IDs, which can't be
+   changed later, and the repositories and paths. To leave sessions without a project, write
+   `null`: a line you delete is proposed again. Run the command again to see the effect of your edits.
+4. Run `pi-console server migrate-projects --apply`.
+5. When another host is connected later, or sessions were busy, do steps 2 to 4 again.
+   Your edits are kept, and new lines are added for you to review.
+
+Sessions keep their history, directory and pin, and their earlier conversation is not
+summarized. To correct a line, change it and apply again: only sessions that this command
+assigned are moved, not those you moved yourself. A session without a project that this
+command never assigned follows its line, even if you took it out of a project by hand, so
+check the preview. For dev, use `pi-console-dev`.
+
 ## tmux integration
 
 Run this once to enable the installed release's shortcuts:
@@ -312,7 +512,7 @@ other session on the same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
 `pi-console` or `pi-console-dev` there. `<leader>pN` opens a new conversation tab
-in that same tmux session, inheriting the current host and workspace directory.
+in that same tmux session, inheriting the current host, workspace directory and project.
 Its worker starts immediately; closing it before any work is accepted removes the unused session. `<prefix>G` always
 creates in the channel's central agents session and opens its popup when invoked
 from another session; `<prefix>g` toggles access to that popup.
@@ -372,7 +572,7 @@ or use `:PiHosts` to manage connections. Saved file changes are picked up automa
 version: 1
 hosts:
   - alias: workstation
-    remote: http://workstation:8443
+    remote: http://workstation:8444
 ```
 
 Only an endpoint is needed: `remote` for an HTTP origin or `root` for an absolute
@@ -584,7 +784,8 @@ continuously until session shutdown, including while idle. Set it back to
 
 Project trust controls loading project configuration and executable resources.
 It is separate from the access modes above; `AGENTS.md` alone does not require
-trust approval.
+trust approval. "Project" here means the directory Pi works in, not one of your
+[projects](#projects).
 
 When a project needs a decision, agent work waits for you to trust the project,
 trust its parent folder, trust it for this conversation, or decline. The dialog
@@ -613,7 +814,7 @@ Preserve any existing tool choices. A trusted project's `.pi/settings.json` can
 disable these tools with `-spawn`, `-spawn_control`, and `-workspace`.
 Tool selection is separate from permissions.
 
-Workers are sessions under their orchestrator, not separate groups or pins.
+Workers are sessions under their orchestrator, not separate threads or pins.
 Expand the orchestrator in the overview and open a worker to see its own
 conversation. In Neovim, `<leader>pS` lists workers with session, board, join and
 stop actions; in a worker it returns to the parent.
@@ -641,6 +842,9 @@ status for the worktree and origin after this session's sandbox commands finish
 cleanup. Use it to check unexpected files reported by sandboxed `git status`:
 Linux sandbox protection placeholders can appear only in the command's view.
 
+In a project's thread, the agent can also [publish its work to a branch](#publish-a-branch)
+and [have it checked on another host](#check-on-another-host). Both need the workspace tool.
+
 The bundled `researcher`, `reviewer`, and `verifier` profiles start with
 read-only access. The orchestrator can raise a live worker to edit access, or
 change its model or thinking level, with `spawn_control action=configure`.
@@ -649,7 +853,7 @@ change its model or thinking level, with `spawn_control action=configure`.
 override user profiles, which override bundled profiles with the same name.
 
 The package also includes the `orchestration` skill for single delegations and
-approved projects. Discover role/model defaults with `spawn_control action=models`.
+approved tasks. Discover role/model defaults with `spawn_control action=models`.
 See [orchestration and role models](ORCHESTRATION.md) for the YAML schema,
 selection precedence, sequential writing/review, and personal-skill migration.
 

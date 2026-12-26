@@ -7,7 +7,8 @@ local list_cursor = require("pi-integration.list-cursor")
 local icons = require("pi-integration.status-icons")
 local statusline = require("pi-integration.statusline")
 local local_activity = require("pi-integration.local-activity")
-local group_colors = require("pi-integration.group-colors")
+local project_colors = require("pi-integration.project-colors")
+local project_layout = require("pi-integration.project-layout")
 local session_navigation = require("pi-integration.session-navigation")
 local M = {}
 local ns = vim.api.nvim_create_namespace("pi-overview")
@@ -85,19 +86,21 @@ local function metadata(entry)
 	local host = text(entry.location) ~= "" and text(entry.location) or text(entry.host_name)
 	return {
 		status = text(entry.status),
-		project = vim.fn.fnamemodify(entry.cwd, ":t"),
+		directory = vim.fn.fnamemodify(entry.cwd, ":t"),
 		workspace = workspace_label(entry),
 		host = host .. (entry.connected == false and " (unreachable)" or ""),
 		controller = controller_label(entry),
+		branches = entry.branches and #entry.branches > 0 and "branch: " .. table.concat(session_list.branch_labels(entry), ", ") or nil,
 	}
 end
 
 local function metadata_line(values)
 	return table.concat({
 		values.status,
-		values.project .. "@" .. values.workspace,
+		values.directory .. "@" .. values.workspace,
 		"host: " .. values.host,
 		"controller: " .. values.controller,
+		values.branches,
 	}, " · ")
 end
 
@@ -171,7 +174,7 @@ function M.open(config)
 		vim.api.nvim_buf_clear_namespace(list_buf, selection_ns, 0, -1)
 		local row = vim.api.nvim_win_get_cursor(list_win)[1]
 		local node = rows[row]
-		if not node or node.kind == "group" then return end
+		if not node or node.kind ~= "session" and node.kind ~= "subagent" then return end
 		if rows[row - 1] == node then row = row - 1 end
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(list_buf, selection_ns, line - 1, 0, {
@@ -191,19 +194,19 @@ function M.open(config)
 			require("pi-integration.logs").notify("Could not refresh sessions: " .. text(entries or err), vim.log.levels.WARN, { key = "overview-refresh", title = "Pi overview" })
 			return
 		end
-		-- Compact empty named groups above the trailing Ungrouped section.
-		local ordered_nodes, empty_groups = {}, {}
-		local ungrouped_start
+		-- Compact empty projects above the trailing sessions without a project.
+		local ordered_nodes, empty_projects = {}, {}
+		local unassigned_start
 		for index, node in ipairs(nodes) do
-			if node.kind == "group" and node.id == "Ungrouped" then
-				ungrouped_start = index
+			if node.kind == "project" and node.id == project_layout.NONE then
+				unassigned_start = index
 				break
 			end
-			local destination = node.kind == "group" and #node.entries == 0 and empty_groups or ordered_nodes
+			local destination = node.kind == "project" and session_list.empty(node) and empty_projects or ordered_nodes
 			table.insert(destination, node)
 		end
-		vim.list_extend(ordered_nodes, empty_groups)
-		if ungrouped_start then vim.list_extend(ordered_nodes, nodes, ungrouped_start) end
+		vim.list_extend(ordered_nodes, empty_projects)
+		if unassigned_start then vim.list_extend(ordered_nodes, nodes, unassigned_start) end
 		nodes = ordered_nodes
 		select_last_focused = false
 		rows = {}
@@ -225,13 +228,20 @@ function M.open(config)
 		local cursor, nearest_row, focused_row
 		local previous_empty = false
 		for _, node in ipairs(nodes) do
-			local empty_group = node.kind == "group" and node.id ~= "" and #node.entries == 0
-			if node.kind == "group" and #starts > 0 and not (empty_group and previous_empty) then table.insert(lines, "") end
-			previous_empty = empty_group
+			local empty_project = node.kind == "project" and node.id ~= project_layout.NONE and session_list.empty(node)
+			if node.kind == "project" and #starts > 0 and not (empty_project and previous_empty) then table.insert(lines, "") end
+			previous_empty = empty_project
 			local row = #lines + 1
-			if node.kind == "group" then
-				table.insert(lines, session_list.group_label(node))
-				highlight(row, 0, #lines[row], group_colors.highlight(node.id, nil, true) or "Title")
+			if node.kind == "project" then
+				local label, status = session_list.project_label(node)
+				table.insert(lines, label)
+				highlight(row, 0, #label, project_colors.highlight(node.color, true))
+				if status then highlight(row, status[1], status[2], status[3]) end
+			elseif node.kind == "start" or node.kind == "problems" then
+				local text_row, hl = session_list.notice_row(node)
+				table.insert(lines, text_row)
+				highlight(row, 0, #text_row, hl)
+				table.insert(stripes, { row = row - 1, color = node.color })
 			elseif node.kind == "subagent" then
 				local worker_rows = session_list.worker_rows(node, { access = access_indicator, details = {
 					function(run) return vim.fn.fnamemodify(node.entry.cwd, ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
@@ -240,7 +250,7 @@ function M.open(config)
 				for offset, worker_row in ipairs(worker_rows) do
 					table.insert(lines, worker_row[1])
 					for _, span in ipairs(worker_row[2]) do highlight(row + offset - 1, span[1], span[2], span[3]) end
-					table.insert(stripes, { row = row + offset - 2, group = node.group })
+					table.insert(stripes, { row = row + offset - 2, color = node.color })
 					rows[row + offset - 1] = node
 				end
 			else
@@ -258,10 +268,10 @@ function M.open(config)
 				local metadata_prefix = lead .. indicators .. "  "
 				local metadata_text = metadata_prefix .. metadata_line(values)
 				table.insert(lines, metadata_text)
-				table.insert(stripes, { row = row - 1, group = node.group })
-				table.insert(stripes, { row = row, group = node.group })
+				table.insert(stripes, { row = row - 1, color = node.color })
+				table.insert(stripes, { row = row, color = node.color })
 				highlight(row + 1, #metadata_prefix, #metadata_prefix + #values.status, icons.highlight(entry.status))
-				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.project + #"@"
+				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.directory + #"@"
 				local workspace_end = workspace_start + #values.workspace
 				highlight(row + 1, #metadata_prefix + #values.status, workspace_start, "PiOverviewMetadata")
 				highlight(row + 1, workspace_start, workspace_end, values.workspace == "local" and "PiWorkspaceLocal" or "PiWorkspaceActive")
@@ -289,7 +299,7 @@ function M.open(config)
 		for _, hl in ipairs(highlights) do
 			vim.api.nvim_buf_set_extmark(list_buf, ns, hl.row, hl.first, { end_col = hl.last, hl_group = hl.group })
 		end
-		for _, stripe in ipairs(stripes) do group_colors.stripe(list_buf, ns, stripe.row, stripe.group) end
+		for _, stripe in ipairs(stripes) do project_colors.stripe(list_buf, ns, stripe.row, stripe.color) end
 		-- Preserve ordinary scrolling; only reveal selection if its row moved.
 		local height = vim.api.nvim_win_get_height(list_win)
 		if cursor < view.topline then
@@ -389,27 +399,22 @@ function M.open(config)
 		control_selected("toggle_notifications")
 	end, "Toggle selected conversation notifications")
 	map("<leader>s", function() require("pi-integration.service-hosts").history_picker() end, "Pick session")
-	local function selected_group()
-		local node = selected()
-		return node and (node.kind == "group" and node.id or node.group) or nil
-	end
 	map("<leader>gs", function()
-		local group = selected_group()
-		if not group then
-			require("pi-integration.logs").notify("Select a group or conversation first", vim.log.levels.WARN, { title = "Pi overview" })
+		local node = selected()
+		if not node then
+			require("pi-integration.logs").notify("Select a project or conversation first", vim.log.levels.WARN, { title = "Pi overview" })
 			return
 		end
-		require("pi-integration.service-hosts").history_picker(nil, { all_hosts = true, group = group })
-	end, "Search group sessions (including stopped)")
-	local function new_conversation()
-		require("pi-integration.service-hosts").new_conversation(selected_group())
-	end
-	map("<leader>pn", new_conversation, "New conversation with chosen host/project")
-	vim.api.nvim_buf_create_user_command(list_buf, "PiNew", new_conversation, {})
+		hosts.history_picker(nil, { all_hosts = true, project_id = node.section })
+	end, "Search project sessions (including stopped)")
+	vim.api.nvim_buf_create_user_command(list_buf, "PiNew", function()
+		local node = selected()
+		hosts.new_conversation(node and node.section)
+	end, {})
 	map("<leader>pN", function()
 		local entry = require_selected()
-		if entry then report(require("pi-integration.service-hosts").new_in_project(entry)) end
-	end, "New conversation in selected project")
+		if entry then report(hosts.new_in_directory(entry)) end
+	end, "New conversation in selected directory")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Help", "", "## Keys", "" }
 		for _, spec in ipairs(mapping_specs) do

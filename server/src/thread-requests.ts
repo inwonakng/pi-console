@@ -1,0 +1,183 @@
+import { INSTRUCTIONS_BYTES, projectDefinition, validDisplayName, validInstructions, validMemoryName, validProjectId, type ProjectDefinition } from "./project-definition.js";
+import { object } from "./pi-records.js";
+import { CommandError } from "./session-commands.js";
+import { validNative } from "./session-operations.js";
+
+/** Fits MAX_REQUEST even when every byte is escaped. */
+export const THREAD_TEXT_BYTES = 256 * 1024;
+export const REPORT_BYTES = 32 * 1024;
+/** Of each text in a check request, so that a page of reports stays small. */
+export const CHECK_TEXT_BYTES = 16 * 1024;
+const MEMORIES = 200;
+const MEMORY_BYTES = 64 * 1024;
+
+export type ThreadStart = {
+  threadId: string; projectId: string; name: string;
+  /** One of the project's repositories; null runs in the project's home directory. */
+  repo: string | null;
+  task: string;
+  model?: { provider: string; modelId: string };
+  thinking?: string;
+  /** Check this commit of a thread's branch, in a worktree of its own. */
+  check?: { ref: string; commit: string };
+};
+/** Where a result comes from. */
+export type ReportSource = { threadId: string; name: string; host: string; outcome: ThreadReport["outcome"] };
+export type ThreadMessage = { messageId: string; threadId: string; text: string;
+  /** This is the result of a check the thread asked for, not a message from the coordinator. */
+  report?: ReportSource };
+export type ThreadReport = {
+  id: string; projectId: string; threadId: string;
+  outcome: "completed" | "error" | "aborted";
+  /** A summary of the user's own conversation in the thread, not the result of a task. */
+  summary?: true;
+  text: string; time: string;
+};
+/** A thread asks for a check on another host. It waits among the reports until the hub collects it, and its ID becomes the ID
+ * of the check thread. */
+export type CheckRequest = { id: string; projectId: string; threadId: string; time: string;
+  check: { name: string;
+    /** As the thread named it: only the hub knows the names. Without it, the repository's `checks` host. */
+    host?: string;
+    repo: string; ref: string; commit: string; run: string; expect: string } };
+export type MirrorMemory = { name: string; content: string };
+/** Without content it only asks whether the copy is current. */
+export type ProjectMirror = { projectId: string; contentRevision: string;
+  content?: { definition: ProjectDefinition; instructions: string; memories: MirrorMemory[] } };
+
+const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const text = (value: unknown, limit: number): value is string => typeof value === "string" && !!value.trim()
+  && Buffer.byteLength(value) <= limit && !value.includes("\0");
+const validOutcome = (value: unknown): value is ThreadReport["outcome"] => ["completed", "error", "aborted"].includes(String(value));
+/** The form of `threadBranchRef`. A branch keeps its name when its thread moves, so it can name another project; the host that
+ * uses it checks that the remote belongs to this one. */
+const branchCommit = (ref: unknown, commit: unknown): boolean => typeof ref === "string" && ref.length <= 256
+  && /^refs\/heads\/pi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref)
+  && typeof commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit);
+function fail(message: string): never { throw new CommandError("invalid_command", message); }
+function known(value: unknown, keys: string[]): asserts value is Record<string, unknown> {
+  if (!object(value) || Object.keys(value).some((key) => !keys.includes(key))) fail("Unknown field in a thread request");
+}
+
+/** Rebuilt in a fixed key order: the stored fingerprint covers the serialized value. */
+export function threadStart(value: unknown): ThreadStart {
+  known(value, ["threadId", "projectId", "name", "repo", "task", "model", "thinking", "check"]);
+  const { threadId, projectId, name, repo, task, model, thinking, check } = value;
+  if (!uuid(threadId)) fail("A thread ID must be a lowercase UUID");
+  if (!validProjectId(projectId)) fail("Invalid project ID");
+  if (!validDisplayName(name)) fail("A thread name must be trimmed text of at most 128 bytes");
+  if (repo !== null && (typeof repo !== "string" || !repo || Buffer.byteLength(repo) > 2048)) fail("repo must be one of the project's remotes, or null");
+  if (!text(task, THREAD_TEXT_BYTES)) fail(`A task must be text of at most ${THREAD_TEXT_BYTES / 1024} KiB`);
+  if (model !== undefined && (!object(model) || !validNative("model.set", model))) fail("Invalid model");
+  if (thinking !== undefined && !validNative("thinking.set", { level: thinking })) fail("Invalid thinking level");
+  if (check !== undefined) {
+    known(check, ["ref", "commit"]);
+    if (repo === null || !branchCommit(check.ref, check.commit)) fail("A check needs a repository, a thread branch and a full commit ID");
+  }
+  return { threadId, projectId, name, repo, task,
+    ...(object(model) ? { model: { provider: String(model.provider), modelId: String(model.modelId) } } : {}),
+    ...(thinking === undefined ? {} : { thinking: String(thinking) }),
+    ...(object(check) ? { check: { ref: String(check.ref), commit: String(check.commit) } } : {}) };
+}
+
+export function threadMessage(value: unknown): ThreadMessage {
+  known(value, ["messageId", "threadId", "text", "report"]);
+  const { messageId, threadId, text: body, report } = value;
+  if (!uuid(messageId) || !uuid(threadId)) fail("Message and thread IDs must be lowercase UUIDs");
+  if (!text(body, THREAD_TEXT_BYTES)) fail(`A message must be text of at most ${THREAD_TEXT_BYTES / 1024} KiB`);
+  if (report === undefined) return { messageId, threadId, text: body };
+  known(report, ["threadId", "name", "host", "outcome"]);
+  const { name, host, outcome } = report;
+  if (!uuid(report.threadId) || !text(name, 256) || !text(host, 256) || !validOutcome(outcome)) fail("Invalid report in a thread message");
+  return { messageId, threadId, text: body, report: { threadId: report.threadId, name, host, outcome } };
+}
+
+/** Also asked before the thread publishes. */
+export function checkTexts({ run, expect }: Record<string, unknown>): { run: string; expect: string } {
+  if (!text(run, CHECK_TEXT_BYTES) || !text(expect, CHECK_TEXT_BYTES)) fail(`What to run and what to expect must be text of at most ${CHECK_TEXT_BYTES / 1024} KiB each`);
+  return { run, expect };
+}
+
+/** From a thread's own extension. The service adds the thread and the project. */
+export function checkRequest(value: unknown): CheckRequest["check"] {
+  known(value, ["name", "host", "repo", "ref", "commit", "run", "expect"]);
+  const { name, host, repo, ref, commit } = value;
+  if (!text(name, 1024) || !text(repo, 2048) || !branchCommit(ref, commit)) fail("A check needs a repository, a thread branch and a full commit ID");
+  if (host !== undefined && !text(host, 256)) fail("Name the host with at most 256 bytes");
+  return { name, ...(host === undefined ? {} : { host }), repo, ref: String(ref), commit: String(commit), ...checkTexts(value) };
+}
+
+/** Where a check runs, or why it cannot run. `find` resolves the name or ID in the request, or an ID from the project; it
+ * leaves out the ID of a host that only the hub could know. */
+export function checkTarget<T extends { hostId?: string; alias: string }>(repos: ProjectDefinition["repos"], { repo, host }: Pick<CheckRequest["check"], "repo" | "host">,
+  from: string, find: (wanted: string, label: string) => T): T {
+  const checkout = repos.find(({ remote }) => remote === repo), wanted = host ?? checkout?.checks;
+  if (!checkout) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+  if (!wanted) throw new CommandError("resource_unavailable", "The project names no checks host for this repository, so the request must name a host");
+  const target = find(wanted, host === undefined ? "The repository's checks host" : `The host ${JSON.stringify(host)}`);
+  if (target.hostId === from) throw new CommandError("invalid_command", "The thread already runs on that host, so it can run the check itself");
+  if (target.hostId && !checkout.paths[target.hostId]) throw new CommandError("resource_unavailable", `The project has no checkout path for this repository on ${target.alias}`);
+  return target;
+}
+
+export function reportAcknowledgement(value: unknown): string[] {
+  known(value, ["reportIds"]);
+  const { reportIds } = value;
+  if (!Array.isArray(reportIds) || !reportIds.length || reportIds.length > 128 || !reportIds.every(uuid)) fail("reportIds must list 1 to 128 report IDs");
+  return reportIds;
+}
+
+export function threadRead(value: unknown): string {
+  known(value, ["threadId"]);
+  if (!uuid(value.threadId)) fail("A thread ID must be a lowercase UUID");
+  return value.threadId;
+}
+
+export function threadReport(value: unknown): string {
+  known(value, ["sessionId"]);
+  if (!uuid(value.sessionId)) fail("A session ID must be a lowercase UUID");
+  return value.sessionId;
+}
+
+export function threadCancel(value: unknown): { projectId: string; threadId: string } {
+  known(value, ["projectId", "threadId"]);
+  const { projectId, threadId } = value;
+  if (!validProjectId(projectId)) fail("Invalid project ID");
+  if (!uuid(threadId)) fail("A thread ID must be a lowercase UUID");
+  return { projectId, threadId };
+}
+
+/** What a thread host returned. Unknown fields are left out. */
+export function threadReports(value: unknown): { reports: (ThreadReport | CheckRequest)[]; more: boolean } {
+  if (!object(value) || !Array.isArray(value.reports) || typeof value.more !== "boolean") throw new Error("Invalid thread reports from this host");
+  return { more: value.more, reports: value.reports.map((report: unknown) => {
+    if (object(report) && report.check !== undefined && uuid(report.id) && uuid(report.threadId) && validProjectId(report.projectId)) {
+      return { id: report.id, projectId: report.projectId, threadId: report.threadId, time: String(report.time), check: checkRequest(report.check) };
+    }
+    if (!object(report) || !uuid(report.id) || !uuid(report.threadId) || !validProjectId(report.projectId)
+      || !validOutcome(report.outcome) || typeof report.text !== "string" || Buffer.byteLength(report.text) > REPORT_BYTES
+      || typeof report.time !== "string" || Number.isNaN(Date.parse(report.time))) throw new Error("Invalid thread report from this host");
+    const { id, projectId, threadId, outcome, summary, text, time } = report;
+    return { id, projectId, threadId, outcome, ...(summary === true ? { summary } : {}), text, time };
+  }) };
+}
+
+export function projectMirror(value: unknown): ProjectMirror {
+  known(value, ["projectId", "contentRevision", "content"]);
+  const { projectId, contentRevision, content } = value;
+  if (!validProjectId(projectId)) fail("Invalid project ID");
+  if (typeof contentRevision !== "string" || !/^[0-9a-f]{64}$/.test(contentRevision)) fail("Invalid content revision");
+  if (content === undefined) return { projectId, contentRevision };
+  known(content, ["definition", "instructions", "memories"]);
+  const { definition, instructions, memories } = content;
+  if (!object(definition)) fail("Invalid project definition");
+  if (!validInstructions(instructions)) fail(`Instructions must be text of at most ${INSTRUCTIONS_BYTES / 1024} KiB`);
+  if (!Array.isArray(memories) || memories.length > MEMORIES) fail(`A project has at most ${MEMORIES} memories`);
+  const names = new Set<string>();
+  for (const memory of memories as unknown[]) {
+    known(memory, ["name", "content"]);
+    if (!validMemoryName(memory.name) || names.has(memory.name) || !text(memory.content, MEMORY_BYTES)) fail("Invalid memory");
+    names.add(memory.name);
+  }
+  return { projectId, contentRevision, content: { definition: projectDefinition({ version: 1, ...definition }), instructions, memories } };
+}

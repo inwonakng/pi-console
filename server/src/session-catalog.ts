@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { HostOrganization, HostReceipt } from "./host-commands.js";
-import { lstat, open, realpath, statfs, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, open, realpath, rm, statfs, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -10,10 +10,10 @@ import { reconcileCommand, serviceInstallation } from "./service-paths.js";
 import { CommandError, type CommandReceipt, type StoredCommand } from "./session-commands.js";
 import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
 import { validEffectiveTitle } from "./session-rename.js";
-import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, leastUsedGroupColor, openStorage, privateDirectory, privateJson,
-  readManagedMetadata, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
+import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
+  readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
 export type { CatalogSession, Channel } from "./catalog-storage.js";
-export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived">;
+export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived" | "projectId" | "role" | "origin" | "check">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -117,8 +117,8 @@ export class SessionCatalog {
   list(): CatalogSession[] { return this.listSessions(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listSessions(false).map(({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived }) =>
-      ({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived }));
+    return this.listSessions(false).map(({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived, projectId, role, origin, check }) =>
+      ({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived, projectId, role, origin, check }));
   }
 
   listGroups(): { name: string; color?: string }[] {
@@ -152,6 +152,13 @@ export class SessionCatalog {
       return row ? JSON.parse(String(row.metadata)) as Omit<CatalogSession, "acceptedQueue"> : undefined;
     });
   }
+
+  /** Undefined for an ID this host never registered. */
+  find(id: string): CatalogSession | undefined { return this.findMetadata(id); }
+
+  projectMessages(id: string): ReturnType<typeof readProjectMessages> { return readProjectMessages(this.root, this.getMetadata(id)); }
+
+  reportPosition(session: CatalogSession): ReturnType<typeof readReportPosition> { return readReportPosition(this.root, session); }
 
   private withQueue(session: CatalogSession): CatalogSession {
     session.acceptedQueue = this.queue(session.id);
@@ -204,79 +211,95 @@ export class SessionCatalog {
     });
   }
 
-  private addGroup(group: string): void {
-    if (this.db.prepare("SELECT 1 FROM session_groups WHERE name=?").get(group)) return;
-    this.db.prepare("INSERT INTO session_groups(name, color) VALUES(?,?)").run(group, leastUsedGroupColor(this.db));
-  }
-
   async organize(command: HostOrganization, admission: () => void): Promise<void> {
+    const joining = command.action === "project" && command.projectId !== null ? this.findMetadata(command.sessionId) : undefined;
+    const baseline = joining && await readReportPosition(this.root, joining).catch((error: unknown) => {
+      if (object(error) && error.code === "ENOENT") return undefined; // Nothing to report either.
+      throw error;
+    });
     await this.serial(async () => {
-      let bytes = 4096;
-      if (command.action === "delete" || (command.action === "rename" && command.from !== command.to)) {
-        const from = command.action === "rename" ? command.from : command.group;
-        const row = this.db.prepare("SELECT count(*) AS count FROM sessions WHERE json_extract(metadata, '$.group')=?").get(from)!;
-        bytes += 4096 * Number(row.count);
-      }
-      await this.storageCapacity(bytes, false);
+      await this.storageCapacity(4096, false);
       this.transaction(() => {
         admission();
-        if (command.action === "assign" || command.action === "pin") {
-          const session = this.findMetadata(command.sessionId);
-          if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
-          if (session.parentSessionId) throw new CommandError("invalid_command", "Workers belong to their orchestrator");
-          if (command.action === "assign") {
-            if (command.group !== null) this.addGroup(command.group);
-            if (session.group === (command.group ?? undefined)) return;
-            if (command.group === null) delete session.group;
-            else session.group = command.group;
-          } else {
-            if ((session.pinned === true) === command.pinned) return;
-            if (command.pinned) session.pinned = true;
-            else delete session.pinned;
-          }
-          this.updateSession(session);
-          return;
+        const session = this.findMetadata(command.sessionId);
+        if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
+        if (session.parentSessionId) throw new CommandError("invalid_command", "Workers belong to their orchestrator");
+        if (command.action === "project") {
+          if (session.role) throw new CommandError("invalid_command", "A coordinator belongs to its project");
+          if (session.check) throw new CommandError("invalid_command", "A check belongs to the project of the thread that asked for it");
+          if (session.projectId === (command.projectId ?? undefined)) return;
+          if (command.projectId === null) { delete session.projectId; delete session.origin; delete session.projectBaseline; }
+          else { session.projectId = command.projectId; session.origin = "user"; session.projectBaseline = baseline; }
+        } else {
+          if ((session.pinned === true) === command.pinned) return;
+          if (command.pinned) session.pinned = true;
+          else delete session.pinned;
         }
-        if (command.action === "add") { this.addGroup(command.group); return; }
-        if (command.action === "color") {
-          this.db.prepare("UPDATE session_groups SET color=? WHERE name=?").run(command.color, command.group);
-          return;
-        }
-        const from = command.action === "rename" ? command.from : command.group;
-        const to = command.action === "rename" ? command.to : undefined;
-        const exists = this.db.prepare("SELECT 1 FROM session_groups WHERE name=?");
-        if (from === to || !exists.get(from)) return;
-        if (to !== undefined && !exists.get(to)) this.db.prepare("UPDATE session_groups SET name=? WHERE name=?").run(to, from);
-        else this.db.prepare("DELETE FROM session_groups WHERE name=?").run(from);
-        const updated = to === undefined
-          ? this.db.prepare("UPDATE sessions SET metadata=json_remove(metadata, '$.group') WHERE json_extract(metadata, '$.group')=?").run(from)
-          : this.db.prepare("UPDATE sessions SET metadata=json_set(metadata, '$.group', ?) WHERE json_extract(metadata, '$.group')=?").run(to, from);
-        this.transactionBytes += 4096 * Number(updated.changes);
+        this.updateSession(session);
       });
     });
   }
 
-  async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true; group?: string }, admission?: () => void,
-    worker?: { id: string; parentSessionId: string; name: string }): Promise<CatalogSession> {
+  /** The threads of all projects on this host, without archived ones. */
+  projectThreads(): CatalogSession[] {
+    return this.listSessions(false).filter(({ projectId, role, parentSessionId, archived }) => projectId && !role && !parentSessionId && !archived);
+  }
+
+  /** A project's coordinator, including a stopped or archived one. */
+  coordinator(projectId: string): CatalogSession | undefined {
+    return this.listSessions(false).find((session) => session.role === "coordinator" && session.projectId === projectId);
+  }
+
+  /** Its result is stored and its worktree is gone, so nobody has to confirm this. */
+  async archiveCheck(id: string): Promise<void> {
+    await this.change(() => {
+      const session = this.get(id);
+      if (!session.check || session.ownerEpoch) throw new Error("Only a stopped check is archived without a request");
+      session.archived = true;
+      session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
+      this.updateSession(session);
+    });
+  }
+
+  /** Opening a project is an explicit request for its coordinator, so it needs no archive receipt. */
+  async unarchiveCoordinator(id: string, admission: () => void): Promise<void> {
+    await this.change(() => {
+      admission();
+      const session = this.get(id);
+      if (session.role !== "coordinator") throw new Error("Only a coordinator is unarchived on open");
+      session.archived = false;
+      session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
+      this.updateSession(session);
+    });
+  }
+
+  async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true }, admission?: () => void,
+    fields?: Pick<CatalogSession, "parentSessionId" | "name" | "projectId" | "role" | "origin" | "check"> & { id?: string }): Promise<CatalogSession> {
     if (!isAbsolute(cwd)) throw new Error("Session cwd must be an absolute host directory");
     return this.serial(async () => {
       await this.storageCapacity(4096, false);
       const directory = await realpath(cwd);
       if (!(await lstat(directory)).isDirectory()) throw new Error("Session cwd must be a host directory");
-      const id = worker?.id ?? randomUUID();
-      if (worker && this.findMetadata(id)) throw new Error("Worker session already registered");
-      const session: CatalogSession = { ...worker, id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
-        group: host?.group, ...(host?.provisional ? { provisional: true } : {}) };
-      const file = await open(join(this.root, "sessions", `${id}.jsonl`), "wx", 0o600);
+      const id = fields?.id ?? randomUUID();
+      if (fields?.id && this.findMetadata(id)) throw new Error("Worker session already registered");
+      const session: CatalogSession = { ...fields, id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
+        ...(host?.provisional ? { provisional: true } : {}) };
+      const path = join(this.root, "sessions", `${id}.jsonl`);
+      // A thread start is retried with its ID, and an interrupted attempt can leave its header behind.
+      if (fields?.origin === "coordinator") await rm(path, { force: true });
+      const file = await open(path, "wx", 0o600);
       try {
         await file.writeFile(JSON.stringify({ type: "session", version: 3, id, timestamp: session.createdAt, cwd: directory }) + "\n");
+        // Pi reads a session's name from its history. Workers are named by their orchestrator instead.
+        if (session.name && !session.parentSessionId) {
+          await file.writeFile(JSON.stringify({ type: "session_info", id: randomUUID().slice(0, 8), parentId: null, timestamp: session.createdAt, name: session.name }) + "\n");
+        }
         await file.sync();
       } finally { await file.close(); }
       await syncDirectory(join(this.root, "sessions"));
       // Failed registration can leave an unregistered empty file; never adopt/delete it.
       return this.transaction(() => {
         admission?.();
-        if (session.group !== undefined) this.addGroup(session.group);
         insertSession(this.db, session);
         if (host) this.insertHost(host.fingerprint, { ...host.receipt, status: "completed", result: { sessionId: id } });
         return session;

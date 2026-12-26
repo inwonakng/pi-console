@@ -1,7 +1,8 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, futimesSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import type { Socket } from "node:net";
 import { basename, join } from "node:path";
 
 type BranchIndexUpdate = {
@@ -32,18 +33,35 @@ export type WorkspaceCommit = BranchIndexUpdate & {
   push?: { status: "pushed" | "skipped" | "failed"; message: string };
 };
 
-function git(root: string, args: string[], index?: string, input?: Buffer): Buffer {
+export function git(root: string, args: string[], index?: string, input?: Buffer, env = process.env): Buffer {
   const result = spawnSync("git", ["-C", root, ...args], {
-    env: { ...process.env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, input,
+    env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, input,
     maxBuffer: 128 * 1024 * 1024,
     ...(process.env.PI_CONSOLE_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" as const } : {}),
   });
   if (result.status !== 0) throw new Error(result.stderr?.toString().trim() || result.error?.message || `git ${args[0]} failed`);
   return result.stdout;
 }
-const text = (root: string, args: string[], index?: string) => git(root, args, index).toString("utf8").trim();
+export const text = (root: string, args: string[], index?: string) => git(root, args, index).toString("utf8").trim();
 const indexFingerprint = (path: string): string => existsSync(path)
   ? createHash("sha256").update(readFileSync(path)).digest("hex") : "missing";
+/** Git compares contents only for files as new as the index itself, so an index with a later time hides edits that keep a
+ * file's size. Give a copy the time of the index it came from, in whole seconds: an earlier time only means more comparing. */
+function setIndexTime(copy: number, original: number): void {
+  const time = Number(fstatSync(original, { bigint: true }).mtimeNs / 1_000_000_000n);
+  futimesSync(copy, time, time);
+}
+/** The open file keeps contents and time together when Git replaces the index meanwhile. */
+export function copyIndex(from: string, to: string): void {
+  const source = openSync(from, "r");
+  try {
+    const target = openSync(to, "w", fstatSync(source).mode & 0o777);
+    try {
+      writeFileSync(target, readFileSync(source));
+      setIndexTime(target, source);
+    } finally { closeSync(target); }
+  } finally { closeSync(source); }
+}
 const indexPath = (root: string) => text(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
 
 export function commitDestination(root: string): { head: string; branch: string } {
@@ -58,7 +76,7 @@ export function commitDestination(root: string): { head: string; branch: string 
   return { head, branch };
 }
 
-function upstream(root: string) {
+export function upstream(root: string) {
   const name = text(root, ["branch", "--show-current"]);
   if (!name) return;
   const branch = `refs/heads/${name}`;
@@ -69,10 +87,10 @@ function upstream(root: string) {
 }
 
 const execGit = promisify(execFile);
-async function remoteGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
+export async function remoteGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
   try {
     const { stdout } = await execGit("git", ["-C", root, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, signal, timeout: 30_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, signal, timeout: 30_000, maxBuffer: 128 * 1024 * 1024,
     });
     return stdout.trim();
   } catch {
@@ -80,6 +98,30 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
     // Remote diagnostics can contain credentials embedded in URLs.
     throw new Error(`git ${args[0]} failed. Check connectivity, Git credentials and upstream permissions.`);
   }
+}
+
+/** Like remoteGit, for work that nobody waits for. It neither keeps this process alive nor outlives it: Git and its
+ * transport have their own process group, which ends with this process. */
+export function backgroundGit(root: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", ["-C", root, ...args], { detached: true, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    // SIGTERM lets Git remove its lock files.
+    const stop = () => { try { if (child.pid) process.kill(-child.pid, "SIGTERM"); } catch { /* Already ended. */ } };
+    const timer = setTimeout(stop, 30_000).unref();
+    process.once("exit", stop);
+    child.unref();
+    (child.stdout as Socket).unref();
+    const output: Buffer[] = [];
+    child.stdout.on("data", (data: Buffer) => output.push(data));
+    const finish = (code?: number | null) => {
+      clearTimeout(timer);
+      process.off("exit", stop);
+      if (code === 0) resolve(Buffer.concat(output).toString("utf8").trim());
+      else reject(new Error(`git ${args[0]} failed.`));
+    };
+    child.once("error", () => finish());
+    child.once("close", finish);
+  });
 }
 
 export async function fastForwardUpstream(root: string, signal?: AbortSignal): Promise<void> {
@@ -192,7 +234,7 @@ export function prepareWorkspaceCommit(input: {
     // Preserve unrelated staged entries from exactly the reviewed index.
     checkIndex();
     if (existsSync(realIndex)) {
-      copyFileSync(realIndex, preparedIndex);
+      copyIndex(realIndex, preparedIndex);
       if (indexFingerprint(preparedIndex) !== indexBefore) throw new Error("Destination index changed while being copied.");
     } else git(root, ["read-tree", destination.head], preparedIndex);
     git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], preparedIndex, input.patch);
@@ -245,7 +287,7 @@ export function prepareCommitUndo(root: string, commit: WorkspaceCommit, artifac
   check();
   if (commit.undo) return commit.undo;
   const preparedIndex = join(artifactDir, "undo.index");
-  copyFileSync(indexPath(root), preparedIndex);
+  copyIndex(indexPath(root), preparedIndex);
   if (indexFingerprint(preparedIndex) !== expected.index) throw new Error("Index changed while preparing undo.");
   const patch = git(root, ["diff", "--binary", "--full-index", commit.oid, commit.parent]);
   if (patch.length) git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], preparedIndex, patch);
@@ -300,6 +342,8 @@ export function publishWorkspaceCommit(root: string, plan: BranchIndexUpdate, pe
     const bytes = readFileSync(plan.preparedIndex);
     if (indexFingerprint(plan.preparedIndex) !== plan.indexAfter) throw new Error("Prepared commit index changed; refusing publication.");
     writeFileSync(fd, bytes);
+    const prepared = openSync(plan.preparedIndex, "r");
+    try { setIndexTime(fd, prepared); } finally { closeSync(prepared); }
     fsyncSync(fd);
     if (!ownedLock()) throw new Error("Publication index lock changed ownership; inspect the recorded attempt before retrying.");
     if (current.head === plan.parent) git(root, ["update-ref", plan.branch, plan.oid, plan.parent]);

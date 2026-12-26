@@ -9,6 +9,7 @@ import { LinuxSessionNetwork } from "../../scripts/linux-session-network.mjs";
 import { shutdownBashJobs } from "./bash-jobs";
 import { withRepositoryMutation, subagentProtectedRoots } from "./subagent-state";
 import { childWorkspaceWriteBlock } from "./workspace-policy";
+import { projectWriteBlock, projectProtectedPaths } from "./project-memory";
 import { accessGeneration, accessRuntimeGeneration, getAccessMode, getScratchDirectory, setScratchDirectory } from "./access-state";
 import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { admitPermissionSnapshot, assertPermissionSnapshot, capturePermissionSnapshot, baselinePaths, canonicalPath, getGrantedScopes, hasPermission, pathInside, requestPermission, resolveToolPath, type PermissionAuthorization, type PermissionSnapshot } from "./permissions";
@@ -126,9 +127,10 @@ function networkConfig(): SandboxRuntimeConfig["network"] {
 }
 
 function filesystemConfig(cwd: string, reads: string[], writes: string[]): FilesystemPolicy {
-  const protectedRoots = subagentProtectedRoots();
   const baseline = baselinePaths(cwd);
-  const allowWrite = [...new Set([...baseline.write, ...writes].map(canonicalPath))]
+  const writable = [...new Set([...baseline.write, ...writes].map(canonicalPath))];
+  const protectedRoots = [...subagentProtectedRoots(), ...projectProtectedPaths(writable)];
+  const allowWrite = writable
     .filter((path) => !protectedRoots.some((root) => pathInside(root, path)));
   const allowRead = [...new Set([...baseline.read, ...reads, ...allowWrite].map(canonicalPath))];
   return {
@@ -372,6 +374,14 @@ async function executeRestricted(
     || [...initialPaths.read, ...reads, ...writes].some(globShaped)) {
     return runUnsandboxed(command, root, options, context, onSessionGrant, assertAuthority, sealAuthority, admit);
   }
+  const projectBlock = writes.map(projectWriteBlock).find((reason) => reason !== undefined);
+  if (projectBlock) throw new Error(projectBlock);
+  // Do not ask for a permission that would have no effect.
+  const protectedPaths = projectProtectedPaths([...initialPaths.write, ...writes, ...getGrantedScopes("write")].map(canonicalPath));
+  const refused = writes.find((path) => protectedPaths.some((root) => pathInside(root, path)));
+  if (refused) throw new Error(protectedPaths.includes(refused)
+    ? `Bash cannot write to ${refused} as a whole, because it holds project memory and the coordinator's directory. Request the project's home/ or a single file instead.`
+    : `Bash cannot write to ${refused}, because a wider writable path contains the projects directory, which makes all of it read-only. Use edit or write, or ask the user to narrow that path.`);
   const preview = { text: command, filetype: "sh" };
   const authorizations: PermissionAuthorization[] = [];
   for (const scope of writes) {

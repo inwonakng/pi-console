@@ -3,6 +3,8 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { PROJECT_MESSAGE } from "../../pi/extensions/shared/team.mjs";
+import { assistantText } from "./pi-conversation.js";
 import { object } from "./pi-records.js";
 import { CommandError, validPromptText, type CommandReceipt, type StoredCommand } from "./session-commands.js";
 import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
@@ -10,6 +12,13 @@ import { validEffectiveTitle } from "./session-rename.js";
 import type { WorkerFailure } from "./worker-diagnostics.js";
 
 export type Channel = "stable" | "dev";
+/** How far a thread's own conversation counts as reported. Not a time: the clock can step back. */
+export type ReportPosition = {
+  /** The last covered entry of the session file; null if it had none. */
+  entry: { id: string; time: string } | null;
+  /** The size of the file then. Another size means that there may be something new. */
+  bytes: number;
+};
 export type CatalogSession = {
   id: string;
   piSessionId: string;
@@ -24,6 +33,15 @@ export type CatalogSession = {
   deleted?: boolean;
   /** Eager window allocation; cleared atomically when work is accepted. */
   provisional?: true;
+  projectId?: string;
+  /** Absent for threads. One live coordinator per project, on the hub. */
+  role?: "coordinator";
+  /** Who started a project's thread. Moving a session between projects makes it the user's. */
+  origin?: "user" | "coordinator";
+  /** Runs one check for another thread, in its own worktree. It cannot publish, integrate or ask for checks. */
+  check?: true;
+  /** Where a session with earlier conversation joined the project. That conversation counts as reported. */
+  projectBaseline?: ReportPosition;
   lifecycleRevision?: number;
   stopReason?: "user" | "service_shutdown" | "error";
   /** Last failure survives reopening so diagnostics are not lost with the worker. */
@@ -100,10 +118,14 @@ export async function privateJson(path: string, limit: number): Promise<unknown>
 export async function replacePrivateJson(path: string, value: unknown, limit: number): Promise<void> {
   const json = JSON.stringify(value) + "\n";
   if (Buffer.byteLength(json) > limit) throw new Error("Notification preferences exceed the storage limit");
-  const temporary = join(dirname(path), `.notification-${randomUUID()}.tmp`);
+  await replacePrivateFile(path, json);
+}
+
+export async function replacePrivateFile(path: string, text: string): Promise<void> {
+  const temporary = join(dirname(path), `.replace-${randomUUID()}.tmp`);
   try {
     const file = await open(temporary, "wx", 0o600);
-    try { await file.writeFile(json); await file.sync(); }
+    try { await file.writeFile(text); await file.sync(); }
     finally { await file.close(); }
     await rename(temporary, path);
     await syncDirectory(dirname(path));
@@ -195,16 +217,19 @@ const CREATE_GROUPS_TABLE = "CREATE TABLE session_groups(name TEXT PRIMARY KEY N
 export const GROUP_PALETTE = ["#f2d5cf", "#eebebe", "#f4b8e4", "#ca9ee6", "#ea999c", "#ef9f76", "#e5c890",
   "#a6d189", "#81c8be", "#99d1db", "#85c1dc", "#8caaee", "#babbf1"];
 
-/** A random palette color among those used by the fewest groups. */
-export function leastUsedGroupColor(db: DatabaseSync): string {
+/** A random palette color among the least used. */
+export function leastUsedColor(used: string[]): string {
   const counts = new Map(GROUP_PALETTE.map((color) => [color, 0]));
-  for (const row of db.prepare("SELECT color FROM session_groups WHERE color IS NOT NULL").all()) {
-    const color = String(row.color);
+  for (const color of used) {
     if (counts.has(color)) counts.set(color, counts.get(color)! + 1);
   }
   const fewest = Math.min(...counts.values());
   const choices = GROUP_PALETTE.filter((color) => counts.get(color) === fewest);
   return choices[Math.floor(Math.random() * choices.length)]!;
+}
+
+function leastUsedGroupColor(db: DatabaseSync): string {
+  return leastUsedColor(db.prepare("SELECT color FROM session_groups WHERE color IS NOT NULL").all().map((row) => String(row.color)));
 }
 
 function colorUncoloredGroups(db: DatabaseSync): void {
@@ -307,6 +332,52 @@ export async function readManagedMetadata(root: string, session: CatalogSession)
       }
     }
     return { name, lastActivityAt };
+  } finally { await file.close(); }
+}
+
+/** The end of a session's file. */
+export async function readReportPosition(root: string, session: CatalogSession): Promise<ReportPosition> {
+  const { file } = await openManagedFile(root, session);
+  try {
+    const { size: bytes } = await file.stat();
+    let entry: ReportPosition["entry"] = null;
+    for await (const line of file.readLines({ autoClose: false })) {
+      let value: unknown;
+      try { value = JSON.parse(line); }
+      catch { continue; }
+      if (object(value) && value.type !== "session" && typeof value.id === "string") entry = { id: value.id, time: String(value.timestamp) };
+    }
+    return { entry, bytes };
+  } finally { await file.close(); }
+}
+
+/** Project messages in a session's file, and the reply to the last one. A user message ends that reply:
+ * after an interruption, nothing tells a steered turn from a new one. */
+export async function readProjectMessages(root: string, session: CatalogSession): Promise<{ held: Set<string>; reply?: { text: string; finished: boolean }; latest?: string }> {
+  const { file } = await openManagedFile(root, session);
+  try {
+    const held = new Set<string>();
+    let reply: { text: string; finished: boolean } | undefined;
+    let ended = false, latest: string | undefined;
+    for await (const line of file.readLines({ autoClose: false })) {
+      let entry: unknown;
+      try { entry = JSON.parse(line); }
+      catch { continue; }
+      if (!object(entry)) continue;
+      if (entry.type === "custom_message" && entry.customType === PROJECT_MESSAGE && object(entry.details) && typeof entry.details.id === "string") {
+        held.add(entry.details.id);
+        reply = undefined;
+        ended = false;
+      } else if (entry.type === "message" && object(entry.message)) {
+        const { role, content, stopReason } = entry.message;
+        if (role === "assistant") latest = assistantText(content) || latest;
+        if (ended) continue;
+        if (role === "user") ended = true;
+        else if (role === "assistant") reply = { text: assistantText(content) || reply?.text || "", finished: stopReason === "stop" };
+        else if (reply) reply.finished = false;
+      }
+    }
+    return { held, reply, latest };
   } finally { await file.close(); }
 }
 

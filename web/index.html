@@ -16,7 +16,7 @@
 </head>
 <body>
   <div id="notice" class="notice" role="alert" hidden></div>
-  <div id="stop-notices" aria-label="Scheduled session stops"></div>
+  <div id="stop-notices" aria-label="Notifications"></div>
   <main id="panels">
     <section id="overview" aria-label="Session overview" tabindex="-1">
       <div class="overview-heading">
@@ -32,11 +32,12 @@
         <input id="search" type="search" placeholder="Search" autocomplete="off">
         <label class="sr-only" for="host-filter">Filter by host</label>
         <select id="host-filter"><option value="">All hosts</option></select>
-        <button id="new-group" class="button icon-button" type="button" aria-label="New group" title="New group" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 4v7m-3.5-3.5h7"/></svg></button>
+        <button id="new-project" class="button icon-button" type="button" aria-label="New project" title="New project"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 4v7m-3.5-3.5h7"/></svg></button>
       </div>
-      <p id="reorder-help" class="sr-only">Drag a session row to reorder it within its group. On touchscreens, press and hold first; swipe vertically to scroll. Swipe left on a running session to reveal Stop; swipe farther and release to stop. Active work will be interrupted; history is kept. Undo is available for five seconds before stopping. You can also focus the session row and use up and down arrow keys to reorder, or left to reveal Stop. Escape closes it.</p>
+      <p id="reorder-help" class="sr-only">Drag a session row to reorder it within its project. On touchscreens, press and hold first; swipe vertically to scroll. Swipe left on a running session to reveal Stop; swipe farther and release to stop. Active work will be interrupted; history is kept. Undo is available for five seconds before stopping. You can also focus the session row and use up and down arrow keys to reorder, or left to reveal Stop. Escape closes it.</p>
       <p id="reorder-status" class="sr-only" role="status"></p>
-      <nav id="session-list" aria-label="Live and pinned sessions"><p class="empty">Connect to see sessions across registered hosts.</p></nav>
+      <p id="hub-status" class="hub-status" role="status"></p>
+      <nav id="session-list" aria-label="Projects with live and pinned sessions"><p class="empty">Connect to see sessions across registered hosts.</p></nav>
     </section>
   </main>
   <template id="menu-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg></template>
@@ -75,8 +76,8 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
           </button>
           <div class="session-heading">
-            <h2 data-id="session-title"></h2>
-            <div data-id="session-meta" class="session-meta"><span data-id="session-group" class="session-group-label"></span><span data-id="session-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Session controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
+            <div class="session-title-row"><h2 data-id="session-title"></h2><button data-id="session-project" class="session-project-label" type="button"></button></div>
+            <div data-id="session-meta" class="session-meta"><span data-id="session-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Session controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
           </div>
           <dialog data-id="quick-panel" class="quick-panel" aria-label="Session controls" autofocus>
             <div data-id="quick-fields"></div>
@@ -145,18 +146,23 @@
             <div class="setting-switch"><span>Notify on this device</span><button data-id="session-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" disabled></button></div>
             <p data-id="session-notification-status" class="muted notification-hint" role="status"></p>
           </section>
-          <section class="option-section" aria-label="Organization">
+          <section data-id="organization" class="option-section" aria-label="Organization">
             <div class="settings-fields">
               <div class="setting-switch"><span>Pinned</span><button data-id="session-pin" class="switch" type="button" role="switch" aria-checked="false" aria-label="Pin session" disabled></button></div>
-              <label>Group<select data-id="session-group-select" disabled></select></label>
+              <label>Project<select data-id="session-project-select" disabled></select></label>
             </div>
             <p data-id="organization-status" class="muted notification-hint" role="status"></p>
+            <div data-id="project-actions" class="session-actions">
+              <button data-id="open-coordinator" class="button" type="button">Open project coordinator</button>
+              <button data-id="report-thread" class="button" type="button">Report to project now</button>
+            </div>
+            <p data-id="report-status" class="muted notification-hint" role="status"></p>
           </section>
           <details data-id="queue-panel" class="queue-panel" hidden><summary data-id="queue-summary">Queued prompts</summary><div data-id="queue"></div></details>
           <details class="option-details">
             <summary>Session actions</summary>
             <div class="command-list">
-              <button data-id="new-project" class="button">New session in this project</button>
+              <button data-id="new-session" class="button" type="button">New session in this directory</button>
               <button data-id="choose-directory" class="button" type="button">New session in another directory</button>
               <button data-id="rename" class="button" disabled>Rename session</button>
               <button data-id="handoff" class="button" type="button" aria-haspopup="dialog" disabled>Handoff</button>
@@ -253,38 +259,71 @@
   <dialog class="action-dialog" id="session-actions-dialog" aria-labelledby="session-actions-title">
     <header class="dialog-heading"><h2 id="session-actions-title">Session actions</h2><button id="session-actions-close" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
     <h3 id="session-actions-name"></h3>
-    <p id="session-actions-project" class="muted"></p>
+    <p id="session-actions-directory" class="muted"></p>
+    <div id="session-actions-extra"></div>
     <p id="session-actions-status" class="muted" role="status"></p>
     <div class="command-list">
       <div class="setting-switch"><span>Notify on this device</span><button id="session-actions-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" aria-describedby="session-actions-notification-status" disabled></button></div>
       <p id="session-actions-notification-status" class="muted notification-hint" role="status"></p>
       <button id="session-actions-pin" class="button" type="button">Pin session</button>
-      <details class="move-to-group">
-        <summary><span>Move to group</span><span id="session-actions-current-group" class="muted"></span></summary>
-        <div class="move-controls"><label class="sr-only" for="session-actions-group">Destination group</label><select id="session-actions-group"></select><button id="session-actions-move" class="button" type="button">Move</button></div>
+      <details class="move-to-project">
+        <summary><span>Move to project</span><span id="session-actions-current-project" class="muted"></span></summary>
+        <div class="move-controls"><label class="sr-only" for="session-actions-project">Destination project</label><select id="session-actions-project"></select><button id="session-actions-move" class="button" type="button">Move</button></div>
+        <p id="session-actions-project-status" class="muted notification-hint" role="status"></p>
       </details>
-      <button id="session-actions-create" class="button" type="button">New session in this project</button>
+      <button id="session-actions-create" class="button" type="button">New session in this directory</button>
       <button id="session-actions-stop" class="button danger" type="button" disabled>Stop session</button>
     </div>
   </dialog>
-  <dialog class="action-dialog" id="group-actions-dialog" aria-labelledby="group-actions-title">
-    <header class="dialog-heading"><h2 id="group-actions-title">Group actions</h2><button id="group-actions-close" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-    <h3 id="group-actions-name"></h3>
-    <p id="group-actions-status" class="muted" role="status"></p>
-    <div id="group-actions-colors" class="group-colors" role="group" aria-label="Group color"></div>
-    <div id="group-actions-buttons" class="command-list"></div>
+  <dialog class="action-dialog" id="project-actions-dialog" aria-labelledby="project-actions-title">
+    <header class="dialog-heading"><h2 id="project-actions-title">Project actions</h2><button id="project-actions-close" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <h3 id="project-actions-name"></h3>
+    <p id="project-actions-status" class="muted" role="status"></p>
+    <div id="project-actions-colors" class="project-colors" role="group" aria-label="Project color"></div>
+    <div id="project-actions-buttons" class="command-list"></div>
+  </dialog>
+  <dialog id="project-create-dialog" aria-labelledby="project-create-title">
+    <form id="project-create-form">
+      <h2 id="project-create-title">New project</h2>
+      <label for="project-create-name">Name</label>
+      <input id="project-create-name" required autocomplete="off" autofocus>
+      <label for="project-create-id">ID</label>
+      <input id="project-create-id" required maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="project-create-help">
+      <p id="project-create-help" class="muted">Lowercase words joined by hyphens. The ID can't be changed later.</p>
+      <p id="project-create-status" class="dialog-status" role="status"></p>
+      <div class="dialog-actions"><button id="project-create-cancel" class="button quiet" type="button">Cancel</button><button id="project-create-submit" class="button primary" type="submit">Create project</button></div>
+    </form>
+  </dialog>
+  <dialog id="project-editor-dialog" aria-labelledby="project-editor-title">
+    <form id="project-editor-form">
+      <h2 id="project-editor-title"></h2>
+      <p id="project-editor-project" class="muted"></p>
+      <div id="project-editor-name-field"><label for="project-editor-name">Name</label><input id="project-editor-name" autocomplete="off"></div>
+      <div id="project-editor-text-field"><label for="project-editor-text">Instructions for every session of the project</label><textarea id="project-editor-text" rows="12"></textarea></div>
+      <p id="project-editor-status" class="dialog-status" role="status"></p>
+      <section id="project-editor-current" class="project-editor-current" aria-labelledby="project-editor-current-title" hidden>
+        <h3 id="project-editor-current-title">Current version on the hub</h3>
+        <pre id="project-editor-current-text" tabindex="0"></pre>
+      </section>
+      <div class="dialog-actions"><button id="project-editor-cancel" class="button quiet" type="button">Cancel</button><button id="project-editor-save" class="button primary" type="submit">Save</button></div>
+    </form>
   </dialog>
   <dialog id="create-dialog" aria-labelledby="create-title">
     <form id="create-form">
       <h2 id="create-title" tabindex="-1" autofocus>New session</h2>
       <label for="create-host">Execution host</label><select id="create-host" required></select>
-      <label for="create-group">Group</label><select id="create-group"></select>
+      <label for="create-project">Project</label><select id="create-project" aria-describedby="create-project-status"></select>
+      <p id="create-project-status" class="muted notification-hint" role="status"></p>
+      <div id="create-place-field"><label for="create-place">Directory for the thread</label><select id="create-place" aria-describedby="create-place-path"></select><p id="create-place-path" class="muted notification-hint"></p></div>
+      <div id="cwd-field">
       <label for="cwd">Directory on the host</label>
-      <input id="cwd" placeholder="/absolute/project/path or ~/project" required autocomplete="off" autocapitalize="none" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cwd-suggestions" aria-describedby="cwd-help cwd-status">
+      <input id="cwd" placeholder="/absolute/path or ~/directory" required autocomplete="off" autocapitalize="none" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cwd-suggestions" aria-describedby="cwd-help cwd-status">
       <div id="cwd-suggestions" role="listbox" aria-label="Directory suggestions" hidden></div>
       <p id="cwd-status" class="muted" role="status" hidden></p>
       <p id="cwd-help" class="muted">Use the execution host's path, not this device's. ~ expands to its home directory.</p>
-      <div class="dialog-actions"><button id="cancel-create" class="button quiet" type="button">Cancel</button><button class="button primary" type="submit">Create session</button></div>
+      </div>
+      <p id="create-status" class="dialog-status" role="status"></p>
+      <div class="dialog-actions"><button id="cancel-create" class="button quiet" type="button">Cancel</button><button class="button primary" id="create-submit" type="submit">Create session</button></div>
     </form>
   </dialog>
   <dialog id="history-dialog">

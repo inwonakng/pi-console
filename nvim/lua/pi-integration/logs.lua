@@ -159,6 +159,25 @@ function M.truncate(text, width)
 	return vim.fn.strcharpart(text, 0, low) .. "..."
 end
 
+-- Without a command line, as in the sidebar, only answers to the user's own action are shown.
+local message_win
+local function show_float(message, level)
+	if message_win and vim.api.nvim_win_is_valid(message_win) then vim.api.nvim_win_close(message_win, true) end
+	local width = math.max(1, vim.o.columns - 2)
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].bufhidden = "wipe"
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(tostring(message), "\n", { plain = true }))
+	local win = vim.api.nvim_open_win(buf, false, { relative = "editor", anchor = "SW", row = vim.o.lines - 1, col = 0,
+		width = width, height = 1, style = "minimal", border = "rounded", focusable = false })
+	vim.wo[win].wrap, vim.wo[win].linebreak = true, true
+	vim.wo[win].winhighlight = "NormalFloat:" .. (level == "error" and "ErrorMsg" or level == "warn" and "WarningMsg" or "Normal")
+	vim.api.nvim_win_set_height(win, math.max(1, math.min(vim.api.nvim_win_text_height(win, {}).all, math.floor(vim.o.lines / 2))))
+	message_win = win
+	vim.defer_fn(function()
+		if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
+	end, display_timeout_ms[level] or 5000)
+end
+
 -- Coalesce bursts into the latest preview; every full message is already logged.
 function M.display(message, level)
 	pending = { message = message, level = level_name(level) }
@@ -190,7 +209,8 @@ end
 
 function M.notify(message, level, opts)
 	local _, changed = M.add(level, message, nil, opts)
-	if changed then M.display(message, level) end
+	if opts and opts.show and vim.o.cmdheight == 0 then vim.schedule(function() show_float(message, level_name(level)) end)
+	elseif changed then M.display(message, level) end
 end
 
 local function open_float(buf, title, parent, footer, on_dismiss)

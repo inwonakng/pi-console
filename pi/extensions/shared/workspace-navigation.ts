@@ -35,7 +35,7 @@ export function appendWorkspaceLocation(manager: SessionManager, cwd: string, wo
   manager.appendCustomEntry(LOCATION_ENTRY, { workspaceId: workspaceId ?? null, label, cwd });
 }
 
-export function locationForEntry(ctx: ExtensionContext, entryId: string | null): Location {
+export function locationForEntry(ctx: { sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch" | "getHeader" | "getSessionFile"> }, entryId: string | null): Location {
   const branch = entryId === null ? [] : ctx.sessionManager.getBranch(entryId);
   for (let index = branch.length - 1; index >= 0; index--) {
     const entry = branch[index];

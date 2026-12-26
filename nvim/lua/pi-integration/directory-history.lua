@@ -26,18 +26,16 @@ local function recent_directories(paths)
 end
 
 function M.newer_session(row, previous)
-	return not row.archived and (not previous or row.createdAt > previous.createdAt
+	-- Workers can run in temporary task worktrees, and coordinators in a private directory.
+	return not row.parentSessionId and row.role ~= "coordinator" and not row.archived and (not previous or row.createdAt > previous.createdAt
 		or row.createdAt == previous.createdAt and row.id < previous.id)
 end
 
-function M.default_cwd(rows, group)
+function M.default_cwd(rows, project_id)
 	local newest, matching
 	for _, row in ipairs(rows) do
-		-- Workers can run in temporary task worktrees.
-		if not row.parentSessionId then
-			if M.newer_session(row, newest) then newest = row end
-			if row.group == group and M.newer_session(row, matching) then matching = row end
-		end
+		if M.newer_session(row, newest) then newest = row end
+		if row.projectId == project_id and M.newer_session(row, matching) then matching = row end
 	end
 	return matching and matching.cwd or newest and newest.cwd or "~/"
 end

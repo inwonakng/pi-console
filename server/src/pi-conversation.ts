@@ -1,5 +1,6 @@
 import type { JsonAgentSessionEvent, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { messageKey, PERMISSION_HISTORY, updatePermissionHistory, type PermissionHistoryItem } from "../../pi/scripts/permission-history.mjs";
+import { PROJECT_MESSAGE } from "../../pi/extensions/shared/team.mjs";
 import { object, type PiEvent } from "./pi-records.js";
 export { messageKey } from "../../pi/scripts/permission-history.mjs";
 
@@ -213,6 +214,18 @@ export class PiConversation {
   get sessionState(): RpcSessionState | undefined { return this.piState; }
   get completedTurns(): number { return this.completionSeq; }
   get turnOutcome(): ConversationSnapshot["execution"]["outcome"] { return this.state.execution.outcome; }
+  /** The latest reply after the last project message, and the error that ended it. */
+  projectReply(): { text: string; error: string } {
+    let error = "";
+    for (const message of [...this.state.messages].reverse()) {
+      if (message.role === "custom" && message.customType === PROJECT_MESSAGE) break;
+      if (message.role !== "assistant") continue;
+      error ||= message.errorMessage ?? "";
+      const text = assistantText(message.content);
+      if (text) return { text, error };
+    }
+    return { text: "", error };
+  }
   get continuationPending(): boolean { return this.workspaceContinuation !== undefined; }
   get workspaceTransitionPending(): boolean {
     // Tool execution includes approval and Git application, before the workspace
@@ -619,6 +632,9 @@ export class PiConversation {
   }
 }
 
+export function assistantText(content: unknown): string {
+  return Array.isArray(content) ? content.flatMap((block) => object(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n").trim() : "";
+}
 function size(value: unknown): number { return Buffer.byteLength(JSON.stringify(value)); }
 function setValue<T>(values: Record<string, T>, key: string, value: T | undefined): void {
   // Define own properties even for extension keys such as __proto__.

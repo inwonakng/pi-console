@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 export const WORKER_REQUEST = "pi-console-worker:";
 export const TEAM_DELIVER_COMMAND = "pi-console-team-deliver";
 export const TEAM_DELIVERY_RESULT = "pi-console-team-delivery-result";
+export const PROJECT_MESSAGE = "project_message";
 
 export function validTeamMessage(value) {
   return typeof value === "string" && !!value.trim() && Buffer.byteLength(value) <= 16384;

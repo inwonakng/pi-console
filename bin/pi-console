@@ -12,13 +12,14 @@ usage() {
     printf '       %s tmux {setup|toggle|new|overview|sidebar} [ARGS...]\n' "${0##*/}" >&2
     printf '       %s rex {setup|toggle|new|overview|sidebar} [BLOCK]\n' "${0##*/}" >&2
     printf '       [--cwd OWNER_PATH] [--root PATH | --remote HTTP_ORIGIN | --rex-host REX_HOST_ID]\n' >&2
-    printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume} [OPTIONS]\n' "${0##*/}" >&2
+    printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|migrate-projects} [OPTIONS]\n' "${0##*/}" >&2
     printf '       %s update\n' "${0##*/}" >&2
     printf '       %s --version\n' "${0##*/}" >&2
     printf 'Local launches select the invocation directory; the first prompt or shell command creates a session.\n' >&2
     printf 'server enable [--path PATH] [--supervisor-dir DIR] enables login startup; Pi is discovered on PATH.\n' >&2
     printf 'server status shows a readable summary; add --json for full machine-readable details.\n' >&2
     printf 'server start/restart offer confirmed recovery; server reconcile --force can override unresolved worker records.\n' >&2
+    printf 'server migrate-projects proposes projects for session groups in a file to review; --apply applies that file.\n' >&2
     printf 'stop/restart/disable refuse active work unless --force; idle sessions are stopped and saved.\n' >&2
     exit "${1:-2}"
 }

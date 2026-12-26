@@ -1,7 +1,7 @@
 local json = require("pi-integration.utils.json")
 local pending = {}
 
-return function(launch_window, launcher, target, session_id, cwd, group, options)
+return function(launch_window, launcher, target, session_id, cwd, project_id, options)
 	-- Run the launcher directly: Rex on macOS renames a leading bash to -bash,
 	-- then no longer recognizes the launcher and refuses to restore the window.
 	local args, env = { launcher }, {}
@@ -10,8 +10,8 @@ return function(launch_window, launcher, target, session_id, cwd, group, options
 		env.PI_CONSOLE_INITIAL_DRAFT_FILE = draft
 		-- Clean up even if the launcher exits before Neovim consumes the file.
 		args = { "bash", "-c", [[trap 'rm -f -- "$PI_CONSOLE_INITIAL_DRAFT_FILE"' EXIT; bash "$@"]], "bash", launcher }
-	elseif not session_id and group then
-		env.PI_CONSOLE_INITIAL_GROUP = group
+	elseif not session_id and project_id then
+		env.PI_CONSOLE_INITIAL_PROJECT = project_id
 	end
 	if session_id then vim.list_extend(args, { "--resume", session_id })
 	else
@@ -30,7 +30,7 @@ return function(launch_window, launcher, target, session_id, cwd, group, options
 	end
 	if key then pending[key] = true end
 	launch_window(args, env, { host_id = target.expected_host, session_id = session_id, cwd = cwd,
-		intended_group = not session_id and group or nil }, function(pane, err)
+		intended_project = not session_id and project_id or nil }, function(pane, err)
 		if key then pending[key] = nil end
 		if pane then
 			if options and options.on_open then options.on_open(pane) end

@@ -27,7 +27,7 @@ async function stream(res, body) {
 	const messages = body.messages ?? [];
 	const instructions = messages.filter((m) => m.role === "system" || m.role === "developer").map((m) => text(m.content)).join("\n");
 	const conversation = messages.filter((m) => m.role === "user").map((m) => text(m.content)).join("\n");
-	const session = scenario.sessions.find((s) => conversation.includes(s.prompt));
+	const session = [...scenario.sessions, scenario.coordinator].find((s) => conversation.includes(s.prompt));
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
 	chunk(res, { role: "assistant", content: "" });
 
@@ -44,7 +44,7 @@ async function stream(res, body) {
 		for (const word of session.reasoning.split(/(?<= )/)) { chunk(res, { reasoning_content: word }); await sleep(5); }
 	}
 	if (session.turn === "working") return; // Keep the request open so the session stays busy.
-	if (session.turn === "approval" && toolResults === 0) {
+	if (session.tool && toolResults === 0) {
 		chunk(res, { tool_calls: [{ index: 0, id: "call_demo", type: "function",
 			function: { name: session.tool.name, arguments: JSON.stringify(session.tool.arguments) } }] });
 		return finish(res, "tool_calls");

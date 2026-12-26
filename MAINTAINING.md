@@ -76,7 +76,10 @@ against a built checkout (the default):
 PI_CONSOLE_APP=~/.local/share/pi-console/current scripts/screenshots/screenshots.sh
 ```
 
-Sessions, groups, titles and replies come from `scripts/screenshots/scenario.json`.
+Projects, sessions, titles and replies come from `scripts/screenshots/scenario.json`.
+The private service is a projects hub, so the build must support projects. One
+coordinator is asked for a thread on a host that is never online, which shows as
+`Waiting for laptop`.
 A session's `turn` is `reply`, `working` (stays busy) or `approval` (waits on a
 file write). Useful variables: `SCREENSHOT_OUT` (output directory),
 `SCREENSHOT_FONT` (font family, default `BlexMono Nerd Font`),

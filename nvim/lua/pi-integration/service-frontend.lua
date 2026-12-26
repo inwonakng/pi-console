@@ -99,6 +99,11 @@ local function publish_attachment(heartbeat_only)
 	local label = status_data("pi-session-label")
 	local slug = type(label) == "table" and label.sessionFile == pi_state.sessionFile and label.title == pi_state.sessionName
 		and type(label.slug) == "string" and label.slug ~= "" and label.slug or name
+	-- Every project's coordinator has the same name, and a tab shows nothing else.
+	if state.project and state.project.role == "coordinator" and state.project.name then
+		name = "Coordinator · " .. state.project.name
+		slug = name
+	end
 	local identity = M.config.expected_host or "unknown"
 	local status = "Loading"
 	if action_connection and action_connection.status then status = action_connection.status
@@ -144,7 +149,7 @@ local function publish_attachment(heartbeat_only)
 	mux.publish({ role = "conversation", restore = restore, frontend_attachment = true, host_id = identity, session_id = session_id,
 		server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
 		cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
-		title = name, slug = slug, intended_group = not session_id and state.new_session_group or nil,
+		title = name, slug = slug, intended_project = not session_id and state.new_session_project or nil,
 		status = status, waiting_kind = waiting_kind, status_message = status_message, last_focused_at = state.last_focused_at,
 		service_epoch = snapshot and snapshot.serviceEpoch, runtime_revision = snapshot and snapshot.runtimeRevision }, heartbeat_only)
 end
@@ -299,6 +304,11 @@ local function stamp()
 end
 local function same_selection(s)
 	return s.generation == generation and s.selection == selection and s.attachment == attachment and s.session == session_id
+end
+-- Unlike same_selection, attaching or reconnecting the same conversation is not a change.
+function M.selection_check()
+	local switches = state.switches
+	return function() return state.switches == switches end
 end
 local function same_context(s)
 	return snapshot and same_selection(s) and s.revision == current_revision()
@@ -610,7 +620,7 @@ local function local_snapshot()
 	return { cwd = vim.fn.getcwd(), service_session = session_id, service_root = M.config.service_root,
 		service_remote = M.config.service_remote,
 		expected_host = M.config.expected_host, owner_states = owner_states,
-		selected_cwd = selected_cwd, new_session_group = state.new_session_group, pending_settings = pending_settings, feedback = feedback,
+		selected_cwd = selected_cwd, new_session_project = state.new_session_project, pending_settings = pending_settings, feedback = feedback,
 		role = M.config.role,
 		host = hello and hello.hostId, channel = hello and hello.channel, saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		input_lines = valid(state.input_buf) and vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false) or { "" },
@@ -682,7 +692,7 @@ local function session_pinned()
 	end
 	return false
 end
--- This session's row; with `organization`, the row that owns its group,
+-- This session's row; with `organization`, the row that owns its project,
 -- which for a worker is its orchestrator's.
 local function session_row(rows, organization)
 	local row
@@ -695,15 +705,21 @@ local function session_row(rows, organization)
 	end
 	return row
 end
--- Group name plus its host color; the statusline redraws when either changes.
-local function session_group_display()
+-- Say so before sending what makes no sense for a coordinator.
+ctx.ui.refused_by_coordinator = function(action)
+	if not (state.project and state.project.role == "coordinator") then return false end
+	notify("A project's coordinator can't be " .. action .. ".")
+	return true
+end
+-- The session's project as the hub shows it; the statusline redraws when it changes.
+local function session_project_display()
 	if not session_id then return nil end
 	local hosts = require("pi-integration.service-hosts")
 	local host = hosts.find(M.config.expected_host)
 	local row = session_row(host and host.rows, true)
 	if not row then return nil end
-	if not row.group then return { name = "Ungrouped" } end
-	return { name = row.group, color = hosts.group_color(row.group) }
+	local project = hosts.project(row.projectId)
+	return project and { id = project.id, name = project.name or project.id, color = project.color, role = row.role } or { role = row.role }
 end
 local function notification_status()
 	return require("pi-integration.service-hosts").notification_status(M.config.expected_host, session_id)
@@ -724,10 +740,10 @@ function M.update_team_members()
 end
 function M.host_rows_changed(identity, desktop_changed)
 	if identity == M.config.expected_host and M.update_team_members() and state.frontend_visible then refresh(true) end
-	if identity ~= M.config.expected_host and not desktop_changed then return end
-	local pinned, notifications, group = session_pinned(), notification_status(), session_group_display()
-	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(group, state.group) then return end
-	state.pinned, state.notification_status, state.group = pinned, notifications, group
+	if identity ~= M.config.expected_host and not desktop_changed and not require("pi-integration.service-hosts").is_hub(identity) then return end
+	local pinned, notifications, project = session_pinned(), notification_status(), session_project_display()
+	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project) then return end
+	state.pinned, state.notification_status, state.project = pinned, notifications, project
 	if state.frontend_visible then statusline.update(ctx) end
 end
 local function update_status_state()
@@ -749,7 +765,7 @@ local function update_status_state()
 	state.session_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
 	state.host_name = current_owner_label()
 	state.pinned = session_pinned()
-	state.group = session_group_display()
+	state.project = session_project_display()
 	state.connection_status = job and (hello and "connected" or "connecting") or state.finding_rex_host and "connecting" or "disconnected"
 	local status_error = owner and owner.error or not attachment and session_error or nil
 	if status_error and state.status_error ~= status_error then notify(status_error, vim.log.levels.ERROR) end
@@ -1288,8 +1304,22 @@ local function host_operation(operation, payload)
 	local method = operation == "host.create" and payload.provisional and "window.open" or "host.command"
 	if method == "window.open" then ctx.ui.window_id = envelope.id end
 	request(method, envelope, function(ok, receipt)
-		local outcome = ok and receipt or { id = envelope.id, status = receipt.delivery == "not_sent" and "failed" or "unknown", error = receipt }
+		-- The hub checks the project before it allocates anything, so this create had no effect.
+		local refused = not ok and receipt.code == "resource_unavailable" and payload.projectId ~= nil
+		local outcome = ok and receipt or { id = envelope.id, status = (refused or receipt.delivery == "not_sent") and "failed" or "unknown", error = receipt }
 		record_command(outcome, envelope, true)
+		if refused and pending_host == envelope and same_selection(captured) then
+			pending_host, pending_host_select, state.new_session_project = nil, nil, nil
+			local submission = ctx.ui.window_submission
+			if submission then
+				submission.refused, submission.status, submission.sent = true, "Not sent", false
+				ctx.ui.window_submission, unresolved[submission.id] = nil, nil
+			end
+			notify(receipt.message .. ". The conversation starts without a project." .. (submission and " Send your message again." or ""), vim.log.levels.WARN)
+			local without_project = vim.deepcopy(payload)
+			without_project.projectId = nil
+			return host_operation(operation, without_project)
+		end
 		if settle_host(envelope, outcome, captured) then return end
 		if pending_host == envelope and same_selection(captured) then
 			fail_start("Startup did not complete; submitted text remains in :PiDrafts. Inspect :PiHostRequest before retrying.")
@@ -1298,12 +1328,21 @@ local function host_operation(operation, payload)
 		end
 	end)
 end
+ctx.ui.create_payload = function(provisional)
+	local project = ctx.ui.startable_project(state.new_session_project)
+	if project and not vim.tbl_contains(hello.capabilities or {}, "projects") then
+		notify("This host does not support projects; the conversation starts without one.", vim.log.levels.WARN)
+		project = nil
+	end
+	state.new_session_project = project
+	return { cwd = selected_cwd, provisional = provisional, projectId = project }
+end
 ctx.ui.open_window = function()
 	if session_id or pending_host or not selected_cwd or not hello or not job then return end
 	if not vim.tbl_contains(hello.capabilities or {}, "window.open") or not vim.tbl_contains(hello.capabilities or {}, "window.submit") then
 		notify("This server needs an upgrade to start conversation windows eagerly.", vim.log.levels.WARN); return
 	end
-	host_operation("host.create", { cwd = selected_cwd, provisional = true, group = state.new_session_group })
+	host_operation("host.create", ctx.ui.create_payload(true))
 end
 check_selection = function(intent)
 	local captured, continuation = stamp(), after_host_settled
@@ -1636,7 +1675,7 @@ local function detach_selection()
 	session_status, session_error, after_host_settled = nil, nil, nil
 	reset_refresh(false)
 end
-function M.select_owner(target, id, resume, cwd, group)
+function M.select_owner(target, id, resume, cwd, project_id)
 	assert(M.config.role == "conversation", "Only conversation frontends can select a host")
 	local host_changed = target.expected_host ~= M.config.expected_host or target.service_root ~= M.config.service_root
 		or target.service_remote ~= M.config.service_remote
@@ -1663,12 +1702,12 @@ function M.select_owner(target, id, resume, cwd, group)
 		pending_host, pending_host_select = saved.pending_host, false
 		state.parent_session_id = nil
 		session_id, selected_cwd, selection_intent = id, cwd, resume and "resume" or nil
-		state.new_session_group = group
+		state.new_session_project = project_id
 		snapshot, pending_settings = nil, settings
 		if host_changed then hello = nil end
 		load_metrics = { started = vim.uv.hrtime() / 1e6, reusedBridge = not host_changed and job ~= nil }
 		state.control_loss_reason = nil
-		selection = selection + 1
+		selection, state.switches = selection + 1, (state.switches or 0) + 1
 		if id and valid(state.input_buf) then layout.set_buffer_lines(ctx, state.input_buf, { "" }, true) end
 	end
 	layout.open(ctx)
@@ -1865,6 +1904,7 @@ ctx.ui.submit_window = function(original)
 	local settings = vim.deepcopy(pending_settings)
 	request("window.submit", { id = id, serviceEpoch = hello.serviceEpoch, createId = create_id,
 		text = original, settings = object_payload(settings) }, function(ok, receipt)
+		if entry.refused then receipt.delivery = "not_sent" end
 		if ok then envelope.sessionId = receipt.sessionId; entry.sessionId = receipt.sessionId end
 		record_command(ok and receipt or { id = id, status = receipt.delivery == "not_sent" and "failed" or "unknown", error = receipt }, envelope, true)
 		feedback_ui.receipt(feedback, id, ok, receipt)
@@ -1976,10 +2016,11 @@ function M.submit_prompt(original)
 	transcript.scroll_to_bottom_unless_focused(ctx)
 	vim.cmd("redraw")
 	if not backup() then fail_start("Startup was not sent because local recovery could not be saved."); return end
-	if not session_id then host_operation("host.create", { cwd = selected_cwd, group = state.new_session_group }) else advance_start() end
+	if not session_id then host_operation("host.create", ctx.ui.create_payload()) else advance_start() end
 end
 function M.abort() command("turn.abort", {}) end
 function M.rename_session()
+	if ctx.ui.refused_by_coordinator("renamed") then return end
 	local captured = stamp()
 	vim.ui.input({ prompt = "Session name: " }, function(title) if title then command("session.rename", { title = title }, nil, captured) end end)
 end
@@ -2229,23 +2270,23 @@ sync_new_session = function()
 	cancel_new_session()
 	pending.open(cwd)
 end
-local function session_group(rows)
+local function session_project(rows)
 	local row = session_row(rows, true)
-	if row then return row.group end
-	return state.new_session_group
+	if row then return row.projectId end
+	return state.new_session_project
 end
-local function with_new_session_cwd(open_in_group)
+local function with_new_session_cwd(open_in_project)
 	if pending_new_session then return end
 	local function open(cwd)
-		if not session_id then return open_in_group(cwd, state.new_session_group) end
+		if not session_id then return open_in_project(cwd, state.new_session_project) end
 		if not hello or not job then
 			local host = require("pi-integration.service-hosts").find(M.config.expected_host)
-			return open_in_group(cwd, session_group(host and host.rows))
+			return open_in_project(cwd, session_project(host and host.rows))
 		end
 		local captured = stamp()
 		request("sessions", {}, function(ok, result)
 			if not same_selection(captured) then return end
-			if ok then open_in_group(cwd, session_group(result.sessions))
+			if ok then open_in_project(cwd, session_project(result.sessions))
 			else notify(result.message, vim.log.levels.WARN) end
 		end)
 	end
@@ -2343,11 +2384,23 @@ end
 function M.kill_session()
 	kill_session(false)
 end
+ctx.ui.startable_project = function(id)
+	local project, problem = require("pi-integration.service-hosts").startable_project(id)
+	if problem then notify(problem .. "; the conversation starts without a project.", vim.log.levels.WARN) end
+	return project
+end
+-- A coordinator's own directory is not where its threads work, so ask like the lists do.
+ctx.ui.new_coordinator_thread = function()
+	if not (session_id and state.project and state.project.role == "coordinator" and state.project.id) then return false end
+	require("pi-integration.service-hosts").new_conversation(state.project.id)
+	return true
+end
 function M.new_session()
 	if M.config.role ~= "conversation" then return require("pi-integration.service-hosts").new_conversation() end
-	with_new_session_cwd(function(cwd, group)
+	if ctx.ui.new_coordinator_thread() then return end
+	with_new_session_cwd(function(cwd, project_id)
 		local captured = stamp()
-		local function open() M.select_owner(M.config, nil, false, cwd, group) end
+		local function open() M.select_owner(M.config, nil, false, cwd, project_id) end
 		-- Unused, eagerly allocated windows do not have a conversation to leave.
 		if not session_id or ctx.ui.window_id and not ctx.ui.window_submission then open(); return end
 		local choices = { "Detach and start new", "Cancel" }
@@ -2360,19 +2413,42 @@ function M.new_session()
 		end)
 	end)
 end
-function M.assign_group()
-	if state.parent_session_id then return notify("Manage the group on the orchestrator session.") end
+do
+-- This session's row in its host's summaries, or nil with a notice.
+local function project_row(action)
 	if not session_id then return notify("Wait for the session to be created first", vim.log.levels.WARN) end
+	if state.parent_session_id then return notify(action .. " on the orchestrator session.") end
 	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
-	require("pi-integration.session-list").assign_group({ host_id = M.config.expected_host, session_id = session_id,
-		group = session_group(host and host.rows) }, function(ok, err)
-		if not ok then notify(err, vim.log.levels.ERROR) end
-	end)
+	local row = session_row(host and host.rows)
+	if not row then notify("Session is not in the host summary yet", vim.log.levels.WARN) end
+	return row
 end
-function M.pick_group_session()
+function M.move_to_project()
+	local row = project_row("Change the project")
+	if not row then return end
+	if ctx.ui.refused_by_coordinator("moved to another project") then return end
+	require("pi-integration.projects").move({ host_id = M.config.expected_host, session_id = session_id, project_id = row.projectId })
+end
+function M.pick_project_session()
 	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
-	local group = session_group(host and host.rows) or "Ungrouped"
-	require("pi-integration.service-hosts").history_picker(nil, { all_hosts = true, group = group })
+	require("pi-integration.service-hosts").history_picker(nil, { all_hosts = true,
+		project_id = session_project(host and host.rows) or require("pi-integration.project-layout").NONE })
+end
+function M.open_project()
+	local host = require("pi-integration.service-hosts").find(M.config.expected_host)
+	local project_id = session_project(host and host.rows)
+	if not project_id then return notify("This session has no project.") end
+	if state.project and state.project.role == "coordinator" then return notify("This is the project's coordinator.") end
+	local ok, err = require("pi-integration.service-hosts").open_project(project_id)
+	if not ok then notify(err) end
+end
+function M.report_to_project()
+	local row = project_row("Report")
+	if not row then return end
+	if ctx.ui.refused_by_coordinator("reported") then return end
+	if not row.projectId then return notify("This session has no project to report to.") end
+	require("pi-integration.projects").report_thread(M.config.expected_host, session_id)
+end
 end
 function M.change_cwd(path)
 	if not hello or not job then notify("Connect to a host before choosing its directory."); return end
@@ -2389,9 +2465,9 @@ function M.change_cwd(path)
 		return job == connection and hello and hello.serviceEpoch == epoch and hello.hostId == host
 			and (unused_frontend() or same_selection(captured))
 	end
-	local function switch(cwd, group)
+	local function switch(cwd, project_id)
 		if not selection_current() then return end
-		local function open() M.select_owner(M.config, nil, false, cwd, group) end
+		local function open() M.select_owner(M.config, nil, false, cwd, project_id) end
 		if unused_frontend() then open(); return end
 		local choices = { "Detach and switch", "Open in a new tab", "Cancel" }
 		if can_kill_session() then table.insert(choices, 1, "Stop and switch") end
@@ -2401,7 +2477,7 @@ function M.change_cwd(path)
 				if backup() then kill_session(true, open) end
 			elseif choice == "Detach and switch" then open()
 			elseif choice == "Open in a new tab" then
-				local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, group)
+				local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id))
 				if not opened then notify(err) end
 			end
 		end)
@@ -2409,21 +2485,21 @@ function M.change_cwd(path)
 	request("sessions", {}, function(ok, result)
 		if not selection_current() then return end
 		if not ok then return notify(result.message, vim.log.levels.WARN) end
-		local group = session_group(result.sessions)
+		local project_id = session_project(result.sessions)
 		if path then
 			request("host.directories", { serviceEpoch = epoch, path = path, offset = 0 }, function(valid, page)
 				if not selection_current() then return end
-				if valid then switch(page.path, group)
+				if valid then switch(page.path, project_id)
 				else notify(page.message or "Directory unavailable", vim.log.levels.WARN) end
 			end)
 			return
 		end
 		local directories = require("pi-integration.directory-history")
 		directories.owner_input({ label = current_owner_label(), key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. host,
-			current = selection_current, default = directories.default_cwd(result.sessions, group),
+			current = selection_current, default = directories.default_cwd(result.sessions, project_id),
 			request = function(query, callback)
 				request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
-			end }, function(cwd) switch(cwd, group) end)
+			end }, function(cwd) switch(cwd, project_id) end)
 	end)
 end
 function M.quit()
@@ -2442,8 +2518,9 @@ function M.quit()
 	end)
 end
 function M.new_session_window()
-	with_new_session_cwd(function(cwd, group)
-		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, group)
+	if ctx.ui.new_coordinator_thread() then return end
+	with_new_session_cwd(function(cwd, project_id)
+		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id))
 		if not opened then notify(err) end
 	end)
 end
@@ -2604,6 +2681,7 @@ local function native_draft(operation, initial)
 end
 function M.follow_up() native_draft("followUp.submit") end
 function M.handoff()
+	if ctx.ui.refused_by_coordinator("handed off") then return end
 	if not snapshot or not attachment then notify("Attach to a live session first."); return end
 	if not control_current() then notify("Viewer: use :PiControl first.", vim.log.levels.WARN); return end
 	local captured = stamp()
@@ -2717,6 +2795,7 @@ ctx.session.open_side = function()
 	return true
 end
 local function side_allowed()
+	if state.project and state.project.role == "coordinator" then notify("A project's coordinator has no side chat."); return false end
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 	if session_id and owner and not owner.provisional then return true end
 	notify("Side chat is available after the first main message.")
@@ -2855,7 +2934,10 @@ function M.toggle_notifications()
 	local ok, err = require("pi-integration.service-hosts").toggle_notifications(M.config.expected_host, session_id)
 	if not ok then notify(err, vim.log.levels.WARN) end
 end
-function M.retitle() command("title.generate", {}) end
+function M.retitle()
+	if ctx.ui.refused_by_coordinator("renamed") then return end
+	command("title.generate", {})
+end
 function M.toggle_pin()
 	if state.parent_session_id then return notify("Pin the orchestrator session instead.") end
 	local identity = M.config.expected_host
@@ -2871,13 +2953,14 @@ function M.toggle_pin()
 	if not ok then notify(err, vim.log.levels.WARN) end
 end
 function M.pick_workspace()
+	if state.project and state.project.role == "coordinator" then notify("A project's coordinator has no workspace."); return end
 	local captured = stamp()
 	vim.ui.select({ "Inspect state", "Enter", "Integrate and return", "Discard" }, { prompt = "Workspace" }, function(action)
 		if action == "Inspect state" then
 			local lines = { "# Workspace", "" }
 			fields(lines, snapshot and snapshot.workspace, { { "kind", "Kind" }, { "lifecycle", "Status" },
 				{ "branch", "Branch" }, { "cwd", "Current directory" }, { "path", "Workspace path" },
-				{ "directory", "Destination directory" }, { "project", "Project" },
+				{ "directory", "Destination directory" }, { "project", "Checkout directory" },
 				{ "localCheckout", "Local checkout" }, { "transitionPending", "Transition pending" } })
 			draft_buffer(scratch_name("owner-workspace"), table.concat(lines, "\n"))
 		elseif action == "Enter" then
@@ -2958,6 +3041,7 @@ tree_ctx.tree = {
 		if not control_current() then notify("Viewer: use :PiControl first.", vim.log.levels.WARN); return false end
 		if not tree_ctx.tree.cache_current(captured) or not current(captured) then notify("History context changed; refresh the tree before changing history.", vim.log.levels.WARN); return false end
 		if not require("pi-integration.utils.guard").if_history_change_allowed(tree_ctx, "changing history") then return false end
+		if (action == "clone" or action == "fork") and ctx.ui.refused_by_coordinator(action == "clone" and "cloned" or "forked") then return false end
 		if (action == "clone" or action == "fork") and not mux.available() then
 			notify("Opening a " .. action .. " in a new window requires a supported terminal multiplexer.", vim.log.levels.WARN); return false
 		end
@@ -3166,6 +3250,10 @@ function M.restart_console()
 		local ok, err = pcall(function()
 			assert(vim.fn.writefile({ vim.json.encode(value) }, path) == 0, "Could not write restart handoff")
 			restarting_frontend = true
+			-- Wiping a project's buffer also removes its copy on disk, which would be offered again.
+			for buf in pairs(discarded) do
+				if valid(buf) and vim.startswith(vim.api.nvim_buf_get_name(buf), "pi://project/") then vim.api.nvim_buf_delete(buf, { force = true }) end
+			end
 			-- Neovim does not exit while an fzf picker is running. Close a pending
 			-- Pi request first, so it is not answered by closing its picker.
 			close_approval()
@@ -3233,10 +3321,10 @@ local function follow_resumed_selection()
 end
 function M.open(restore)
 	if frontend_leaving then return end
-	if restore then state.new_session_group = restore.new_session_group
-	else state.new_session_group = vim.env.PI_CONSOLE_INITIAL_GROUP end
+	if restore then state.new_session_project = restore.new_session_project
+	else state.new_session_project = vim.env.PI_CONSOLE_INITIAL_PROJECT end
 	local initial_draft_file = vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE
-	vim.env.PI_CONSOLE_INITIAL_GROUP, vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE = nil, nil
+	vim.env.PI_CONSOLE_INITIAL_PROJECT, vim.env.PI_CONSOLE_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
 	vim.api.nvim_create_user_command("PiUpdate", require("pi-integration.service-hosts").update_all,
