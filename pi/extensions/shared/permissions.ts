@@ -16,6 +16,8 @@ import { projectMemory } from "./project-memory";
 export type Permission = {
   kind: "read" | "write" | "network" | "tool" | "unix-socket";
   scope: string;
+  // An edit or write of a file that can make Git run commands. Only a grant for exactly this covers it.
+  git?: true;
 } | {
   kind: "unsandboxed";
   scope: string;
@@ -253,6 +255,7 @@ export function getSessionGrants(): Permission[] {
 export function getGrantedScopes(kind: "read" | "write" | "network" | "unix-socket"): string[] {
   if (getAccessMode() === "readonly") return [];
   return sessionGrants.filter((grant) => grant.kind === kind || (kind === "read" && grant.kind === "write"))
+    .filter((grant) => grant.kind === "unsandboxed" || !grant.git)
     .filter((grant) => grant.kind === "network" || canonicalPath(grant.scope) === grant.scope)
     .map((grant) => grant.scope);
 }
@@ -263,10 +266,10 @@ export function restorePermissionGrants(values: unknown): void {
   if (!Array.isArray(values)) return;
   for (const value of values) {
     if (typeof value !== "object" || value === null) continue;
-    const { kind, scope } = value as Record<string, unknown>;
+    const { kind, scope, git } = value as Record<string, unknown>;
     if (typeof scope !== "string" || !scope) continue;
     if ((kind === "read" || kind === "write") && scope.startsWith("/")) {
-      sessionGrants.push({ kind, scope: resolve(scope) });
+      sessionGrants.push({ kind, scope: resolve(scope), ...(git === true ? { git } : {}) });
     } else if (kind === "network" || kind === "tool") {
       sessionGrants.push({ kind, scope });
     }
@@ -278,6 +281,9 @@ export function restorePermissionGrants(values: unknown): void {
 export function hasPermission(permission: Permission, cwd: string): boolean {
   const mode = getAccessMode();
   if (mode === "full") return true;
+  if (permission.kind === "write" && permission.git) {
+    return mode !== "readonly" && sessionGrants.some((grant) => grant.kind === "write" && grant.git && grant.scope === permission.scope);
+  }
   const { kind } = permission;
   const scope = kind === "read" || kind === "write" || kind === "unix-socket"
     ? canonicalPath(permission.scope) : permission.scope;
@@ -286,6 +292,7 @@ export function hasPermission(permission: Permission, cwd: string): boolean {
   if (mode === "readonly") return false;
   return sessionGrants.some((grant) => {
     if (grant.kind !== kind && !(kind === "read" && grant.kind === "write")) return false;
+    if (kind === "write" && grant.kind === "write" && grant.git) return false;
     if (kind === "read" || kind === "write") return canonicalPath(grant.scope) === grant.scope && pathInside(grant.scope, scope);
     if (kind === "unix-socket") return canonicalPath(grant.scope) === grant.scope && pathInside(grant.scope, scope);
     if (permission.kind === "unsandboxed" && grant.kind === "unsandboxed") {
@@ -302,7 +309,9 @@ export function hasPermission(permission: Permission, cwd: string): boolean {
 function permissionSummary(permission: Permission): string {
   switch (permission.kind) {
     case "read": return `Allow reading ${permission.scope}? Directory approval includes descendants.`;
-    case "write": return `Allow reading and writing ${permission.scope}? Directory approval includes descendants.`;
+    case "write": return permission.git
+      ? `Allow changing ${permission.scope}? Git can run commands because of this file, outside the Bash sandbox.`
+      : `Allow reading and writing ${permission.scope}? Directory approval includes descendants.`;
     case "network": return permission.scope === "*"
       ? "Allow outbound network access to any host, once or for this session? Commands can send data they can read, including inherited environment values. Filesystem restrictions and sandbox network safeguards remain in place."
       : `Allow network access to ${permission.scope}?`;
@@ -316,7 +325,9 @@ function permissionSummary(permission: Permission): string {
 function reviewAccess(permission: Permission): string {
   switch (permission.kind) {
     case "read": return `Read ${permission.scope}, including everything below it if it is a directory.`;
-    case "write": return `Read, write and delete ${permission.scope}, including everything below it if it is a directory.`;
+    case "write": return permission.git
+      ? `Change ${permission.scope}. Git can run commands because of this file, outside the command sandbox.`
+      : `Read, write and delete ${permission.scope}, including everything below it if it is a directory.`;
     case "network": return permission.scope === "*"
       ? "Outbound network access to any host. The command can send any data it can read, including environment values."
       : `Network access to ${permission.scope}.`;

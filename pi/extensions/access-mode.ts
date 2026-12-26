@@ -40,6 +40,7 @@ import { loadSessionSetting, saveSessionSetting } from "./shared/session-setting
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { COORDINATOR_TOOLS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { workspaceToolBlock } from "./shared/workspace-policy";
+import { setsGitCommands } from "./shared/git-command-files";
 import { findGitRoot, loadWorkspace } from "./shared/workspace";
 import { bashJobs, initializeBashJobs, shutdownBashJobs, BashJobLaunchSchema, BashControlResultSchema, assertBashTransitionAllowed, reserveBashTransition, releaseBashTransition, type BashControlResult } from "./shared/bash-jobs";
 import { BashDelivery } from "./shared/bash-delivery";
@@ -314,9 +315,10 @@ export default function accessModeExtension(pi: ExtensionAPI) {
       releaseMutation ??= beginRepositoryMutation([target]);
       if (accessGeneration() !== generation) throw new Error("File permission authority changed");
       if (!execution) {
-        const scope = pathInside(canonicalPath(ctx.cwd), target) && !hasPermission({ kind: "write", scope: target }, ctx.cwd)
-          ? canonicalPath(ctx.cwd) : target;
-        const authorization = await requestPermission({ ...ctx, signal: operationSignal }, { kind: "write", scope }, name,
+        const cwd = canonicalPath(ctx.cwd);
+        const permission: Permission = setsGitCommands(target, cwd) ? { kind: "write", scope: target, git: true }
+          : { kind: "write", scope: pathInside(cwd, target) && !hasPermission({ kind: "write", scope: target }, ctx.cwd) ? cwd : target };
+        const authorization = await requestPermission({ ...ctx, signal: operationSignal }, permission, name,
           () => previewForTool({ toolName: name, input } as ToolCallEvent, ctx), () => saveAccessState(pi), true,
           { modelPreview: { text: jsonPreview(input), filetype: "json" } });
         execution = await authorization.begin();

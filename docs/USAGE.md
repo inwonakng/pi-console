@@ -694,7 +694,9 @@ The shell also inherits its normal environment. Choose a mode with `<leader>A`.
 | `full` | Unrestricted host-user access | Unrestricted |
 
 Existing grants can also allow access. In `readonly`, grants and configured write
-paths cannot enable writes outside scratch space.
+paths cannot enable writes outside scratch space. Outside `full`, a wider write
+permission never covers `edit` or `write` on a repository's Git configuration, hooks
+or `.git` file: each file needs its own approval, because Git can run commands from it.
 
 ### Auto mode
 
