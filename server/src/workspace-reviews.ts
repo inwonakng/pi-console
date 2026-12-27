@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual, createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, ftruncateSync, lstatSync, openSync, readFileSync, realpathSync, writeSync, fsyncSync } from "node:fs";
 import { readdir, lstat, chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { HOOKS_OFF, gitAsync } from "../../pi/extensions/shared/git-sandbox.mjs";
 import { canonical, fingerprint, metadata, readResource, historicalWorkspaceReview, type ResourceContext } from "./resource-reads.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
@@ -60,16 +60,21 @@ async function git(root: string, args: string[], check: () => void, bytes = REVI
     const drivers = new Set(config.split("\0").map((entry) => entry.split("\n", 1)[0].match(/^filter\.(.*)\.(?:clean|smudge|process|required)$/)?.[1]).filter((entry): entry is string => entry !== undefined));
     for (const driver of drivers) for (const key of ["clean", "smudge", "process", "required"]) overrides.push("-c", `filter.${driver}.${key}=${key === "required" ? "false" : ""}`);
   }
-  return new Promise((done, reject) => {
-    const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-    // diff may rewrite an unchanged index to refresh stat data even with optional
-    // locks disabled. Reads must not invalidate the index versions they issue.
-    execFile("git", ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", ...overrides, "-C", root, ...args],
-      { encoding: "buffer", maxBuffer: bytes, timeout: 10_000, env: { ...environment, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", ...(index ? { GIT_INDEX_FILE: index } : {}) } }, (error, stdout) => {
-        try { check(); if (error && !(args[0] === "diff" && args.includes("--no-index") && error.code === 1)) { if (stdout.length >= bytes || "code" in error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") limit("Review Git output exceeds limit"); unavailable("Review Git object or worktree is unavailable"); } done(stdout); }
-        catch (failure) { reject(failure); }
-      });
-  });
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  // diff may rewrite an unchanged index to refresh stat data even with optional
+  // locks disabled. Reads must not invalidate the index versions they issue.
+  // Only calls that prepare a private index may write: there and to the object store.
+  const result = await gitAsync(["--no-optional-locks", "--literal-pathspecs", "-c", "diff.autoRefreshIndex=false", ...HOOKS_OFF, ...overrides, ...args],
+    { root, ...(index ? { may: ["store"], writes: [dirname(index)] } : {}) },
+    { maxBuffer: bytes, timeout: 10_000, env: { ...environment, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", ...(index ? { GIT_INDEX_FILE: index } : {}) } })
+    .catch((error: Error & { code?: string; reason?: string }) => {
+      check();
+      if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") limit("Review Git output exceeds limit");
+      return unavailable(error.reason ? `Review data is unavailable, because the sandbox for Git could not start on this host: ${error.reason}` : "Review Git object or worktree is unavailable");
+    });
+  check();
+  if (result.status !== 0 && !(args[0] === "diff" && args.includes("--no-index") && result.status === 1)) unavailable("Review Git object or worktree is unavailable");
+  return result.stdout;
 }
 
 /** Ephemeral, signed resource references bind reads to this owner/session/runtime.

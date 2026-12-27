@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
+import { assertOwnSettings, gitAsync } from "../../pi/extensions/shared/git-sandbox.mjs";
 import { serviceBuild, serviceInstallation } from "./service-paths.js";
 import type { Channel } from "./session-catalog.js";
 
@@ -9,7 +10,7 @@ const exec = promisify(execFile);
 const repository = "https://github.com/inwonakng/pi-console.git";
 const sha = /^[0-9a-f]{40}$/;
 const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
-  GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
+  GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" };
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try { return (await exec("git", args, { cwd, env })).stdout.trim(); }
@@ -31,7 +32,11 @@ async function release(root: string) {
 
 async function cleanBranch(cwd: string) {
   if (await git(cwd, "rev-parse", "--show-toplevel") !== cwd) throw new Error("Dev checkout root changed");
-  if (await git(cwd, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) {
+  assertOwnSettings(cwd); // the fetch and merge after this run outside the sandbox
+  // Status runs the filters that the repository's settings name.
+  const { status, stdout } = await gitAsync(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], { root: cwd, may: ["store"] }, { env });
+  if (status !== 0) throw new Error("git status failed. Check the dev checkout.");
+  if (stdout.length) {
     throw new Error("Dev checkout has uncommitted changes. Commit and push or clean it first.");
   }
   const branch = await git(cwd, "branch", "--show-current");

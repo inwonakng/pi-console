@@ -1,13 +1,12 @@
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
-import { execFile, spawnSync } from "node:child_process";
-import { promisify } from "node:util";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   lstatSync,
   linkSync,
   openSync,
@@ -24,6 +23,8 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathInside as lexicalPathInside } from "./paths";
+import { getAccessMode } from "./access-state";
+import { HOOKS_OFF, addWorktree, discardWorktree, gitAsync as runGitAsync, gitDirectories, gitSync, removeWorktree, removeWorktreeAsync, removedPath, type GitOptions, type GitOutput, type GitPolicy } from "./git-sandbox.mjs";
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 import { assertRepositoryIdle, historyCleanupWorktrees as historyCleanup } from "./subagent-state";
 import { commitDestination, copyIndex, prepareWorkspaceCommit, publishWorkspaceCommit, previewCommitUndo, prepareCommitUndo,
@@ -125,12 +126,6 @@ type Snapshot = {
   indexFingerprint: string;
 };
 
-type GitResult = {
-  status: number;
-  stdout: Buffer;
-  stderr: Buffer;
-};
-
 export const WORKSPACE_CONTINUATION_STATUS = "pi-workspace-continuation";
 type WorkspaceContinuation = { sessionFile: string; phase: "pending" | "starting" };
 type WorkspaceGlobalState = {
@@ -187,7 +182,7 @@ export function pathInside(parent: string, child: string): boolean {
 }
 
 /** Keep Git from running hooks and other configured commands in a worktree with files that another host published. */
-const NO_COMMANDS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+const NO_COMMANDS = [...HOOKS_OFF, "-c", "core.fsmonitor=false"];
 /** Whether a directory is in a workspace that started from a thread's branch, or in a child of one, which has its files. */
 function hasPublishedFiles(cwd: string): boolean {
   const [id] = relative(canonicalPath(TREES_DIR), canonicalPath(cwd)).split("/");
@@ -196,46 +191,37 @@ function hasPublishedFiles(cwd: string): boolean {
   return !!record;
 }
 function gitArgs(cwd: string, args: string[]): string[] {
-  if (!hasPublishedFiles(cwd)) return ["-C", cwd, ...args];
-  return ["-C", cwd, ...NO_COMMANDS, ...(args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args)];
+  // A diff here is always data for the next step, never what a configured command makes of it.
+  const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
+  return hasPublishedFiles(cwd) ? [...NO_COMMANDS, ...plain] : plain;
 }
 
-function gitResult(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: Buffer } = {}): GitResult {
-  const result = spawnSync("git", gitArgs(cwd, args), {
-    env: options.env,
-    input: options.input,
-    encoding: null,
-    maxBuffer: 128 * 1024 * 1024,
-    // Bounded service cleanup; ordinary interactive workspace behavior is unchanged.
-    ...(process.env.PI_CONSOLE_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" as const } : {}),
-  });
-  return {
-    status: result.status ?? -1,
-    stdout: result.stdout ?? Buffer.alloc(0),
-    stderr: result.stderr ?? Buffer.from(result.error?.message ?? "", "utf8"),
-  };
+/** What a call may write is stated with it. The default is nothing. */
+type GitCall = Omit<GitPolicy, "root"> & { env?: NodeJS.ProcessEnv; input?: Buffer };
+const gitOptions = (): GitOptions => ({
+  direct: getAccessMode() === "full",
+  // Bounded service cleanup; ordinary interactive workspace behavior is unchanged.
+  ...(process.env.PI_CONSOLE_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" } : {}),
+});
+
+function gitResult(cwd: string, args: string[], { may, writes, ...options }: GitCall = {}): GitOutput {
+  return gitSync(gitArgs(cwd, args), { root: cwd, may, writes }, { ...options, ...gitOptions() });
 }
 
-function gitBuffer(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: Buffer } = {}): Buffer {
-  const result = gitResult(cwd, args, options);
-  if (result.status !== 0) {
-    const detail = result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim();
-    throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${detail || `exit ${result.status}`}`);
-  }
-  return result.stdout;
+function succeeded(cwd: string, args: string[], result: GitOutput): Buffer {
+  if (result.status === 0) return result.stdout;
+  const detail = result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim();
+  throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${detail || `exit ${result.status}`}`);
+}
+function gitBuffer(cwd: string, args: string[], options: GitCall = {}): Buffer {
+  return succeeded(cwd, args, gitResult(cwd, args, options));
 }
 
-const execGit = promisify(execFile);
-
-async function gitAsync(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<Buffer> {
-  const result = await execGit("git", gitArgs(cwd, args), {
-    env, encoding: "buffer", maxBuffer: 128 * 1024 * 1024,
-    ...(process.env.PI_CONSOLE_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" as const } : {}),
-  });
-  return result.stdout;
+async function gitAsync(cwd: string, args: string[], { may, writes, ...options }: GitCall = {}): Promise<Buffer> {
+  return succeeded(cwd, args, await runGitAsync(gitArgs(cwd, args), { root: cwd, may, writes }, { ...options, ...gitOptions() }));
 }
 
-function gitText(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: Buffer } = {}): string {
+function gitText(cwd: string, args: string[], options: GitCall = {}): string {
   return gitBuffer(cwd, args, options).toString("utf8").trimEnd();
 }
 
@@ -314,14 +300,14 @@ function snapshotRef(workspaceId: string, purpose: string): string {
 }
 
 function updateRef(cwd: string, ref: string, commit: string): void {
-  gitBuffer(cwd, ["update-ref", ref, commit]);
+  gitBuffer(cwd, ["update-ref", ref, commit], { may: ["store"] });
 }
 
 function deleteRef(cwd: string, ref: string | undefined): void {
   if (!ref) {
     return;
   }
-  const result = gitResult(cwd, ["update-ref", "-d", ref]);
+  const result = gitResult(cwd, ["update-ref", "-d", ref], { may: ["refs"] });
   if (result.status !== 0) {
     throw new Error(result.stderr.toString("utf8").trim() || `Could not delete ${ref}`);
   }
@@ -358,10 +344,10 @@ function addAllArgs(exclude: string[] = []): string[] {
 function captureSnapshot(gitRoot: string, workspaceId: string, purpose: string, trackedTree?: string, exclude?: string[]): Snapshot {
   const input = prepareSnapshot(gitRoot, workspaceId, purpose, trackedTree);
   try {
-    gitBuffer(gitRoot, addAllArgs(exclude), { env: input.env });
+    gitBuffer(gitRoot, addAllArgs(exclude), input.call);
     return finishSnapshot(gitRoot, workspaceId, purpose, input);
   } finally {
-    rmSync(input.tempIndex, { force: true });
+    rmSync(input.directory, { recursive: true, force: true });
   }
 }
 
@@ -375,29 +361,31 @@ function prepareSnapshot(gitRoot: string, workspaceId: string, purpose: string, 
   const head = gitText(gitRoot, ["rev-parse", "HEAD"]).trim();
   const branch = gitTextOrUndefined(gitRoot, ["symbolic-ref", "--quiet", "HEAD"]);
   const indexPath = gitText(gitRoot, ["rev-parse", "--path-format=absolute", "--git-path", "index"]).trim();
-  const tempIndex = join(TEMP_DIR, `${safeRefSegment(workspaceId)}-${safeRefSegment(purpose)}-${randomUUID()}.index`);
+  // Its own directory, because Git may write there and the others hold indexes of other sessions.
+  const directory = realpathSync(mkdtempSync(join(TEMP_DIR, `${safeRefSegment(workspaceId)}-${safeRefSegment(purpose)}-`))), tempIndex = join(directory, "index");
+  const call: GitCall = { may: ["store"], writes: [directory], env: { ...process.env, GIT_INDEX_FILE: tempIndex } };
   try {
     if (trackedTree) {
       // Keep observing previously snapshotted files even if new ignore rules now
       // hide them from the real index. git add still checks their current bytes
       // and deletions; this is not permission to overlook destination edits.
-      gitBuffer(gitRoot, ["read-tree", trackedTree], { env: { ...process.env, GIT_INDEX_FILE: tempIndex } });
+      gitBuffer(gitRoot, ["read-tree", trackedTree], call);
     } else if (existsSync(indexPath)) {
       copyIndex(indexPath, tempIndex);
     } else {
       writeFileSync(tempIndex, Buffer.alloc(0));
-      gitBuffer(gitRoot, ["read-tree", head], { env: { ...process.env, GIT_INDEX_FILE: tempIndex } });
+      gitBuffer(gitRoot, ["read-tree", head], call);
     }
-    return { head, branch, indexPath, tempIndex, env: { ...process.env, GIT_INDEX_FILE: tempIndex } };
+    return { head, branch, indexPath, directory, call };
   } catch (error) {
-    rmSync(tempIndex, { force: true });
+    rmSync(directory, { recursive: true, force: true });
     throw error;
   }
 }
 
 function finishSnapshot(gitRoot: string, workspaceId: string, purpose: string, input: ReturnType<typeof prepareSnapshot>): Snapshot {
-  const { head, branch, indexPath, env } = input;
-  const tree = gitText(gitRoot, ["write-tree"], { env }).trim();
+  const { head, branch, indexPath, call } = input;
+  const tree = gitText(gitRoot, ["write-tree"], call).trim();
   const commit = commitSnapshotTree(gitRoot, tree, head, purpose);
   const ref = snapshotRef(workspaceId, purpose);
   updateRef(gitRoot, ref, commit);
@@ -414,10 +402,10 @@ async function captureDiscardSnapshot(record: WorkspaceRecord, purpose: string):
   const root = record.worktreePath;
   const input = prepareSnapshot(root, record.id, purpose);
   try {
-    await gitAsync(root, addAllArgs(record.sharedPaths), input.env);
+    await gitAsync(root, addAllArgs(record.sharedPaths), input.call);
     return finishSnapshot(root, record.id, purpose, input);
   } finally {
-    rmSync(input.tempIndex, { force: true });
+    rmSync(input.directory, { recursive: true, force: true });
   }
 }
 
@@ -537,8 +525,25 @@ export function listWorkspaces(): WorkspaceRecord[] {
   return records.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
+/** The nearest directory with a repository, from the files alone. Git passes over a `.git` directory without these three. */
+function nearestCheckout(cwd: string): string | undefined {
+  for (let path = canonicalPath(cwd); ; path = dirname(path)) {
+    const stat = statSync(join(path, ".git"), { throwIfNoEntry: false });
+    if (stat && (!stat.isDirectory() || ["HEAD", "objects", "refs"].every((name) => existsSync(join(path, ".git", name))))) return path;
+    if (dirname(path) === path) return;
+  }
+}
+/** Throws if Git places the checkout elsewhere: with core.worktree, settings can lead it to any other repository. */
 export function findGitRoot(cwd: string): string | undefined {
-  return gitTextOrUndefined(cwd, ["rev-parse", "--show-toplevel"]);
+  const root = gitTextOrUndefined(cwd, ["rev-parse", "--show-toplevel"]), nearest = root && nearestCheckout(cwd);
+  if (root && (nearest ? canonicalPath(root) !== nearest : !pathInside(root, cwd))) {
+    throw new Error(`Git settings in ${nearest ?? cwd} place its checkout at ${root}. Pi does not follow that. Check core.worktree and ${join(nearest ?? cwd, ".git")}.`);
+  }
+  return root;
+}
+/** For showing where a session is, which must also work with such settings. */
+export function displayedGitRoot(cwd: string): string | undefined {
+  try { return findGitRoot(cwd); } catch { return nearestCheckout(cwd); }
 }
 
 const CONTEXT_FILES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
@@ -595,6 +600,7 @@ export function createWorkspace(input: {
   if (!destinationRoot) {
     throw new Error("Pi workspaces require a Git repository.");
   }
+  gitDirectories(destinationRoot); // refuse an unsupported layout now, not when the work is done
   const destinationCwd = canonicalPath(input.destinationCwd);
   if (!pathInside(destinationRoot, destinationCwd)) {
     throw new Error(`Working directory is outside repository root: ${destinationCwd}`);
@@ -607,7 +613,7 @@ export function createWorkspace(input: {
   const requestedWorktreePath = join(TREES_DIR, id);
   const baseline = input.startedFrom ? pinCommit(destinationRoot, id, input.startedFrom.commit) : captureSnapshot(destinationRoot, id, "baseline");
   if (input.startedFrom) addPublishedWorktree(destinationRoot, requestedWorktreePath, baseline);
-  else gitBuffer(destinationRoot, ["worktree", "add", "--detach", requestedWorktreePath, baseline.commit]);
+  else succeeded(destinationRoot, ["worktree", "add", requestedWorktreePath], addWorktree(destinationRoot, requestedWorktreePath, baseline.commit, gitOptions(), hasPublishedFiles(destinationRoot) ? NO_COMMANDS : []));
   const worktreePath = canonicalPath(requestedWorktreePath);
   const relativeCwd = relative(destinationRoot, destinationCwd);
   const workspaceCwd = relativeCwd ? join(worktreePath, relativeCwd) : worktreePath;
@@ -648,7 +654,7 @@ export function createWorkspace(input: {
       sharedPaths.push(path);
     }
   } catch (error) {
-    const removed = gitResult(destinationRoot, ["worktree", "remove", "--force", worktreePath]);
+    const removed = removeWorktree(destinationRoot, worktreePath, gitOptions());
     if (removed.status !== 0) {
       throw new Error(`Could not copy ignored files; worktree retained at ${worktreePath}: ${removed.stderr.toString("utf8").trim()}`, { cause: error });
     }
@@ -695,12 +701,14 @@ export function createWorkspace(input: {
  * Git configuration can depend on the directory. */
 function addPublishedWorktree(root: string, path: string, { commit, ref }: Pick<Snapshot, "commit" | "ref">): void {
   try {
-    gitBuffer(root, ["--no-replace-objects", ...NO_COMMANDS, "worktree", "add", "--no-checkout", "--detach", path, commit]);
+    mkdirSync(path);
+    path = realpathSync(path);
+    gitBuffer(root, ["--no-replace-objects", ...NO_COMMANDS, "worktree", "add", "--no-checkout", "--detach", path, commit], { may: ["store", "worktrees"], writes: [path] });
     const filter = commitFilter(path, commit);
     if (filter !== undefined) throw new Error(`Git's content filter ${JSON.stringify(filter)} applies to files on this branch and would run outside the sandbox. No workspace was created. Only Git LFS filters are supported here.`);
-    gitBuffer(path, ["--no-replace-objects", ...NO_COMMANDS, `--attr-source=${commit}`, "reset", "--hard", "--quiet", "--no-recurse-submodules"]);
+    gitBuffer(path, ["--no-replace-objects", ...NO_COMMANDS, `--attr-source=${commit}`, "reset", "--hard", "--quiet", "--no-recurse-submodules"], { may: ["files", "store", "index"] });
   } catch (error) {
-    const removed = !existsSync(path) || gitResult(root, ["worktree", "remove", "--force", path]).status === 0;
+    const removed = discardWorktree(root, path, gitOptions());
     deleteRef(root, ref);
     if (!removed) throw new Error(`Could not prepare the worktree, and it was left at ${path}.`, { cause: error });
     throw error;
@@ -769,16 +777,18 @@ export function repositoryStatus(cwd: string): string {
   const root = findGitRoot(cwd);
   if (!root) return `Not a Git repository: ${cwd}`;
   if (canonicalPath(root) !== canonicalPath(cwd)) throw new Error(`Repository root changed before status inspection: ${cwd} → ${root}`);
-  const lines = gitText(root, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--untracked-files=all"]).split("\n");
+  const lines = gitText(root, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--untracked-files=all"], { may: ["store"] }).split("\n");
   const status = lines.join("\n").trim() ? lines.slice(0, 100).join("\n") : "(clean)";
   return `Repository: ${root}\n${status}${lines.length > 100 ? `\n(${lines.length - 100} more status entries omitted)` : ""}`;
 }
 
+/** Checked against the files: a planted commondir or worktree entry could otherwise make any directory writable. */
 export function repositoryWriteRoots(cwd: string): string[] {
-  const roots = gitText(cwd, ["worktree", "list", "--porcelain", "-z"]).split("\0")
-    .filter((field) => field.startsWith("worktree ")).map((field) => canonicalPath(field.slice(9)));
-  roots.push(canonicalPath(gitText(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"])));
-  return [...new Set(roots)];
+  const { common } = gitDirectories(canonicalPath(gitText(cwd, ["rev-parse", "--show-toplevel"])));
+  const belongs = (path: string): boolean => { try { return gitDirectories(path).common === common; } catch { return false; } };
+  const roots = gitText(common, ["worktree", "list", "--porcelain", "-z"]).split("\0")
+    .filter((field) => field.startsWith("worktree ")).map((field) => canonicalPath(field.slice(9))).filter(belongs);
+  return [...new Set([...roots, canonicalPath(common)])];
 }
 
 export function isWorkspaceFinalized(record: WorkspaceRecord): boolean {
@@ -1053,19 +1063,30 @@ async function withMutationQueues<T>(paths: string[], fn: () => Promise<T>): Pro
   return run(0);
 }
 
+/** Git puts the files for a merge driver into its work tree. That is an empty directory here, so a driver cannot change the user's
+ * checkout; the attributes come from `tree`, the snapshot of that checkout. */
+function runMergeTree(root: string, base: string, tree: string, ours: string, theirs: string, { args, env }: { args: string[]; env?: NodeJS.ProcessEnv } = { args: [] }): GitOutput {
+  ensureDirectories();
+  const scratch = realpathSync(mkdtempSync(join(TEMP_DIR, "merge-")));
+  try {
+    return gitResult(root, ["-C", scratch, `--git-dir=${gitDirectories(root).own}`, `--work-tree=${scratch}`, `--attr-source=${tree}`, ...args,
+      "merge-tree", "--write-tree", `--merge-base=${base}`, ours, theirs], { env, may: ["store"], writes: [scratch] });
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
+/** Output of a merge driver comes before Git's, so anything besides the ID could name another tree. */
+function mergedTreeId(stdout: string): string {
+  const tree = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\n$/.exec(stdout)?.[1];
+  if (!tree) throw new Error(`git merge-tree printed something other than a merged tree. A merge driver must not write to its standard output:\n${stdout.slice(0, 1000)}`);
+  return tree;
+}
+
 function mergeTree(record: WorkspaceRecord, destination: Pick<Snapshot, "tree">, resultTree = record.resultTree,
-  options: { args: string[]; env?: NodeJS.ProcessEnv } = { args: [] }): { mergedTree?: string; diagnostics?: string } {
+  options?: Parameters<typeof runMergeTree>[5]): { mergedTree?: string; diagnostics?: string } {
   if (!resultTree) {
     throw new Error("Workspace result snapshot is missing.");
   }
-  const result = gitResult(record.destinationRoot, [
-    ...options.args,
-    "merge-tree",
-    "--write-tree",
-    `--merge-base=${record.baselineTree}`,
-    destination.tree,
-    resultTree,
-  ], { env: options.env });
+  const result = runMergeTree(record.destinationRoot, record.baselineTree, destination.tree, destination.tree, resultTree, options);
   const stdout = result.stdout.toString("utf8");
   const stderr = result.stderr.toString("utf8");
   if (result.status === 1) {
@@ -1074,11 +1095,7 @@ function mergeTree(record: WorkspaceRecord, destination: Pick<Snapshot, "tree">,
   if (result.status !== 0) {
     throw new Error(`${stdout}${stderr}`.trim() || `git merge-tree exited ${result.status}`);
   }
-  const mergedTree = stdout.split("\n", 1)[0]?.trim();
-  if (!mergedTree) {
-    throw new Error("git merge-tree did not return a merged tree.");
-  }
-  return { mergedTree };
+  return { mergedTree: mergedTreeId(stdout) };
 }
 
 function realIndexFingerprint(gitRoot: string): string {
@@ -1311,10 +1328,10 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
           saveWorkspace(record);
           const apply = () => {
             if (applicationPatch.length > 0) {
-              gitBuffer(record.destinationRoot, ["apply", "--check", "--binary", "--whitespace=nowarn", record.applicationPatchPath]);
+              gitBuffer(record.destinationRoot, ["apply", "--check", "--binary", "--whitespace=nowarn", record.applicationPatchPath], { may: ["store"] });
               const indexBefore = realIndexFingerprint(record.destinationRoot);
               applicationStarted = true;
-              gitBuffer(record.destinationRoot, ["apply", "--binary", "--whitespace=nowarn", record.applicationPatchPath]);
+              gitBuffer(record.destinationRoot, ["apply", "--binary", "--whitespace=nowarn", record.applicationPatchPath], { may: ["files", "store"] });
               review.applied = true;
               saveWorkspace(record);
               if (realIndexFingerprint(record.destinationRoot) !== indexBefore) {
@@ -1593,8 +1610,8 @@ async function resumeWorkspaceCommit(record: WorkspaceRecord, signal?: AbortSign
       }
       publishWorkspaceCommit(record.destinationRoot, plan, () => saveWorkspace(record), () => {
         if (snapshot.tree === plan.beforeTree) {
-          gitBuffer(record.destinationRoot, ["apply", "--check", "--binary", "--whitespace=nowarn", record.applicationPatchPath]);
-          gitBuffer(record.destinationRoot, ["apply", "--binary", "--whitespace=nowarn", record.applicationPatchPath]);
+          gitBuffer(record.destinationRoot, ["apply", "--check", "--binary", "--whitespace=nowarn", record.applicationPatchPath], { may: ["store"] });
+          gitBuffer(record.destinationRoot, ["apply", "--binary", "--whitespace=nowarn", record.applicationPatchPath], { may: ["files", "store"] });
         }
         review.applied = true;
         saveWorkspace(record);
@@ -1696,7 +1713,7 @@ export async function createRevertWorkspace(input: {
     record.reverts = { workspaceId: target.id, commit: commit.oid, reason: input.reason.trim(), prepared: false };
     saveWorkspace(record);
     // Reverse only this commit's delta; later compatible edits survive.
-    const result = gitResult(root, ["merge-tree", "--write-tree", `--merge-base=${commit.oid}`, record.baselineCommit, commit.parent]);
+    const result = runMergeTree(root, commit.oid, record.baselineTree, record.baselineCommit, commit.parent);
     if (result.status !== 0) {
       record.lifecycle = "conflicted";
       record.integration = result.status === 1 ? "conflict" : "failed";
@@ -1705,7 +1722,7 @@ export async function createRevertWorkspace(input: {
       saveWorkspace(record);
       return record;
     }
-    const tree = result.stdout.toString("utf8").split("\n")[0]!.trim();
+    const tree = mergedTreeId(result.stdout.toString("utf8"));
     const patch = gitBuffer(root, ["diff", "--binary", "--full-index", record.baselineTree, tree]);
     if (!patch.length) {
       record.integration = "failed";
@@ -1713,7 +1730,7 @@ export async function createRevertWorkspace(input: {
       saveWorkspace(record);
       return record;
     }
-    gitBuffer(record.worktreePath, ["apply", "--binary", "--whitespace=nowarn", "-"], { input: patch });
+    gitBuffer(record.worktreePath, ["apply", "--binary", "--whitespace=nowarn", "-"], { input: patch, may: ["files", "store"] });
     record.reverts.prepared = true;
     snapshotWorkspaceResult(record);
     return record;
@@ -1727,8 +1744,8 @@ function cleanupGitDirectory(record: WorkspaceRecord): string {
     visited.add(current.id);
     for (const path of [current.worktreePath, current.destinationRoot]) {
       if (!existsSync(path)) continue;
-      const commonDir = gitTextOrUndefined(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-      if (commonDir) return commonDir;
+      // Not from Git: the answer becomes writable, and Git follows a planted commondir.
+      try { return gitDirectories(canonicalPath(path)).common; } catch { /* Try the other one. */ }
     }
     // Older records can outlive both their worktree and their parent worktree.
     current = current.parentWorkspaceId ? loadWorkspace(current.parentWorkspaceId) : undefined;
@@ -1822,8 +1839,8 @@ async function removeWorkspaceLocked(record: WorkspaceRecord, finalLifecycle: "i
     // Cleanup only needs the shared repository, not the integration destination.
     const gitDir = cleanupGitDirectory(record);
     if (record.retained && existsSync(record.worktreePath)) {
-      await gitAsync(gitDir, ["worktree", "remove", "--force", record.worktreePath]);
-    }
+      succeeded(gitDir, ["worktree", "remove", record.worktreePath], await removeWorktreeAsync(gitDir, record.worktreePath, gitOptions()));
+    } else await rm(removedPath(record.worktreePath), { recursive: true, force: true });
     record.retained = false;
     record.lifecycle = finalLifecycle;
     saveWorkspace(record);
@@ -1921,7 +1938,8 @@ export async function cleanupWorkspaces(cutoff: number, protectedSessions: strin
         assertManagedCleanup(record);
         assertCommitSettled(record);
         const gitDir = cleanupGitDirectory(record);
-        if (existsSync(record.worktreePath)) gitBuffer(gitDir, ["worktree", "remove", "--force", record.worktreePath]);
+        if (existsSync(record.worktreePath)) succeeded(gitDir, ["worktree", "remove", record.worktreePath], removeWorktree(gitDir, record.worktreePath, gitOptions()));
+        else rmSync(removedPath(record.worktreePath), { recursive: true, force: true });
         const prefix = `refs/pi/workspaces/${record.id}/`;
         for (const ref of gitText(gitDir, ["for-each-ref", "--format=%(refname)", prefix]).split("\n")) {
           if (ref.startsWith(prefix)) deleteRef(gitDir, ref);
@@ -1953,7 +1971,7 @@ function branchAt(cwd: string): string | undefined {
 }
 
 export function workspaceDisplayState(cwd: string, sessionFile?: string): WorkspaceDisplayState {
-  const gitRoot = findGitRoot(cwd);
+  const gitRoot = displayedGitRoot(cwd);
   // Git lists the main checkout first, even from nested Pi or external worktrees.
   const project = gitRoot
     ? gitTextOrUndefined(gitRoot, ["worktree", "list", "--porcelain", "-z"])?.match(/^worktree ([^\0]+)\0/)?.[1] ?? gitRoot

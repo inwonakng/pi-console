@@ -1,4 +1,5 @@
 import { executionCwd } from "./shared/execution-cwd";
+import { exposeToBash } from "./shared/bash-exposure";
 import { serviceUi } from "./shared/service-ui";
 import { compactOrchestration } from "./shared/spawn-compaction";
 import { registerServiceOperation } from "./shared/service-operation";
@@ -2664,6 +2665,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
                 workerId: run.id, parentId: run.parentId, assignmentId: request.assignmentId, requestId: request.id,
                 runtimeId: request.runtimeId, parentRuntimeId, workspaceId: request.workspaceId, directory: request.cwd,
               } });
+            if (request.permission.kind === "write") exposeToBash([request.permission.scope]);
             permissionCurrent(wait);
             await wait.authorization.validate();
             permissionCurrent(wait);

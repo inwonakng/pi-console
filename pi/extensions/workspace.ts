@@ -48,6 +48,7 @@ import {
   createBranchWorkspace,
   getWorkspaceContinuation,
   getWorkspaceTransitionError,
+  displayedGitRoot,
   findGitRoot,
   formatWorkspaceRecord,
   formatIntegrationSummary,
@@ -463,7 +464,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
     // Keep the global context file and the project's own: ancestors of the
     // repository (or of a non-Git cwd) differ between an origin and its worktree.
-    const root = executionCwd(ctx) === ctx.cwd ? toolDirectory?.gitRoot : findGitRoot(ctx.cwd);
+    const root = executionCwd(ctx) === ctx.cwd ? toolDirectory?.gitRoot : displayedGitRoot(ctx.cwd);
     const agentDir = canonicalPath(getAgentDir());
     const project = canonicalPath(root ?? ctx.cwd);
     options.contextFiles = options.contextFiles.filter((file) => {
@@ -1157,7 +1158,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       toolDirectory = {
         cwd: executionCwd(ctx),
         active: workspaceForContext(executionCwd(ctx), sessionFile(ctx)),
-        gitRoot: findGitRoot(executionCwd(ctx)),
+        gitRoot: displayedGitRoot(executionCwd(ctx)),
         autoCommit: readExtensionSettings().workspace?.["auto-commit"] === true,
       };
     }

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { backgroundGit, git, remoteGit, text as gitText, upstream } from "./workspace-commits";
+import { backgroundGit, git, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
 /** Pushes ignore replacement refs, so nothing here may see history through them. */
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
@@ -115,7 +115,7 @@ const PLAIN_DRIVER = "git merge-file -q %A %O %B || exit 1";
 /** Git options for a merge that conflicts wherever both sides changed the same place, whatever the user's attributes and
  * configuration say. Otherwise a union or custom driver, or a missed rename, could keep the user's uncommitted edits. */
 export function plainMerge(root: string): { args: string[]; env: NodeJS.ProcessEnv } {
-  const config = (args: string[], env?: NodeJS.ProcessEnv) => git(root, args, undefined, undefined, env).toString("utf8");
+  const config = (args: string[], env?: NodeJS.ProcessEnv) => git(root, args, { env }).toString("utf8");
   const driverKeys = (args: string[] = [], env?: NodeJS.ProcessEnv) => config([...args, "config", "-z", "--list", "--name-only"], env)
     .split("\0").filter((key) => /^merge\.[^]*\.driver$/.test(key));
   const drivers = [...new Set(["merge.union.driver", ...driverKeys()])];
@@ -149,9 +149,9 @@ export async function remoteHeads(root: string, remote: string, signal?: AbortSi
 /** Commits up to `base` that no branch of the remote contains, newest first. */
 export async function unpushedCommits(root: string, remote: string, base: string, heads: Map<string, string>, signal?: AbortSignal): Promise<UnpushedCommit[]> {
   const list = () => {
-    const known = git(root, ["--no-replace-objects", "cat-file", "--batch-check=%(objecttype) %(objectname)"], undefined, Buffer.from([...heads.values()].join("\n") + "\n"))
+    const known = git(root, ["--no-replace-objects", "cat-file", "--batch-check=%(objecttype) %(objectname)"], { input: Buffer.from([...heads.values()].join("\n") + "\n") })
       .toString("utf8").split("\n").flatMap((line) => line.startsWith("commit ") ? [`^${line.slice(7)}`] : []);
-    return git(root, ["--no-replace-objects", "log", "--stdin", "--no-show-signature", "--format=%H%x09%s"], undefined, Buffer.from([base, ...known].join("\n") + "\n"))
+    return git(root, ["--no-replace-objects", "log", "--stdin", "--no-show-signature", "--format=%H%x09%s"], { input: Buffer.from([base, ...known].join("\n") + "\n") })
       .toString("utf8").split("\n").filter(Boolean)
       .map((line) => ({ oid: line.slice(0, line.indexOf("\t")), subject: line.slice(line.indexOf("\t") + 1).replace(/\p{Cc}/gu, " ") }));
   };
@@ -184,7 +184,8 @@ export function commitThreadBranch(root: string, { published, attempts = [] }: T
   git(root, ["var", "GIT_AUTHOR_IDENT"]);
   git(root, ["var", "GIT_COMMITTER_IDENT"]);
   const signing = text(root, ["config", "--bool", "--default", "false", "--get", "commit.gpgsign"]) === "true" ? ["-S"] : [];
-  const commit = git(root, ["commit-tree", ...signing, tree, ...parents.flatMap((parent) => ["-p", parent])], undefined, Buffer.from(message)).toString("utf8").trim();
+  const args = ["commit-tree", ...signing, tree, ...parents.flatMap((parent) => ["-p", parent])];
+  const commit = gitText(root, args, { input: Buffer.from(message), ...(signing.length ? { env: trustedEnvironment(root, args) } : {}) });
   return { commit, tree };
 }
 
@@ -219,7 +220,7 @@ const LFS_COMMANDS = new Set(["git-lfs clean -- %f", "git-lfs smudge -- %f", "gi
 /** A configured content filter that Git would run on files of this commit, apart from Git LFS. The commit can come from
  * another host, and a filter can run a script from it. `root` is a worktree for it without files. */
 export function commitFilter(root: string, commit: string): string | undefined {
-  const read = (args: string[], input?: Buffer) => git(root, ["--no-replace-objects", ...args], undefined, input).toString("utf8").split("\0");
+  const read = (args: string[], input?: Buffer) => git(root, ["--no-replace-objects", ...args], { input }).toString("utf8").split("\0");
   const commands = new Map<string, string>();
   const config = read(["config", "-z", "--list"]);
   for (const entry of config) {

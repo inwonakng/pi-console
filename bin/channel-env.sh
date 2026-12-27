@@ -45,7 +45,7 @@ pi_console_build_snapshot() {
     if [ "$PI_CONSOLE_CHANNEL" = dev ] && [ ! -f "$pi_console_marker" ]; then
         local changes
         PI_CONSOLE_BUILD_COMMIT=$(git -C "$PI_CONSOLE_APP_ROOT" rev-parse HEAD) || return
-        changes=$(git --no-optional-locks -C "$PI_CONSOLE_APP_ROOT" status --porcelain) || return
+        changes=$(git -c core.fsmonitor=false --no-optional-locks -C "$PI_CONSOLE_APP_ROOT" status --porcelain) || return
         PI_CONSOLE_BUILD_DIRTY=0
         [ -z "$changes" ] || PI_CONSOLE_BUILD_DIRTY=1
         export PI_CONSOLE_BUILD_COMMIT PI_CONSOLE_BUILD_DIRTY

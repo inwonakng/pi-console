@@ -18,7 +18,7 @@ local startup = {
 
 if not vim.env.PI_CONSOLE_CHANNEL and root ~= "" then
 	-- Porcelain v2 supplies HEAD, branch, and dirty state in one git call.
-	local result = vim.system({ "git", "--no-optional-locks", "-C", root, "status", "--porcelain=v2", "--branch" }, { text = true }):wait()
+	local result = vim.system({ "git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", root, "status", "--porcelain=v2", "--branch" }, { text = true }):wait()
 	if result.code == 0 then
 		for line in (result.stdout or ""):gmatch("[^\n]+") do
 			local commit = line:match("^# branch%.oid (%x+)$")

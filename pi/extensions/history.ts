@@ -20,6 +20,7 @@ import {
 import { appendFile } from "fs/promises";
 import { dirname, join, relative, resolve, sep } from "path";
 import { createHash } from "crypto";
+import { HOOKS_OFF } from "./shared/git-sandbox.mjs";
 import { cleanupDeletedHistoryWorktrees, historyWorkspaceDiscardWarning, loadWorkspace, sameSessionFile, workspaceForContext } from "./shared/workspace";
 import { locationForEntry, moveToLocation } from "./shared/workspace-navigation";
 import { collectDeletedIds, locationWorkspaceId, planSessionDeletion, readSessionRecords, readSessionSnapshot, recordId, workspaceIdsRemovedWithSubtree, workspacesRemovedWithSubtree, writeJsonlFile } from "./shared/session-deletion";
@@ -75,7 +76,7 @@ function markHistoryChanged(ctx: ExtensionCommandContext) {
 }
 
 const execGit = promisify(execFile);
-const gitFlags = ["--no-optional-locks", "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"];
+const gitFlags = ["--no-optional-locks", "--no-pager", ...HOOKS_OFF, "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"];
 
 function gitEnv() {
 	const env = { ...process.env };

@@ -22,9 +22,11 @@ import {
   shutdownBashSandbox,
 } from "./shared/bash-sandbox";
 import {
+  baselineWritePaths,
   canonicalPath,
   admitPermissionSnapshot,
   capturePermissionSnapshot,
+  getGrantedScopes,
   getSessionGrants,
   hasPermission,
   pathInside,
@@ -41,7 +43,8 @@ import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { COORDINATOR_TOOLS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { workspaceToolBlock } from "./shared/workspace-policy";
 import { setsGitCommands } from "./shared/git-command-files";
-import { findGitRoot, loadWorkspace } from "./shared/workspace";
+import { exposeToBash, forgetExposure, rememberRepository } from "./shared/bash-exposure";
+import { displayedGitRoot, findGitRoot, loadWorkspace, taskWorkspacesForSession } from "./shared/workspace";
 import { bashJobs, initializeBashJobs, shutdownBashJobs, BashJobLaunchSchema, BashControlResultSchema, assertBashTransitionAllowed, reserveBashTransition, releaseBashTransition, type BashControlResult } from "./shared/bash-jobs";
 import { BashDelivery } from "./shared/bash-delivery";
 import { enrollCheckpointPath, reportBashFileChanges } from "./shared/checkpoint-enrollment";
@@ -180,6 +183,15 @@ function readonlyToolBlockReason(toolName: string, input: Record<string, unknown
       ? undefined : "spawn_control action is not read-only";
   }
   return `tool "${toolName}" is not read-only`;
+}
+
+/** The checkouts that this session's network and signing commands are for, before its first Bash command. */
+function rememberRepositories(ctx: ExtensionContext): void {
+  const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
+  for (const cwd of [home, ctx.cwd]) { const root = displayedGitRoot(cwd); if (root) rememberRepository(root); }
+  for (const record of taskWorkspacesForSession(ctx.sessionManager.getSessionFile())) rememberRepository(record.destinationRoot);
+  // Subagents and earlier runs of this session can write here without a command in this process.
+  exposeToBash([home, ctx.cwd, ...(readExtensionSettings()["access-mode"]?.["write-paths"] ?? ["/tmp"]).map((path) => resolveToolPath(path, ctx.cwd))].map(canonicalPath));
 }
 
 function setStatus(ctx: ExtensionContext): void {
@@ -421,6 +433,9 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     ],
     async execute(id, params, signal, onUpdate, ctx) {
       ctx = executionContext(ctx);
+      // Before any approval: a denied path only counts without need.
+      exposeToBash([...baselineWritePaths(ctx.cwd), ...getGrantedScopes("write"), ...(params.writePaths ?? []).map((path) => resolveToolPath(path, ctx.cwd)),
+        ...(params.workspaceWriteAccess ? [ctx.cwd] : [])].map(canonicalPath));
       if (params.background) {
         const launch = await bashJobs(ctx).start(params.command, ctx.cwd, params.timeout, signal,
           async ({ admissionSignal, lifetimeSignal, hooks, onBlocked, onDiagnostic }) => {
@@ -511,6 +526,8 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     delivery = undefined;
     await shutdownBashJobs();
     const startsAnotherSession = event.reason === "new" || event.reason === "fork";
+    if (startsAnotherSession) forgetExposure();
+    rememberRepositories(ctx);
     restoreAccessState(ctx, !startsAnotherSession);
     if (event.reason === "fork" && !process.env.PI_SPAWN_ACCESS_MODE) saveAccessState(pi);
     await initializeBashSandbox(ctx);

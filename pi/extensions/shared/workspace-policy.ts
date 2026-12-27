@@ -5,7 +5,7 @@ import { resolveToolPath } from "./paths";
 import { canonicalPath } from "./permissions";
 import { projectWriteBlock } from "./project-memory";
 import { subagentWriteBlock } from "./subagent-state";
-import { findGitRoot, getExpectedWorkspaceMissing, getPendingWorkspaceId, isWorkspaceFinalized,
+import { displayedGitRoot, getExpectedWorkspaceMissing, getPendingWorkspaceId, isWorkspaceFinalized,
   listWorkspaces, pathInside, sameSessionFile, workspaceForContext, type WorkspaceRecord } from "./workspace";
 
 const TRANSITION_ACTIONS = new Set(["enter", "integrate", "discard", "revert"]);
@@ -42,7 +42,7 @@ function workspaceBlockReason(
   ctx: ExtensionContext,
 ): string | undefined {
   if (toolName !== "edit" && toolName !== "write") return undefined;
-  const gitRoot = findGitRoot(ctx.cwd);
+  const gitRoot = displayedGitRoot(ctx.cwd);
   let snapshot: WorkspaceRecord[] | undefined;
   const records = () => snapshot ??= listWorkspaces();
   const mutationPath = typeof input.path === "string" ? resolveToolPath(input.path, ctx.cwd) : undefined;

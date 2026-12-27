@@ -1,9 +1,12 @@
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, fsyncSync, futimesSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, fsyncSync, futimesSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { basename, join } from "node:path";
+import { getAccessMode } from "./access-state";
+import { assertNotMadeByBash } from "./bash-exposure";
+import { assertOwnSettings, gitDirectories, gitSync, stateDirectory, type GitPolicy } from "./git-sandbox.mjs";
 
 type BranchIndexUpdate = {
   oid: string;
@@ -33,16 +36,19 @@ export type WorkspaceCommit = BranchIndexUpdate & {
   push?: { status: "pushed" | "skipped" | "failed"; message: string };
 };
 
-export function git(root: string, args: string[], index?: string, input?: Buffer, env = process.env): Buffer {
-  const result = spawnSync("git", ["-C", root, ...args], {
-    env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, input,
-    maxBuffer: 128 * 1024 * 1024,
-    ...(process.env.PI_CONSOLE_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" as const } : {}),
+export type GitCall = Omit<GitPolicy, "root"> & { index?: string; input?: Buffer; env?: NodeJS.ProcessEnv };
+/** `may` and `writes` state what the call may write. The default is nothing. A stated `index` is Git's index, in a directory from `writes`. */
+export function git(root: string, args: string[], { index, input, env = process.env, may, writes }: GitCall = {}): Buffer {
+  // A diff here is always data for the next step, never what a configured command makes of it.
+  const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
+  const result = gitSync(plain, { root, may, writes }, {
+    env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, input, direct: getAccessMode() === "full",
+    ...(process.env.PI_CONSOLE_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" } : {}),
   });
-  if (result.status !== 0) throw new Error(result.stderr?.toString().trim() || result.error?.message || `git ${args[0]} failed`);
+  if (result.status !== 0) throw new Error(result.stderr.toString().trim() || `git ${args[0]} failed`);
   return result.stdout;
 }
-export const text = (root: string, args: string[], index?: string) => git(root, args, index).toString("utf8").trim();
+export const text = (root: string, args: string[], call?: GitCall) => git(root, args, call).toString("utf8").trim();
 const indexFingerprint = (path: string): string => existsSync(path)
   ? createHash("sha256").update(readFileSync(path)).digest("hex") : "missing";
 /** Git compares contents only for files as new as the index itself, so an index with a later time hides edits that keep a
@@ -87,10 +93,24 @@ export function upstream(root: string) {
 }
 
 const execGit = promisify(execFile);
+/** The environment for a command that needs the network or the user's keys. It runs outside the sandbox, so only with settings that
+ * an agent cannot write. Start it without an await in between. A pre-push hook would inherit the pinned directories, and a repository
+ * that its tests create would then be the user's own, so a push that runs one goes without. There, a redirect added to the Git
+ * directory between this check and the end of the push can still give a process that Git starts other settings. */
+export function trustedEnvironment(root: string, args: string[]): NodeJS.ProcessEnv {
+  const pinned = assertOwnSettings(root);
+  assertNotMadeByBash(root, pinned.GIT_COMMON_DIR);
+  const env = { ...process.env, ...pinned };
+  const hook = args[0] === "push" && !args.includes("--no-verify")
+    && (existsSync(text(root, ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push"], { env })) || text(root, ["config", "--list"], { env }).split("\n").some((line) => /^hook\..*\.event=pre-push$/.test(line)));
+  return hook ? process.env : env;
+}
+
 export async function remoteGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
+  const env = trustedEnvironment(root, args);
   try {
     const { stdout } = await execGit("git", ["-C", root, ...args], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, signal, timeout: 30_000, maxBuffer: 128 * 1024 * 1024,
+      env: { ...env, GIT_TERMINAL_PROMPT: "0" }, signal, timeout: 30_000, maxBuffer: 128 * 1024 * 1024,
     });
     return stdout.trim();
   } catch {
@@ -104,7 +124,8 @@ export async function remoteGit(root: string, args: string[], signal?: AbortSign
  * transport have their own process group, which ends with this process. */
 export function backgroundGit(root: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-C", root, ...args], { detached: true, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const env = trustedEnvironment(root, args);
+    const child = spawn("git", ["-C", root, ...args], { detached: true, stdio: ["ignore", "pipe", "ignore"], env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
     // SIGTERM lets Git remove its lock files.
     const stop = () => { try { if (child.pid) process.kill(-child.pid, "SIGTERM"); } catch { /* Already ended. */ } };
     const timer = setTimeout(stop, 30_000).unref();
@@ -136,7 +157,52 @@ export async function fastForwardUpstream(root: string, signal?: AbortSignal): P
   }
   const tip = text(root, ["rev-parse", "--verify", target.tracking]);
   if (tip === head) return;
-  text(root, ["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", tip]);
+  fastForward(root, target.branch, head, tip);
+}
+
+/** `git merge --ff-only` in two parts. Its filters and hooks work on a Git directory made for this merge, as in a linked worktree,
+ * so that the real one, with its HEAD, index and redirects, is never writable while they run. */
+function fastForward(root: string, branch: string, head: string, tip: string): void {
+  const { own, common } = gitDirectories(root), index = join(own, "index"), lock = index + ".lock";
+  let fd: number;
+  try { fd = openSync(lock, "wx", 0o600); }
+  catch (error) { throw new Error(`Could not lock the Git index at ${lock}. Another Git process may be running in this repository.`, { cause: error }); }
+  let directory: string | undefined, locked = true;
+  try {
+    if (commitDestination(root).head !== head) throw new Error("Checkout changed during fetch.");
+    git(root, ["update-ref", "ORIG_HEAD", head], { may: ["refs"] });
+    directory = mkdtempSync(join(stateDirectory(), "fast-forward-"));
+    writeFileSync(join(directory, "HEAD"), `${head}\n`);
+    writeFileSync(join(directory, "commondir"), `${common}\n`);
+    const merged = join(directory, "index");
+    if (existsSync(index)) copyIndex(index, merged);
+    // What Git keeps for each worktree beside the index.
+    mkdirSync(join(directory, "info"));
+    for (const name of ["config.worktree", "info/sparse-checkout", ...readdirSync(own).filter((name) => name.startsWith("sharedindex."))]) {
+      if (existsSync(join(own, name))) copyFileSync(join(own, name), join(directory, name));
+    }
+    // Git looks these up by branch, and HEAD names none here.
+    const options = git(root, ["config", "--default", "", "--get", `branch.${branch.slice("refs/heads/".length)}.mergeOptions`]).toString("utf8").replace(/\n$/, "");
+    git(root, ["-c", "core.splitIndex=false", ...(options ? ["-c", `branch.HEAD.mergeOptions=${options}`] : []), "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", tip],
+      { may: ["files", "store"], writes: [directory], env: { ...process.env, GIT_DIR: directory, GIT_COMMON_DIR: common, GIT_WORK_TREE: root } });
+    // A filter could have put something else there: a link, or a pipe that nobody writes to.
+    const result = openSync(merged, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(result).isFile()) throw new Error("The merge left no index.");
+      if (existsSync(index)) fchmodSync(fd, statSync(index).mode & 0o777);
+      writeFileSync(fd, readFileSync(result));
+      setIndexTime(fd, result);
+    } finally { closeSync(result); }
+    fsyncSync(fd);
+    // Git's order. If the branch cannot move, the index still matches the files, and the next attempt can finish.
+    renameSync(lock, index);
+    locked = false;
+    git(root, ["update-ref", "-m", `merge ${tip}: Fast-forward`, branch, tip, head], { may: ["refs"] });
+  } finally {
+    closeSync(fd);
+    if (locked) rmSync(lock, { force: true });
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 export type PushPlan = { skip: string } | {
@@ -171,6 +237,8 @@ export function previewPush(root: string, commit?: WorkspaceCommit): PushPlan {
 export async function pushIntegration(root: string, commit: WorkspaceCommit, plan: PushPlan, signal?: AbortSignal): Promise<NonNullable<WorkspaceCommit["push"]>> {
   if ("skip" in plan) return { status: "skipped", message: `Push skipped: ${plan.skip}` };
   const { target } = plan;
+  try { trustedEnvironment(root, ["push"]); }
+  catch (error) { return { status: "failed", message: `Push to ${target.label} was not started. Local commit retained. ${(error as Error).message}` }; }
   try {
     const matchesReview = () => commitDestination(root).head === commit.oid && isDeepStrictEqual(previewPush(root, commit), plan);
     const changed = { status: "skipped" as const, message: `Push skipped: branch or upstream changed. Check ${target.label} before pushing.` };
@@ -224,23 +292,27 @@ export function prepareWorkspaceCommit(input: {
   // these are user-history commits and must not use a fabricated Git identity.
   git(root, ["var", "GIT_AUTHOR_IDENT"]);
   git(root, ["var", "GIT_COMMITTER_IDENT"]);
-  const preparedIndex = join(input.artifactDir, "commit.index");
-  const commitIndex = join(input.artifactDir, "commit-tree.index");
+  // Git may write in this directory, and not to the saved patch beside it.
+  mkdirSync(join(input.artifactDir, "commit-index"), { recursive: true });
+  const directory = realpathSync(join(input.artifactDir, "commit-index"));
+  const preparedIndex = join(directory, "commit.index"), commitIndex = join(directory, "commit-tree.index");
+  const call = (index: string, input?: Buffer): GitCall => ({ index, input, may: ["store"], writes: [directory] });
   try {
     rmSync(commitIndex, { force: true });
-    git(root, ["read-tree", destination.head], commitIndex);
-    git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], commitIndex, input.patch);
-    const tree = text(root, ["write-tree"], commitIndex);
+    git(root, ["read-tree", destination.head], call(commitIndex));
+    git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], call(commitIndex, input.patch));
+    const tree = text(root, ["write-tree"], call(commitIndex));
     // Preserve unrelated staged entries from exactly the reviewed index.
     checkIndex();
     if (existsSync(realIndex)) {
       copyIndex(realIndex, preparedIndex);
       if (indexFingerprint(preparedIndex) !== indexBefore) throw new Error("Destination index changed while being copied.");
-    } else git(root, ["read-tree", destination.head], preparedIndex);
-    git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], preparedIndex, input.patch);
+    } else git(root, ["read-tree", destination.head], call(preparedIndex));
+    git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], call(preparedIndex, input.patch));
     const signing = text(root, ["config", "--bool", "--default", "false", "--get", "commit.gpgsign"]) === "true" ? ["-S"] : [];
-    const oid = git(root, ["commit-tree", ...signing, tree, "-p", destination.head], undefined, Buffer.from(message)).toString("utf8").trim();
-    git(root, ["update-ref", `refs/pi/workspaces/${input.workspaceId}/integration-commit`, oid]);
+    const args = ["commit-tree", ...signing, tree, "-p", destination.head];
+    const oid = text(root, args, { input: Buffer.from(message), ...(signing.length ? { env: trustedEnvironment(root, args) } : {}) });
+    git(root, ["update-ref", `refs/pi/workspaces/${input.workspaceId}/integration-commit`, oid], { may: ["store"] });
     checkIndex();
     return { oid, parent: destination.head, branch: destination.branch,
       beforeTree: input.beforeTree, afterTree: input.afterTree, sourceTree: input.sourceTree, indexBefore,
@@ -286,11 +358,12 @@ export function prepareCommitUndo(root: string, commit: WorkspaceCommit, artifac
   };
   check();
   if (commit.undo) return commit.undo;
-  const preparedIndex = join(artifactDir, "undo.index");
+  mkdirSync(join(artifactDir, "undo-index"), { recursive: true });
+  const directory = realpathSync(join(artifactDir, "undo-index")), preparedIndex = join(directory, "undo.index");
   copyIndex(indexPath(root), preparedIndex);
   if (indexFingerprint(preparedIndex) !== expected.index) throw new Error("Index changed while preparing undo.");
   const patch = git(root, ["diff", "--binary", "--full-index", commit.oid, commit.parent]);
-  if (patch.length) git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], preparedIndex, patch);
+  if (patch.length) git(root, ["apply", "--cached", "--binary", "--whitespace=nowarn", "-"], { index: preparedIndex, input: patch, may: ["store"], writes: [directory] });
   check();
   return { oid: commit.parent, parent: commit.oid, branch: commit.branch,
     indexBefore: expected.index, indexAfter: indexFingerprint(preparedIndex), preparedIndex,
@@ -346,7 +419,7 @@ export function publishWorkspaceCommit(root: string, plan: BranchIndexUpdate, pe
     try { setIndexTime(fd, prepared); } finally { closeSync(prepared); }
     fsyncSync(fd);
     if (!ownedLock()) throw new Error("Publication index lock changed ownership; inspect the recorded attempt before retrying.");
-    if (current.head === plan.parent) git(root, ["update-ref", plan.branch, plan.oid, plan.parent]);
+    if (current.head === plan.parent) git(root, ["update-ref", plan.branch, plan.oid, plan.parent], { may: ["refs"] });
     renameSync(lock, index);
     delete plan.publicationLock;
   } finally {

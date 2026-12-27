@@ -698,6 +698,22 @@ paths cannot enable writes outside scratch space. Outside `full`, a wider write
 permission never covers `edit` or `write` on a repository's Git configuration, hooks
 or `.git` file: each file needs its own approval, because Git can run commands from it.
 
+The console's own Git commands, such as those that create or integrate a workspace, also
+run in a sandbox in every mode: hooks, filters and merge drivers get no network and
+can write only what the operation needs. A hook that installs packages, or Git LFS files that
+are not downloaded yet, can therefore make an operation fail; run `git lfs fetch` or
+the installation yourself. Fetch, push and commit signing run outside the sandbox and are
+refused if repository settings come from a file other than the repository's main
+`.git/config`, or if Bash or a subagent could write to its Git directory, unless the
+session started in that checkout. If the sandbox cannot start, these operations stop with
+an error, except in `full`, where they run without it.
+
+These operations also do not run a `reference-transaction` hook, and fail in a partial clone
+when they need an object that is not there yet. Repositories in the reftable format, or
+where `.git`, `.git/objects`, `.git/refs` or `.git/HEAD` is a symbolic link, are refused. If Pi
+is killed while it changes your checkout, Git stops halfway: some files may be missing, and
+`.git/index.lock` may be left behind. Git's snapshot under `refs/pi/workspaces/` keeps the content.
+
 ### Auto mode
 
 In `auto`, a classifier model answers requests that `edit` would show you:

@@ -1,8 +1,8 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, type BigIntStats } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, type BigIntStats } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { HOOKS_OFF, stateDirectory } from "./git-sandbox.mjs";
 import type { BashCheckpointChange, SnapshotState } from "./checkpoint-enrollment";
 
 export type BashFileChanges = {
@@ -39,11 +39,11 @@ function gitEnvironment(isolated = false): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith("GIT_")) delete env[name];
   return { ...env, ...(isolated ? { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } : {}),
-    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" };
+    GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
 }
 
 function git(cwd: string, args: string[], env = gitEnvironment(), input?: Buffer, maxBuffer = 64 * 1024 * 1024): Buffer {
-  const result = spawnSync("git", ["--no-optional-locks", "--no-pager", "-c", "core.hooksPath=/dev/null",
+  const result = spawnSync("git", ["--no-optional-locks", "--no-pager", ...HOOKS_OFF,
     "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null",
     "-c", "core.untrackedCache=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], {
     cwd, env, input, timeout: 10_000, maxBuffer,
@@ -72,7 +72,15 @@ function repositoryFor(root: string): Repository {
   const store = join(getAgentDir(), "history", "objects.git");
   mkdirSync(dirname(store), { recursive: true });
   if (!existsSync(store)) git(root, ["init", "--bare", "--template=", "--object-format=sha1", store]);
-  const directory = mkdtempSync(join(tmpdir(), `pi-bash-index-${process.pid}-`));
+  // Not in /tmp: Bash could add commands to this repository's settings there.
+  const parent = stateDirectory();
+  for (const name of readdirSync(parent)) {
+    const pid = /^pi-bash-index-(\d+)-/.exec(name)?.[1];
+    if (!pid) continue;
+    try { process.kill(Number(pid), 0); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") rmSync(join(parent, name), { recursive: true, force: true }); }
+  }
+  const directory = mkdtempSync(join(parent, `pi-bash-index-${process.pid}-`));
   try {
     git(directory, ["init", "--bare", "--template=", "--object-format=sha1", join(directory, "git")]);
     const env = { ...gitEnvironment(true), GIT_DIR: join(directory, "git"), GIT_INDEX_FILE: join(directory, "index"), GIT_OBJECT_DIRECTORY: join(store, "objects") };
