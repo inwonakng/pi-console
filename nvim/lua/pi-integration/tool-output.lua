@@ -348,6 +348,7 @@ local function display_for_call(state, name, args)
 		return {
 			kind = "bash",
 			command = args.command,
+			host = args.host,
 		}
 	end
 	if (name == "read" or name == "edit" or name == "write") and type(args) == "table" then
@@ -824,6 +825,12 @@ function M.summary_highlight(state, output_id)
 	return "PiToolQuote"
 end
 
+function M.bash_host(output)
+	if output.name ~= "bash" then return nil end
+	local host = output.display and output.display.host or type(output.details) == "table" and output.details.remoteHost
+	if type(host) == "string" and #host > 0 and #host <= 256 and not host:find("%c") then return host end
+end
+
 function M.summary_text(state, output_id)
 	local output = state.tool_outputs[output_id]
 	if not output then
@@ -839,10 +846,12 @@ function M.summary_text(state, output_id)
 	local rendered_text = pending and output.text or rendered_output(output)
 	local lines = line_count_text(rendered_text)
 	local line_label = lines == 1 and "1 line" or (tostring(lines) .. " lines")
-	local label = "Tool: " .. tostring(output.name or "tool")
+	local host = M.bash_host(output)
+	local bash_label = host and ("Bash @ " .. markdown_code_span(host) .. ": ") or "Bash: "
+	local label = host and ("Bash @ " .. markdown_code_span(host)) or ("Tool: " .. tostring(output.name or "tool"))
 	if pending then
 		if output.display and output.display.kind == "bash" and output.display.command then
-			label = "Bash: " .. command_label(output.display.command)
+			label = bash_label .. command_label(output.display.command)
 		elseif output.display and output.display.kind == "file" and output.display.path then
 			label = label .. ": " .. markdown_code_span(output.display.path)
 		end
@@ -853,7 +862,7 @@ function M.summary_text(state, output_id)
 		local status = type(state.todo_status) == "string" and state.todo_status ~= "" and state.todo_status or nil
 		return "Todo: " .. (status or line_label)
 	elseif output.display and output.display.kind == "bash" and output.display.command then
-		label = "Bash: " .. command_label(output.display.command)
+		label = bash_label .. command_label(output.display.command)
 		local details = type(output.details) == "table" and output.details or {}
 		if not output.is_error and details.status == "running" then
 			local running_label = lines > 0 and ("running · " .. line_label) or "running"
@@ -1019,6 +1028,8 @@ function M.open_float(ctx, output_id, resolved)
 	elseif bash then
 		local command_lines = vim.split(bash, "\n", { plain = true })
 		local rendered = job and job.heading or {}
+		local host = M.bash_host(output)
+		if host then table.insert(rendered, "Host: " .. host) end
 		if #rendered > 0 then table.insert(rendered, "") end
 		if #command_lines == 1 then
 			table.insert(rendered, "$ " .. command_lines[1])

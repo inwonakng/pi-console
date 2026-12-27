@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-pi-channel="{{PI_CONSOLE_CHANNEL}}">
+<html lang="en" data-pi-channel="{{PI_CONSOLE_CHANNEL}}" data-browser-locked>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -15,6 +15,15 @@
   <link rel="manifest" href="./manifest.webmanifest">
 </head>
 <body>
+  <section id="browser-pairing" aria-labelledby="pair-title">
+    <div class="pair-heading"><img src="./logo.svg" alt="" width="40" height="40"><h1 id="pair-title">Pair with pi-console</h1></div>
+    <div id="pair-instructions" hidden>
+      <p>On the machine serving this page, open <kbd>:PiHosts</kbd>, select the local host, then choose <strong>Pair browser</strong>. Enter this code and confirm access.</p>
+      <output id="pair-code" aria-label="Pairing code"></output>
+    </div>
+    <p id="pair-status" class="muted" role="status">Checking browser access...</p>
+    <button id="pair-start" class="button primary" type="button" hidden>Get pairing code</button>
+  </section>
   <div id="notice" class="notice" role="alert" hidden></div>
   <div id="stop-notices" aria-label="Notifications"></div>
   <main id="panels">
@@ -333,6 +342,6 @@
     <div id="history-list"></div>
   </dialog>
   <noscript>This frontend needs JavaScript to connect to pi-console.</noscript>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./browser-access.js"></script>
 </body>
 </html>

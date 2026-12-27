@@ -5,7 +5,9 @@ import { WebSocket, createWebSocketStream } from "ws";
 
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { endpoint } from "./service-paths.js";
+import { defaultRoot, endpoint } from "./service-paths.js";
+import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { outboundPeer, peerConnection } from "./peer-trust.js";
 import { MAX_RESPONSE, PROTOCOL, records, RecordWriter, TransportChunks } from "./local-protocol.js";
 import { performance } from "node:perf_hooks";
 import type { Channel } from "./session-catalog.js";
@@ -21,7 +23,8 @@ export class LocalClient {
   }
   private readonly writer: RecordWriter;
   private disconnected = false;
-  private constructor(private readonly socket: Duplex, private readonly event: (record: Record<string, unknown>) => void) {
+  private constructor(private readonly socket: Duplex, private readonly event: (record: Record<string, unknown>) => void,
+    private readonly current?: () => boolean) {
     this.writer = new RecordWriter(socket);
     socket.on("error", (error: Error) => this.failed(error));
     void this.read().catch((error) => this.failed(error)).finally(() => this.failed(Object.assign(new Error("Service disconnected. Reconnect to check command status."), { code: "service_disconnected" })));
@@ -51,16 +54,16 @@ export class LocalClient {
   }
   static async openRemote(endpoint: string, channel: Channel,
     event: (record: Record<string, unknown>) => void = () => undefined,
-    signal?: AbortSignal): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
-    let url: URL;
-    try { url = new URL(endpoint); } catch { throw new Error("Invalid remote HTTP endpoint"); }
-    if (url.protocol !== "http:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("Remote endpoint must be an HTTP origin without user info, path, query or fragment");
-    const origin = url.origin;
-    url.protocol = "ws:"; url.pathname = "/v1/stream";
+    signal?: AbortSignal, sourceRoot = defaultRoot(channel)): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
+    const origin = peerEndpoint(endpoint);
+    const { identity, peer, current } = outboundPeer(sourceRoot, channel, origin);
+    const url = new URL("/v1/stream", origin); url.protocol = "wss:";
     signal?.throwIfAborted();
     const ws = new WebSocket(url, {
       followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: true, maxPayload: MAX_RESPONSE,
-      allowSynchronousEvents: false });
+      allowSynchronousEvents: false, createConnection: peerConnection(origin, identity, (fingerprint) => {
+        if (fingerprint !== peer.fingerprint || !current()) throw new Error("Peer TLS identity changed or pairing was revoked; verify in :PiHosts");
+      }) });
     ws.on("error", () => undefined);
     const abort = () => ws.terminate();
     signal?.addEventListener("abort", abort, { once: true });
@@ -68,7 +71,10 @@ export class LocalClient {
     try {
       await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
     } catch (error) { ws.terminate(); throw error; }
-    const client = new LocalClient(createWebSocketStream(ws, { highWaterMark: 64 * 1024 }), event);
+    const client = new LocalClient(createWebSocketStream(ws, { highWaterMark: 64 * 1024 }), event, current);
+    const pinCheck = setInterval(() => client.checkTrust(), 750);
+    pinCheck.unref();
+    ws.once("close", () => clearInterval(pinCheck));
     // A quiet notification subscription still needs to detect a vanished server.
     // Server pings arrive every 15s; a blackholed TCP socket may never emit close.
     let liveness: NodeJS.Timeout;
@@ -91,7 +97,7 @@ export class LocalClient {
       { code: "handshake_timeout" })), 10000);
     try {
       const hello = await client.request("hello", { version: PROTOCOL, channel, responseChunks: true });
-      if (!object(hello) || hello.version !== PROTOCOL || hello.channel !== channel || typeof hello.hostId !== "string"
+      if (!object(hello) || hello.version !== PROTOCOL || hello.channel !== channel || hello.hostId !== peer.hostId
         || hello.transport !== "ws" || !Array.isArray(hello.capabilities)
         || !["snapshot", "updates", "control.acquire", "command.status"].every((c) => (hello.capabilities as unknown[]).includes(c))) throw new Error("Incompatible remote service identity/protocol/channel/capabilities; no fallback");
       client.connectionId = typeof hello.connectionId === "string" ? hello.connectionId : undefined;
@@ -109,7 +115,7 @@ export class LocalClient {
     return this.send(method, payload, id, 32, timing);
   }
   private send(method: string, payload: unknown, id: string, limit: number, timing?: ControlTiming): Promise<unknown> {
-    if (this.socket.destroyed || this.pending.size >= limit || this.pending.has(id)) return Promise.reject(Object.assign(
+    if (!this.checkTrust() || this.socket.destroyed || this.pending.size >= limit || this.pending.has(id)) return Promise.reject(Object.assign(
       new Error("Connection closed or request limit/conflict"), { code: "request_not_sent", delivery: "not_sent" }));
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, timing });
@@ -120,11 +126,17 @@ export class LocalClient {
     });
   }
   close(): void { this.disconnected = true; this.socket.destroy(); }
+  private checkTrust(): boolean {
+    if (!this.current || this.current()) return true;
+    this.failed(Object.assign(new Error("Peer pairing was revoked or is no longer valid"), { code: "peer_revoked" }));
+    return false;
+  }
   private async read(): Promise<void> {
     const chunks = new TransportChunks();
     for await (const frame of records(this.socket, MAX_RESPONSE)) {
       const record = chunks.consume(frame);
       if (!record) continue;
+      if (!this.checkTrust()) return;
       if (record.type === "disconnected") {
         this.failed(Object.assign(new Error(typeof record.message === "string" ? record.message : "Service disconnected"), {
           code: typeof record.code === "string" ? record.code : "service_disconnected",

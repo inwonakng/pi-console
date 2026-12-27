@@ -7,17 +7,17 @@ import { notificationSessionKey, validNotificationSessionKey } from "./desktop-n
 import { identifier } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import type { OriginNotification } from "./host-owner.js";
+import type { BrowserDevices } from "./browser-devices.js";
 
 const MAX_SUBSCRIPTIONS = 32;
 const STORAGE_LIMIT = 256 * 1024;
-type Device = { origin: string; subscription: PushSubscription; sessions: string[] };
+type Device = { browserId: string; subscription: PushSubscription; sessions: string[] };
 
 function pushEndpoint(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 4096) return false;
   try {
     const url = new URL(value);
-    // Subscription URLs are supplied by the browser, but must never turn this
-    // unauthenticated trusted-network server into an arbitrary HTTP client.
+    // Subscription URLs supplied by a device must not allow arbitrary HTTP requests.
     // web-push uses Node's legacy URL parser. Reject noncanonical URLs so its
     // authority cannot differ (e.g. an encoded dot hiding an internal IP).
     return url.href === value && url.protocol === "https:" && !url.username && !url.password && !url.port && !url.hash
@@ -47,67 +47,73 @@ export class WebPushNotifications {
   private readonly seen = new Set<string>();
   private pending = 0;
   private stopped = false;
-  private constructor(private readonly root: string, private readonly hostId: string, private readonly keys: VapidKeys) {}
+  private constructor(private readonly root: string, private readonly hostId: string, private readonly keys: VapidKeys,
+    private readonly browsers: BrowserDevices) {}
 
-  static async open(root: string, hostId: string): Promise<WebPushNotifications> {
+  static async open(root: string, hostId: string, browsers: BrowserDevices): Promise<WebPushNotifications> {
     let stored: unknown;
     try { stored = await privateJson(join(root, "web-push.json"), STORAGE_LIMIT); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     if (stored === undefined) {
-      const result = new WebPushNotifications(root, hostId, webpush.generateVAPIDKeys());
+      const result = new WebPushNotifications(root, hostId, webpush.generateVAPIDKeys(), browsers);
       await result.save(result.devices);
       return result;
     }
-    if (!object(stored) || stored.version !== 1 || stored.hostId !== hostId
+    if (!object(stored) || (stored.version !== 1 && stored.version !== 2) || stored.hostId !== hostId
       || !key(stored.publicKey, 65) || !key(stored.privateKey, 32)
       || !Array.isArray(stored.devices) || stored.devices.length > MAX_SUBSCRIPTIONS) throw new Error("Invalid web-push.json");
     const signer = createECDH("prime256v1");
     signer.setPrivateKey(Buffer.from(stored.privateKey, "base64url"));
     if (!signer.getPublicKey().equals(Buffer.from(stored.publicKey, "base64url"))) throw new Error("Invalid Web Push signing keys");
-    const result = new WebPushNotifications(root, hostId, { publicKey: stored.publicKey, privateKey: stored.privateKey });
-    for (const value of stored.devices) {
-      if (!object(value) || typeof value.origin !== "string" || new URL(value.origin).origin !== value.origin
-        || !/^https?:/.test(value.origin)) throw new Error("Invalid Web Push device origin");
-      const sessions = value.sessions === undefined ? [] : value.sessions;
-      if (!Array.isArray(sessions) || !sessions.every(validNotificationSessionKey)) throw new Error("Invalid Web Push sessions");
-      const device = { origin: value.origin, subscription: subscription(value.subscription), sessions };
+    const result = new WebPushNotifications(root, hostId, { publicKey: stored.publicKey, privateKey: stored.privateKey }, browsers);
+    if (stored.version === 2) for (const value of stored.devices) {
+      if (!object(value) || !identifier(value.browserId) || !Array.isArray(value.sessions)
+        || !value.sessions.every(validNotificationSessionKey)) throw new Error("Invalid Web Push device or sessions");
+      const device = { browserId: value.browserId, subscription: subscription(value.subscription), sessions: value.sessions };
       if (result.devices.has(device.subscription.endpoint)) throw new Error("Duplicate Web Push device");
-      result.devices.set(device.subscription.endpoint, device);
+      if (browsers.active(device.browserId)) result.devices.set(device.subscription.endpoint, device);
     }
+    // Older registrations have no approved device. Leave them inert until a new device subscribes.
+    if (stored.version === 2 && result.devices.size !== stored.devices.length) await result.save(result.devices);
     return result;
   }
 
   get publicKey(): string { return this.keys.publicKey; }
-  private status(endpoint: string, origin: string): { enabled: boolean; sessions: string[] } {
+  private status(endpoint: string, browserId: string): { enabled: boolean; sessions: string[] } {
     const device = this.devices.get(endpoint);
-    return device?.origin === origin ? { enabled: true, sessions: device.sessions } : { enabled: false, sessions: [] };
+    return device?.browserId === browserId ? { enabled: true, sessions: device.sessions } : { enabled: false, sessions: [] };
   }
 
-  async subscribe(value: unknown, origin: string): Promise<string> {
+  private async subscribe(value: unknown, browserId: string): Promise<string> {
     const push = subscription(value);
     await this.change(devices => {
       const previous = devices.get(push.endpoint);
-      if (previous && previous.origin !== origin) throw new Error("Subscription belongs to another origin");
+      if (previous && previous.browserId !== browserId) throw new Error("Subscription belongs to another device");
       if (!previous && devices.size >= MAX_SUBSCRIPTIONS) throw new Error("Web Push device limit reached");
-      devices.set(push.endpoint, { origin, subscription: push, sessions: previous?.sessions ?? [] });
-    });
+      devices.set(push.endpoint, { browserId, subscription: push, sessions: previous?.sessions ?? [] });
+    }, browserId);
     return push.endpoint;
   }
-  async setSession(endpoint: string, origin: string, session: string, enabled: boolean): Promise<void> {
+  private async setSession(endpoint: string, browserId: string, session: string, enabled: boolean): Promise<void> {
     await this.change(devices => {
       const device = devices.get(endpoint);
-      if (device?.origin !== origin) return;
+      if (device?.browserId !== browserId) return;
       if (device.sessions.includes(session) === enabled) return;
       const sessions = enabled ? [...device.sessions, session] : device.sessions.filter(key => key !== session);
       devices.set(endpoint, { ...device, sessions });
-    });
+    }, browserId);
   }
-  async unsubscribe(endpoint: string, origin: string): Promise<void> {
-    await this.change(devices => { if (devices.get(endpoint)?.origin === origin) devices.delete(endpoint); });
+  private async unsubscribe(endpoint: string, browserId: string): Promise<void> {
+    await this.change(devices => { if (devices.get(endpoint)?.browserId === browserId) devices.delete(endpoint); }, browserId);
+  }
+  forgetDevice(id: string): void {
+    void this.change(devices => {
+      for (const [endpoint, device] of devices) if (device.browserId === id) devices.delete(endpoint);
+    }).catch(() => report("device_cleanup_failed"));
   }
   close(): void { this.stopped = true; }
 
-  async handle(request: IncomingMessage, response: ServerResponse, origin?: string): Promise<void> {
+  async handle(request: IncomingMessage, response: ServerResponse, browserId: string): Promise<void> {
     const reply = (status: number, value: unknown) => {
       const body = JSON.stringify(value);
       response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body),
@@ -115,7 +121,6 @@ export class WebPushNotifications {
       response.end(body);
     };
     if (request.url === "/v1/push" && request.method === "GET") { reply(200, { publicKey: this.publicKey }); return; }
-    if (!origin) { reply(403, { error: "Push settings require an allowed browser origin." }); return; }
     if (!(request.url === "/v1/push/status" && request.method === "POST")
       && !(request.url === "/v1/push/subscription" && ["POST", "DELETE"].includes(request.method ?? ""))
       && !(request.url === "/v1/push/session" && request.method === "PUT")) {
@@ -149,13 +154,25 @@ export class WebPushNotifications {
     try {
       const data = value as Record<string, unknown>;
       const endpoint = data.endpoint as string;
-      if (request.url === "/v1/push/status") reply(200, this.status(endpoint, origin));
-      else if (request.url === "/v1/push/session") {
-        await this.setSession(endpoint, origin, notificationSessionKey(data.hostId as string, data.sessionId as string), data.enabled as boolean);
-        reply(200, this.status(endpoint, origin));
-      } else if (request.method === "POST") reply(200, this.status(await this.subscribe(data.subscription, origin), origin));
-      else { await this.unsubscribe(endpoint, origin); reply(200, { enabled: false, sessions: [] }); }
-    } catch { report("subscription_update_failed"); reply(503, { error: "Could not save push settings. Check the service log and device limit." }); }
+      const stillAuthorized = () => this.browsers.active(browserId);
+      if (!stillAuthorized()) { reply(401, {}); return; }
+      if (request.url === "/v1/push/session") {
+        await this.setSession(endpoint, browserId, notificationSessionKey(data.hostId as string, data.sessionId as string), data.enabled as boolean);
+      } else if (request.url === "/v1/push/subscription") {
+        if (request.method === "POST") {
+          const registered = await this.subscribe(data.subscription, browserId);
+          if (stillAuthorized()) reply(200, this.status(registered, browserId));
+          else reply(401, {});
+          return;
+        }
+        await this.unsubscribe(endpoint, browserId);
+      }
+      if (!stillAuthorized()) reply(401, {});
+      else reply(200, this.status(endpoint, browserId));
+    } catch {
+      if (!this.browsers.active(browserId)) reply(401, {});
+      else { report("subscription_update_failed"); reply(503, { error: "Could not save push settings. Check the service log and device limit." }); }
+    }
   }
 
   publish(event: OriginNotification): void {
@@ -166,7 +183,7 @@ export class WebPushNotifications {
     if (this.seen.size > 2048) this.seen.delete(this.seen.values().next().value!);
     const session = notificationSessionKey(event.hostId, event.sessionId);
     // Snapshot opt-ins now so subscribing can't deliver earlier queued events.
-    const recipients = [...this.devices.values()].filter(device => device.sessions.includes(session));
+    const recipients = [...this.devices.values()].filter(device => this.browsers.active(device.browserId) && device.sessions.includes(session));
     if (!recipients.length) return;
     if (this.pending >= 64) { report("delivery_queue_full"); return; }
     // Keep the encrypted record below push services' 4 KiB payload limit,
@@ -181,7 +198,7 @@ export class WebPushNotifications {
       if (this.stopped) return;
       await Promise.all(recipients.map(async device => {
         const current = this.devices.get(device.subscription.endpoint);
-        if (this.stopped || current?.subscription !== device.subscription || !current.sessions.includes(session)) return;
+        if (this.stopped || !this.browsers.active(device.browserId) || current?.subscription !== device.subscription || !current.sessions.includes(session)) return;
         try {
           await webpush.sendNotification(device.subscription, message, { TTL: 3600, urgency: "high", timeout: 10000,
             vapidDetails: { ...this.keys, subject: "https://github.com/inwonakng/pi-console" } });
@@ -197,11 +214,12 @@ export class WebPushNotifications {
     }).catch(() => report("push_delivery_failed")).finally(() => { this.pending--; });
   }
 
-  private change(update: (devices: Map<string, Device>) => void): Promise<void> {
+  private change(update: (devices: Map<string, Device>) => void, browserId?: string): Promise<void> {
     const task = this.writes.then(async () => {
-      if (this.stopped) throw new Error("Web Push is stopping");
-      const next = new Map(this.devices);
+      if (this.stopped || (browserId && !this.browsers.active(browserId))) throw new Error("Web Push device unavailable");
+      const next = new Map([...this.devices].filter(([, device]) => this.browsers.active(device.browserId)));
       update(next);
+      if (next.size === this.devices.size && [...next].every(([endpoint, device]) => this.devices.get(endpoint) === device)) return;
       await this.save(next);
       this.devices = next;
     });
@@ -210,6 +228,6 @@ export class WebPushNotifications {
   }
   private save(devices: Map<string, Device>): Promise<void> {
     return replacePrivateJson(join(this.root, "web-push.json"),
-      { version: 1, hostId: this.hostId, ...this.keys, devices: [...devices.values()] }, STORAGE_LIMIT);
+      { version: 2, hostId: this.hostId, ...this.keys, devices: [...devices.values()] }, STORAGE_LIMIT);
   }
 }

@@ -1,5 +1,7 @@
+import { browserFetch } from "./browser-access.js";
+
 async function pushRequest(path, method = "GET", value) {
-  const response = await fetch(path, { method, cache: "no-store", credentials: "same-origin",
+  const response = await browserFetch(path, { method,
     ...(value && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) }) });
   if (!response.ok) {
     const data = await response.json().catch(() => null);

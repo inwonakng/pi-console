@@ -16,37 +16,68 @@ server:
 ```
 
 Restart the matching service with `pi-console server restart` (`pi-console-dev
-server restart` for dev), then open `http://HOST:8444/` for stable or
-`http://HOST:8443/` for dev in a browser. Use the configured port if different;
-`server status` reports candidate URLs. The page automatically
-connects using the serving host's stable/dev channel and displays it as a read-only
-label. The frontend is disabled by default; configuration and asset changes require
-a service restart.
+server restart` for dev) to serve assets at `https://HOST:8444/` or
+`https://HOST:8443/` for dev. Use the configured port if different. The frontend is
+disabled by default; configuration and asset changes require a service restart.
 
-For an HTTPS reverse proxy, preserve the browser-facing Host and support WebSocket
-upgrades. No hostname allowlist or public URL configuration is needed. Browser
-origins must match that Host over HTTP or HTTPS; forwarded headers do not grant
-access.
+The backend generates its own TLS certificate for host-to-host pairing. For a
+browser-trusted HTTPS address on your tailnet, run [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+on the serving machine:
 
-**Anyone who can reach the server port can view and control sessions as the
-host user, including sessions on its registered hosts. There is no authentication
-or encryption.** Use only trusted internal networks/VPNs and firewall rules.
+```sh
+tailscale serve --bg https+insecure://127.0.0.1:8444
+```
+
+Use `8443` for dev or substitute the service's configured port. If serving both
+channels, use separate HTTPS ports on the Serve side. Open the `https://<machine>.<tailnet>.ts.net/`
+address printed by Serve on a device connected to the tailnet. `https+insecure`
+applies only to the local loopback connection to the backend's self-signed
+certificate; the phone uses Tailscale's browser-trusted certificate. Use Serve,
+not Funnel. A reverse proxy must serve the WebUI at `/`, preserve the browser's
+`Host` and `Origin`, and pass WebSocket upgrades. Forwarded headers do not
+provide authorization. Keep mutual TLS peer connections on the service's own port.
+
+## Pair a browser or Home Screen app
+
+Open the HTTPS address and select **Get pairing code**. On the serving machine,
+open `:PiHosts`, select the local service, and choose **Pair browser**. Enter the
+code, name the device, verify the HTTPS address shown in the confirmation, then
+approve. The browser finishes automatically. The code expires after five minutes
+and can be used once. For iPhone notifications, add the WebUI to the Home Screen
+and open it there before pairing. Safari and the Home Screen app can use separate
+browser storage, so pairing in Safari might not pair the Home Screen app. If an
+older Home Screen icon opens an HTTP address or a different hostname, add the
+app again from the new HTTPS address.
+
+Only approve a browser or app you control. It gets owner access to the serving
+service, including session control that can run code as the service user. Its
+registered remote connections use the serving machine's existing peer trust and
+are limited by the destination's permissions. Host-to-host TLS pairing does not
+approve a browser.
+
+Pairing survives service and browser restarts. It applies to the exact HTTPS
+origin (hostname and port), service profile and channel, and expires after 180
+days. Pair again after clearing site data or changing the origin. Use a hostname
+where you trust all HTTPS services; browser cookies are not isolated by port.
+To remove a device, select **Manage paired browsers** in that local host's
+`:PiHosts` menu. Revocation closes its live connections and stops new push
+sends. It cannot cancel work already accepted or notifications already sent.
+The terminal equivalents on the serving machine are `pi-console server pair-browser`,
+`pi-console server browsers`, and `pi-console server revoke-browser --device ID`.
+Use the matching channel and `--root` for a non-default profile.
 
 ## Listener integration
 
-When enabled, the listener serves `/` (`index.html`), `/app.js`, `/client.js`,
-`/projects.js`, `/history-tree.js`, `/style.css`, and the read-only `/v1/hosts` registry. Browser WebSockets at
-`/v1/stream` and `/v1/hosts/<key>/stream` use the page's origin. The listener accepts
-HTTP or HTTPS origins matching the request Host only;
-connections initiated by unrelated websites are rejected. Registered streams relay
-only enabled targets from the serving machine's `hosts.yaml` (`hosts-dev.yaml` for
-dev), including local root profiles. Saved host identity pins and the selected
-channel are validated before attachment. The browser cannot supply another endpoint
-or modify registrations; manage registrations through pi-console's Hosts picker.
-Existing non-browser clients remain available regardless of the web frontend
-setting. Anyone with access to direct or registered-host streams can request
-updates and restarts. Use the same trusted-network restrictions as session
-control. Service stop remains local-IPC-only.
+When enabled, the listener serves frontend assets without a client certificate.
+Browser data routes (`/v1/hosts`, `/v1/push/*`) and same-origin browser WebSockets
+(`/v1/stream`, `/v1/hosts/<key>/stream`) require the enrolled browser's secure
+HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
+(mode 0600) stores device names, origins, expirations and credential digests in
+the service profile. Pairing, device listing and revocation are administered
+only through private local IPC. Registered relays only target enabled entries in the serving machine's `hosts.yaml`
+(`hosts-dev.yaml` for dev). Remote upstream connections use the serving host's
+pairing and the destination's incoming permissions. Manage registrations in `:PiHosts`.
+Service stop remains local-IPC-only.
 
 `client.js` uses the existing protocol-1 LF-delimited JSON records, including
 binary WebSocket frames. The listener embeds its channel in the served HTML; the
@@ -91,7 +122,7 @@ the hub meanwhile, your text stays and the current version is shown below it. Un
 text survives closing the dialog, but not a page reload. Repositories, tools, the merge
 setting and memories are changed in Neovim or in the project's files.
 
-With the hub offline, the overview shows the last known projects. On connected hosts that
+If the hub disconnects while the page is open, the overview shows the last known projects. On connected hosts that
 support projects, you can keep working in threads, move sessions between projects or start
 threads by hand. Starting in a project's home directory requires a local copy on the host
 running the thread. Opening coordinators and changing project definitions or instructions
@@ -147,9 +178,7 @@ display, and offline session access are outside this draft.
 
 ## iPhone notifications
 
-Serve the app over HTTPS through a trusted-network reverse proxy that preserves
-the browser-facing Host. Do not expose this
-unauthenticated service to the public internet. On iOS 16.4 or later, add the app
+Use an enrolled browser on a trusted HTTPS origin. On iOS 16.4 or later, add the app
 to the Home Screen, open it from that icon, then turn on **Settings > Notifications
 on this device** and allow the system permission prompt. A browser bookmark alone
 is not enough. No Apple Developer account or native app is required.
@@ -164,14 +193,16 @@ sessions on enabled registered remote hosts. The backend sends them even when th
 an alert opens the corresponding session, preserving drafts in an already-open
 app. Stopped sessions still require an explicit resume in History.
 
-The service stores signing keys, subscriptions, and session selections in its private `web-push.json`
-(mode 0600). Keep this file across upgrades; losing it requires enabling
-notifications again. Up to 32 device subscriptions are supported. The server
+The service stores signing keys and per-device subscriptions and session selections
+in its private `web-push.json` (mode 0600). Keep it across upgrades; losing it
+requires enabling notifications again. Subscriptions created before browser pairing
+do not receive notifications. Pair, then turn notifications on again. Up to 32
+device subscriptions are supported. The server
 requires outbound HTTPS access to the browser push provider (Apple's
 `*.push.apple.com` for iPhone); no public inbound push endpoint is needed. Browser
 subscriptions are limited to Apple, Google, and Mozilla push providers to prevent
 arbitrary server-side requests. Both subscription updates and status checks require
-an allowed browser Origin and JSON, with no cross-origin CORS access.
+an enrolled device, a matching HTTPS Origin and JSON, with no cross-origin CORS access.
 
 Notifications can show session names, directories, and remote host aliases on the
 Lock Screen. Notification payloads are encrypted in transit to the push provider.

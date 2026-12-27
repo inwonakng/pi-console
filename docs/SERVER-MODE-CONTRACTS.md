@@ -6,6 +6,28 @@ below are historical unless a later one says it reran them.
 
 Neovim reconnect acquires session control only if unclaimed and never takes over.
 
+## Remote Bash
+
+The `bash` tool's optional `host` selects an exact alias in the source service's channel
+registry. The bundled extension uses private, runtime-bound prepare/run messages on Pi's
+extension UI pipe; these are never projected as frontend interactions. The source checks
+live full mode before requesting a connection, again after preparation, and before sending
+the command. Workers, checks, coordinators, and standalone Pi receive no broker authority.
+
+The dedicated `/v1/peer/bash` WebSocket is outside the generic service stream and browser
+relay. It accepts only a pinned mTLS peer with current destination `permissions.bash: true`.
+The source verifies the destination certificate, host ID, channel, and method version
+before sending the one `{command, timeout}` request. It also rechecks the live alias and
+pin at dispatch. No local cwd, environment, sandbox flags, or credentials are in the command
+payload. The destination runs `/bin/bash` in the service user's OS home with a minimal
+host-side environment; its existing managed supervisor records terminal cleanup evidence.
+
+Both sides bound preparation; the destination bounds execution time and combined output.
+Cancellation, lost transport, revocation, and service shutdown stop the managed execution.
+The session keeps the remote host label and the bounded result, including ordinary nonzero
+exits. A lost result after dispatch is uncertain and is never replayed or run locally.
+As with other managed work, cleanup does not contain deliberately detached descendants.
+
 ## C local single-session evidence (2026-10-21)
 
 The [C report](SERVER-MODE-C.md) records the typed allowlist, positive bundled-result

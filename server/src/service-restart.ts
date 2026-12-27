@@ -65,7 +65,7 @@ export class ServiceRestart {
     return saved?.serviceEpoch === epoch ? saved : null;
   }
 
-  async request(payload: Record<string, unknown>): Promise<RestartReceipt> {
+  async request(payload: Record<string, unknown>, admission: () => void): Promise<RestartReceipt> {
     if (!identifier(payload.id) || payload.serviceEpoch !== this.epoch || payload.hostId !== this.hostId
       || payload.confirmed !== true || typeof payload.force !== "boolean") {
       throw new CommandError("invalid_command", "Restart requires the current host/epoch, an ID, confirmation and an intentional force boolean");
@@ -87,6 +87,7 @@ export class ServiceRestart {
       if (latest?.status === "accepted") {
         throw new CommandError("session_busy", "Previous restart outcome is unresolved; inspect service-restart.json and the service log before retrying");
       }
+      admission();
       await writeRestart(this.options.root, receipt);
       const log = await open(join(this.options.root, "service.log"), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
       try {

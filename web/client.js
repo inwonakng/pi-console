@@ -1,6 +1,7 @@
 // Browser adapter for the existing LF-delimited service protocol. Authentication
 // and permission to upgrade a browser connection belong to the host listener.
 import { loadSnapshotHistory } from "./snapshot.js";
+import { checkBrowserAccess } from "./browser-access.js";
 import { diagnosticConnection, diagnosticMethod, diagnosticCause, diagnosticServiceCode, recordDiagnostic } from "./diagnostics.js";
 
 export function requestId() {
@@ -28,11 +29,11 @@ export class ServiceClient {
 
   async open(channel, path, expectedHostId) {
     const url = new URL(path, location.href);
-    if (url.origin !== location.origin || !/^\/v1\/(?:stream|hosts\/[\w-]+\/stream)$/.test(url.pathname) || url.search || url.hash) {
+    if (url.protocol !== "https:" || url.origin !== location.origin || !/^\/v1\/(?:stream|hosts\/[\w-]+\/stream)$/.test(url.pathname) || url.search || url.hash) {
       this.recoveryBlocked = true;
       throw new Error("Invalid same-origin host stream");
     }
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.protocol = "wss:";
     recordDiagnostic("connect_start", this.diagnostics);
     const socket = this.socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
@@ -77,10 +78,12 @@ export class ServiceClient {
       }
     });
     socket.addEventListener("close", event => {
+      if (!this.closed) void checkBrowserAccess();
       recordDiagnostic("socket_close", { ...this.diagnostics, code: event.code, wasClean: event.wasClean, reason: event.reason ? "omitted" : "empty" });
       this.close("Disconnected. Reconnect and check whether your last message appears before sending it again.", "socket_closed");
     });
     socket.addEventListener("error", () => {
+      if (!this.closed) void checkBrowserAccess();
       recordDiagnostic("socket_error", this.diagnostics);
       this.close("Connection failed. Recovery will retry while online and visible.", "socket_error");
     });

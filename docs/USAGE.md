@@ -25,16 +25,13 @@ It does not start a replacement owner when the target is unavailable.
 Legacy file-based history remains available through `pi-stable`/`pi-dev --session PATH`.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:PiHosts` / `<leader>ph` manages local or saved HTTP hosts. Select
-a host, then "Attach current frontend" to switch this conversation frontend to it,
-or choose a connection, editing or forgetting action. `:PiCd` / `<leader>pD` chooses
-a directory on that host. These selections leave existing sessions running. Explicit remote
-launches accept `--remote http://HOST:8444`; remote creation selects a directory on
-that host, never this machine's cwd. Every service listens on all IPv4 interfaces,
-port `8444` by default (`8443` for dev; `server start/restart/enable --port PORT` overrides it). There
-is no authentication or encryption: restrict access using your trusted network/VPN
-and firewall. `server status` reports candidate connection URLs. Forgetting a host
-only disconnects and removes its saved entry. See [service usage](../server/README.md).
+by the service. `:PiHosts` / `<leader>ph` manages local profiles and paired HTTPS hosts.
+Select a host, then "Attach current frontend" to switch this conversation frontend to it.
+`:PiCd` / `<leader>pD` chooses a directory on that host. These selections leave existing
+sessions running. After [pairing](#pair-hosts), explicit remote launches accept
+`--remote https://HOST:8444`; remote creation selects a directory on that host, never
+this machine's cwd. The service listens on all IPv4 interfaces, port `8444` by default
+(`8443` for dev). `server status` reports candidate URLs.
 
 `server status` reports running/selected builds and restart needs. `server
 stop|restart|disable` saves/stops idle conversations but refuses active work,
@@ -319,17 +316,18 @@ hosts:
   - alias: desktop
     hub: true
   - alias: laptop
-    remote: http://laptop:8444
+    remote: https://laptop:8444
 ```
 
 Set `hub: true` on the entry without `remote` or `root`. If one exists, edit it rather than
 adding another. Restart with `pi-console-dev server restart` (stable: `pi-console server restart`).
 Remove any old `server.projects` section from the general settings file.
 
-On other machines, add the hub as a normal remote host. They discover its role when they
-connect. Aliases can differ. Keep each machine's hosts file local; the general settings
-file can be shared. The hub sends every project's settings, instructions and memory to
-all enabled remote execution hosts in its own list. Keep separate networks' lists apart.
+On other machines, register the hub as a remote host and [pair](#pair-hosts). They discover
+its role when they connect. Aliases can differ. Keep each machine's hosts file local;
+the general settings file can be shared. The hub sends project settings, instructions
+and memory to its connected execution hosts. Grant the hub sessions and projects on
+those hosts.
 
 ### Create a project
 
@@ -566,23 +564,67 @@ or use `:PiHosts` to manage connections. Connection changes are picked up automa
 version: 1
 hosts:
   - alias: workstation
-    remote: http://workstation:8444
+    remote: https://workstation:8444
+    permissions: {sessions: true, projects: true, bash: false}
 ```
 
-Only an endpoint is needed: `remote` for an HTTP origin or `root` for an absolute
-local service directory. `alias` is optional and defaults to the endpoint;
-`enabled: false` disables automatic connection. An entry without an endpoint
-configures the built-in local source, for example `{alias: localhost, enabled: false}`.
-Duplicate endpoints are rejected.
+Use `remote` for an HTTPS origin or `root` for an absolute local service directory.
+`alias` defaults to the endpoint. `enabled: false` suspends remote access in both
+directions on this machine, without deleting its pairing. An entry without an endpoint
+configures the built-in local source. Duplicate endpoints and remote identities are rejected.
 
-Entry keys are derived internally. The server identity is remembered on first
-connection in `${XDG_STATE_HOME:-~/.local/state}/pi-console/frontend/<channel>/host-identities.json`,
-without rewriting the YAML. A changed identity blocks reconnection until explicitly
-confirmed through `:PiHosts` -> `Edit / confirm identity`. These checks detect
-accidental replacements, not impersonation. Existing YAML `key` and `host_id` fields
-are no longer needed; legacy identity pins are retained when the picker next saves
-the file. Existing per-channel `hosts.json` files are not read. Runtime state and
-conversation history are unchanged.
+Permissions on a remote entry describe **what that peer may do on this machine**.
+Edit the receiving machine's YAML or select **Edit incoming permissions** in `:PiHosts`.
+`sessions` allows ordinary session operations, subscriptions, restart and updates.
+Session control can run code as the server user. `projects` governs project and thread
+RPCs; those can start project work and are also for trusted peers. Direct Bash access
+requires `bash: true`; `bash: false` does not sandbox session or project control.
+Registration and pairing save the defaults shown above without overwriting explicit grants.
+Changed grants disconnect live peer streams; peers must reconnect.
+
+### Pair hosts
+
+Start both servers on the same channel. In `:PiHosts`, add the other machine as an
+**HTTPS peer** on each machine (or select an existing entry and choose **Pair host**).
+Choose **Receive pairing** on one machine, then **Start pairing** on the other. Compare
+the codes aloud or through another channel you trust, then choose **Codes match: pair**
+locally on both machines. Cancel if the codes differ. Attempts expire after two minutes.
+Each machine can then connect to the other, subject to the other machine's permissions.
+
+**Revoke pairing** ends incoming and outgoing trust on this machine and keeps the
+registered entry. **Forget** also removes the entry. Neither changes the other
+machine. If you intentionally replaced a peer's certificate, revoke it before pairing
+again. If its service ID also changed, use **Reset peer identity** before pairing.
+Legacy `http://` entries keep their host and port and are always dialed over TLS.
+Old service ID pins are still checked. Upgrade and restart both servers before pairing;
+there is no plaintext fallback.
+
+For headless hosts, register the entries in YAML and run `pi-console server receive-pair
+--peer https://OTHER:8444` on one machine and `pi-console server pair --peer https://OTHER:8444`
+on the other (use `pi-console-dev` and the dev port for dev). Compare and type the displayed
+code on both terminals. `server peer-status`, `revoke-peer`, and `reset-peer` take the same
+`--peer` option.
+
+### Run Bash on a paired host
+
+Ask Pi to run the command on the host by its exact, case-sensitive alias. For example,
+`bash({host: "workstation", command: "pwd", timeout: 10})` runs on `workstation`.
+Omit `host` for the usual local Bash tool. A missing match, offline host, or denied
+request never falls back to local Bash.
+
+Remote Bash requires a service-managed session in `full` mode and an explicit
+incoming `permissions.bash: true` grant **on the destination**, on the entry for the
+source service. Standalone Pi, subagents, checks, and project coordinators cannot use it.
+It runs in the destination service account's home with that account's access. Use only
+foreground commands and leave out local sandbox options and `background`. The timeout
+defaults to 60 seconds (0.01–300 seconds); combined output is capped at 48 KiB or 2,000
+lines. The transcript labels the target host, including in folded activity.
+
+Interrupting the call, losing the service connection, or revoking the grant stops the
+managed process group. Side effects already made are not undone. If a result is
+unconfirmed, check the destination before trying again.
+
+### General settings
 
 Copy [the example configuration](../pi/pi-console-config.example.yaml) to
 `${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml` for stable or `config-dev.yaml`

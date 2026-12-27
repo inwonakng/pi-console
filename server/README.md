@@ -1,7 +1,7 @@
 # Host-side Pi owner (in development)
 
 This package contains the independent service and default Neovim attachment,
-typed single-session operations, HTTP/WS hosts, owner resource reads/completion,
+typed single-session operations, paired HTTPS/WSS hosts, owner resource reads/completion,
 workspace review/guarded saves, saved-session archival/deletion and live frontend
 effects. Stable/dev full and server-only packaging includes explicit macOS launchd
 and Linux user-systemd startup management. Symlink/submodule staging/restoration
@@ -175,9 +175,8 @@ restart inspects the latest outcome. A failed replacement can require shell-base
 inspection of the service log, outcome and retained claims. Installation and
 frontend restart remain separate.
 
-Restart/status are exposed on unauthenticated direct and registered-host streams,
-under the same trusted-network restrictions as session control. `service.stop`
-remains local-only. In-epoch request IDs are deduplicated (128 attempts per owner);
+Restart and status on peer streams require the receiving machine's `sessions`
+grant. `service.stop` remains local-only. In-epoch request IDs are deduplicated (128 attempts per owner);
 only the latest durable restart outcome is retained across owners. An unresolved
 accepted outcome blocks another frontend restart; it is never treated
 as permission to replay or reconcile. Under Linux systemd, the coordinator runs
@@ -252,7 +251,7 @@ and supervised start/restart; a failed check does not stop a healthy owner. Exis
 registrations are not rewritten automatically. If an old registration pins a missing
 Node executable, restore it or explicitly run `server disable` then `server enable`
 for the same channel/profile with a working Node/PATH. Disable preserves saved
-history and refuses active work unless forced. Provider, model and TLS configuration paths
+history and refuses active work unless forced. Provider and model configuration paths
 supplied at enable are retained. Shell rc files,
 frontend tmux variables, shell-exported API keys, SSH agent sockets and unrelated
 environment variables are not inherited. Store provider credentials/settings on
@@ -279,12 +278,17 @@ quiescent complete profile before any separately authorized manual removal.
 
 ### Remote attachment
 
-Every service listens on all IPv4 interfaces (`0.0.0.0`), port `8444` for stable
-or `8443` for dev by default.
-No opt-in, device credential, TLS configuration or certificate is required.
-**Anyone who can reach this port can view and control sessions as the execution
-host's user. Traffic is unencrypted.** Use a trusted network/VPN and firewall rules;
-pi-console does not limit the listener to VPN interfaces or provide authentication.
+Every service listens for HTTPS/WSS on all IPv4 interfaces (`0.0.0.0`), port `8444`
+for stable or `8443` for dev by default. It uses `openssl` on first start to create
+its own certificate and private key (`peer-identity.pem`, mode 0600 in the service
+profile). Never copy that private identity to another host or channel.
+Pairing pins the peer's certificate and service ID to a registered endpoint in
+`peer-trust.json` in the same private profile. Same-user Unix IPC administers pairing;
+the temporary `/v1/peer-pair` TLS stream exchanges only pairing messages. Both hosts must
+locally confirm a code derived from that live TLS connection before a pin is written.
+Renew or replace an identity only with explicit revocation and a new pairing on both
+hosts. If a connection is interrupted after both confirmations, check both sides and
+repeat pairing if only one pin was saved.
 
 `server start`, `restart` and `enable` confirm the running version and print a
 localhost URL, with a warning if the running build differs from the selected build.
@@ -292,42 +296,37 @@ localhost URL, with a warning if the running build differs from the selected bui
 states when an existing server was left running without a restart.
 `server stop` confirms successful shutdown, or reports that the server is already
 stopped. `server status` shows a readable summary; `server status --json` retains the full JSON,
-including `network.bind`, `network.port` and candidate HTTP URLs using the machine
+including `network.bind`, `network.port` and candidate HTTPS URLs using the machine
 hostname and IPv4 addresses. Use a hostname or VPN IP reachable from the client;
 hostname resolution and firewall access are external.
 
 ```sh
 bin/pi-console server start
-# On another machine, using the matching launcher channel:
-bin/pi-console --remote http://host.example:8443 --resume SESSION_ID
+# On the paired machine, using the matching launcher channel:
+bin/pi-console --remote https://host.example:8443 --resume SESSION_ID
 ```
 
-`:PiHosts` adds an HTTP origin and optional alias, confirms the service identity and
-saves it for later connections. Removing a host disconnects and forgets that entry;
-it does not stop execution or change the other machine's configuration. Each service
-reports only its own sessions, so reciprocal registration does not forward remote
-summaries recursively. An unavailable enabled host is shown as unreachable.
-A remote launch without an attachment opens the session selector rather than creating
-work using the frontend's local cwd. Saved host identities and protocol/channel checks
-remain in effect; these detect accidental replacements, not impersonation.
+[Pair hosts in `:PiHosts`](../docs/USAGE.md#pair-hosts). Every peer connection to
+`/v1/stream` authenticates both TLS identities before service operations. The
+receiving machine grants permissions in `hosts.yaml` (`hosts-dev.yaml` for dev).
+An unpaired/disabled peer receives no service operations. A malformed registry or
+removed trust invalidates live peer access. Revoking or removing access does not
+undo work the owner already accepted. Each service reports only its own sessions.
 
-The bridge and browser frontend use WS `/v1/stream`. The optional web UI is disabled
-by default. Set `server.webui.enabled: true` in
-`${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml` (`config-dev.yaml` for dev),
-restart the matching service, then open `http://HOST:8444/` (`8443` for dev, or its
-configured port).
-The page uses the serving host's channel automatically. The UI uses the same
-trusted-network access policy without authentication. Browser WebSockets require
-an enabled web UI and an HTTP or HTTPS origin matching the request Host. Reverse
-proxies must preserve the browser-facing Host; no hostname allowlist or public URL
-configuration is needed. Forwarded headers do not grant access; unrelated website
-origins are rejected.
-The web Overview combines open sessions across registered hosts through the read-only
-`/v1/hosts` registry and same-origin `/v1/hosts/<key>/stream` relays. Relay targets come
-only from enabled host registrations; saved identities and channel checks apply.
-Relayed local profiles cannot perform local-only service administration. Session
-history and explicit resume are separate from the overview. See
-[web frontend usage and limitations](../web/README.md).
+`permissions.sessions` allows ordinary session management, subscriptions, software
+updates and restart. **Only grant it to someone you trust to run code as the service
+user.** `permissions.projects` separately governs project and thread RPCs; these can
+also start work under that user. `permissions.bash` must be explicitly enabled for
+Bash RPCs, including [foreground Bash on a paired host](../docs/USAGE.md#run-bash-on-a-paired-host).
+Its dedicated peer endpoint is separate from the generic service stream and the web UI.
+Disabling the grant does not sandbox session or project operations.
+
+The [optional web UI](../web/README.md) serves assets over HTTPS. Registry data,
+push APIs and browser WebSockets require a browser paired on the serving machine.
+Approval and revocation use the private local socket. Browser enrollment does not
+change peer trust or permissions. For browser-trusted HTTPS through Tailscale
+Serve, proxy to the local TLS listener and preserve the browser-facing Host and
+Origin; proxy headers are never peer authentication.
 
 Service shutdown remains local-only. Neovim attach/reconnect acquires control if
 unclaimed, otherwise stays view-only, and never replays mutations. Remote capacity
@@ -335,12 +334,10 @@ is separate from local IPC; frames, output and subscriptions remain bounded, and
 dropped subscription destroys its transport even when its writer is backpressured.
 Neovim displays the endpoint, host/channel identity and control role.
 
-Existing saved HTTPS hosts are read as HTTP with the same address/port; obsolete
-credential/CA references are dropped when the host list is next saved. Credential,
-CA and certificate files are left untouched. Old startup `--tls-config` arguments
-are ignored without reading the file; the default port applies unless `--port` is
-set. Explicit start/restart/enable of a stopped registered service removes obsolete
-startup arguments. Existing running services retain their old runtime until restarted.
+Legacy `http://` registry entries retain their host and port but dial HTTPS only.
+Service ID pins are still checked; there is no automatic certificate replacement or
+plaintext fallback. Old startup `--tls-config` arguments are ignored without reading
+the file. Existing running services retain their old runtime until restarted.
 
 ### Attachment UI
 

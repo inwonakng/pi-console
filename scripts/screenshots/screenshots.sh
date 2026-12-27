@@ -214,7 +214,8 @@ version: 1
 hosts:
   - hub: true
   - alias: laptop
-    remote: http://127.0.0.1:9
+    remote: https://127.0.0.1:9
+    permissions: {sessions: true, projects: true, bash: false}
     host_id: 00000000-0000-4000-8000-000000000000
 EOF
 cp "$repo/nvim/lua/pi-integration/history-picker.lua" "$demo/projects/pi-console/history-picker.lua"
@@ -280,7 +281,7 @@ capture overview
 
 HOME=$real_home PI_CONSOLE_APP="$app" bash "$here/screenshots.sh" regular
 
-log "Capturing the web UI"
+log "Pairing the demo browser and capturing the WebUI"
 IFS=$'\t' read -r _ title < <(scenario conversation)
-render web "http://127.0.0.1:$service_port/" "$out" "$count" "$title"
+render web "https://127.0.0.1:$service_port/" "$out" "$count" "$title" "$app" "$demo" "$channel"
 log "Wrote overview.png, regular.png, webui-overview.png and webui-conversation.png to $out"

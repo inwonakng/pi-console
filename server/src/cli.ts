@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { manageService, ServiceRecoveryRequired, type ManagementAction } from "./service-management.js";
 import { createInterface } from "node:readline/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { resolve, join, isAbsolute, basename, dirname } from "node:path";
 import { listenerPort } from "./remote-transport.js";
@@ -65,6 +66,15 @@ function reportStartup(startup: Record<string, unknown>): void {
   row("Startup", description, startup.enabled ? "32" : "33");
 }
 
+// The IPC transport is always local. The running owner's URLs describe its
+// network listener, including on builds that predate TLS pairing.
+function listenerScheme(network: Record<string, unknown>): "http" | "https" | undefined {
+  const urls = Array.isArray(network.urls) ? network.urls : [];
+  const http = urls.some((url) => typeof url === "string" && url.startsWith("http://"));
+  const https = urls.some((url) => typeof url === "string" && url.startsWith("https://"));
+  if (http !== https) return http ? "http" : "https";
+}
+
 function reportStatus(status: Record<string, unknown>, root: string): void {
   console.log(terminalText(`pi-console ${status.channel}`, "1", process.stdout));
   row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.claimPresent ? "Unreachable (owner lock remains)" : status.recoveryRequired ? "Recovery required (ownership remains)" : "Stopped",
@@ -84,12 +94,15 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
   }
   if (status.running && object(status.network)) {
     console.log();
-    row("URL", `http://localhost:${status.network.port}`, "36");
+    const scheme = listenerScheme(status.network);
+    if (scheme) row("URL", `${scheme}://localhost:${status.network.port}`, "36");
     if (Array.isArray(status.network.urls)) {
-      for (const url of status.network.urls) if (typeof url === "string" && !/^http:\/\/(localhost|127\.[\d.]+):/.test(url)) row("Network", url, "36");
+      for (const url of status.network.urls) if (typeof url === "string" && !/^https?:\/\/(localhost|127\.[\d.]+):/.test(url)) row("Network", url, "36");
     }
     row("Listening", `${status.network.bind}:${status.network.port}`);
-    row("Access", "Unauthenticated HTTP; use a trusted network", "33");
+    if (scheme === "https") row("Access", "Paired hosts and approved browsers; manage in :PiHosts", "36");
+    else if (scheme === "http") row("Access", "Unauthenticated HTTP; restart to apply the selected build", "33");
+    else row("Access", "Running owner did not report a network transport", "33");
   }
   console.log();
   row("Profile", root);
@@ -109,16 +122,104 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
 async function reportStarted(hello: Record<string, unknown>, alreadyRunning = false, startup?: Record<string, unknown>): Promise<void> {
   if (!object(hello.network) || typeof hello.network.port !== "number") throw new Error("Service did not report a listener port");
   const selectedBuildId = await serviceBuild();
-  const url = `http://localhost:${listenerPort(hello.network.port)}`;
+  const scheme = listenerScheme(hello.network);
   const message = startup ? startup.enabled ? "Login startup enabled." : "Startup registration saved; login startup is not enabled."
     : alreadyRunning ? "Server is already running." : "Server started successfully.";
   console.log(terminalText(message, startup && !startup.enabled ? "33" : "32", process.stdout));
   if (startup) row("Server", alreadyRunning ? "Already running (not restarted)" : "Started", "32");
   row("Version", displayVersion(hello));
-  row("URL", url, "36");
+  if (scheme) row("URL", `${scheme}://localhost:${listenerPort(hello.network.port)}`, "36");
+  if (scheme === "http") row("Access", "Unauthenticated HTTP; restart to apply the selected build", "33");
   if (hello.buildId !== selectedBuildId) {
     console.error(terminalText("Warning: running build differs from the selected build. Use server restart to apply it.", "33", process.stderr));
   }
+}
+
+async function managePeer(action: string, client: LocalClient, endpoint: string): Promise<void> {
+  if (action === "peer-status") { console.log(JSON.stringify(await client.request("peer.trust.status", { endpoint }))); return; }
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Pairing and revocation require a local terminal or :PiHosts");
+  const abort = new AbortController();
+  const prompt = createInterface({ input: process.stdin, output: process.stderr });
+  prompt.on("SIGINT", () => abort.abort());
+  prompt.on("close", () => abort.abort());
+  let id: string | undefined, paired = false;
+  try {
+    if (action === "revoke-peer" || action === "reset-peer") {
+      if (await prompt.question(`${action === "reset-peer" ? "Revoke trust and clear the saved service ID for" : "Revoke trust for"} ${endpoint}? Type yes: `, { signal: abort.signal }) !== "yes") return;
+      await client.request("peer.trust.revoke", { endpoint, confirmed: true, ...(action === "reset-peer" && { clearIdentity: true }) });
+      console.log("Pairing revoked on this host."); return;
+    }
+    const receive = action === "receive-pair";
+    let status = await client.request("peer.pair.start", { endpoint, receive });
+    if (!object(status) || typeof status.id !== "string") throw new Error("Invalid pairing response");
+    id = status.id;
+    console.error(receive ? `Waiting for the other host to start pairing with ${endpoint} selected here.` : `Connecting to ${endpoint} for pairing.`);
+    let confirmed = false;
+    for (;;) {
+      if (!object(status) || !Number.isFinite(status.expiresAt)) throw new Error("Invalid pairing response");
+      if (status.state === "failed") throw new Error(String(status.message ?? "Pairing failed"));
+      if (status.state === "paired") { paired = true; console.log(`Paired with ${endpoint}.`); return; }
+      if (status.state === "compare" && !confirmed) {
+        const remaining = Number(status.expiresAt) - Date.now();
+        if (remaining <= 0) throw new Error("Pairing expired");
+        console.error(`Pairing code: ${status.code}. Session control can run code as this user. Confirm only if both machines show the same code.`);
+        const code = await prompt.question("Type the matching code (or press Enter to cancel): ", { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]) });
+        if (!code) return;
+        status = await client.request("peer.pair.confirm", { id, code });
+        confirmed = true;
+      } else {
+        await delay(400, undefined, { signal: abort.signal });
+        status = await client.request("peer.pair.status", { id });
+      }
+    }
+  } finally {
+    prompt.close();
+    if (id && !paired) await client.request("peer.pair.cancel", { id }).catch(() => undefined);
+  }
+}
+
+async function manageBrowser(action: string, client: LocalClient, id?: string): Promise<void> {
+  if (action === "browsers") {
+    console.log(JSON.stringify(await client.request("browser.devices.list")));
+    return;
+  }
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Browser pairing and revocation require a local terminal or :PiHosts");
+  if (action === "revoke-browser" && !id) throw new Error("Use server browsers to find the ID, then pass --device ID");
+  let code: string | undefined;
+  if (action === "pair-browser") {
+    // Read the temporary code without echo or command-line arguments.
+    const hidden = createInterface({ input: process.stdin, terminal: true });
+    const cancel = new AbortController();
+    hidden.on("SIGINT", () => cancel.abort());
+    hidden.on("close", () => cancel.abort());
+    process.stderr.write("Code from this browser (or Enter to cancel): ");
+    try { code = await hidden.question("", { signal: cancel.signal }); }
+    finally { hidden.close(); console.error(); }
+    if (!code) return;
+  }
+  const prompt = createInterface({ input: process.stdin, output: process.stderr });
+  const cancel = new AbortController();
+  prompt.on("SIGINT", () => cancel.abort());
+  prompt.on("close", () => cancel.abort());
+  const ask = (text: string) => prompt.question(text, { signal: cancel.signal });
+  try {
+    if (action === "revoke-browser") {
+      const devices = await client.request("browser.devices.list");
+      const device = Array.isArray(devices) ? devices.find(row => object(row) && row.id === id) : undefined;
+      if (!device) throw new Error("Browser device is not enrolled");
+      if (await ask(`Revoke ${device.name} at ${device.origin}? Type yes: `) !== "yes") return;
+      await client.request("browser.devices.revoke", { id, confirmed: true });
+      console.log("Browser access revoked.");
+    } else {
+      const attempt = await client.request("browser.pair.preview", { code });
+      if (!object(attempt) || typeof attempt.origin !== "string") throw new Error("Invalid browser pairing response");
+      const name = (await ask("Name this device (or Enter to cancel): ")).trim();
+      if (!name) return;
+      if (await ask(`Give ${name} at ${attempt.origin} owner access to this service? Verify the address in the browser. Type yes: `) !== "yes") return;
+      await client.request("browser.pair.approve", { code, name, origin: attempt.origin, confirmed: true });
+      console.log("Approved. Return to the browser to finish pairing.");
+    }
+  } finally { prompt.close(); }
 }
 
 async function main(): Promise<void> {
@@ -142,9 +243,9 @@ async function main(): Promise<void> {
     }
     // Old OS startup definitions can still contain this flag until re-registration.
     if (action === "run" && key === "--tls-config" && args.length) {
-      args.shift(); console.error("Ignoring obsolete --tls-config; serving HTTP without credentials on the default port unless --port is set."); continue;
+      args.shift(); console.error("Ignoring obsolete --tls-config; using this service profile's automatically generated TLS identity."); continue;
     }
-    if (!["--channel", "--root", "--app-root", "--cwd", "--session", "--id", "--provider", "--model", "--port", "--supervisor-dir", "--path"].includes(key) || !args.length || flags.has(key)) throw new Error(`Invalid service argument: ${key}`);
+    if (!["--channel", "--root", "--app-root", "--cwd", "--session", "--id", "--provider", "--model", "--port", "--supervisor-dir", "--path", "--peer", ...(action === "revoke-browser" ? ["--device"] : [])].includes(key) || !args.length || flags.has(key)) throw new Error(`Invalid service argument: ${key}`);
     flags.set(key, args.shift()!);
   }
   const channel = flags.get("--channel") ?? process.env.PI_CONSOLE_CHANNEL ?? "stable";
@@ -241,7 +342,19 @@ async function main(): Promise<void> {
     finally { view.client.close(); }
     return;
   }
-  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume} [--channel stable|dev] [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
+  if (action && ["pair", "receive-pair", "peer-status", "revoke-peer", "reset-peer"].includes(action)) {
+    const endpoint = flags.get("--peer");
+    if (!endpoint) throw new Error(`Usage: pi-console server ${action} --peer https://HOST:PORT`);
+    const { client } = await LocalClient.open(root, channel);
+    try { await managePeer(action, client, endpoint); } finally { client.close(); }
+    return;
+  }
+  if (action && ["pair-browser", "browsers", "revoke-browser"].includes(action)) {
+    const { client } = await LocalClient.open(root, channel);
+    try { await manageBrowser(action, client, flags.get("--device")); } finally { client.close(); }
+    return;
+  }
+  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--channel stable|dev] [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
   const { client, hello } = await LocalClient.open(root, channel);
   try {
     let result: unknown;

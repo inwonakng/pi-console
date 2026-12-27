@@ -211,7 +211,10 @@ export function managedSpawn(command, args, options) {
   const env = options.env ?? process.env;
   const path = env.PI_CONSOLE_PROCESS_REGISTRY;
   const epoch = env.PI_CONSOLE_OWNER_EPOCH;
-  if (!path || !epoch) return spawn(command, args, options);
+  if (!path || !epoch) {
+    if (options.workloadEnv) throw new Error('Separate workload environment requires managed supervision');
+    return spawn(command, args, options);
+  }
   // The supervisor validates resources immediately before granting execution,
   // including nested launches. Do not repeat its full scan in the caller.
   const db = registry(path);
@@ -257,7 +260,7 @@ export function managedSpawn(command, args, options) {
       }
     });
     child.on('spawn', () => {
-      if (child.connected) child.send({ type: 'launch', command, args, env: { ...env, PI_CONSOLE_PROCESS_JOB: id } }, () => {});
+      if (child.connected) child.send({ type: 'launch', command, args, env: { ...env, PI_CONSOLE_PROCESS_JOB: id }, workloadEnv: options.workloadEnv }, () => {});
     });
     return child;
   } catch (e) {
@@ -469,7 +472,7 @@ async function anchor() {
     if (message?.type !== 'launch' || started) return;
     started = true;
     try {
-      const child = spawn(message.command, message.args, { env: message.env, stdio: 'inherit' });
+      const child = spawn(message.command, message.args, { env: message.workloadEnv ?? message.env, stdio: 'inherit' });
       child.on('spawn', () => process.send?.({ type: 'workload_started' }));
       child.on('error', error => process.send?.({ type: 'workload_exit', exit: { code: null, signal: null, error: error.message } }));
       child.on('exit', (code, signal) => process.send?.({ type: 'workload_exit', exit: { code, signal } }));

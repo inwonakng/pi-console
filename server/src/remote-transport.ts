@@ -1,4 +1,6 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type Server } from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { TLSSocket } from "node:tls";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
@@ -6,12 +8,58 @@ import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { MAX_REQUEST } from "./local-protocol.js";
-import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { readHostRegistry, type PeerPermissions, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { webRelay } from "./web-relay.js";
 import type { WebPushNotifications } from "./web-push.js";
 import type { Channel } from "./session-catalog.js";
 import { defaultRoot } from "./service-paths.js";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic } from "./connection-diagnostics.js";
+import { PeerTrust, peerFingerprint } from "./peer-trust.js";
+import { PAIR_PATH, PeerPairing } from "./peer-pairing.js";
+import { BrowserDevices, browserOrigin } from "./browser-devices.js";
+import { object } from "./pi-records.js";
+import { acceptPeerBash, PEER_BASH_FRAME, PEER_BASH_PATH } from "./peer-bash.js";
+
+export type PeerAccess = () => PeerPermissions | undefined;
+
+function browserReply(response: ServerResponse, status: number, value: object = {}, cookie?: string): void {
+  const body = JSON.stringify(value);
+  response.writeHead(status, { "Cache-Control": "no-store", Connection: "close", "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body), "X-Content-Type-Options": "nosniff", ...(cookie && { "Set-Cookie": cookie }) });
+  response.end(body);
+}
+
+async function browserPair(request: IncomingMessage, response: ServerResponse, devices: BrowserDevices, origin: string): Promise<void> {
+  if (request.method !== "POST") { response.setHeader("Allow", "POST"); browserReply(response, 405); return; }
+  if (request.headers["content-type"]?.split(";", 1)[0].trim() !== "application/json") { browserReply(response, 415); return; }
+  let value: unknown;
+  try {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > 512) { browserReply(response, 413); return; }
+      chunks.push(chunk);
+    }
+    value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch { browserReply(response, 400); return; }
+  if (!object(value)) { browserReply(response, 400); return; }
+  const device = devices.authorize(request.headers.cookie, origin);
+  if (request.url === "/v1/browser/status") {
+    browserReply(response, device ? 200 : 401);
+  } else if (request.url === "/v1/browser/start") {
+    const attempt = !device && devices.start(origin);
+    if (attempt) browserReply(response, 200, attempt);
+    else browserReply(response, device ? 409 : 429);
+  } else if (device) {
+    browserReply(response, 409);
+  } else {
+    const claim = await devices.claim(value.claim, origin);
+    if (claim === "pending") browserReply(response, 202);
+    else if (claim === "expired") browserReply(response, 410);
+    else browserReply(response, 200, {}, claim.cookie);
+  }
+}
 
 export function listenerPort(value?: string | number, channel: Channel = "stable"): number {
   value ??= channel === "stable" ? 8444 : 8443;
@@ -25,24 +73,28 @@ export function listenerAddresses(port: number): { bind: string; port: number; u
   for (const addresses of Object.values(networkInterfaces())) {
     for (const address of addresses ?? []) if (address.family === "IPv4") hosts.add(address.address);
   }
-  return { bind: "0.0.0.0", port, urls: [...hosts].map((host) => `http://${host}:${port}`) };
+  return { bind: "0.0.0.0", port, urls: [...hosts].map((host) => `https://${host}:${port}`) };
 }
 
-/** Trusted-network entrypoint. Local administration remains on private IPC. */
+/** HTTPS listener: pinned host streams, enrollment-only channel and separately authorized WebUI. */
 export class RemoteListener {
   private readonly server: Server;
   // Transcripts compress about 5x; slow remote links otherwise queue renewals and pings behind bulk history.
   // Compression applies only when the client offers it, and messages under 1 KiB stay uncompressed.
   private readonly websocket = new WebSocketServer({ noServer: true, maxPayload: MAX_REQUEST,
     perMessageDeflate: true, allowSynchronousEvents: false, clientTracking: true });
-  private readonly peers = new Map<Duplex, { detach: (error?: Error) => void; diagnostics: ConnectionDiagnostics }>();
+  private readonly enrollment = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  private readonly bash = new WebSocketServer({ noServer: true, maxPayload: PEER_BASH_FRAME });
+  private bashCalls = 0;
+  private readonly peers = new Map<Duplex, { detach: (error?: Error) => void; diagnostics: ConnectionDiagnostics; deviceId?: string }>();
   private readonly sockets = new Map<Duplex, ConnectionDiagnostics>();
   private readonly timer: NodeJS.Timeout;
-  constructor(private readonly port: number,
+  constructor(private readonly port: number, trust: PeerTrust, pairing: PeerPairing,
     connection: (stream: Duplex, onDetach: (detach: (error?: Error) => void) => void, connectionId: string,
-      diagnostics: ConnectionDiagnostics) => Promise<void>,
+      diagnostics: ConnectionDiagnostics, access?: PeerAccess) => Promise<void>,
     web?: { root: string; serviceRoot: string; channel: Channel; hostId: string;
-      push?: WebPushNotifications }) {
+      devices: BrowserDevices; push: WebPushNotifications },
+    bash?: { hostId: string; available: () => boolean; run: Parameters<typeof acceptPeerBash>[4] }) {
     // Load the fixed asset set at startup; never resolve request paths on disk.
     const assets = new Map<string, { body: Buffer; type: string }>();
     const previewFramePath = "/html-preview-frame.html";
@@ -51,6 +103,7 @@ export class RemoteListener {
       for (const [path, file, type] of [
         ["/", "index.html", "text/html; charset=utf-8"],
         ["/app.js", "app.js", "text/javascript; charset=utf-8"],
+        ["/browser-access.js", "browser-access.js", "text/javascript; charset=utf-8"],
         ["/notifications.js", "notifications.js", "text/javascript; charset=utf-8"],
         ["/sw.js", "sw.js", "text/javascript; charset=utf-8"],
         ["/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json"],
@@ -76,19 +129,29 @@ export class RemoteListener {
         assets.set(path, { body, type });
       }
     }
-    const sameOrigin = (origin: string | undefined, host: string | undefined) => origin !== undefined
-      && (origin === `http://${host}` || origin === `https://${host}`);
-    this.server = createServer({ maxHeaderSize: 8192, requestTimeout: 10000,
-      headersTimeout: 10000, connectionsCheckingInterval: 1000 }, (request, response) => {
-      if (web?.push && ["/v1/push", "/v1/push/status", "/v1/push/subscription", "/v1/push/session"].includes(request.url ?? "")) {
-        const origin = sameOrigin(request.headers.origin, request.headers.host) ? request.headers.origin : undefined;
-        void web.push.handle(request, response, origin).catch(() => {
-          if (!response.headersSent) response.writeHead(503, { "Cache-Control": "no-store", Connection: "close" });
-          response.end();
-        });
-        return;
+    this.server = createServer({ cert: trust.identity.cert, key: trust.identity.key, minVersion: "TLSv1.3",
+      requestCert: true, rejectUnauthorized: false, handshakeTimeout: 10000,
+      maxHeaderSize: 8192, requestTimeout: 10000, headersTimeout: 10000, connectionsCheckingInterval: 1000 }, (request, response) => {
+      const path = request.url?.split("?", 1)[0] ?? "";
+      const browserPath = ["/v1/browser/start", "/v1/browser/claim", "/v1/browser/status"].includes(request.url ?? "");
+      const pushPath = ["/v1/push", "/v1/push/status", "/v1/push/subscription", "/v1/push/session"].includes(request.url ?? "");
+      const registryPath = request.url === "/v1/hosts";
+      const failed = () => { if (!response.headersSent) browserReply(response, 503); else response.end(); };
+      if (browserPath || pushPath || registryPath) {
+        if (!web) { browserReply(response, 404); return; }
+        const origin = browserOrigin(request.headers.host);
+        // Same-origin GETs can omit Origin. All state-changing requests must supply it.
+        const suppliedOrigin = request.headers.origin;
+        if (!origin || ((request.method !== "GET" || browserPath || suppliedOrigin !== undefined) && origin !== suppliedOrigin)
+          || (request.headers["sec-fetch-site"] !== undefined && request.headers["sec-fetch-site"] !== "same-origin")) {
+          browserReply(response, 403); return;
+        }
+        if (browserPath) { void browserPair(request, response, web.devices, origin).catch(failed); return; }
+        const device = web.devices.authorize(request.headers.cookie, origin);
+        if (!device) { browserReply(response, 401); return; }
+        if (pushPath) { void web.push.handle(request, response, device.id).catch(failed); return; }
       }
-      if (web && request.url === "/v1/hosts") {
+      if (web && registryPath) {
         if (request.method !== "GET") {
           response.writeHead(405, { Allow: "GET", Connection: "close" }); response.end(); return;
         }
@@ -108,24 +171,24 @@ export class RemoteListener {
         }
         return;
       }
-      const path = request.url?.split("?", 1)[0] ?? "";
       const asset = assets.get(path);
       if (!asset) { response.writeHead(404, { Connection: "close" }); response.end(); return; }
       if (request.method !== "GET" && request.method !== "HEAD") {
         response.writeHead(405, { Allow: "GET, HEAD", Connection: "close" }); response.end(); return;
       }
+      const websocketOrigin = browserOrigin(request.headers.host)?.replace(/^https:/, "wss:") ?? "";
       response.writeHead(200, {
         "Content-Type": asset.type, "Content-Length": asset.body.length,
-        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": path === previewFramePath
           ? "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
-          : "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+          : `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ${websocketOrigin}; worker-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
       });
       response.end(request.method === "HEAD" ? undefined : asset.body);
     });
     // Remote capacity cannot consume the local IPC connection budget.
     this.server.maxConnections = 64;
-    this.server.on("connection", (socket) => {
+    this.server.on("secureConnection", (socket) => {
       const diagnostics = new ConnectionDiagnostics(randomUUID(), "tcp");
       socket.on("error", (error) => {
         const current = this.sockets.get(socket) ?? diagnostics;
@@ -141,20 +204,43 @@ export class RemoteListener {
       });
     });
     this.server.on("upgrade", (request, socket, head) => {
-      // Non-browser clients retain trusted-network access. Browser clients must
-      // match the request Host over HTTP or HTTPS, and only when the web frontend
-      // is enabled. Proxies must preserve Host; forwarded headers are not trusted.
+      const deny = (unauthorized = false) => socket.end(`HTTP/1.1 ${unauthorized ? "401 Unauthorized" : "403 Forbidden"}\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n`);
+      // TLS also accepts browsers without a cert; peer routes verify the presented client certificate.
+      const tls = request.socket as TLSSocket;
       const origin = request.headers.origin;
+      let fingerprint: string | undefined;
+      try { if (origin === undefined) fingerprint = peerFingerprint(tls); }
+      catch { deny(); return; }
+      if (request.url === PAIR_PATH) {
+        if (!fingerprint || !pairing.receiving) { deny(); return; }
+        try { this.enrollment.handleUpgrade(request, socket, head, (ws) => pairing.accept(ws, tls, fingerprint!)); }
+        catch { socket.destroy(); }
+        return;
+      }
+      const peer = fingerprint ? trust.incoming(fingerprint) : undefined;
+      const access: PeerAccess | undefined = peer ? () => trust.permissions(peer) : undefined;
+      if (request.url === PEER_BASH_PATH) {
+        const allowed = () => {
+          try { return !tls.destroyed && bash?.available() === true && access?.()?.bash === true && peerFingerprint(tls) === fingerprint; }
+          catch { return false; }
+        };
+        if (!bash || this.bashCalls >= 8 || !allowed()) { deny(); return; }
+        try { this.bash.handleUpgrade(request, socket, head, ws => {
+          request.socket.setTimeout(0);
+          this.bashCalls++;
+          acceptPeerBash(ws, trust.channel, bash.hostId, allowed, bash.run, () => { this.bashCalls--; });
+        }); } catch { socket.destroy(); }
+        return;
+      }
       let target: RegisteredHost | undefined;
       const relayKey = /^\/v1\/hosts\/(host-[a-f0-9]{64})\/stream$/.exec(request.url ?? "")?.[1];
-      if (web && relayKey) {
+      const browser = web && origin && origin === browserOrigin(request.headers.host) ? web.devices.authorize(request.headers.cookie, origin) : undefined;
+      if (web && origin && origin === browserOrigin(request.headers.host) && !browser && (relayKey || request.url === "/v1/stream")) { deny(true); return; }
+      if (browser && web && relayKey) {
         try { target = readHostRegistry(web.channel).find((host) => host.key === relayKey && host.enabled); }
         catch { /* Invalid or inaccessible configuration fails closed. */ }
       }
-      if (origin !== undefined && (!web || !sameOrigin(origin, request.headers.host))
-        || request.url !== "/v1/stream" && !target || this.peers.size + this.upgrading >= 32) {
-        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); return;
-      }
+      if (!(request.url === "/v1/stream" && (peer || browser) || target) || this.peers.size + this.upgrading >= 32) { deny(); return; }
       // Reserve admission before any upstream handshake can suspend.
       this.upgrading++;
       let reserved = true;
@@ -180,11 +266,11 @@ export class RemoteListener {
         });
         stream.once("end", () => { diagnostics.observed("stream_end"); diagnostics.log("end", { cause: "stream_end" }); });
         stream.once("close", () => { diagnostics.observed("stream_close"); diagnostics.log("close", { cause: "stream_close" }); });
-        const peer = { detach: (_error?: Error) => undefined as void, diagnostics };
+        const peer = { detach: (_error?: Error) => undefined as void, diagnostics, deviceId: browser?.id };
         this.peers.set(stream, peer);
         const connected = target && web
-          ? webRelay(stream, target, web.channel, (detach) => { peer.detach = detach; }, diagnostics)
-          : connection(stream, (detach) => { peer.detach = detach; }, connectionId, diagnostics);
+          ? webRelay(stream, target, web.channel, web.serviceRoot, (detach) => { peer.detach = detach; }, diagnostics)
+          : connection(stream, (detach) => { peer.detach = detach; }, connectionId, diagnostics, access);
         let rejected = false;
         void connected
           .catch((error) => { rejected = true; diagnostics.action("handler_rejected", "handler_rejected", error);
@@ -225,7 +311,12 @@ export class RemoteListener {
       }); } catch (error) { release();
         this.sockets.get(socket)?.action("destroy", "upgrade_failed", error); socket.destroy(); }
     });
-    this.timer = setInterval(() => { for (const ping of this.pings) ping(); }, 15000);
+    this.timer = setInterval(() => {
+      if (web) for (const [stream, peer] of this.peers) {
+        if (peer.deviceId && !web.devices.active(peer.deviceId)) this.closeBrowserStream(stream, peer);
+      }
+      for (const ping of this.pings) ping();
+    }, 15000);
     this.timer.unref();
   }
   private upgrading = 0;
@@ -236,6 +327,13 @@ export class RemoteListener {
       this.server.listen(this.port, "0.0.0.0", () => { this.server.off("error", reject); resolve(); });
     });
   }
+  revokeBrowser(id: string): void {
+    for (const [stream, peer] of this.peers) if (peer.deviceId === id) this.closeBrowserStream(stream, peer);
+  }
+  private closeBrowserStream(stream: Duplex, peer: { detach: () => void; diagnostics: ConnectionDiagnostics }): void {
+    peer.diagnostics.action("destroy", "service_disconnect", { code: "browser_device_inactive" });
+    peer.detach(); stream.destroy();
+  }
   close(): void {
     serviceDiagnostic("listener_shutdown");
     clearInterval(this.timer);
@@ -243,6 +341,6 @@ export class RemoteListener {
       peer.diagnostics.action("destroy", "listener_shutdown"); peer.detach(); stream.destroy();
     }
     for (const [socket, diagnostics] of this.sockets) { diagnostics.action("destroy", "listener_shutdown"); socket.destroy(); }
-    this.websocket.close(); this.server.close();
+    this.enrollment.close(); this.websocket.close(); this.bash.close(); this.server.close();
   }
 }

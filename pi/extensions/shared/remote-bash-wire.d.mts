@@ -1,0 +1,10 @@
+export const REMOTE_BASH_REQUEST: string;
+export const REMOTE_BASH_CANCEL: string;
+export const REMOTE_BASH_TIMEOUT: number;
+export const REMOTE_BASH_MAX_TIMEOUT: number;
+export const REMOTE_BASH_MAX_OUTPUT: number;
+export const REMOTE_BASH_MAX_LINES: number;
+export type RemoteBashResult = { output: string; truncated: boolean; exit_code: number; wall_time_seconds: number };
+export function remoteBashHost(value: unknown): value is string;
+export function remoteBashCommand(command: unknown, timeout: unknown): boolean;
+export function remoteBashResult(value: unknown): value is RemoteBashResult;

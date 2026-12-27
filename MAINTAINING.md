@@ -67,7 +67,9 @@ npx --prefix scripts/screenshots playwright install chromium
 On Linux, Chromium also needs system libraries such as `libnss3`; install them
 with `sudo npx --prefix scripts/screenshots playwright install-deps chromium`.
 The script checks Chromium and the font before starting, and ignores `PI_*`
-variables inherited from a Pi session.
+variables inherited from a Pi session. For WebUI captures it approves a device
+through the demo service's private socket. Only this loopback Chromium fixture
+accepts the demo server's self-signed certificate.
 
 Run it against an installed release so the frontend shows no `DEV` badges, or
 against a built checkout (the default):

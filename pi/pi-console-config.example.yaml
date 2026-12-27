@@ -6,9 +6,9 @@
 # choice exists. Saved choices take precedence over these defaults.
 
 # Web frontend changes require restarting the matching service.
-# Disabled by default; anyone who can reach the port has access (no authentication).
+# Disabled by default. Browser data requires separate browser enrollment.
 server:
-  # Shared HTTP/WS port for host connections and the web frontend (1-65535).
+  # Shared HTTPS/WSS port for paired host connections and the web frontend (1-65535).
   # Default: 8444 for stable, 8443 for dev.
   port: 8444
   webui:

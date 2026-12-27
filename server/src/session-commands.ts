@@ -12,7 +12,7 @@ import { validTeamMessage } from "../../pi/extensions/shared/team.mjs";
 export type CommandErrorCode = "invalid_command" | "stale_epoch" | "stale_runtime" | "session_unavailable"
   | "attachment_closed" | "control_required" | "control_revoked" | "control_claimed"
   | "interaction_resolved" | "command_conflict" | "command_limit" | "queue_conflict" | "queue_limit" | "reservation_expired"
-  | "session_busy" | "unsupported_command" | "storage_pressure"
+  | "session_busy" | "unsupported_command" | "storage_pressure" | "peer_revoked" | "permission_denied"
   | "resource_denied" | "resource_conflict" | "resource_limit" | "resource_unavailable";
 export class CommandError extends Error {
   constructor(readonly code: CommandErrorCode, message: string, readonly delivery?: "not_sent") { super(message); }

@@ -38,11 +38,16 @@ local function plural(count, word)
 end
 
 local function summary(state, activity)
-	local files, paths, failures = {}, {}, 0
+	local files, paths, failures, remote_hosts, host_seen = {}, {}, 0, {}, {}
 	for _, child in ipairs(activity.children) do
 		if child.kind == "tool" then
 			local output = state.tool_outputs[child.output_id]
 			if output then
+				local host = tool_output.bash_host(output)
+				if host and not host_seen[host] then
+					host_seen[host] = true
+					table.insert(remote_hosts, host)
+				end
 				local failed = tool_failed(state, output)
 				if failed then
 					failures = failures + 1
@@ -77,6 +82,11 @@ local function summary(state, activity)
 		end
 		local more = #paths > 2 and (" +" .. (#paths - 2)) or ""
 		add(tool_output.summary_icon("edit") .. " " .. table.concat(names, ", ") .. more, "PiActivityFiles")
+	end
+	if #remote_hosts > 0 then
+		local names = table.concat(remote_hosts, ", ", 1, math.min(#remote_hosts, 2))
+		local more = #remote_hosts > 2 and (" +" .. (#remote_hosts - 2)) or ""
+		add("Bash @ " .. names .. more, nil)
 	end
 	if failures > 0 then
 		add("✗ " .. failures .. " failed", "DiagnosticError")

@@ -11,6 +11,22 @@ export const CAPABILITIES = ["snapshot", "snapshot.sections", "snapshot.history"
   "session.manage", "session.manage.status", "session.rename", "workspace.review.save", "workspace.review.stage", "workspace.review.unstage", "workspace.review.restore", "session.read", "resource.read", "resource.complete", "host.directories", "host.options", "host.complete", "session.restart", "session.kill", ...Object.keys(BUNDLED_SOURCES).filter((operation) => operation !== "workspace.checkout"), ...NATIVE_OPERATIONS, "response.viewed", "command.status", "effect.inspect", "service.stop", "service.install", "service.restart", "service.restart.status"] as const;
 // Shared by the public listener and registered local-profile relays.
 export const REMOTE_METHODS = new Set(["hello", "health", "sessions", "sessions.subscribe", "notifications.subscribe", "host.organize", "project.read", "project.edit", "project.coordinator", "project.mirror", "thread.start", "thread.message", "thread.read", "thread.cancel", "thread.reports", "thread.reports.ack", "thread.report", "host.command", "host.status", "window.open", "window.submit", "session.manage", "session.manage.status", "attach", "detach", "snapshot", "snapshot.history", "session.read", "resource.read", "resource.complete", "host.directories", "host.options", "host.complete", "host.saved", "host.history", "command", "grant", "heartbeat", "response.viewed", "command.status", "effect.inspect", "service.install", "service.restart", "service.restart.status"]);
+export type PeerGrant = "sessions" | "projects" | "bash";
+
+/** Call after the remote allowlist; future direct Bash RPCs must use the bash grant. */
+export function peerGrants(method: string, payload: Record<string, unknown>): PeerGrant[] {
+  if (method === "hello" || method === "health") return [];
+  if (method.startsWith("project.") || method.startsWith("thread.")) return ["projects"];
+  if (method.startsWith("bash.")) return ["bash"];
+  if (method === "command" && typeof payload.operation === "string" && payload.operation.startsWith("bash.")
+    || method === "resource.read" && payload.kind === "bash-job") return ["sessions", "bash"];
+  if (method === "host.organize" && payload.action === "project" || method === "host.directories" && payload.projectId !== undefined
+    || (method === "host.command" || method === "window.open") && object(payload.payload) && payload.payload.projectId !== undefined) {
+    return ["sessions", "projects"];
+  }
+  return ["sessions"];
+}
+
 export const MAX_RESPONSE = 80 * 1024 * 1024;
 export const MAX_REQUEST = 2 * 1024 * 1024;
 

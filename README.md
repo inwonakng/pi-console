@@ -105,7 +105,7 @@ integration supports **tmux 3.4+**.
 
 Install these before starting (both installers check versions and required capabilities):
 
-- Node.js >=22.19.0, Git >=2.45.0, Bash, curl, tar, npm, `realpath`, and `ripgrep`.
+- Node.js >=22.19.0, Git >=2.45.0, Bash, curl, tar, npm, `openssl`, `realpath`, and `ripgrep`.
   Git must support `merge-tree --write-tree --merge-base` with raw tree operands.
 - For a full client: Neovim >=0.12.0 with `vim.pack.add` and Tree-sitter runtime ABI >=13,
   tmux or Rex, `fzf`, `unzip`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
@@ -114,8 +114,8 @@ Install these before starting (both installers check versions and required capab
 
 Pi >=1.3.0 is required only to start a local server or run `pi-stable`/`pi-dev`.
 Both install modes include the server components without requiring Pi. Install Pi
-later without reinstalling pi-console, or connect to a remote server without local Pi.
-Local server startup discovers `pi` on PATH and fails if it is missing or too old.
+later without reinstalling pi-console. Pairing requires a local server on both
+machines. Server startup discovers `pi` on PATH and fails if it is missing or too old.
 
 Initial setup downloads packages, plugins, and parsers, so it needs network
 access. A Nerd Font and true-color terminal are recommended.
@@ -148,15 +148,13 @@ even during startup. Closing an unused window stops and deletes its empty sessio
 after work is accepted, closing Neovim leaves the conversation running.
 Every service also listens on all IPv4 interfaces, port `8444` for stable or `8443`
 for dev by default.
-**Anyone who can reach that port can view and control sessions. There is no
-authentication or encryption; restrict access with your VPN/network and firewall.**
-Connect with `pi-console --remote http://HOST:8444`; `pi-console server status`
+Register each machine on the other using `:PiHosts`, then [pair the hosts](docs/USAGE.md#pair-hosts).
+Connect with `pi-console --remote https://HOST:8444`; `pi-console server status`
 reports candidate URLs. Use `server start/restart/enable --port PORT` for another port.
+Only pair hosts you trust to run code as your user if you grant session control.
 
-For browser access, set `server.webui.enabled: true` in the channel
-[configuration file](web/README.md#enable-and-connect), restart the service, and open
-`http://HOST:8444/` (`8443` for dev). The web UI is disabled by default and uses the same
-trusted-network access policy without authentication.
+The optional [web UI](web/README.md#enable-and-connect) works over HTTPS. On the
+serving machine, use `:PiHosts` to [pair a browser or Home Screen app](web/README.md#pair-a-browser-or-home-screen-app).
 
 `pi-console --overview` and `--sidebar` create no conversation. Use `--resume ID`
 to attach to a live conversation or restart a stopped one.

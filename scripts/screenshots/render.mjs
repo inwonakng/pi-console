@@ -1,11 +1,12 @@
 // Render captured tmux screens and the web UI to PNG files with Playwright.
 //   node render.mjs terminal SCREEN.ansi OUT.png COLS ROWS
-//   node render.mjs web URL OUT_DIR SESSION_COUNT CONVERSATION_TITLE
+//   node render.mjs web URL OUT_DIR SESSION_COUNT CONVERSATION_TITLE APP DEMO CHANNEL
 //   node render.mjs check   (only verify that Chromium starts)
 import { chromium } from "playwright";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
 const font = process.env.SCREENSHOT_FONT || "BlexMono Nerd Font";
@@ -97,13 +98,30 @@ async function terminal(browser, [input, output, cols, rows]) {
   await page.close();
 }
 
-async function web(browser, [url, outDir, count, title]) {
+async function web(browser, [url, outDir, count, title, app, demo, channel]) {
+  if (!/^https:\/\/127\.0\.0\.1:\d+\/$/.test(url) || !["dev", "stable"].includes(channel)
+    || !existsSync(join(demo, ".pi-console-screenshots"))) throw new Error("Web capture requires the isolated loopback demo service");
   const page = await browser.newPage({
     deviceScaleFactor: 3,
     viewport: { width: 390, height: 844 },
     colorScheme: "dark",
+    ignoreHTTPSErrors: true, // Only for the loopback demo's generated certificate.
   });
   await page.goto(url);
+  await page.getByRole("button", { name: "Get pairing code" }).click();
+  const display = page.locator("#pair-code");
+  await display.waitFor({ state: "visible" });
+  const code = await display.textContent();
+  const { LocalClient } = await import(pathToFileURL(join(app, "server/dist/local-client.js")));
+  const { client, hello } = await LocalClient.open(join(demo, ".local/state/pi-console/service", channel), channel);
+  try {
+    const origin = new URL(url).origin;
+    if (hello.network?.port !== Number(new URL(url).port) || (await client.request("browser.pair.preview", { code })).origin !== origin) {
+      throw new Error("Pairing request did not come from the demo service");
+    }
+    await client.request("browser.pair.approve", { code, origin, name: "Screenshot demo", confirmed: true });
+  } finally { client.close(); }
+  await page.locator("#overview").waitFor({ state: "visible" });
   await page.waitForFunction(
     (count) =>
       document.querySelectorAll("#session-list .session-row").length >= count,

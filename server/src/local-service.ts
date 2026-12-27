@@ -2,7 +2,10 @@ import { createServer, type Socket } from "node:net";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex } from "node:stream";
-import { RemoteListener, listenerPort, listenerAddresses } from "./remote-transport.js";
+import { RemoteListener, listenerPort, listenerAddresses, type PeerAccess } from "./remote-transport.js";
+import { BrowserDevices } from "./browser-devices.js";
+import { openPeerIdentity, PeerTrust } from "./peer-trust.js";
+import { PeerPairing } from "./peer-pairing.js";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedSession, type OwnedSessionUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
@@ -15,12 +18,12 @@ import type { SessionSubscription } from "./session-subscription.js";
 import { CommandError } from "./session-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
-import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
+import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, peerGrants, records, RecordWriter } from "./local-protocol.js";
 import { defaultRoot, endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceRestart } from "./service-restart.js";
 import { planInstall } from "./service-install.js";
 import { RexHost } from "./rex-host.js";
-import { localProjectHub } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { clearPeerIdentity, localProjectHub, peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
 
@@ -58,17 +61,23 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
   const projectHub = options.root === defaultRoot(options.channel) && localProjectHub(options.channel);
-  const owner = await HostOwner.open({ ...options, projectHub });
+  const owner = await HostOwner.open({ ...options, projectHub, remoteBash: true });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   const rexHost = new RexHost();
   void rexHost.current();
+  let browserDevices: BrowserDevices | undefined;
+  const browsers = (): BrowserDevices => {
+    if (!browserDevices) throw new CommandError("unsupported_command", "Enable the WebUI for this service profile and restart it first");
+    return browserDevices;
+  };
   let webPush: WebPushNotifications | undefined;
   let desktop: DesktopNotifications;
   const deliverNotification = (event: OriginNotification) => {
     desktop.publish(event);
     webPush?.publish(event);
   };
-  const remoteNotifications = new RemoteNotifications(options.channel, owner.hostId, deliverNotification);
+  const remoteNotifications = new RemoteNotifications(options.channel, owner.hostId, deliverNotification, options.root);
+  let trust: PeerTrust, pairing: PeerPairing | undefined;
   const clients = new Map<Socket, ConnectionDiagnostics>();
   const summaryStops = new Set<() => void>();
   let remote: RemoteListener | undefined;
@@ -130,7 +139,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     }
   };
   async function connection(socket: Duplex, isRemote = false, onDetach?: (detach: (error?: Error) => void) => void,
-    connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local")): Promise<void> {
+    connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local"), access?: PeerAccess): Promise<void> {
+    const grants = access?.();
     const writer = new RecordWriter(socket);
     const pages = new SnapshotPages();
     let handshaken = false;
@@ -172,11 +182,27 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       }, (error) => { diagnostics.action("destroy", "disconnect_write_failed", error); socket.destroy(); });
     };
     onDetach?.((error) => { if (error) disconnect(error); else closeViews(); });
+    const current = () => {
+      if (!access) return true;
+      const actual = access();
+      return !!grants && !!actual && actual.sessions === grants.sessions && actual.projects === grants.projects && actual.bash === grants.bash;
+    };
+    const revoke = () => {
+      if (closing) return;
+      closing = true;
+      closeViews();
+      diagnostics.action("destroy", "service_disconnect", { code: "peer_revoked" });
+      // Do not drain buffered session data after authorization changes.
+      socket.destroy();
+    };
     const remoteAdmission = () => {
+      if (!current()) { revoke(); throw new CommandError("peer_revoked", "Peer trust or permissions changed; reconnect"); }
       if (closing || socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
     };
+    const checkAccess = access ? setInterval(() => { if (!current()) revoke(); }, 750) : undefined;
+    checkAccess?.unref();
     const handshakeDeadline = setTimeout(() => disconnect(new Error("Service handshake timed out after 10 seconds"), "handshake_timeout"), 10000);
-    socket.once("close", () => { clearTimeout(handshakeDeadline); clearTimeout(closeDeadline); });
+    socket.once("close", () => { clearInterval(checkAccess); clearTimeout(handshakeDeadline); clearTimeout(closeDeadline); });
     socket.on("error", (error: Error) => {
       if (!isRemote) {
         diagnostics.observed("socket_error"); diagnostics.log("error", { cause: "socket_error", code: diagnosticCode(error) });
@@ -188,13 +214,15 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       socket.once("close", () => { diagnostics.observed("stream_close"); diagnostics.log("close", { cause: "stream_close" }); });
     }
     socket.once("close", closeViews);
-    const send = (value: unknown, options: { control?: boolean; ordered?: boolean; started?: () => void } = {}) => {
+    const send = async (value: unknown, options: { control?: boolean; ordered?: boolean; started?: () => void } = {}) => {
+      if (access) remoteAdmission();
       const completed = pages.prepare(value);
       return writer.send(value, options).then(() => completed).catch((error: Error) => { disconnect(error, "output_error"); throw error; });
     };
-    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]> } => ({
-      ...owner.summaries(), ...(!isRemote && { desktopNotifications: desktop.preferences() }),
-    });
+    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]> } => {
+      const { projects, ...summary } = owner.summaries();
+      return { ...summary, ...((!access || grants?.projects) && { projects }), ...(!isRemote && { desktopNotifications: desktop.preferences() }) };
+    };
     async function pumpSummaries(feed: NonNullable<typeof summaryFeed>, initial?: HostSummaries): Promise<void> {
       if (summaryFeed !== feed) return;
       if (socket.destroyed || owner.shutdownStarted) { stopSummaries(); return; }
@@ -238,6 +266,12 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         if (isRemote && !REMOTE_METHODS.has(record.method)) {
           throw new CommandError("unsupported_command", "Method is not available on remote transport");
         }
+        remoteAdmission();
+        if (grants) {
+          for (const grant of peerGrants(record.method, p)) {
+            if (grants[grant] !== true) throw new CommandError("permission_denied", `This host has not granted ${grant} access to this peer`);
+          }
+        }
         let result: unknown;
         if (!handshaken && record.method !== "hello") throw new CommandError("unsupported_command", "Handshake is required");
         switch (record.method) {
@@ -249,11 +283,49 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             writer.chunks = p.responseChunks === true;
             clearTimeout(handshakeDeadline);
             result = { version: PROTOCOL, capabilities: [...CAPABILITIES.filter((c) => !isRemote || c !== "service.stop" && c !== "notifications.desktop.toggle"),
-              ...(owner.projectHub ? ["projects.hub"] : [])],
+              ...(owner.projectHub && (!access || grants?.projects) ? ["projects.hub"] : []),
+              ...(!isRemote && browserDevices ? ["browser.devices"] : [])],
+              ...(grants && { permissions: grants }),
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
             break;
+          case "peer.pair.start":
+            exact(p, ["endpoint", "receive"]);
+            if (typeof p.receive !== "boolean") throw new CommandError("invalid_command", "Specify send or receive pairing");
+            result = pairing!.start(p.endpoint, p.receive);
+            break;
+          case "peer.pair.status": exact(p, ["id"]); result = pairing!.status(p.id); break;
+          case "peer.pair.confirm": exact(p, ["id", "code"]); result = pairing!.confirm(p.id, p.code); break;
+          case "peer.pair.cancel": exact(p, ["id"]); result = pairing!.cancel(p.id); break;
+          case "peer.trust.status":
+            exact(p, ["endpoint"]);
+            result = trust.status(peerEndpoint(p.endpoint)) ?? null;
+            break;
+          case "peer.trust.revoke": {
+            exact(p, ["endpoint", "confirmed", "clearIdentity"]);
+            if (p.confirmed !== true || p.clearIdentity !== undefined && p.clearIdentity !== true) throw new CommandError("invalid_command", "Confirm revocation locally");
+            const endpoint = peerEndpoint(p.endpoint);
+            pairing!.revoke(endpoint);
+            if (p.clearIdentity === true) clearPeerIdentity(options.channel, endpoint);
+            result = {};
+            break;
+          }
+          case "browser.pair.preview":
+            exact(p, ["code"]); result = browsers().preview(p.code); break;
+          case "browser.pair.approve":
+            exact(p, ["code", "name", "origin", "confirmed"]);
+            browsers().approve(p.code, p.name, p.origin, p.confirmed); result = {}; break;
+          case "browser.devices.list":
+            exact(p, []); result = browsers().list(); break;
+          case "browser.devices.revoke": {
+            exact(p, ["id", "confirmed"]);
+            if (p.confirmed !== true) throw new CommandError("invalid_command", "Confirm browser revocation locally");
+            const id = await browsers().revoke(p.id);
+            remote?.revokeBrowser(id); webPush?.forgetDevice(id);
+            result = {};
+            break;
+          }
           case "health":
             exact(p, []);
             result = { sessions: [], serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId, channel: options.channel };
@@ -285,7 +357,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, []);
             if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
             if (!notificationListener) {
-              notificationListener = (notification) => { void send({ type: "desktop_notification", notification }).catch(() => undefined); };
+              notificationListener = (notification) => {
+                if (!current()) { revoke(); return; }
+                void send({ type: "desktop_notification", notification }).catch(() => undefined);
+              };
               owner.notifications.on("notification", notificationListener);
               summaryStops.add(stopNotifications);
             }
@@ -396,6 +471,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, ["id", "serviceEpoch", "createId", "text", "settings"]);
             if (!identifier(p.id) || !identifier(p.createId) || !opening || opening.id !== p.createId) throw new CommandError("invalid_command", "Submission does not target this window's allocation");
             const { target, view } = await opening.task;
+            remoteAdmission();
             result = await target.submitWindow(p, view.attachmentId);
             break;
           }
@@ -434,6 +510,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, ["hostId", "serviceEpoch", "action", "confirmed"]);
             if (p.hostId !== owner.hostId || p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Server changed");
             const restart = await restarts.latest();
+            remoteAdmission();
             if (installing || stopping || restart?.status === "accepted") throw new CommandError("session_busy", "Install or restart pending");
             if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
               const preview = await planInstall(options.appRoot, options.channel);
@@ -462,7 +539,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "service.restart": {
             exact(p, ["id", "serviceEpoch", "hostId", "force", "confirmed"]);
             if (installing || stopping) throw new CommandError("session_busy", "Service is installing or stopping");
-            result = await restarts.request(p);
+            result = await restarts.request(p, remoteAdmission);
             break;
           }
           case "service.restart.status":
@@ -520,7 +597,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               case "command.status":
                 exact(p, ["serviceEpoch", "commandId"]);
                 if (!identifier(p.serviceEpoch) || !identifier(p.commandId)) throw new CommandError("invalid_command", "Invalid command lookup");
-                result = target.commandStatus(p.serviceEpoch, p.commandId); break;
+                result = target.commandStatus(p.serviceEpoch, p.commandId);
+                if (grants && !grants.bash && object(result) && typeof result.operation === "string" && result.operation.startsWith("bash.")) {
+                  throw new CommandError("permission_denied", "This host has not granted bash access to this peer");
+                }
+                break;
               case "effect.inspect":
                 exact(p, ["controlToken", "update"]);
                 if (typeof p.controlToken !== "string" || !object(p.update) || !object(p.update.effect)) throw new CommandError("invalid_command", "Invalid effect offer");
@@ -569,7 +650,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         socket.destroyed ? "transport_closed" : "input_error");
     } finally {
       if (closing && !socket.destroyed) await closed;
-      clearTimeout(handshakeDeadline); clearTimeout(closeDeadline); closeViews();
+      clearInterval(checkAccess); clearTimeout(handshakeDeadline); clearTimeout(closeDeadline); closeViews();
       if (socket.destroyed) diagnostics.observed("stream_close");
       diagnostics.action("destroy", "connection_cleanup"); socket.destroy();
     }
@@ -582,6 +663,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     webPush?.close();
     owner.notifications.off("notification", deliverNotification);
     for (const stop of summaryStops) stop();
+    pairing?.close();
     remote?.close();
     server.close();
     for (const [socket, diagnostics] of clients) { diagnostics.action("destroy", "service_shutdown"); socket.destroy(); }
@@ -589,6 +671,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   }
   // Only the successfully claimed catalog owner may remove a leftover endpoint.
   try {
+    trust = new PeerTrust(options.root, options.channel, owner.hostId, await openPeerIdentity(options.root));
+    pairing = new PeerPairing(trust, owner.hostId);
     desktop = await DesktopNotifications.open(options.root, settings.notifications?.default !== "disabled");
     try {
       const stat = await lstat(path);
@@ -600,10 +684,15 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       server.listen(path, () => { server.off("error", reject); resolve(); });
     });
     await chmod(path, 0o600);
-    if (webRoot) webPush = await WebPushNotifications.open(options.root, owner.hostId);
+    if (webRoot) {
+      browserDevices = await BrowserDevices.open(options.root, options.channel, owner.hostId);
+      webPush = await WebPushNotifications.open(options.root, owner.hostId, browserDevices);
+    }
     owner.notifications.on("notification", deliverNotification);
-    remote = new RemoteListener(port, (stream, onDetach, connectionId, diagnostics) => connection(stream, true, onDetach, connectionId, diagnostics),
-      webRoot ? { root: webRoot, serviceRoot: options.root, channel: options.channel, hostId: owner.hostId, push: webPush } : undefined);
+    remote = new RemoteListener(port, trust, pairing, (stream, onDetach, connectionId, diagnostics, access) => connection(stream, true, onDetach, connectionId, diagnostics, access),
+      webRoot && browserDevices && webPush ? { root: webRoot, serviceRoot: options.root, channel: options.channel, hostId: owner.hostId,
+        devices: browserDevices, push: webPush } : undefined,
+      { hostId: owner.hostId, available: () => !stopping && !owner.shutdownStarted, run: (command, timeout, signal) => owner.runPeerBash(command, timeout, signal) });
     await remote.listen();
     remoteNotifications.start();
     owner.openProjects();
@@ -615,7 +704,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     serviceDiagnostic("startup_failed", { code: diagnosticCode(error) });
     startFailed(error); remoteNotifications.stop(); webPush?.close();
     owner.notifications.off("notification", deliverNotification);
-    remote?.close(); server.close();
+    pairing?.close(); remote?.close(); server.close();
     for (const [socket, diagnostics] of clients) { diagnostics.action("destroy", "service_shutdown"); socket.destroy(); }
     await owner.close(); throw error;
   }

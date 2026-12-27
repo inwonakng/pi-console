@@ -162,7 +162,7 @@ mode=${mode:-full}
 case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" ;; esac
 install_progress 10 'Checking prerequisites'
 missing=
-required_commands='curl git node npm realpath rg'
+required_commands='curl git node npm openssl realpath rg'
 if [ "$mode" = full ]; then
     required_commands="$required_commands nvim fzf cargo cc tree-sitter tar unzip"
     if ! command -v tmux >/dev/null 2>&1 && ! command -v rex >/dev/null 2>&1 \

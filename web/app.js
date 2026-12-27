@@ -1,4 +1,5 @@
 import { ServiceClient, requestId } from "./client.js";
+import { browserFetch } from "./browser-access.js";
 import { renderMarkdown } from "./markdown.js";
 import { snapshotQuery, mergeSnapshot } from "./snapshot.js";
 import { exportDiagnostics, clearDiagnostics, recordDiagnostic } from "./diagnostics.js";
@@ -79,7 +80,7 @@ notifications.onSessionsChange(() => renderOverview());
 const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled session";
 const sessionKey = (hostId, sessionId) => `${hostId}/${sessionId}`;
 const sessionRoute = (host, row) => `#sessions/${host.hostId}/${row.id}`;
-let hosts = [], registryLoaded = false, conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
+let hosts = [], conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
 let updating = false;
 let controllerLabel = "webui";
 let pageLeaving = false, recoveryTimer, recoveryCheck = false;
@@ -137,7 +138,7 @@ const expandedSubagents = new Set(), expandedProblems = new Set();
 let showArchived = false, openingProject = null;
 // Key of the sessions without a project, in the page and in the saved layout.
 const noProject = "";
-const layoutKey = `pi-console:${channel}:project-layout`, cacheKey = `pi-console:${channel}:project-discovery`;
+const layoutKey = `pi-console:${channel}:project-layout`;
 function readLocal(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
@@ -161,12 +162,8 @@ const projectRows = value => (Array.isArray(value) ? value.filter(item => typeof
   const left = projectName(a).toLowerCase(), right = projectName(b).toLowerCase();
   return left === right ? a.id < b.id ? -1 : 1 : left < right ? -1 : 1;
 });
-// Cache only the metadata needed to show offline pins and the hub's last known projects. Never use it to connect.
+// Keep the metadata for offline pins and projects in memory while this page is open.
 const cachedHosts = new Map();
-const savedDiscovery = readLocal(cacheKey);
-for (const saved of Array.isArray(savedDiscovery) ? savedDiscovery : []) {
-  if (saved?.hostId && Array.isArray(saved.sessions)) cachedHosts.set(saved.hostId, { ...saved, projects: saved.projects && projectRows(saved.projects) });
-}
 function cacheSummaries(host) {
   const entry = { hostId: host.hostId, key: host.key, alias: host.alias, projects: host.projects,
     sessions: host.sessions.filter(row => row.pinned && !row.archived && row.role !== "coordinator")
@@ -175,13 +172,11 @@ function cacheSummaries(host) {
   if (JSON.stringify(entry) === JSON.stringify(cachedHosts.get(host.hostId))) return;
   for (const [id, saved] of cachedHosts) if (id !== host.hostId && saved.key === host.key) cachedHosts.delete(id);
   cachedHosts.set(host.hostId, entry);
-  writeLocal(cacheKey, [...cachedHosts.values()]);
 }
 function cachedHost(host) {
   return host.hostId ? cachedHosts.get(host.hostId) : [...cachedHosts.values()].find(saved => saved.key === host.key);
 }
 function overviewHosts() {
-  if (!registryLoaded) return [...cachedHosts.values()];
   const visible = new Map();
   for (const host of uniqueHosts()) {
     const id = host.hostId || cachedHost(host)?.hostId || host.key;
@@ -670,7 +665,7 @@ async function connectAll() {
   connecting = true;
   $("connect").disabled = true;
   try {
-    const response = await fetch("/v1/hosts", { cache: "no-store" });
+    const response = await browserFetch("/v1/hosts");
     if (!response.ok) throw new Error(`Could not read registered hosts (${response.status}).`);
     const registry = await response.json();
     if (registry.channel !== channel || !Array.isArray(registry.hosts)) throw new Error("Invalid host registry or channel.");
@@ -696,15 +691,9 @@ async function connectAll() {
         for (const conversation of conversations.values()) if (conversation.host === host) conversation.disconnect();
       }
     }
-    registryLoaded = true;
-    let cacheChanged = false;
     for (const [id, saved] of cachedHosts) {
-      if (!hosts.some(host => host.hostId ? host.hostId === id : host.key === saved.key)) {
-        cachedHosts.delete(id);
-        cacheChanged = true;
-      }
+      if (!hosts.some(host => host.hostId ? host.hostId === id : host.key === saved.key)) cachedHosts.delete(id);
     }
-    if (cacheChanged) writeLocal(cacheKey, [...cachedHosts.values()]);
     renderOverview();
     await Promise.allSettled(hosts.map(async host => {
       if (!registered(host)) return;
@@ -2849,6 +2838,10 @@ function createConversation(host, row) {
       ? `Started: ${date.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit",
         hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" })}` : "Time unavailable", "muted");
   }
+  function remoteBashHost(name, host) {
+    return name === "bash" && typeof host === "string" && host && host.length <= 256 && !/[\x00-\x1f\x7f]/.test(host) ? host : undefined;
+  }
+  function toolLabel(name, host) { return host ? `${name} @ ${host}` : name; }
   function contentNodes(content, prefix, markdown = true, startedAt, previews = false) {
     const messageText = value => markdown ? renderMarkdown(value, { previews }) : text("div", value, "message-text");
     if (typeof content === "string") return [messageText(content)];
@@ -2861,7 +2854,7 @@ function createConversation(host, row) {
         return details;
       }
       if (block.type === "toolCall") {
-        const details = blockDetails(block.name, block.arguments, `${prefix}-call-${block.id}`);
+        const details = blockDetails(toolLabel(block.name, remoteBashHost(block.name, block.arguments?.host)), block.arguments, `${prefix}-call-${block.id}`);
         details.dataset.kind = block.type;
         details.insertBefore(toolStartTime(startedAt), details.children[1]);
         return details;
@@ -2999,11 +2992,13 @@ function createConversation(host, row) {
         ? message.content.flatMap((block, index) => [{
           key: `${key}-block-${index}`, message: { ...message, content: [block] }, activity: block.type !== "text",
           skill: skills.get(`${key}-block-${index}`), startedAt: anchor && executions.get(`tool-${anchor}-${block.id}`)?.startedAt,
+          host: block.type === "toolCall" ? remoteBashHost(block.name, block.arguments?.host) : undefined,
         }])
-        : [{ key, message, activity: assistant && message.role !== "assistant", skill: resultSkill, startedAt: execution?.startedAt }];
-      return parts.filter(part => part.message.role !== "assistant" || part.message.content?.[0]?.type !== "text" || part.message.content[0].text).map(({ key, message, activity, skill, startedAt }) => ({
-        key, assistant, activity, isError: Boolean(skill?.isError || tool?.isError || message.isError),
-        value: [tool || message, skill, startedAt], render() {
+        : [{ key, message, activity: assistant && message.role !== "assistant", skill: resultSkill, startedAt: execution?.startedAt,
+          host: remoteBashHost(tool?.toolName || message.toolName, execution?.args?.host ?? message.details?.remoteHost) }];
+      return parts.filter(part => part.message.role !== "assistant" || part.message.content?.[0]?.type !== "text" || part.message.content[0].text).map(({ key, message, activity, skill, startedAt, host }) => ({
+        key, assistant, activity, host, isError: Boolean(skill?.isError || tool?.isError || message.isError),
+        value: [tool || message, skill, startedAt, host], render() {
           const article = text(assistant ? "div" : "article", "", assistant ? "assistant-part" : "message");
           article.dataset.role = message.role;
           if (skill) {
@@ -3018,7 +3013,7 @@ function createConversation(host, row) {
             if (skill.result?.errorMessage) details.append(text("p", skill.result.errorMessage));
             article.append(details);
           } else if (tool) {
-            const details = blockDetails(`${tool.toolName} / ${tool.state}`, tool.partialResult || tool.args, `output-${key}`);
+            const details = blockDetails(`${toolLabel(tool.toolName, host)} / ${tool.state}`, tool.partialResult || tool.args, `output-${key}`);
             details.className = "tool-output";
             details.dataset.error = String(Boolean(tool.isError));
             details.insertBefore(toolStartTime(startedAt), details.children[1]);
@@ -3028,7 +3023,7 @@ function createConversation(host, row) {
             details.className = "tool-output";
             details.dataset.key = `output-${key}`;
             details.dataset.error = String(Boolean(message.isError));
-            details.append(text("summary", `${message.toolName || "Tool"} / ${message.isError ? "error" : "output"}`), toolStartTime(startedAt));
+            details.append(text("summary", `${toolLabel(message.toolName || "Tool", host)} / ${message.isError ? "error" : "output"}`), toolStartTime(startedAt));
             const output = message.content ?? message.output ?? message.text ?? message;
             details.append(...(message.toolName === "workspace" && !message.isError && Array.isArray(output)
               ? output.map(block => block.type === "text" ? workspaceSummaryNode(block.text) : contentNodes([block], key, false)[0])
@@ -3106,7 +3101,7 @@ function createConversation(host, row) {
             node.append(text("summary", "Activity"), text("div", "", "activity-content"));
             activityGroups.set(entry.key, node);
           }
-          activity = { node, body: node.lastElementChild, count: 0, errors: 0 };
+          activity = { node, body: node.lastElementChild, count: 0, errors: 0, remoteHosts: new Set() };
           activities.set(entry.key, activity);
           if (group.node.children[group.count] !== node) group.node.insertBefore(node, group.node.children[group.count] || null);
           group.count++;
@@ -3114,6 +3109,7 @@ function createConversation(host, row) {
         if (activity.body.children[activity.count] !== cached.node) activity.body.insertBefore(cached.node, activity.body.children[activity.count] || null);
         activity.count++;
         if (entry.isError) activity.errors++;
+        if (entry.host) activity.remoteHosts.add(entry.host);
       } else {
         activity = undefined;
         if (group.node.children[group.count] !== cached.node) group.node.insertBefore(cached.node, group.node.children[group.count] || null);
@@ -3124,7 +3120,9 @@ function createConversation(host, row) {
       const activity = activities.get(key);
       if (!activity) { node.remove(); activityGroups.delete(key); }
       else {
-        const label = `Activity / ${activity.count} item${activity.count === 1 ? "" : "s"}${activity.errors ? ` / ${activity.errors} error${activity.errors === 1 ? "" : "s"}` : ""}`;
+        const hosts = [...activity.remoteHosts];
+        const remote = hosts.length ? ` / Bash @ ${hosts.slice(0, 2).join(", ")}${hosts.length > 2 ? ` +${hosts.length - 2}` : ""}` : "";
+        const label = `Activity / ${activity.count} item${activity.count === 1 ? "" : "s"}${remote}${activity.errors ? ` / ${activity.errors} error${activity.errors === 1 ? "" : "s"}` : ""}`;
         if (node.firstElementChild.textContent !== label) node.firstElementChild.textContent = label;
         node.dataset.error = String(Boolean(activity.errors));
         while (activity.body.children.length > activity.count) activity.body.lastChild.remove();

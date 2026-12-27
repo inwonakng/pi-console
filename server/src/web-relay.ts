@@ -9,7 +9,7 @@ import type { Channel } from "./session-catalog.js";
 import { ConnectionDiagnostics, diagnosticCode, diagnosticUUID, type DiagnosticCause } from "./connection-diagnostics.js";
 
 /** One browser, one upstream attachment. Never starts an owner or retries work. */
-export async function webRelay(stream: Duplex, target: RegisteredHost, channel: Channel,
+export async function webRelay(stream: Duplex, target: RegisteredHost, channel: Channel, sourceRoot: string,
   onDetach: (detach: () => void) => void, diagnostics: ConnectionDiagnostics): Promise<void> {
   const writer = new RecordWriter(stream);
   const controller = new AbortController();
@@ -50,7 +50,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
             }, (error) => stop("relay_write_failed", error));
           };
           const opened = target.remote !== undefined
-            ? await LocalClient.openRemote(target.remote, channel, event, controller.signal)
+            ? await LocalClient.openRemote(target.remote, channel, event, controller.signal, sourceRoot)
             : await LocalClient.open(target.root ?? defaultRoot(channel), channel, event, controller.signal);
           client = opened.client;
           const hello = opened.hello;

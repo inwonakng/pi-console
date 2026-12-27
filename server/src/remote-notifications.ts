@@ -24,7 +24,7 @@ export class RemoteNotifications {
   private registryError?: string;
 
   constructor(private readonly channel: Channel, private readonly hostId: string,
-    private readonly onNotification: (event: OriginNotification) => void) {}
+    private readonly onNotification: (event: OriginNotification) => void, private readonly sourceRoot: string) {}
 
   start(): void {
     if (this.timer) return;
@@ -117,7 +117,7 @@ export class RemoteNotifications {
         this.onNotification({ id: event.id, kind: event.kind, title: event.title,
           body: `${follower.target.alias}\n${event.body}`, hostId: identity.hostId,
           serviceEpoch: identity.serviceEpoch, sessionId });
-      }, follower.abort.signal);
+      }, follower.abort.signal, this.sourceRoot);
       if (!this.current(follower) || failed) { client.close(); return; }
       follower.client = client;
       if (hello.hostId === this.hostId) throw new Error("Ignoring this server's own endpoint");

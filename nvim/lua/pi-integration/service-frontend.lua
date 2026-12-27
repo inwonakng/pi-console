@@ -3286,8 +3286,8 @@ function M.setup(config)
 		service_remote = vim.env.PI_CONSOLE_SERVICE_REMOTE, expected_host = vim.env.PI_CONSOLE_SERVICE_EXPECTED_HOST,
 		rex_host = vim.env.PI_CONSOLE_REX_HOST })
 	assert(not M.config.service_remote or not M.config.service_root, "Remote attachment cannot use a local root")
-	assert(not M.config.service_remote or (M.config.service_remote:match("^http://[^/?#@%s]+/?$")
-		and not M.config.service_remote:find("[%c]")), "Remote endpoint must be an HTTP origin without user info, path, query or fragment")
+	assert(not M.config.service_remote or (M.config.service_remote:match("^https?://[^/?#@%s]+/?$")
+		and not M.config.service_remote:find("[%c\\]")), "Remote endpoint must be an HTTPS origin without user info, path, query or fragment")
 	assert(vim.tbl_contains({ "conversation", "overview", "sidebar" }, M.config.role), "Invalid frontend role")
 	ctx.config, tree_ctx.config = M.config, M.config
 	-- Local activity changes the shared status; redraw the footer and republish the icon.

@@ -43,6 +43,7 @@ import { HelperUnresolved, runHelper } from "./unsaved-helper.js";
 import { isNative, nativeCommand, readCommand, validRead, type NativeOperation } from "./session-operations.js";
 import { isBundled, BASH_TRANSITION_COMMAND, type BashTransitionPayload, BUNDLED_SOURCES, OPERATION_RESULT, operationCommand, operationResult, type BundledOperation, type OperationResult } from "./session-bundled.js";
 import { bashOperation } from "./session-bash.js";
+import { executePeerBash } from "./peer-bash.js";
 import { workerFailure, logWorkerFailure, type WorkerFailure } from "./worker-diagnostics.js";
 
 type TrustStatus = { state: "pending" | "ready" | "restart" | "error"; cwd: string; sessionFile: string; error?: string };
@@ -147,6 +148,8 @@ export type HostOwnerOptions = {
   model?: string;
   /** Own the project definitions, memory and coordinators. */
   projectHub?: boolean;
+  /** Only the network service brokers remote Bash for its ordinary sessions. */
+  remoteBash?: boolean;
 };
 
 const HOST_OPTIONS_TTL_MS = 60_000;
@@ -169,6 +172,8 @@ export class HostOwner {
   private helperUnresolved?: Error;
   private workspaceCleanup?: Promise<void>;
   private workspaceCleanupRunning = false;
+  private readonly peerBashLifetime = new AbortController();
+  private readonly peerBashRuns = new Set<ReturnType<typeof executePeerBash>>();
   readonly threads: ThreadHost;
   private readonly branches: ThreadBranches;
   private readonly hub?: ProjectHub;
@@ -207,6 +212,22 @@ export class HostOwner {
   }
 
   get shutdownStarted(): boolean { return this.closing; }
+
+  async runPeerBash(command: string, timeout: number, signal: AbortSignal): ReturnType<typeof executePeerBash> {
+    this.assertOpen();
+    this.assertAdmission();
+    this.catalog.assertLaunchAllowed();
+    const task = executePeerBash(command, timeout, AbortSignal.any([signal, this.peerBashLifetime.signal]), this.options.environment);
+    this.peerBashRuns.add(task);
+    try { return await task; }
+    finally { this.peerBashRuns.delete(task); }
+  }
+
+  private async closePeerBash(): Promise<void> {
+    this.peerBashLifetime.abort();
+    await Promise.allSettled(this.peerBashRuns);
+    // Catalog close refuses to release ownership if managed cleanup is unproven.
+  }
   get buildId(): string { return this.resources.buildId; }
   get hostId(): string { return this.catalog.hostId; }
   get serviceEpoch(): string { return this.catalog.epoch; }
@@ -1071,6 +1092,7 @@ export class HostOwner {
       if (this.workspaceCleanup) await this.workspaceCleanup.catch(() => undefined);
       if (this.helperUnresolved) throw this.helperUnresolved;
       const helper = this.threads.close();
+      const peerBash = this.closePeerBash();
       // stop() revokes runtime execution before its first await.
       const results = await Promise.allSettled([...this.sessions.values()].map((session) => session.stop()));
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
@@ -1079,6 +1101,7 @@ export class HostOwner {
         throw new AggregateError(errors, `Session cleanup failed (${causes}); service ownership retained for recovery`);
       }
       await helper;
+      await peerBash;
       this.closeProjects();
       await this.catalog.close();
     } finally { await Promise.all(releases.map(release => release())); }
@@ -1094,6 +1117,7 @@ export class HostOwner {
     if (this.workspaceCleanup) await this.workspaceCleanup.catch(() => undefined);
     if (this.helperUnresolved) throw this.helperUnresolved;
     await this.threads.close();
+    await this.closePeerBash();
     this.closeProjects();
     await this.catalog.close();
   }
@@ -2957,6 +2981,16 @@ export class OwnedSession {
           assignment: this.assignment?.options(join(this.catalog.root, "workspaces")),
           role: this.record.role,
           threadTools,
+          remoteBash: this.options.remoteBash && !this.parentSessionId && !this.assignment && !this.record.role && !threadTools?.check && !this.record.check ? {
+            root: this.catalog.root, channel: this.options.channel, check: (runtimeId: string) => {
+              this.commandRuntime(this.runtimeRevision, process);
+              this.assertReady(this.runtimeRevision);
+              if (this.serviceStopping || this.host?.shutdownStarted || this.aborting || process.interactionRuntime()?.id !== runtimeId
+                || this.conversation.status("pi-access-mode") !== "Mode: full") {
+                throw new Error("Remote Bash requires an active session in full access mode");
+              }
+            },
+          } : undefined,
           privateEvent: (event, reply) => this.privateEvent(process, event, reply),
           assertExecutionAllowed: () => this.catalog.assertExecutionAllowed(),
           onEvent: (event) => this.event(event),

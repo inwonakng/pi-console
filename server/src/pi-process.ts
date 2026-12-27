@@ -8,6 +8,7 @@ import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState }
 import { PiInteractions, type InteractionSnapshot, type PiRuntime } from "./pi-interactions.js";
 import { parsePiRecord, type PiEvent, type PiRecord } from "./pi-records.js";
 import type { ThreadToolSelection } from "./project-session.js";
+import { PeerBashSource } from "./peer-bash.js";
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING = 128;
@@ -32,6 +33,7 @@ export type PiProcessOptions = {
   role?: "coordinator";
   threadTools?: ThreadToolSelection;
   privateEvent?: (event: PiEvent, reply: (value?: string) => void) => boolean;
+  remoteBash?: ConstructorParameters<typeof PeerBashSource>[0];
   /** Fixed, unsaved owner-side workspace cleanup helper; never client-selected. */
   savedSessionHelper?: boolean;
   /** Fixed unsaved helper with normal provider initialization, from pi/scripts. */
@@ -80,6 +82,7 @@ function threadToolArguments({ tools, check }: ThreadToolSelection): string[] {
 export class PiProcess {
   private readonly process: ChildProcessWithoutNullStreams;
   private readonly interactions: PiInteractions;
+  private readonly remoteBash: PeerBashSource;
   private readonly pending = new Map<string, { command: RpcCommand & { id: string }; resolve: (response: PiResponse) => void; reject: (error: Error) => void }>();
   private readonly closed: Promise<PiExit>;
   private writing: Promise<void> = Promise.resolve();
@@ -130,6 +133,7 @@ export class PiProcess {
     env.PI_CONSOLE_SESSION_FILE = "file" in options.session ? options.session.file : "";
     env.PI_WORKSPACE_ROOT = options.workspaceRoot;
     env.PI_BINARY = binary;
+    this.remoteBash = new PeerBashSource(options.remoteBash);
     this.interactions = new PiInteractions((request) => {
       if (!this.stopping && !this.exited) void this.write({ type: "extension_ui_response", id: request.id, cancelled: true }).catch((error: unknown) => this.fail(error));
     });
@@ -139,6 +143,7 @@ export class PiProcess {
       this.process.once("error", (error) => this.fail(error));
       this.process.once("exit", () => {
         this.exited = true;
+        this.remoteBash.close();
         // Drain final stdout after exit. Only abandon the pipes if descendants
         // keep them open beyond the bounded shutdown grace period.
         this.stdioTimer = setTimeout(() => {
@@ -233,6 +238,7 @@ export class PiProcess {
   async stop(): Promise<PiExit> {
     if (this.stopping || this.exited) return this.closed;
     this.stopping = true;
+    this.remoteBash.close();
     this.process.stdin.end();
     // Give session_shutdown time to stop owned jobs/children and durably record
     // their cleanup before managed fallback seals admission and terminates Pi.
@@ -320,11 +326,12 @@ export class PiProcess {
       else request.reject(new PiCommandError("rejected", record.error));
       return;
     }
-    if (this.options.privateEvent?.(record, value => {
+    const reply = (value?: string) => {
       if (record.type !== "extension_ui_request" || this.stopping || this.exited) return;
       void this.write({ type: "extension_ui_response", id: record.id, ...(value === undefined ? { cancelled: true } : { value }) })
         .catch(error => this.fail(error));
-    })) return;
+    };
+    if (this.remoteBash.event(record, reply) || this.options.privateEvent?.(record, reply)) return;
     this.interactions.apply(record);
     this.options.onEvent(record);
   }
