@@ -11,7 +11,7 @@ import { fingerprint, readRecentTeamPosts, readResource, completeFiles, complete
 import { INSTRUCTIONS_BYTES, projectEdit, validInstructions, validHostId, validMemoryName, validProjectId } from "./project-definition.js";
 import { checkRequest, checkTarget, checkTexts } from "./thread-requests.js";
 import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
-import { projectSection, unavailableSection } from "./project-section.js";
+import { projectRunContext, publishingThread, threadToolSelection, type ThreadToolSelection } from "./project-session.js";
 import { ThreadBranches, type ThreadBranch } from "./thread-branches.js";
 import { REOPEN_MS, ThreadHost, Undeliverable, type ProjectReply } from "./thread-host.js";
 import { ProjectDatabase } from "./project-database.js";
@@ -111,8 +111,6 @@ export type OwnedSessionSummary = Pick<OwnedSessionState, "phase" | "runtimeRevi
 export type HostSummaries = {
   /** `branches`: what a project's thread published. */
   sessions: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedSessionSummary; branches?: ThreadBranch[] })[];
-  groups: string[];
-  groupColors: Record<string, string>;
   /** Hub only. */
   projects?: (ProjectSummary & HubProjectFields & { coordinatorSessionId?: string })[];
   hostId: string;
@@ -152,7 +150,6 @@ export type HostOwnerOptions = {
 };
 
 const HOST_OPTIONS_TTL_MS = 60_000;
-const PROJECT_CONTEXT_MS = 5000;
 /** Longer than the helper's own limit for its model call. */
 const SUMMARY_MS = 3 * 60 * 1000;
 const MAX_HOST_OPTIONS = 32;
@@ -214,7 +211,8 @@ export class HostOwner {
   get hostId(): string { return this.catalog.hostId; }
   get serviceEpoch(): string { return this.catalog.epoch; }
   list(): (CatalogSession & { live?: OwnedSessionSummary })[] {
-    return this.catalog.list().map((record) => {
+    // Old catalog JSON can still contain a group. Keep it on disk but off the wire.
+    return this.catalog.list().map(({ group: _, ...record }: CatalogSession & { group?: unknown }) => {
       const session = this.lookup(record.id);
       return { ...record, ...(session ? { live: session.summary() } : {}) };
     });
@@ -233,7 +231,7 @@ export class HostOwner {
       const branches = record.projectId ? published.get(record.id) : undefined;
       return { ...record, name: session?.name || record.name, ...(archived === true ? { archived: true as const } : {}), ...(branches ? { branches } : {}),
         ...(session ? { live: session.summary() } : {}) };
-    }), ...this.groupSummaries(), ...(projects ? { projects } : {}), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+    }), ...(projects ? { projects } : {}), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
   }
 
   get projectHub(): boolean { return this.projects.hub; }
@@ -287,7 +285,13 @@ export class HostOwner {
   async projectRequest(caller: OwnedSession, { call, requestId, params }: Record<string, unknown>): Promise<unknown> {
     if (this.sessions.get(caller.id) !== caller || !object(params)) throw new Error("Invalid project request");
     const { id } = caller;
-    if (call === "context") return this.projectContext(caller);
+    if (call === "context") {
+      const session = this.catalog.getMetadata(id);
+      return projectRunContext(this.projects, session, {
+        parent: session.parentSessionId ? this.catalog.find(session.parentSessionId) : undefined,
+        hostId: this.hostId, hosts: () => this.hub?.hosts(), stopSignal: caller.stopSignal,
+      });
+    }
     if (call === "thread") return this.projectThread(caller);
     if (call === "check_target") {
       checkTexts(params);
@@ -331,29 +335,8 @@ export class HostOwner {
     return action === "write" ? `Saved memory ${name}.` : `Deleted memory ${name}.`;
   }
 
-  /** What a session's next run is told about its project. A broken or slow project never holds up the run, and Stop ends the wait. */
-  private async projectContext(caller: OwnedSession): Promise<{ section: string; memory: string } | null> {
-    const session = this.catalog.find(caller.parentSessionId ?? caller.id);
-    if (!session?.projectId) return null;
-    const { projectId } = session, memory = this.projects.memoryDirectory(projectId);
-    const { stopSignal } = caller;
-    let giveUp!: () => void;
-    const late = new Promise<never>((_resolve, reject) => { giveUp = () => reject(new Error("it could not be read in time")); });
-    const timer = setTimeout(giveUp, PROJECT_CONTEXT_MS).unref();
-    stopSignal.addEventListener("abort", giveUp, { once: true });
-    try {
-      return { memory, section: projectSection(await Promise.race([this.projects.read(projectId), late]),
-        { session, worker: !!caller.parentSessionId, hostId: this.hostId, hosts: this.hub?.hosts(), memory }) };
-    } catch (error) { return { memory, section: unavailableSection(projectId, asError(error).message) }; }
-    finally { clearTimeout(timer); stopSignal.removeEventListener("abort", giveUp); }
-  }
-
-  /** What a thread's workspace tool needs to name and place its branch. */
-  private async projectThread(caller: OwnedSession): Promise<{ threadId: string; name: string; projectId: string; repos: { remote: string; path?: string }[] }> {
-    const { id, name, projectId, role, parentSessionId, check } = this.catalog.getMetadata(caller.id);
-    if (!projectId || role || parentSessionId || check) throw new CommandError("session_unavailable", "Only a project's threads can publish a branch");
-    const { repos } = await this.projects.read(projectId);
-    return { threadId: id, name: caller.name || name || "", projectId, repos: repos.map(({ remote, paths }) => ({ remote, path: paths[this.hostId] })) };
+  private projectThread(caller: OwnedSession): ReturnType<typeof publishingThread> {
+    return publishingThread(this.projects, this.catalog.getMetadata(caller.id), this.hostId, caller.name);
   }
 
   /** The host a check would run on, by name where that is known. Other hosts accept an unknown name, and the hub answers the thread. */
@@ -376,16 +359,8 @@ export class HostOwner {
     this.hub?.changed();
   }
 
-  /** The project's `tools` for a thread. Subagents keep their profiles' tools. A check thread gets them without `workspace`, so
-   * that it cannot publish, integrate or ask for checks. */
-  async threadTools(id: string): Promise<string[] | undefined> {
-    const { projectId, role, parentSessionId, check } = this.catalog.getMetadata(id);
-    if (!projectId || role || parentSessionId) return;
-    // Without a readable project the thread starts with the normal tools.
-    const tools = await this.projects.read(projectId).then(({ tools }) => tools, () => undefined);
-    if (!check) return tools;
-    const plain = tools?.filter((tool) => !/^[+-]/.test(tool) && tool !== "workspace");
-    return plain?.length ? plain : [...tools?.filter((tool) => /^[+-]/.test(tool)) ?? [], "-workspace"];
+  threadTools(id: string): Promise<ThreadToolSelection | undefined> {
+    return threadToolSelection(this.projects, this.catalog.getMetadata(id));
   }
 
   /** Stop a finished check, remove its worktree and archive it. False while someone has it open or it is busy. Its edits stay
@@ -480,12 +455,6 @@ export class HostOwner {
     return object(checked) && checked.status === "ready" && typeof checked.cwd === "string" ? run(checked.cwd) : checked;
   }
 
-  private groupSummaries(): Pick<HostSummaries, "groups" | "groupColors"> {
-    const groups = this.catalog.listGroups();
-    return { groups: groups.map(({ name }) => name),
-      groupColors: Object.fromEntries(groups.flatMap(({ name, color }) => color === undefined ? [] : [[name, color]])) };
-  }
-
   organize(input: unknown, admission: () => void): Promise<void> {
     const command = hostOrganization(input);
     if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh session organization");
@@ -494,7 +463,7 @@ export class HostOwner {
     this.hostAdmitting++;
     const task = this.hostAdmission.then(async () => {
       if (command.action === "project") await this.checkProject(command.projectId);
-      return this.catalog.organize(command, () => { this.assertOpen(); admission(); });
+      return this.catalog.organize(command, () => { this.assertOpen(); admission(); }, () => this.threads.assertCanMove(command.sessionId));
     });
     this.hostAdmission = task.then(() => undefined, () => undefined);
     return task.finally(() => { this.hostAdmitting--; });
@@ -1370,6 +1339,11 @@ export class OwnedSession {
   get midTurn(): boolean {
     return !this.done && !this.error && (this.phase !== "ready" || !this.conversation.settled || this.nativePending > 0 || this.aborting > 0
       || !!this.bundled || !!this.queueFlight || this.queueRunPending || this.projectMessageStarting || (this.worker?.pendingInteractionCount ?? 0) > 0);
+  }
+
+  get busyForProjectMove(): boolean {
+    return !this.done && (this.midTurn || this.startupPending || this.stopRequested || this.workspaceTransitionPending
+      || this.admitting > 0 || this.commands.size > 0 || this.waitingForSubagents || this.activity().runningCommands > 0 || this.sideRunning());
   }
 
   get waitingForSubagents(): boolean { return this.activeSubagents > 0; }

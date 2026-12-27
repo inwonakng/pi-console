@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import type { HostOrganization, HostReceipt } from "./host-commands.js";
 import { lstat, open, realpath, rm, statfs, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, basename, dirname } from "node:path";
@@ -13,7 +14,7 @@ import { validEffectiveTitle } from "./session-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
   readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
 export type { CatalogSession, Channel } from "./catalog-storage.js";
-export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "group" | "pinned" | "archived" | "projectId" | "role" | "origin" | "check">;
+export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -117,13 +118,8 @@ export class SessionCatalog {
   list(): CatalogSession[] { return this.listSessions(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listSessions(false).map(({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived, projectId, role, origin, check }) =>
-      ({ id, parentSessionId, cwd, name, lastFailure, createdAt, group, pinned, archived, projectId, role, origin, check }));
-  }
-
-  listGroups(): { name: string; color?: string }[] {
-    return this.read(() => this.db.prepare("SELECT name, color FROM session_groups ORDER BY rowid").all()
-      .map((row) => ({ name: String(row.name), ...(row.color === null ? {} : { color: String(row.color) }) })));
+    return this.listSessions(false).map(({ id, parentSessionId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }) =>
+      ({ id, parentSessionId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }));
   }
 
   private listSessions(loadQueue: boolean): CatalogSession[] {
@@ -156,7 +152,7 @@ export class SessionCatalog {
   /** Undefined for an ID this host never registered. */
   find(id: string): CatalogSession | undefined { return this.findMetadata(id); }
 
-  projectMessages(id: string): ReturnType<typeof readProjectMessages> { return readProjectMessages(this.root, this.getMetadata(id)); }
+  projectMessages(id: string, recover?: readonly string[]): ReturnType<typeof readProjectMessages> { return readProjectMessages(this.root, this.getMetadata(id), recover); }
 
   reportPosition(session: CatalogSession): ReturnType<typeof readReportPosition> { return readReportPosition(this.root, session); }
 
@@ -211,30 +207,42 @@ export class SessionCatalog {
     });
   }
 
-  async organize(command: HostOrganization, admission: () => void): Promise<void> {
-    const joining = command.action === "project" && command.projectId !== null ? this.findMetadata(command.sessionId) : undefined;
-    const baseline = joining && await readReportPosition(this.root, joining).catch((error: unknown) => {
-      if (object(error) && error.code === "ENOENT") return undefined; // Nothing to report either.
-      throw error;
-    });
+  async organize(command: HostOrganization, admission: () => void, assertIdle: () => void): Promise<void> {
     await this.serial(async () => {
       await this.storageCapacity(4096, false);
+      const session = this.findMetadata(command.sessionId);
+      if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
+      if (session.parentSessionId) throw new CommandError("invalid_command", "Workers belong to their orchestrator");
+      const projectId = command.action === "project" ? command.projectId ?? undefined : session.projectId;
+      const moving = session.projectId !== projectId;
+      if (moving) {
+        if (session.role) throw new CommandError("invalid_command", "A coordinator belongs to its project");
+        if (session.check) throw new CommandError("invalid_command", "A check belongs to the project of the thread that asked for it");
+        assertIdle();
+      }
+      const joining = moving && projectId !== undefined;
+      const history = joining ? this.sessionFile(session.id) : undefined;
+      const fileStats = () => statSync(history!, { bigint: true, throwIfNoEntry: false });
+      const before = history ? fileStats() : undefined;
+      if (history && !before) throw new CommandError("session_unavailable", "The session's history file is missing");
+      const baseline = history ? await this.reportPosition(session) : undefined;
       this.transaction(() => {
         admission();
-        const session = this.findMetadata(command.sessionId);
-        if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
-        if (session.parentSessionId) throw new CommandError("invalid_command", "Workers belong to their orchestrator");
-        if (command.action === "project") {
-          if (session.role) throw new CommandError("invalid_command", "A coordinator belongs to its project");
-          if (session.check) throw new CommandError("invalid_command", "A check belongs to the project of the thread that asked for it");
-          if (session.projectId === (command.projectId ?? undefined)) return;
-          if (command.projectId === null) { delete session.projectId; delete session.origin; delete session.projectBaseline; }
-          else { session.projectId = command.projectId; session.origin = "user"; session.projectBaseline = baseline; }
-        } else {
+        if (moving) {
+          assertIdle();
+          if (before) {
+            const now = fileStats();
+            if (!now || now.ino !== before.ino || now.dev !== before.dev || now.size !== before.size || now.mtimeNs !== before.mtimeNs) {
+              throw new CommandError("session_busy", "Session history changed while preparing the move; retry when idle");
+            }
+          }
+          if (!projectId) { delete session.projectId; delete session.membershipId; delete session.origin; delete session.projectBaseline; }
+          else Object.assign(session, { projectId, membershipId: randomUUID(), origin: "user", projectBaseline: baseline });
+        } else if (command.action === "pin") {
           if ((session.pinned === true) === command.pinned) return;
           if (command.pinned) session.pinned = true;
           else delete session.pinned;
-        }
+        } else return;
         this.updateSession(session);
       });
     });

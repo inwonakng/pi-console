@@ -1,6 +1,6 @@
 # Projects
 
-Design reference for projects, threads and coordinators. Projects replace session groups.
+Design reference for projects, threads and coordinators.
 
 ## Model
 
@@ -60,9 +60,11 @@ repos:
 
 A repo can belong to several projects. An archived project has `archived: true`.
 
-`tools` has one of two forms. Plain names are an exact list, without MCP unless an entry names
-an MCP tool. `+name` / `-name` entries adjust the user's defaults. A mix is refused. It applies
-when a thread starts, and is a convenience, not a security boundary.
+`tools` has one of two forms. A plain list selects tools by name or `*` pattern, with MCP off
+unless an entry selects MCP tools. Listing `workspace` also selects `check_on_host` for
+ordinary threads. A list of `+name` / `-name` entries adjusts the user's defaults instead.
+An empty list keeps the defaults. The selection applies when a thread starts; it is not a
+security boundary.
 
 Each project has two revisions. `revision` covers `project.yaml` and `INSTRUCTIONS.md`, and an
 edit must quote it. `contentRevision` also covers memory and drives mirroring, so a memory
@@ -74,14 +76,14 @@ the process, so project data must not be written there.
 
 ### Session metadata
 
-`CatalogSession` gains optional JSON fields: `projectId`, `role` (`coordinator`, absent for
-threads), `origin`, `check` (a check thread) and `projectBaseline` (where a session with
-earlier conversation joined the project). They live in the existing metadata JSON, so the
-catalog schema version does not change and an older build can still open the database. `group`
-and `session_groups` are left in place, unused, after migration.
+`CatalogSession` stores `projectId`, `role` (`coordinator`, absent for threads), `origin`
+and `check` (a check thread) in the session's metadata JSON. The membership ID defaults to
+the session ID. Each actual move into a project saves a new `membershipId` and a
+`projectBaseline` at the end of the session's file. Leaving clears both.
 
-Clone, fork and handoff keep `projectId` and set `origin: user`. They are refused for a
-coordinator. Workers follow their orchestrator's project.
+Clone, fork and handoff keep `projectId`, set `origin: user` and start a new membership at
+the end of the copied history. They are refused for a coordinator. Workers follow their
+orchestrator's project.
 
 ## Protocol
 
@@ -95,20 +97,30 @@ coordinator. Workers follow their orchestrator's project.
 | `project.coordinator` | clients, hub only | Return the project's coordinator, creating, unarchiving or resuming it as needed |
 | `project.mirror` | hub | Replace one project's mirror if its revision changed |
 | `thread.start` | hub | Create a thread with a caller-chosen ID |
-| `thread.message` | hub | Deliver a message to a thread; a coordinator is refused |
+| `thread.message` | hub | Deliver a message to a thread in a specific project membership, or a check result to its requester |
 | `thread.reports` / `thread.reports.ack` | hub | Collect stored reports, then acknowledge them |
-| `thread.read` | hub | A thread's latest reply |
+| `thread.read` | hub | A thread's latest reply within its current project membership |
 | `thread.cancel` | clients, hub only | Cancel a waiting start, or dismiss a failed one |
 | `thread.report` | clients, on the thread's host | Report the unreported part of a thread now |
 
-- `host.create` accepts `projectId`. `host.organize` gains `{action: "project", sessionId, projectId}`.
-- The hub's `sessions.subscribe` summaries include `projects`: ID, name, color, repos,
+- `host.create` accepts `projectId`. `host.organize` accepts `{action: "project", sessionId, projectId}`.
+  An actual move is refused at commit if the runtime is busy or the thread still has local
+  project work to take or answer. Pinning and selecting the current project do not move it.
+- Session summaries carry `membershipId` when it differs from the session ID. The hub's
+  `sessions.subscribe` summaries also include `projects`: ID, name, color, repos,
   coordinator session ID, starts that wait for a host or failed, and problems.
 - `thread.start` and `thread.message` are idempotent by their own IDs, not by service epoch,
   so a retry after a restart on either side never repeats work.
 - They do not take the control lease, so they never evict an attached user. Opening tasks and
   messages use the same delivery path as `team.deliver`: agent messages, not user messages.
   `thread.start` therefore also carries the thread's name.
+- Ordinary `thread.message` and `thread.read` requests carry `threadId`, `projectId` and
+  `membershipId`. Queued messages keep the membership selected when they were sent; a
+  pending start uses its thread ID as its initial membership. The thread host verifies both
+  IDs even if the thread returns to the same project. A message that can no longer be
+  delivered produces an error for the original coordinator without quoting the message.
+  Older unscoped ordinary messages are refused; the hub never retries a read without scope.
+  Update the hub and thread hosts together for ordinary messages and live replies.
 - A receipt means the host has stored the request. The host then retries delivery locally until
   the session has taken it.
 
@@ -133,7 +145,10 @@ somewhere else instead.
 **Context:** each turn, a bundled extension reads the local copy and sets
 `systemPromptOptions.sections.project`: instructions, repos, the memory index and the path to
 the memory files, which the thread opens with its ordinary read tool. Nothing is added to
-the transcript. Subagents receive the same section.
+the transcript. Subagents receive their orchestrator's project context. The service also
+returns `canPublish` for each run, based on the calling session's stored project membership,
+role, parent and check flag. Memory availability does not affect this flag. Publish and check
+requests still have to pass admission and permission checks.
 
 **Coordinator-started threads** run in edit mode with the project's `merge` setting as their
 integration mode. They may decide on subagents without asking; user-started threads still ask.
@@ -184,7 +199,10 @@ there directly. None of this covers code that runs outside the sandbox.
 - A summary uses what the thread itself uses: only the provider it used last, and the project's
   settings if the thread trusts them. If that is not possible it fails and is retried; it never
   falls back to another provider.
-- Conversation from before a session joined a project counts as reported.
+- The project baseline is a file-order cutoff, independent of the last summary position.
+  Live replies read by `thread_read` and user summaries exclude all entries up to the cutoff,
+  even after switching to an older branch. If history deletion removes the cutoff entry,
+  neither exports conversation from that membership because the boundary cannot be verified.
 - Reports are stored on the thread's host until the hub acknowledges them.
 - A start that fails for good, or that the user cancels, also reaches the coordinator as a
   report. Reports for an archived project wait until it is unarchived.
@@ -249,11 +267,12 @@ named host, the repo's `checks` host is used.
 - **Moved branch:** the check runs at the requested commit even if the thread has published
   again, as long as the branch still contains that commit. If the branch is gone or was
   restarted, nothing runs and the requester is told so.
-- **Check thread:** edit access in its own worktree, integration mode `ask`, the project's tools
-  without `workspace`, and the target host's default model. It cannot publish, integrate or
-  start further checks. Its edits are never integrated.
+- **Check thread:** edit access in its own worktree, integration mode `ask` and the target
+  host's default model. It inherits the project's tool selection with `workspace` and
+  `check_on_host` excluded, even if either matches a wildcard. Its edits are never integrated.
 - **Result:** every outcome goes to the requesting thread, including a failed or cancelled
-  start. The coordinator is not woken by it, and can read it with `thread_read`.
+  start. The result follows the requesting thread even if it changes or leaves its project.
+  The check report itself does not wake the coordinator, who can read it with `thread_read`.
 - **Afterwards:** once the result is stored and nobody has the thread open, the host stops it,
   removes its worktree and archives it.
 - The requesting thread's turn ends while the check is pending. A coordinator-started thread
@@ -273,26 +292,11 @@ Neovim and the web UI show the same model.
   on the project. It offers the project's checkouts on the chosen host.
 - **Shown on a project:** starts that wait for a host or failed, with cancel and dismiss;
   problems from `hostErrors` and `memoryErrors`; and an offline hub. With the hub offline,
-  the last known projects are shown, threads on connected hosts keep working, and
-  coordinators and project settings are unavailable.
+  the last known projects are shown. On connected hosts that support projects, users can
+  keep working in their threads, assign sessions to a known project or start threads by hand.
+  Starting in a project's `home/` needs a local mirror on the execution host. Opening
+  coordinators and changing project definitions, instructions or memory require the hub.
 - **Shown on a thread:** its published branches, and whether a check is waiting.
 - **In the transcript,** project messages are labelled with who sent them.
 - Ordering and collapse state belong to the client and are keyed by project ID.
-- Without any hub, all sessions are under `No project`.
-
-## Migration
-
-`pi-console server migrate-projects`, run on the hub, connects to every enabled remote host and
-writes a proposed mapping from groups to projects as an editable file. Nothing else changes
-until it is run again with `--apply`.
-
-- Group names are merged across hosts, and the hub's color wins.
-- Ungrouped sessions are mapped by directory, one line per host and directory.
-- Sessions keep their IDs, directories, pins and history. Their history counts as reported, so
-  the migration causes no model calls.
-- A host that was not connected is covered by running the command again. That adds only its
-  missing lines, which need the user's review like the others.
-- Applying is repeatable. It records what it assigned, so changing a line and applying again
-  moves those sessions, and never one the user has since moved by hand. A session without a
-  project that it never assigned follows its line, even if the user took it out by hand.
-- The old group data stays in place.
+- If no hub has been configured, sessions are listed under `No project`.

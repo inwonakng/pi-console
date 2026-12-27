@@ -21,7 +21,7 @@ import { previewPush, type PushPlan } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { requestWorkerWorkspace } from "./shared/spawn-protocol";
-import { projectMemory } from "./shared/project-memory";
+import { projectCanPublish } from "./shared/project-memory";
 import { callId, projectRequest } from "./shared/project-request";
 import { threadRemote, type ProjectThread } from "./shared/thread-branch";
 import { projectTrustReady } from "./shared/project-trust";
@@ -1165,9 +1165,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     const { active, gitRoot, autoCommit } = toolDirectory;
     // Keep recovery available when a previously assigned workspace is missing.
     const available = !!gitRoot || !!getExpectedWorkspaceMissing();
-    // Known once the project extension has asked the service, which it does before every run.
-    const publishes = !worker && !!projectMemory();
-    // Without the workspace tool, as in a check thread, there is nothing to publish.
+    // The project extension gets eligibility from the service before every run.
+    const publishes = projectCanPublish();
+    // Without the workspace tool there is nothing to publish.
     const checks = available && publishes && pi.getActiveTools().includes("workspace");
     if (checks !== checksOffered) registerCheckTool(checksOffered = checks);
     const guidance = [

@@ -27,20 +27,21 @@ export type CatalogSession = {
   createdAt: string;
   lastActivityAt?: string;
   name?: string;
-  group?: string;
   pinned?: true;
   archived?: boolean;
   deleted?: boolean;
   /** Eager window allocation; cleared atomically when work is accepted. */
   provisional?: true;
   projectId?: string;
+  /** Changes on each move into a project. Without it, the session ID is the membership ID. */
+  membershipId?: string;
   /** Absent for threads. One live coordinator per project, on the hub. */
   role?: "coordinator";
   /** Who started a project's thread. Moving a session between projects makes it the user's. */
   origin?: "user" | "coordinator";
   /** Runs one check for another thread, in its own worktree. It cannot publish, integrate or ask for checks. */
   check?: true;
-  /** Where a session with earlier conversation joined the project. That conversation counts as reported. */
+  /** Everything up to this point in file order predates the current project membership. */
   projectBaseline?: ReportPosition;
   lifecycleRevision?: number;
   stopReason?: "user" | "service_shutdown" | "error";
@@ -209,35 +210,9 @@ function queueBudget(data: { sessions: CatalogSession[] }): void {
 // owners reject it. Keep the original source bytes separately for offline recovery.
 type Activation = { schemaVersion: 2; database: "catalog.sqlite"; hostId: string; channel: Channel;
   phase: "initializing" | "ready"; sourceDigest?: string };
-const DATABASE_VERSION = 4;
-const SUPPORTED_DATABASE_VERSIONS = [1, 2, 3, DATABASE_VERSION];
-const CREATE_GROUPS_TABLE = "CREATE TABLE session_groups(name TEXT PRIMARY KEY NOT NULL, color TEXT);";
-
-// Catppuccin Frappé accents without red, which already means error.
-export const GROUP_PALETTE = ["#f2d5cf", "#eebebe", "#f4b8e4", "#ca9ee6", "#ea999c", "#ef9f76", "#e5c890",
-  "#a6d189", "#81c8be", "#99d1db", "#85c1dc", "#8caaee", "#babbf1"];
-
-/** A random palette color among the least used. */
-export function leastUsedColor(used: string[]): string {
-  const counts = new Map(GROUP_PALETTE.map((color) => [color, 0]));
-  for (const color of used) {
-    if (counts.has(color)) counts.set(color, counts.get(color)! + 1);
-  }
-  const fewest = Math.min(...counts.values());
-  const choices = GROUP_PALETTE.filter((color) => counts.get(color) === fewest);
-  return choices[Math.floor(Math.random() * choices.length)]!;
-}
-
-function leastUsedGroupColor(db: DatabaseSync): string {
-  return leastUsedColor(db.prepare("SELECT color FROM session_groups WHERE color IS NOT NULL").all().map((row) => String(row.color)));
-}
-
-function colorUncoloredGroups(db: DatabaseSync): void {
-  const update = db.prepare("UPDATE session_groups SET color=? WHERE name=?");
-  for (const row of db.prepare("SELECT name FROM session_groups WHERE color IS NULL ORDER BY rowid").all()) {
-    update.run(leastUsedGroupColor(db), String(row.name));
-  }
-}
+const DATABASE_VERSION = 2;
+// Versions 3 and 4 differ from 2 only by an obsolete table. Leave them as-is.
+const SUPPORTED_DATABASE_VERSIONS = [1, DATABASE_VERSION, 3, 4];
 
 async function optionalJson(path: string): Promise<unknown | undefined> {
   try { return await privateJson(path, CATALOG_BYTES); }
@@ -351,30 +326,41 @@ export async function readReportPosition(root: string, session: CatalogSession):
   } finally { await file.close(); }
 }
 
-/** Project messages in a session's file, and the reply to the last one. A user message ends that reply:
- * after an interruption, nothing tells a steered turn from a new one. */
-export async function readProjectMessages(root: string, session: CatalogSession): Promise<{ held: Set<string>; reply?: { text: string; finished: boolean }; latest?: string }> {
+type HistoryReply = { text: string; finished: boolean };
+
+/** Find held IDs and the latest reply since joining. For restart recovery, also recover the reply to the last
+ * specified delivery. A user message ends that reply: nothing tells a steered turn from a new one. */
+export async function readProjectMessages(root: string, session: CatalogSession, recover: readonly string[] = []): Promise<{ held: Set<string>; reply?: HistoryReply; latest?: string }> {
   const { file } = await openManagedFile(root, session);
   try {
     const held = new Set<string>();
-    let reply: { text: string; finished: boolean } | undefined;
-    let ended = false, latest: string | undefined;
+    const recoverIds = new Set(recover);
+    const recovering = new Map<string, HistoryReply | undefined>();
+    const cutoff = session.projectBaseline?.entry;
+    let pastCutoff = !cutoff, reply: HistoryReply | undefined, latest: string | undefined;
     for await (const line of file.readLines({ autoClose: false })) {
       let entry: unknown;
       try { entry = JSON.parse(line); }
       catch { continue; }
       if (!object(entry)) continue;
+      const message = entry.type === "message" && object(entry.message) ? entry.message : undefined;
+      if (pastCutoff && message?.role === "assistant") latest = assistantText(message.content) || latest;
+      // If history was deleted and the anchor is missing, there is no safe latest reply to export.
+      if (cutoff && entry.id === cutoff.id && entry.timestamp === cutoff.time) pastCutoff = true;
       if (entry.type === "custom_message" && entry.customType === PROJECT_MESSAGE && object(entry.details) && typeof entry.details.id === "string") {
         held.add(entry.details.id);
-        reply = undefined;
-        ended = false;
-      } else if (entry.type === "message" && object(entry.message)) {
-        const { role, content, stopReason } = entry.message;
-        if (role === "assistant") latest = assistantText(content) || latest;
-        if (ended) continue;
-        if (role === "user") ended = true;
-        else if (role === "assistant") reply = { text: assistantText(content) || reply?.text || "", finished: stopReason === "stop" };
-        else if (reply) reply.finished = false;
+        if (recoverIds.has(entry.details.id) && typeof entry.id === "string") {
+          recovering.clear();
+          recovering.set(entry.id, undefined);
+          reply = undefined;
+        }
+      } else if (typeof entry.id === "string" && typeof entry.parentId === "string" && recovering.has(entry.parentId) && message?.role !== "user") {
+        // Follow descendants of a known delivery only; a sibling branch or another project message may have its own reply.
+        const previous = recovering.get(entry.parentId);
+        const next = message?.role === "assistant" ? { text: assistantText(message.content) || previous?.text || "", finished: message.stopReason === "stop" }
+          : message && previous ? { ...previous, finished: false } : previous;
+        recovering.set(entry.id, next);
+        if (message) reply = next;
       }
     }
     return { held, reply, latest };
@@ -535,24 +521,19 @@ export async function openStorage(root: string, channel: Channel, mutating: () =
         CREATE INDEX commands_recent ON commands(session_id,seq DESC);
         CREATE INDEX commands_pending ON commands(status) WHERE status='accepted';
         CREATE TABLE recovery(command_seq INTEGER PRIMARY KEY REFERENCES commands(seq), payload TEXT NOT NULL);
-        ${CREATE_GROUPS_TABLE}
         PRAGMA user_version=${DATABASE_VERSION};`);
       db.prepare("INSERT INTO profile VALUES(1,?,?)").run(activation.hostId, channel);
       for (const session of source?.sessions ?? []) insertSession(db, migrateSession(session));
       for (const command of source?.commands ?? []) insertCommand(db, command);
       db.exec("COMMIT");
     }
-    if (version === 1 || version === 2 || version === 3) {
+    if (version === 1) {
       db.exec("BEGIN IMMEDIATE");
-      if (version === 1) {
-        for (const row of db.prepare("SELECT id, metadata FROM sessions").all()) {
-          const session = migrateSession(JSON.parse(String(row.metadata)) as LegacySession);
-          db.prepare("UPDATE sessions SET metadata=? WHERE id=?").run(JSON.stringify(session), row.id);
-        }
-        db.exec("ALTER TABLE sessions DROP COLUMN state;");
+      for (const row of db.prepare("SELECT id, metadata FROM sessions").all()) {
+        const session = migrateSession(JSON.parse(String(row.metadata)) as LegacySession);
+        db.prepare("UPDATE sessions SET metadata=? WHERE id=?").run(JSON.stringify(session), row.id);
       }
-      db.exec(version === 3 ? "ALTER TABLE session_groups ADD COLUMN color TEXT;" : CREATE_GROUPS_TABLE);
-      colorUncoloredGroups(db);
+      db.exec("ALTER TABLE sessions DROP COLUMN state;");
       db.exec(`PRAGMA user_version=${DATABASE_VERSION}; COMMIT;`);
     }
     if (activation.phase !== "ready") await activate(root, { ...activation, phase: "ready" });

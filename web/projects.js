@@ -1,7 +1,7 @@
 // Project changes on the hub. Every edit quotes the revision it is based on.
 const $ = id => document.getElementById(id);
 
-// Matches the host palette (server/src/catalog-storage.ts).
+// Matches the host palette (server/src/project-store.ts).
 export const projectPalette = [["Rosewater", "#f2d5cf"], ["Flamingo", "#eebebe"], ["Pink", "#f4b8e4"], ["Mauve", "#ca9ee6"],
   ["Maroon", "#ea999c"], ["Peach", "#ef9f76"], ["Yellow", "#e5c890"], ["Green", "#a6d189"], ["Teal", "#81c8be"],
   ["Sky", "#99d1db"], ["Sapphire", "#85c1dc"], ["Blue", "#8caaee"], ["Lavender", "#babbf1"]];

@@ -13,8 +13,8 @@ const SCAN_MS = 60 * 1000;
 const RETRY_MS = 5 * 60 * 1000;
 const MAX_RETRY_MS = 4 * 60 * 60 * 1000;
 
-/** What the helper reads: the first `bytes` of a session file, after each `reported` entry and later than `since`. */
-export type SummaryRequest = { file: string; bytes: number; since?: string; reported: NonNullable<ReportPosition["entry"]>[] };
+/** The helper reads at most `bytes`, with a hard file-order `projectBaseline` separate from prior reports. */
+export type SummaryRequest = { file: string; bytes: number; since?: string; reported: NonNullable<ReportPosition["entry"]>[]; projectBaseline?: NonNullable<ReportPosition["entry"]> };
 type Summary = { entry: ReportPosition["entry"]; text?: string };
 export type SummaryReply = { status: "stored" | "nothing" } | { status: "failed"; error: string };
 /** Its message is for the client that asked. A provider's words can quote the conversation, so only `reason` is logged. */
@@ -26,7 +26,7 @@ type Host = {
   /** Run the helper process. Rejects if it or the model fails. */
   summarize: (request: SummaryRequest, signal: AbortSignal) => Promise<unknown>;
 };
-type Run = { threadId: string; done: Promise<SummaryReply>; start: () => void };
+type Run = { record: CatalogSession; done: Promise<SummaryReply>; start: () => void };
 
 /** Reports on conversation that no coordinator message asked for: the user's own. One at a time, by an unsaved
  * helper process that only reads the session file, so it never touches the session. */
@@ -50,15 +50,23 @@ export class ThreadSummaries {
     await this.active;
   }
 
-  /** On request. Goes before the automatic runs, and joins one for the same thread. */
+  /** On request. Goes before the automatic runs, and joins one for the same membership. */
   async request(threadId: string): Promise<SummaryReply> {
     let earlier: SummaryReply | undefined;
+    const record = this.available(threadId);
+    await this.projects.requireActive(record.projectId!);
     for (;;) {
-      await this.projects.requireActive(this.available(threadId).projectId!);
-      const bytes = await this.size(threadId), record = this.available(threadId);
+      const bytes = await this.size(threadId);
+      this.assertMembership(record);
+      this.available(threadId);
       const run = this.runs.get(threadId), queued = this.queue.findIndex((item) => item === run);
       if (queued > 0) this.queue.unshift(...this.queue.splice(queued, 1));
-      const reply = await (run ?? this.enqueue(threadId, true)).done;
+      if (run && !sameMembership(run.record, record)) {
+        await run.done.catch(() => undefined);
+        continue;
+      }
+      const reply = await (run ?? this.enqueue(record, true)).done;
+      this.assertMembership(record);
       const result = earlier && reply.status === "nothing" ? earlier : reply;
       // A run that had already started may have read the file before the newest turn. Then another one is needed.
       if (!run || queued >= 0 || reply.status === "failed" || this.covered(record).some((position) => position.bytes === bytes)) return result;
@@ -83,19 +91,20 @@ export class ThreadSummaries {
         // An archived project's threads wait: nobody would read the report.
         if (!active.has(projectId)) active.set(projectId, await this.projects.requireActive(projectId).then(() => true, () => false));
         if (this.closing.signal.aborted) return;
-        if (active.get(projectId) && !this.host.lookup(record.id)?.waitingForSubagents && !this.runs.has(record.id) && !this.problem(record.id)) this.enqueue(record.id);
+        if (active.get(projectId) && !this.host.lookup(record.id)?.waitingForSubagents && !this.runs.has(record.id) && !this.problem(record.id)) this.enqueue(record);
       }
     } catch (error) {
       if (!(error instanceof CommandError)) console.error(JSON.stringify({ type: "thread_summary_error", message: message(error) }));
     } finally { this.scanning = false; }
   }
 
-  private enqueue(threadId: string, first = false): Run {
+  private enqueue(record: CatalogSession, first = false): Run {
+    const threadId = record.id;
     let start!: () => void;
     const turn = new Promise<void>((resolve) => { start = resolve; });
-    const done = turn.then(() => this.run(threadId)).finally(() => { this.runs.delete(threadId); });
+    const done = turn.then(() => this.run(record)).finally(() => { this.runs.delete(threadId); });
     done.catch(() => undefined); // An automatic run has no other listener.
-    const run = { threadId, done, start };
+    const run = { record, done, start };
     this.runs.set(threadId, run);
     if (first) this.queue.unshift(run);
     else this.queue.push(run);
@@ -111,20 +120,23 @@ export class ThreadSummaries {
     this.active = run.done.then(() => undefined, () => undefined).then(() => { this.active = undefined; this.next(); });
   }
 
-  private async run(threadId: string): Promise<SummaryReply> {
+  private async run(record: CatalogSession): Promise<SummaryReply> {
+    const { id: threadId, projectBaseline } = record;
     const { signal } = this.closing;
     signal.throwIfAborted();
-    const record = this.available(threadId), { projectId } = record;
+    this.assertMembership(record);
+    this.available(threadId);
     try {
       if (this.unresolved) throw this.unresolved;
       const bytes = await this.size(threadId);
       // Idle until here, so these bytes end with a finished turn.
+      this.assertMembership(record);
       this.available(threadId);
       if (!bytes) return { status: "nothing" };
+      const lastReported = this.store.position(threadId)?.entry;
       const { entry, text } = summary(await this.host.summarize({ file: this.catalog.sessionFile(threadId), bytes, since: this.since(record),
-        reported: this.covered(record).flatMap(({ entry }) => entry ?? []) }, signal));
-      const now = this.catalog.getMetadata(threadId);
-      if (now.projectId !== projectId || JSON.stringify(now.projectBaseline) !== JSON.stringify(record.projectBaseline)) throw new CommandError("resource_conflict", "The thread moved to another project");
+        reported: lastReported ? [lastReported] : [], projectBaseline: projectBaseline?.entry ?? undefined }, signal));
+      this.assertMembership(record);
       const position = { entry, bytes };
       if (text) this.save(threadId, text, position);
       else this.store.advance(threadId, position);
@@ -132,7 +144,7 @@ export class ThreadSummaries {
       return { status: text ? "stored" : "nothing" };
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof CommandError && error.code === "session_busy") throw error;
+      if (error instanceof CommandError && ["session_busy", "resource_conflict"].includes(error.code)) throw error;
       // Without proof that a helper ended, no other one starts until the service restarts.
       if (error instanceof HelperUnresolved) this.unresolved = error;
       const failures = (this.retries.get(threadId)?.failures ?? 0) + 1;
@@ -142,7 +154,12 @@ export class ThreadSummaries {
     }
   }
 
-  /** Where the thread was last summed up, and where it joined its project. Either can be the later one. */
+  private assertMembership(record: CatalogSession): void {
+    const now = this.catalog.find(record.id);
+    if (!now || now.deleted || !sameMembership(now, record)) throw new CommandError("resource_conflict", "The thread's project membership changed");
+  }
+
+  /** Matching either file size avoids an unnecessary run; only the project baseline is a hard cutoff. */
   private covered({ id, projectBaseline }: CatalogSession): ReportPosition[] {
     return [this.store.position(id), projectBaseline].filter((position) => position !== undefined);
   }
@@ -177,6 +194,7 @@ export class ThreadSummaries {
   }
 }
 
+const sameMembership = (a: CatalogSession, b: CatalogSession): boolean => a.projectId === b.projectId && a.membershipId === b.membershipId;
 const lastActivity = ({ lastActivityAt, createdAt }: CatalogSession): string => lastActivityAt ?? createdAt;
 
 function summary(value: unknown): Summary {

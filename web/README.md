@@ -77,7 +77,7 @@ service-restart.json on that host before retrying.
 The permanent Overview tab shows open and pinned sessions of the serving host and its
 registered hosts by [project](../docs/PROJECTS.md), with search and host filtering.
 Sessions without a project come last, under **No project**. Project names, problems and
-thread starts come from the hub, which need not be the host serving the page. Order and
+waiting or failed thread starts come from the hub, which need not be the host serving the page. Order and
 collapse state are kept in this browser by project ID. Stopped sessions are available
 only in History; resuming one requires an explicit action and confirmation.
 Archived entries are read-only in this picker.
@@ -91,9 +91,11 @@ the hub meanwhile, your text stays and the current version is shown below it. Un
 text survives closing the dialog, but not a page reload. Repositories, tools, the merge
 setting and memories are changed in Neovim or in the project's files.
 
-With the hub offline, the last known projects are shown. Threads on connected hosts keep
-working and can be started or moved; anything the hub itself does is refused. Hosts too
-old for projects never receive project requests.
+With the hub offline, the overview shows the last known projects. On connected hosts that
+support projects, you can keep working in threads, move sessions between projects or start
+threads by hand. Starting in a project's home directory requires a local copy on the host
+running the thread. Opening coordinators and changing project definitions or instructions
+require the hub.
 
 A thread's row shows its published branches and whether a check it asked for is waiting;
 its **...** menu lists them in full.

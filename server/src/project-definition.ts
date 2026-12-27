@@ -33,7 +33,7 @@ export const validProjectId = slug;
 export const validMemoryName = (value: unknown): value is string => slug(value) && value !== "memory";
 export const validDisplayName = (value: unknown): value is string => typeof value === "string" && value.length > 0
   && value === value.trim() && Buffer.byteLength(value) <= 128 && !/[\p{Cc}\p{Cs}]/u.test(value);
-export const validColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
+const validColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
 export const validInstructions = (value: unknown): value is string => typeof value === "string"
   && Buffer.byteLength(value) <= INSTRUCTIONS_BYTES && !value.includes("\0");
 export const validHostId = (value: unknown): value is string => typeof value === "string" && hostId.test(value);
@@ -45,7 +45,7 @@ function knownKeys(value: Record<string, unknown>, keys: string[], path: string)
 }
 
 /** Errors here never quote rejected text: a remote may contain a credential. */
-export function validRemote(value: unknown): value is string {
+function validRemote(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048 || /[\s\p{Cc}\\]/u.test(value)) return false;
   if (!value.includes("://")) return /^(?:\w[\w.-]*@)?[A-Za-z0-9][\w.-]*:(?!:)[^@]+$/.test(value);
   let url: URL;

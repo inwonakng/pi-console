@@ -1,9 +1,9 @@
 import { generateUnifiedPatch, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { requestPermission } from "./shared/permissions";
-import { setProjectMemory } from "./shared/project-memory";
+import { setProjectRunContext } from "./shared/project-memory";
 import { callId, projectRequest as request } from "./shared/project-request";
-import { PROJECT_ROLE } from "./shared/project-tools.mjs";
+import { PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
 import { serviceManaged } from "./shared/service-ui";
 
 /** Of one report or reply. Reports reach the coordinator in full as messages. */
@@ -123,11 +123,15 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
 export default function projectExtension(pi: ExtensionAPI): void {
   if (process.env.PI_CONSOLE_SERVICE !== "1") return;
   if (process.env[PROJECT_ROLE] === "coordinator") registerCoordinatorTools(pi);
+  pi.on("session_shutdown", () => setProjectRunContext());
   // Asked for on every run: the project can change, and the session can move to another one.
   pi.on("before_agent_start", async (event, ctx) => {
+    setProjectRunContext();
     if (!serviceManaged(ctx)) return;
-    const context = await request<{ section: string; memory?: string } | null>(ctx, "context");
-    setProjectMemory(context?.memory);
-    if (context) event.systemPromptOptions.sections.project = context.section;
+    const sections = event.systemPromptOptions.sections;
+    delete sections.project;
+    const context = await request<ProjectRunContext>(ctx, "context", {}, undefined, ctx.signal);
+    setProjectRunContext(context);
+    if (context.section !== undefined) sections.project = context.section;
   });
 }

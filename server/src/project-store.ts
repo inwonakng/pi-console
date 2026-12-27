@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
-import { leastUsedColor, replacePrivateFile, syncDirectory } from "./catalog-storage.js";
+import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
 import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit, type ProjectRepo } from "./project-definition.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
@@ -50,6 +50,21 @@ const missing = (error: unknown): boolean => object(error) && error.code === "EN
 const unavailable = (message: string) => new CommandError("resource_unavailable", message);
 const encodedBytes = (content: string): number => Buffer.byteLength(JSON.stringify(content));
 const indexText = (memories: { name: string; summary: string }[]): string => memories.map(({ name, summary }) => `- [${name}](${name}.md): ${summary}\n`).join("");
+
+// Catppuccin Frappé accents without red, which already means error.
+const PROJECT_PALETTE = ["#f2d5cf", "#eebebe", "#f4b8e4", "#ca9ee6", "#ea999c", "#ef9f76", "#e5c890",
+  "#a6d189", "#81c8be", "#99d1db", "#85c1dc", "#8caaee", "#babbf1"];
+
+/** A random palette color among the least used. */
+function leastUsedColor(used: string[]): string {
+  const counts = new Map(PROJECT_PALETTE.map((color) => [color, 0]));
+  for (const color of used) {
+    if (counts.has(color)) counts.set(color, counts.get(color)! + 1);
+  }
+  const fewest = Math.min(...counts.values());
+  const choices = PROJECT_PALETTE.filter((color) => counts.get(color) === fewest);
+  return choices[Math.floor(Math.random() * choices.length)]!;
+}
 
 function memorySummary(content: string): string | undefined {
   const summary = content.split("\n", 1)[0]!.replace(/^#+\s+/, "").trim();

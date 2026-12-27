@@ -23,9 +23,12 @@ export type ThreadStart = {
 };
 /** Where a result comes from. */
 export type ReportSource = { threadId: string; name: string; host: string; outcome: ThreadReport["outcome"] };
-export type ThreadMessage = { messageId: string; threadId: string; text: string;
-  /** This is the result of a check the thread asked for, not a message from the coordinator. */
-  report?: ReportSource };
+export type ThreadScope = { threadId: string; projectId: string; membershipId: string };
+export type ThreadMessage = { messageId: string; threadId: string; text: string } & (
+  | (ThreadScope & { report?: never })
+  // A result follows the thread that asked for the check, even if it changes projects.
+  | { report: ReportSource; projectId?: never; membershipId?: never }
+);
 export type ThreadReport = {
   id: string; projectId: string; threadId: string;
   outcome: "completed" | "error" | "aborted";
@@ -81,11 +84,12 @@ export function threadStart(value: unknown): ThreadStart {
 }
 
 export function threadMessage(value: unknown): ThreadMessage {
-  known(value, ["messageId", "threadId", "text", "report"]);
-  const { messageId, threadId, text: body, report } = value;
+  known(value, ["messageId", "threadId", "text", "report", "projectId", "membershipId"]);
+  const { messageId, threadId, text: body, report, projectId, membershipId } = value;
   if (!uuid(messageId) || !uuid(threadId)) fail("Message and thread IDs must be lowercase UUIDs");
   if (!text(body, THREAD_TEXT_BYTES)) fail(`A message must be text of at most ${THREAD_TEXT_BYTES / 1024} KiB`);
-  if (report === undefined) return { messageId, threadId, text: body };
+  if (report === undefined) return { messageId, ...threadScope(value), text: body };
+  if (projectId !== undefined || membershipId !== undefined) fail("A check result follows its requesting thread");
   known(report, ["threadId", "name", "host", "outcome"]);
   const { name, host, outcome } = report;
   if (!uuid(report.threadId) || !text(name, 256) || !text(host, 256) || !validOutcome(outcome)) fail("Invalid report in a thread message");
@@ -127,10 +131,15 @@ export function reportAcknowledgement(value: unknown): string[] {
   return reportIds;
 }
 
-export function threadRead(value: unknown): string {
-  known(value, ["threadId"]);
-  if (!uuid(value.threadId)) fail("A thread ID must be a lowercase UUID");
-  return value.threadId;
+export function threadRead(value: unknown): ThreadScope {
+  known(value, ["threadId", "projectId", "membershipId"]);
+  return threadScope(value);
+}
+
+function threadScope({ threadId, projectId, membershipId }: Record<string, unknown>): ThreadScope {
+  if (!uuid(threadId)) fail("A thread ID must be a lowercase UUID");
+  if (!validProjectId(projectId) || !uuid(membershipId)) fail("A project and membership ID are required");
+  return { threadId, projectId, membershipId };
 }
 
 export function threadReport(value: unknown): string {

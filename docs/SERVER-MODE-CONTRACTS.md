@@ -1485,7 +1485,7 @@ uncertain/persistence and real-Pi component cases before claiming parity.
   leases; pending interactions; snapshots/events; saved catalog; history/tree,
   resources, review and guarded mutations on the execution host.
 - Frontend: rendering, drafts, navigation/scroll/folds, local hosts configuration,
-  groups/pins/order, local notification policy, tmux window focus and local
+  project ordering and collapse state, local notification policy, tmux window focus and local
   clipboard/Zotero. Remote cwd/path strings must never become local filesystem
   operations.
 - Preserve all existing status consumers: trust, access/integration modes,

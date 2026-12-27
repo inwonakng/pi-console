@@ -120,7 +120,8 @@ export class HubStore {
 
   /** A deleted project's requests can never be sent, whether or not their hosts are reachable. */
   failProjects(deleted: (projectId: string) => boolean): void {
-    const items = this.database.use((db) => db.prepare("SELECT id, thread_id, kind, project_id, host_id, host_alias FROM hub_requests WHERE state='queued' ORDER BY seq").all())
+    const items = this.database.use((db) => db.prepare(`SELECT id, thread_id, kind, project_id, host_id, host_alias FROM hub_requests
+      WHERE state='queued' AND json_extract(request, '$.report') IS NULL ORDER BY seq`).all())
       .filter((row) => deleted(String(row.project_id)));
     if (!items.length) return;
     this.change((db) => {
@@ -134,7 +135,7 @@ export class HubStore {
   private failIn(db: DatabaseSync, item: RequestKey, error: string): void {
     const result = item.kind === "message" && db.prepare("SELECT 1 FROM hub_requests WHERE id=? AND json_extract(request, '$.report') IS NOT NULL").get(item.id);
     if (!changed(db.prepare("UPDATE hub_requests SET state='failed', request=NULL, error=? WHERE id=? AND state='queued'").run(error.slice(0, 512), item.id))) return;
-    if (item.kind === "start") this.endMessages(db, item.threadId, "failed");
+    if (item.kind === "start") this.endMessages(db, item.projectId, item.threadId, "failed");
     const check = item.kind === "start" && this.requester(db, item.threadId);
     if (check) {
       // Its thread is told, so nobody has to dismiss it.
@@ -172,13 +173,15 @@ export class HubStore {
         this.insertOwnReport(db, { projectId, threadId, hostId, hostAlias }, "aborted", sent
           ? `The user cancelled this start. ${hostAlias} never confirmed it, so it may already have run there.` : "The user cancelled this start before it ran.");
       }
-      this.endMessages(db, threadId, "cancelled");
+      this.endMessages(db, projectId, threadId, "cancelled");
       this.prune(db);
     });
   }
 
-  private endMessages(db: DatabaseSync, threadId: string, state: "failed" | "cancelled"): void {
-    db.prepare("UPDATE hub_requests SET state=?, request=NULL, error='The thread was not started' WHERE thread_id=? AND kind='message' AND state='queued'").run(state, threadId);
+  private endMessages(db: DatabaseSync, projectId: string, threadId: string, state: "failed" | "cancelled"): void {
+    db.prepare(`UPDATE hub_requests SET state=?, request=NULL, error='The thread was not started'
+      WHERE thread_id=? AND project_id=? AND kind='message' AND state='queued' AND json_extract(request, '$.report') IS NULL
+      AND coalesce(json_extract(request, '$.membershipId'), thread_id)=thread_id`).run(state, threadId, projectId);
   }
 
   private prune(db: DatabaseSync): void {

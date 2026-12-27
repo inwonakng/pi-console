@@ -7,7 +7,7 @@ import type { CatalogSession, SessionCatalog } from "./session-catalog.js";
 import type { ThreadStartup } from "./session-queue.js";
 import { CommandError } from "./session-commands.js";
 import { object } from "./pi-records.js";
-import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, type CheckRequest, type ThreadReport } from "./thread-requests.js";
+import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, type CheckRequest, type ThreadReport, type ThreadScope } from "./thread-requests.js";
 import { reportText, ThreadStore, type Delivery } from "./thread-store.js";
 import { ThreadSummaries, type SummaryReply, type SummaryRequest } from "./thread-summaries.js";
 
@@ -94,7 +94,10 @@ export class ThreadHost {
     const delivery: Delivery = { id: messageId, threadId, kind: "message", request };
     if (!this.store.accepted(delivery)) {
       const record = this.catalog.find(threadId);
-      if (record || !this.store.starting(threadId)) this.assertThread(record, !!request.report);
+      const start = !record && this.store.starting(threadId);
+      if (!start || !request.report && (request.projectId !== start.projectId || request.membershipId !== threadId)) {
+        this.assertThread(record, request.report ? undefined : request);
+      }
       this.store.accept(delivery);
     }
     this.wake();
@@ -103,14 +106,20 @@ export class ThreadHost {
 
   /** The thread's latest reply, also while it is working. */
   async read(input: unknown): Promise<{ reply?: string }> {
-    const threadId = threadRead(input);
-    this.assertThread(this.catalog.find(threadId));
+    const scope = threadRead(input), { threadId } = scope;
+    this.assertThread(this.catalog.find(threadId), scope);
     const latest = (await this.history(threadId))?.latest;
+    this.assertThread(this.catalog.find(threadId), scope);
     return latest ? { reply: reportText(latest) } : {};
   }
 
   /** For clients: report now what the user did in this thread since its last report. */
   async summarize(input: unknown): Promise<SummaryReply> { return this.summaries.request(threadReport(input)); }
+
+  assertCanMove(threadId: string): void {
+    if (this.store.unfinished(threadId)) throw new CommandError("session_busy", "The thread still has project work to take or answer; retry after it reports");
+    if (this.host.lookup(threadId)?.busyForProjectMove) throw new CommandError("session_busy", "The session is working; retry when idle");
+  }
 
   /** Repeating a request does nothing more. */
   requestCheck(request: CheckRequest): void { this.store.requestCheck(request); }
@@ -246,17 +255,16 @@ export class ThreadHost {
         const text = delivery.kind === "start" ? delivery.request.task : delivery.request.text;
         const startup = delivery.kind === "start" ? await this.startup(delivery) : undefined;
         const report = delivery.kind === "message" ? delivery.request.report : undefined;
+        this.deliveryThread(delivery);
         const post: ProjectPost = { id, ...(report ? { from: "thread", ...report } : { from: "coordinator" }), text, time: new Date().toISOString() };
         if (await session.deliverProjectMessage(post, startup)) this.held(threadId, id);
       } catch (error) {
         if (!(error instanceof Undeliverable)) throw error;
-        const projectId = delivery.kind === "start" ? delivery.request.projectId : this.catalog.find(threadId)?.projectId;
+        const { projectId } = delivery.request;
         this.attempts.delete(threadId);
-        // A later message of a thread that never started also fails, but only the start needs a report. The result of a check
-        // that its thread can no longer take is nothing for the coordinator, which can read it.
-        const reported = projectId && !(delivery.kind === "message" && delivery.request.report);
+        // A check result and an older unscoped message have no coordinator to notify here.
         const text = `${delivery.kind === "start" && delivery.request.check ? "Nothing was run" : "Not delivered"}: ${error.message}`;
-        this.store.fail(delivery.id, error.message, reported ? this.newReport(projectId, threadId, "error", text) : undefined);
+        this.store.fail(delivery.id, error.message, projectId ? this.newReport(projectId, threadId, "error", text) : undefined);
       }
     }
   }
@@ -265,23 +273,21 @@ export class ThreadHost {
    * undefined while a failed launch waits for its next try. */
   private async session(delivery: Delivery): Promise<OwnedSession | "held" | undefined> {
     const { threadId } = delivery;
-    let record = this.catalog.find(threadId);
-    if (!record && delivery.kind === "start") {
+    if (!this.catalog.find(threadId) && delivery.kind === "start") {
       const { projectId, repo, name, check } = delivery.request;
-      record = await this.host.admit(async () => {
+      await this.host.admit(async () => {
         const directory = await this.projects.directory(projectId, repo, this.host.hostId).catch((error: unknown) => {
           throw error instanceof CommandError ? new Undeliverable(error.message) : error;
         });
-        const created = await this.catalog.create(directory, undefined, undefined, { id: threadId, projectId, name, origin: "coordinator", ...(check ? { check: true } : {}) });
+        await this.catalog.create(directory, undefined, undefined, { id: threadId, projectId, name, origin: "coordinator", ...(check ? { check: true } : {}) });
         if (check) this.checks.set(threadId, 0);
-        return created;
       });
     }
-    try { this.assertThread(record, delivery.kind === "message" && !!delivery.request.report); }
-    catch (error) { throw new Undeliverable(message(error)); }
+    const record = this.deliveryThread(delivery);
     const live = this.host.lookup(threadId);
     if (live) return live;
     const history = await this.history(threadId);
+    this.deliveryThread(delivery);
     if (!history) throw new Undeliverable("The thread's history file is missing");
     if (history.held.has(delivery.id)) return "held";
     const attempt = this.attempt(threadId);
@@ -305,15 +311,31 @@ export class ThreadHost {
       ...(request.thinking ? { "thinking.set": { level: request.thinking } } : {}) } as ThreadStartup;
   }
 
-  /** The result of a check also goes to a thread that has left its project since it asked. */
-  private assertThread(record: CatalogSession | undefined, result = false): asserts record is CatalogSession {
-    if (!record || record.deleted || record.parentSessionId || record.role || !record.projectId && !result) throw new CommandError("session_unavailable", "Unknown project thread on this host");
+  private deliveryThread({ threadId, kind, request }: Delivery): CatalogSession {
+    const record = this.catalog.find(threadId);
+    try {
+      if (kind === "start") this.assertThread(record, { projectId: request.projectId, membershipId: threadId });
+      else if (request.report) this.assertThread(record);
+      else {
+        if (!request.projectId || !request.membershipId) throw new Undeliverable("The message has no project membership");
+        this.assertThread(record, request);
+      }
+    } catch (error) { throw new Undeliverable(message(error)); }
+    return record;
+  }
+
+  /** Only a check result may go to a thread without verifying its project membership. */
+  private assertThread(record: CatalogSession | undefined, scope?: Pick<ThreadScope, "projectId" | "membershipId">): asserts record is CatalogSession {
+    if (!record || record.deleted || record.parentSessionId || record.role) throw new CommandError("session_unavailable", "Unknown project thread on this host");
+    if (scope && (scope.projectId !== record.projectId || scope.membershipId !== (record.membershipId ?? record.id))) {
+      throw new CommandError("resource_conflict", "The thread is no longer in this project membership");
+    }
     if (record.archived) throw new CommandError("session_unavailable", "The thread is archived; unarchive it first");
   }
 
   /** Undefined when the session was deleted or its file is gone. */
-  private async history(threadId: string): Promise<Awaited<ReturnType<SessionCatalog["projectMessages"]>> | undefined> {
-    try { return await this.catalog.projectMessages(threadId); }
+  private async history(threadId: string, recover?: readonly string[]): Promise<Awaited<ReturnType<SessionCatalog["projectMessages"]>> | undefined> {
+    try { return await this.catalog.projectMessages(threadId, recover); }
     catch (error) {
       if (object(error) && error.code === "ENOENT") return;
       throw error;
@@ -323,7 +345,7 @@ export class ThreadHost {
   /** A thread that stopped during its turn cannot settle, so its history decides the report. */
   private async reportHistory(threadId: string): Promise<void> {
     const messages = this.store.unreported(threadId);
-    const history = await this.history(threadId), reply = history?.reply;
+    const history = await this.history(threadId, messages), reply = history?.reply;
     const problem = !history ? "The thread was deleted before its result was reported."
       : reply?.finished ? "" : "The thread stopped before this turn finished.";
     this.finish(threadId, { outcome: problem ? "aborted" : "completed", text: [reply?.text, problem].filter(Boolean).join("\n\n") }, messages);

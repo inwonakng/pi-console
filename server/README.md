@@ -63,7 +63,6 @@ bin/pi-console server run
 bin/pi-console server start
 bin/pi-console server status
 bin/pi-console server list
-bin/pi-console server migrate-projects  # see "Migrating session groups"
 bin/pi-console server create --cwd /absolute/project --id explicit-request-id
 # Full client: new in this directory, discovery only, or resume a conversation.
 bin/pi-console
@@ -598,13 +597,11 @@ before strictly newer updates. Detach or slow-view eviction revokes that attachm
 not accepted work. UI snapshot replacement is a pure render coalesced after updates.
 `health` returns an empty `sessions` array for compatibility; use the `sessions` method to list sessions.
 
-`sessions.subscribe` takes `{}` and returns `{hostId,channel,serviceEpoch,groups,groupColors,sessions}`.
+`sessions.subscribe` takes `{}` and returns `{hostId,channel,serviceEpoch,sessions}`.
 The owner pushes the same shape as `{type:"summaries",result}` when it changes.
-`groups`, `groupColors` and a row's `group` are what is left of the session groups that projects replaced.
-They no longer change, and only [migration](#migrating-session-groups) reads them. Rows include all
-non-deleted sessions, including stopped, provisional, and archived sessions.
+Rows include all non-deleted sessions, including stopped, provisional, and archived sessions.
 Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
-`group`, `pinned: true`, `archived: true`, `projectId`, `role: "coordinator"`,
+`pinned: true`, `archived: true`, `projectId`, `membershipId` (defaults to the session ID), `role: "coordinator"`,
 `origin: "user"|"coordinator"`, `check: true` (see [Checks on another host](#checks-on-another-host)), `branches` (see [Thread branches](#thread-branches)), and `live` (current runtime summary). Worker rows have no
 `projectId`; they follow the session in `parentSessionId`. The hub also sends `projects`
 (see [Projects](#projects)).
@@ -612,11 +609,11 @@ Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
 The `host.organize` capability and request are available locally and remotely.
 Each payload includes the current `serviceEpoch` and exactly the fields for its action:
 
-- `{action:"project",sessionId,projectId}`: move the session to a project and set its `origin` to `user`; `null` removes it from its project. Requires the `projects` capability. Workers and coordinators are refused.
+- `{action:"project",sessionId,projectId}`: move the session to a project, set `origin` to `user`, and assign a fresh `membershipId`; `null` removes it from its project. Requires the `projects` capability. Workers cannot be organized directly; coordinators and check threads cannot move. An actual move fails with `session_busy` at commit if the runtime is busy or there is unfinished project work on the host. Selecting the current project does not change membership.
 - `{action:"pin",sessionId,pinned}`: set or clear the pin with a boolean.
 
-Unknown and deleted sessions are refused; archiving keeps organization. Any other action, such as the
-group actions of older clients, fails with `invalid_command`. Success returns `{}` without a command receipt.
+Unknown and deleted sessions are refused; archiving keeps organization.
+Other actions fail with `invalid_command`. Success returns `{}` without a command receipt.
 
 Host `host.create` / `host.resume` commands contain `{id,serviceEpoch,operation,payload}`.
 `host.create` accepts `{cwd,projectId?}` (and `provisional: true` for `window.open`).
@@ -646,8 +643,6 @@ server:
   `thread-report` is set. Upgrade before setting them, and remove both before going back.
 - **Shared config:** do not share the hub's config file with other machines, for example
   through a dotfiles repository. Each of them would become a hub.
-- **After the update:** reopen running frontends and reload web pages. Old ones still offer
-  groups, and the service refuses their changes.
 
 Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
 live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are
@@ -676,8 +671,8 @@ covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memor
 
 `tools` has one of two forms; a list that mixes them is refused:
 
-- Only plain names, such as `[codemode, question]`: a thread gets exactly these tools. This also removes pi-console's own
-  tools, such as `bash_control`, unless they are listed. MCP is off unless an entry names an MCP tool.
+- A plain list selects tools by name or `*` pattern. Listing `workspace` also selects `check_on_host` for ordinary project
+  threads. MCP is off unless an entry selects MCP tools.
 - Only `+name` and `-name`: these change the user's default tools.
 
 An empty list means the normal tools. The list is read whenever a thread's Pi process starts, so a change takes effect at
@@ -687,7 +682,10 @@ security boundary: subagents keep the tools of their profile, and it does not ap
 An `expectedRevision` other than the current `revision`, or creating an ID that exists,
 fails with `resource_conflict` and changes nothing. Unknown, malformed and archived projects
 fail with `resource_unavailable`. The hub also checks this when a session is created in or
-moved to a project; other hosts check only the ID format.
+moved to a project; other hosts check only the ID format. If the hub is offline, a client can use its last known
+project list to send `host.create` or `host.organize` to a connected execution host that supports projects.
+`host.directories` with a `projectId` requires an active local copy to resolve the project's `home/`.
+Editing project definitions or instructions and opening coordinators require the hub.
 
 The hub's summaries include `projects`, sorted by ID:
 `{id,name,color,repos,archived?,memoryErrors?,coordinatorSessionId?,starts?,hostErrors?}`, or
@@ -723,9 +721,9 @@ The hub uses these methods on every thread host. All need the `projects` capabil
   one of the project's remotes, or `null` for the project's `home/`. The host finds the directory
   in its own copy of the project, so mirror first. The session has origin `coordinator`,
   edit access and the project's `merge` as integration mode. `check` makes it a check thread.
-- `thread.message` `{messageId,threadId,text,report?:{threadId,name,host,outcome}}` returns `{messageId}`. With `report`, the
-  text is the result of a check that the thread asked for.
-- `thread.read` `{threadId}` returns `{reply?}`, the thread's latest reply so far, cut like a report.
+- `thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
+- A check result instead uses `thread.message` `{messageId,threadId,text,report:{threadId,name,host,outcome}}`, without scope. It follows the requesting thread even if it has moved or the original project is unavailable.
+- `thread.read` `{threadId,projectId,membershipId}` returns `{reply?}`, the latest reply after the membership's join boundary, cut like a report. If the boundary entry was deleted, no reply is exported. There is no unscoped fallback.
 - `thread.reports` `{}` returns `{reports:[{id,projectId,threadId,outcome,summary?,text,time}],more}`, oldest
   first, at most 32. `outcome` is `completed`, `error` or `aborted`. `summary: true` marks a summary of the
   user's own conversation, always `completed`. An entry can also be a request for a check:
@@ -748,7 +746,7 @@ A turn that included such a message is reported once it settles, no subagent or 
 is still running, and nothing has happened for a second, so the follow-up turn of a finished subagent or
 command is included. If only background commands remain after 10 minutes, one interim report
 gives the latest reply and `N background command(s) still running`; the final report still follows. Text over 32 KiB is cut and ends with `[Report truncated: N bytes in total]`. A
-thread that stops mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be delivered as `error`.
+thread that stops mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be delivered as `error`. After a restart the host can recover a reply to its exact unreported delivery IDs from history independently of the live read cutoff.
 
 `projects/projects.sqlite` holds this state, apart from the session catalog. If it is damaged,
 the thread methods except `project.mirror` fail with `storage_pressure` and sessions keep working. `deliveries` has a row
@@ -763,8 +761,8 @@ What a user does in a thread directly is summed up once the thread has been idle
 
 - `thread.report` `{sessionId}` goes to the thread's own host, needs no control lease and answers when the run is over:
   `{status:"stored"}`, `{status:"nothing"}` if there was nothing new or nothing worth keeping, or
-  `{status:"failed",error}`. Requests for the same thread share one run; if that run had started before the newest turn ended,
-  they wait for it and share a second one. It fails with `session_busy` while the thread is
+  `{status:"failed",error}`. Requests for the same project membership share a run; if that run had started before the newest turn ended,
+  they wait for it and share a second one. A request after a move waits for any earlier run of the thread, then reports for the new membership. It fails with `session_busy` while the thread is
   in a turn, waits for an answer or works for the coordinator, and with `session_unavailable` for anything but an
   unarchived thread of a project. The answer can take a few minutes, because runs are done one at a time.
 
@@ -778,9 +776,10 @@ other report, with `summary: true`, and the coordinator sees it as `Summary of t
   the file's size, is stored in the same transaction as the report, or alone when there was nothing to report. A thread whose
   file still has that size is not due.
 - **Coordinator turns** are left out, from the coordinator's message up to the user's next message, since they have their own report.
-- **Earlier history** counts as reported when a session is moved to a project and in the destination of a
-  clone, fork or handoff: `projectBaseline` in its catalog metadata is the position at that moment. In sessions older than
-  `projects.sqlite` or its upgrade to version 3, everything before that time counts as reported.
+- **Earlier history** is excluded by `projectBaseline`, the end of the file when a session joined the project or was cloned,
+  forked or handed off. This cutoff applies in file order on every branch, independently of the last summary position.
+  If the cutoff entry was deleted, earlier and later entries are withheld because the boundary cannot be verified. In sessions older
+  than `projects.sqlite` or its upgrade to version 3, everything before that time also counts as reported.
 - **Input:** messages up to 8,000 characters each, tool calls and results up to 400, 120,000 in total. Every cut leaves a marker.
 - **Model:** `thread-report.provider-models` for the provider the thread used last, else that provider's cheapest text model. The
   conversation never goes to another provider: without a usable model, or if no reply names a provider, the run fails.
@@ -813,9 +812,10 @@ approval, is not restricted.
 
 ##### Thread branches
 
-The workspace tool's `publish` action exists only in a project's threads, not in coordinators, subagents or sessions without a
-project. The extension asks its service for the calling thread's ID, name, project and repositories. It then pushes from the
-extension process, never through Bash:
+The workspace tool offers `publish` only in ordinary project threads. Each run gets `canPublish` from the service, based on the
+calling session's stored project membership, role, parent and check flag. The memory directory does not affect eligibility.
+The extension asks the service for the calling thread's ID, name, project and repositories; the service applies the same
+eligibility check again. The extension enforces publish permissions and pushes from its own process:
 
 - **Destination:** the Git remote whose URL matches one of the project's repositories; SSH and HTTPS forms are equal. If the project lists
   this checkout for this host and it has only one remote, the host may differ, as with an SSH host alias, but not the path. This is checked
@@ -868,8 +868,9 @@ extension process, never through Bash:
 
 ##### Checks on another host
 
-A project's thread with the `workspace` tool also has `check_on_host` `{host?,run,expect}`. A plain `tools` list that names
-`workspace` includes it. Its permission rules are those of `publish`. The path of a check:
+An ordinary project thread can use `check_on_host` `{host?,run,expect}` when it has workspace access and the tool selection
+permits it. A plain `tools` list that names `workspace` includes `check_on_host`. Its permission rules are those of `publish`.
+The path of a check:
 
 1. The tool asks its own service whether the check can run (`check_target`), publishes the active workspace, and stores the request
    (`check`). It returns at once. Refused before anything is pushed: no active workspace, an archived project, a repository outside the project, no
@@ -883,8 +884,8 @@ A project's thread with the `workspace` tool also has `check_on_host` `{host?,ru
    of the first attempt. If the branch no longer contains the commit, or the worktree cannot be created, nothing is run.
 4. The report of a check thread goes to the thread that asked: `HubStore.receive` stores it as delivered to the coordinator, and queues a
    `thread.message` with the report's ID in the same transaction. A start that fails or is cancelled is answered the same way and never needs to be
-   dismissed. If the asking thread is archived or deleted by then, the result is only kept for `thread_read`. A thread that has left the
-   project still gets it.
+   dismissed. If the asking thread is archived or deleted by then, the result is only kept for `thread_read`. The result follows the requester
+   after a move, without waiting for the original project's mirror or unarchive.
 
 Every check has one result, with two exceptions. A check with a long background command can send an interim report first, like any
 thread. And after cancelling a start that was sent but not confirmed, which the message says, a real result can still arrive.
@@ -892,9 +893,10 @@ thread. And after cancelling a start that was sent but not confirmed, which the 
 The answer starts a turn in the asking thread, which is reported to the coordinator like any turn after a project message, also for a thread
 the user started. Its earlier turn, which ended while the check was pending, has its own report.
 
-A check thread has `check: true`, origin `coordinator`, edit access, integration mode `ask`, the host's default model and the project's
-tools without `workspace`. The service refuses its requests to publish or to start checks, and clients' workspace operations, clones, forks,
-handoffs and project changes. The coordinator cannot message it.
+A check thread has `check: true`, origin `coordinator`, edit access, integration mode `ask` and the host's default model.
+It inherits the project's tool selection with `workspace` and `check_on_host` excluded after selection, even for wildcards or
+an allowlist containing only excluded tools. The service refuses its requests to publish or to start checks, and clients'
+workspace operations, clones, forks, handoffs and project changes. The coordinator cannot message it.
 
 Once its result is stored, the service stops the thread, removes its worktree and archives it. This waits until no client has had it open for a
 minute, for a minute after a service restart, so that clients can reconnect, and while another session on the host is starting or switching
@@ -962,58 +964,6 @@ An older build cannot use the project features of an upgraded `projects.sqlite`;
 Limits: tasks and messages 256 KiB; `project.yaml`, instructions and each memory 64 KiB; the memory index 200 lines and
 25 KiB; all memories of a project 1 MiB as JSON; 64 repositories. Remotes must be SSH, HTTP or git, without credentials.
 
-##### Migrating session groups
-
-`pi-console server migrate-projects [--apply]` runs on the hub, with its server running. It connects to every enabled
-remote host itself, needs no other service method than those above, and calls no model.
-
-- **Without `--apply`** it writes `<service root>/project-migration.yaml` (mode 0600), or adds what that file lacks, and
-  prints what would happen to the sessions of each host, archived ones included. No session or project changes.
-- **With `--apply`** it checks the whole file, creates missing projects, adds missing repositories and paths to existing ones,
-  then moves the sessions of one host after another with `host.organize`. A mistake in the file is refused before any change,
-  with its key or line. The name, color, tools and instructions of an existing project never change.
-
-```yaml
-version: 1
-hosts:                       # the names used below; the IDs must match the connected hosts
-  localhost: 11111111-1111-4111-8111-111111111111
-  laptop: 0b6f2c1e-5d0a-4c7e-9a43-2f1d8e7c6b50
-projects:                    # project ID: the fields of project.edit's create action, with host names in paths
-  pi-console:
-    name: pi-console
-    color: "#81c8be"
-    repos:
-      - remote: git@github.com:inwonakng/pi-console.git
-        paths:
-          localhost: /home/me/pi-console
-          laptop: /Users/me/pi-console
-groups:                      # group on any host: project ID or null
-  pi-console: pi-console     # localhost 86, laptop 30
-ungrouped:                   # sessions without a group, by host and directory
-  localhost:
-    /home/me/pi-console: pi-console
-    /home/me: null
-```
-
-- **Proposal:** each group with sessions becomes a project; groups whose names give the same ID share one, and the hub's
-  color wins. A repository is proposed for each directory on the hub that is the top of a checkout with a usable `origin`; a
-  worktree counts as its main checkout, and credentials are removed from the URL. A checkout named like the group comes first, even if
-  only sessions outside the group use it. On another host only the directory name is
-  compared with the hub's, so check those paths. A group without a repository whose sessions on the hub share one directory gets the text of that
-  directory's `AGENTS.md` and `.pi/SYSTEM.md` as instructions, and `defaultTools` from its `.pi/settings.json` as tools. An ungrouped directory gets
-  the project that has its repository, else `null`.
-- **Running it again** adds lines for new groups, directories and hosts, and a new host's paths. Edits, comments and `null`
-  stay; a deleted line is proposed again while a session without a project needs it. If the file is edited during the run, it is not written. A project that no line uses is not created.
-- **Left alone:** subagents, coordinators and checks, and any session that already has a project, unless this command put it there.
-  `<service root>/project-migration.json` records that, so changing a line and applying again moves those sessions, and
-  `null` takes them out again. A session that the user moved or took out by hand stays as it is. A session without a project that
-  this command never assigned follows its line, even if the user took it out of a project by hand, so check the preview. Without the
-  record, sessions assigned earlier count as changed by hand.
-- **Skipped, with a message:** hosts that are not connected or run an older build, sessions in the middle of a turn, and sessions a
-  host refuses. Run the command again for them; for a host that was not connected, first without `--apply`, to review its new lines. The exit status is 1 if something failed, but not for busy sessions and hosts that were not reached.
-
-The old group data stays in the catalog.
-
 Input is strict UTF-8/LF JSONL, limited to 2 MiB/request; output frames to 80 MiB for
 bounded materialized snapshots/recovery. There are 64 connections, 32 in-flight requests
 per connection and bounded output/subscription buffers. A slow attachment may be dropped
@@ -1071,8 +1021,7 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
   tools. `src/host-links.ts` holds its connections and `src/hub-store.ts` its state. `src/project-database.ts`
   opens `projects.sqlite` for both sides.
   `src/project-definition.ts` validates `project.yaml` and `project.edit` requests.
-  `src/project-section.ts` writes the project section of the system prompt.
-- `src/project-migration.ts` is the `server migrate-projects` command, a client of the hub and of every other host.
+  `src/project-session.ts` applies session-level project policy; `src/project-section.ts` builds the project section of the system prompt.
 - `src/pi-records.ts` uses Pi's exported types and checks raw record envelopes.
   It is **not** an application-protocol validator or a client-command allowlist.
 
@@ -1169,10 +1118,10 @@ Fresh evidence and remaining platform gaps are in `docs/SERVER-MODE-CONTRACTS.md
 
 ### SQLite storage (B1)
 
-`catalog.sqlite` is the authoritative service ledger (SQLite `user_version=3`).
-Indexed tables hold profile identity, session metadata/ownership, host group names,
-ordered queue items, epoch-wide unique command IDs/fingerprints/outcomes and separate
-recovery payloads. A nullable command session reference permits future host-scoped receipts;
+`catalog.sqlite` is the authoritative service ledger. Fresh catalogs use SQLite
+`user_version=2`; existing versions 3 and 4 keep their versions and unused data.
+Indexed tables hold profile identity, session metadata/ownership, ordered queue items,
+epoch-wide unique command IDs/fingerprints/outcomes and separate recovery payloads. A nullable command session reference permits future host-scoped receipts;
 B3 host create/resume admission uses that nullable reference without a schema change. Queue-plus-admission and
 rename-plus-outcome are single `BEGIN IMMEDIATE` transactions. No transaction
 awaits Pi, filesystem work or a client. Pi JSONL remains Pi's history source.

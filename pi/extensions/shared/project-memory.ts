@@ -1,17 +1,21 @@
 import { realpathSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { pathInside } from "./paths";
+import type { ProjectRunContext } from "./project-tools.mjs";
 
-// Extension entrypoints are evaluated separately, so the directory is process-global.
-const key = Symbol.for("pi-console.project-memory");
-const globals = globalThis as typeof globalThis & { [key]?: string };
+// Extensions have separate entrypoints, so the service's per-run context is process-global.
+const key = Symbol.for("pi-console.project-run-context");
+const globals = globalThis as typeof globalThis & { [key]?: ProjectRunContext };
+
+export function setProjectRunContext(context?: ProjectRunContext): void { globals[key] = context; }
+export function projectCanPublish(): boolean { return globals[key]?.canPublish === true; }
 
 /** The session's own project memory, readable in every access mode. Undefined while it cannot be reached. */
 export function projectMemory(): string | undefined {
-  try { return globals[key] && realpathSync.native(globals[key]); }
+  const directory = globals[key]?.memory;
+  try { return directory && realpathSync.native(directory); }
   catch { return; }
 }
-export function setProjectMemory(directory: string | undefined): void { globals[key] = directory; }
 
 /** Where this service keeps its projects. */
 function projectsRoot(): string | undefined {

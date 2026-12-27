@@ -17,8 +17,10 @@ type Request = {
   bytes: number;
   /** Entries up to this time count as reported, */
   since?: string;
-  /** and so does each of these with everything before it. */
+  /** and so does each of these with its ancestors on the current branch. */
   reported: Position[];
+  /** Nothing at or before this entry in file order may be reported, on any branch. */
+  projectBaseline?: Position;
   /** The first start. */
   check: boolean;
 };
@@ -66,11 +68,15 @@ function readEntries({ file, bytes }: Request): { header?: SessionHeader; entrie
 }
 
 /** The current branch, and its part that is not reported, both oldest first. Compaction leaves earlier entries in place. */
-function currentBranch(entries: SessionEntry[], { since, reported }: Request): { branch: SessionEntry[]; unreported: SessionEntry[] } {
+function currentBranch(entries: SessionEntry[], { since, reported, projectBaseline }: Request): { branch: SessionEntry[]; unreported: SessionEntry[] } {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const parent = (entry: SessionEntry) => entry.parentId ? byId.get(entry.parentId) : undefined;
   const branch = new Set<SessionEntry>();
   for (let entry = entries.at(-1); entry && !branch.has(entry); entry = parent(entry)) branch.add(entry);
+  const cutoff = projectBaseline ? entries.findIndex(({ id, timestamp }) => id === projectBaseline.id && timestamp === projectBaseline.time) : -1;
+  // After history deletion, a missing anchor cannot be replaced by a timestamp or a shared ancestor.
+  if (projectBaseline && cutoff < 0) return { branch: [...branch].reverse(), unreported: [] };
+  const afterJoin = new Set(entries.slice(cutoff + 1));
   const ends = new Set<SessionEntry>();
   let until = since ? Date.parse(since) : -Infinity;
   for (const { id, time } of reported) {
@@ -83,7 +89,7 @@ function currentBranch(entries: SessionEntry[], { since, reported }: Request): {
   }
   const part: SessionEntry[] = [];
   for (const entry of branch) {
-    if (ends.has(entry) || Date.parse(entry.timestamp) <= until) break;
+    if (!afterJoin.has(entry) || ends.has(entry) || Date.parse(entry.timestamp) <= until) break;
     part.push(entry);
   }
   return { branch: [...branch].reverse(), unreported: part.reverse() };

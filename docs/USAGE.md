@@ -302,7 +302,7 @@ instructions, repositories, settings and a memory that its sessions share.
   shell or web tools.
 - The **hub** is the one host that stores the projects and runs their coordinators.
 
-Projects are optional. Without a hub, every session is under `No project`.
+Projects are optional. If you haven't set up a hub, sessions are listed under `No project`.
 [PROJECTS.md](PROJECTS.md) explains the design, and the
 [service reference](../server/README.md#projects) has the files, limits and exact rules.
 For the browser, see the [web UI](../web/README.md#behavior).
@@ -350,9 +350,10 @@ repos:
 - `checks` is the host for [checks](#check-on-another-host). Both are optional.
 - `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
   or `allowed-push` to also commit and push.
-- `tools` is empty for your default tools. Plain names are the only tools a thread gets;
-  `+name` and `-name` change the defaults. For example, `[+workspace]` turns on the
-  [workspace tool](#bundled-pi-extensions) for this project.
+- An empty `tools` list keeps your defaults. A plain list selects tools by name or `*`
+  pattern; listing `workspace` also selects `check_on_host` for ordinary project threads.
+  A list of `+name` and `-name` entries changes the defaults instead. For example,
+  `[+workspace]` turns on the [workspace tool](#bundled-pi-extensions) for this project.
 
 A project needs no repository. Its threads then start in a directory that pi-console keeps
 for the project on each host.
@@ -384,8 +385,16 @@ Press `n` on a project, or `<leader>pn` in its coordinator. Choose a host, then 
 project's checkouts there or another directory. In a thread, `<leader>pN` opens a new one
 with the same host, directory and project.
 
-`<leader>ga` moves an existing session to a project or to none. What was said before the
-move is not reported to the coordinator.
+`<leader>ga` moves an existing session to a project or to none. Wait until the session is
+idle and has answered any coordinator work already accepted on its host. Ordinary messages
+still waiting for the host are refused if their project membership changed. Check results
+still go to the thread that asked for them.
+
+The new coordinator cannot read replies or receive summaries of entries from before the
+move, even if you switch to an older history branch. Cloning, forking or handing off a thread
+also keeps the copied conversation out of its new reports. If you delete the history entry
+that marks when a thread joined, the host withholds live replies and summaries for that
+membership.
 
 ### Instructions and memory
 
@@ -415,8 +424,11 @@ If the coordinator starts a thread on a host that is offline, the start waits. T
 shows it as `Waiting for <host>`, and it runs when the host returns, never on another host.
 `dd` cancels a waiting start or dismisses a failed one, and Enter shows why it failed.
 
-If the hub is offline, the last known projects are marked `offline`. Threads on connected
-hosts keep working, but you can't open coordinators or change projects.
+If the hub is offline, the last known projects are marked `offline`. You can keep working,
+move sessions between projects or start threads by hand on connected hosts that support
+projects, using the last known project list. Starting in a project's home directory requires
+that host's local copy of the project. Opening coordinators and changing project definitions
+or instructions require the hub.
 
 ### Publish a branch
 
@@ -453,32 +465,11 @@ back as a message. If the host is offline, the check waits for it. Without a nam
 repository's `checks` host is used.
 
 The check has its own worktree with edit access, without your ignored files or installed
-dependencies. If a command needs approval, such as for network access, that thread waits for you.
+dependencies. It uses the project's tool selection with `workspace` and `check_on_host`
+excluded. If a command needs approval, such as for network access, that thread waits for you.
 Its edits are never integrated. When it is done and nobody has it open, its worktree is
 removed and the thread is archived. If the branch was deleted or restarted before the check
 began, nothing is run and the thread that asked is told so.
-
-### Moving from groups to projects
-
-Projects replace session groups. To turn your groups into projects:
-
-1. Update pi-console on every host and [set up the hub](#set-up-the-hub).
-2. On that host, with your other hosts connected, run `pi-console server migrate-projects`.
-   It writes a file with a proposal, prints its path and what would happen to your sessions,
-   and changes nothing else.
-3. Review the file. It has a line for each group, and for each directory with ungrouped
-   sessions, with a project ID or `null` for no project. Check the project IDs, which can't be
-   changed later, and the repositories and paths. To leave sessions without a project, write
-   `null`: a line you delete is proposed again. Run the command again to see the effect of your edits.
-4. Run `pi-console server migrate-projects --apply`.
-5. When another host is connected later, or sessions were busy, do steps 2 to 4 again.
-   Your edits are kept, and new lines are added for you to review.
-
-Sessions keep their history, directory and pin, and their earlier conversation is not
-summarized. To correct a line, change it and apply again: only sessions that this command
-assigned are moved, not those you moved yourself. A session without a project that this
-command never assigned follows its line, even if you took it out of a project by hand, so
-check the preview. For dev, use `pi-console-dev`.
 
 ## tmux integration
 

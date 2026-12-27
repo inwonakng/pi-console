@@ -47,9 +47,12 @@ export class ThreadStore {
     return true;
   }
 
-  /** Whether the thread's session is still to be created. */
-  starting(threadId: string): boolean {
-    return this.database.use((db) => !!db.prepare("SELECT 1 FROM deliveries WHERE id=? AND kind='start' AND state='pending'").get(threadId));
+  /** The accepted start while its session is still to be created. */
+  starting(threadId: string): ThreadStart | undefined {
+    return this.database.use((db) => {
+      const row = db.prepare("SELECT request FROM deliveries WHERE id=? AND kind='start' AND state='pending'").get(threadId);
+      return row && JSON.parse(String(row.request)) as ThreadStart;
+    });
   }
 
   /** Oldest first, so a thread receives its messages in order. */

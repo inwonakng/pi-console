@@ -7,6 +7,7 @@ import { realpathSync } from "node:fs";
 import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { PiInteractions, type InteractionSnapshot, type PiRuntime } from "./pi-interactions.js";
 import { parsePiRecord, type PiEvent, type PiRecord } from "./pi-records.js";
+import type { ThreadToolSelection } from "./project-session.js";
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING = 128;
@@ -29,8 +30,7 @@ export type PiProcessOptions = {
   assignment?: { environment: NodeJS.ProcessEnv; tools?: string[]; promptFile?: string };
   /** Stored session role. A coordinator gets exactly its own tools, whatever the settings say. */
   role?: "coordinator";
-  /** The `tools` list of a project thread's project. */
-  threadTools?: string[];
+  threadTools?: ThreadToolSelection;
   privateEvent?: (event: PiEvent, reply: (value?: string) => void) => boolean;
   /** Fixed, unsaved owner-side workspace cleanup helper; never client-selected. */
   savedSessionHelper?: boolean;
@@ -48,16 +48,32 @@ export type PiProcessOptions = {
 };
 
 /** Plain names are the thread's only tools; a list of `+name` and `-name` entries adjusts the user's defaults. */
-function threadToolArguments(tools: string[]): string[] {
-  if (!/^[+-]/.test(tools[0]!)) {
-    // A check publishes the task workspace, so its tool belongs to the workspace tool.
-    return ["--tools", [...tools, ...(tools.includes("workspace") ? ["check_on_host"] : [])].join(","), ...(tools.some((tool) => /^mcp__|_mcp_resource/.test(tool)) ? [] : ["--no-mcp"])];
+function threadToolArguments({ tools, check }: ThreadToolSelection): string[] {
+  const args: string[] = [];
+  const excluded = new Set<string>();
+  if (tools?.length) {
+    if (!/^[+-]/.test(tools[0]!)) {
+      const selected = !check && tools.includes("workspace") ? [...tools, "check_on_host"] : tools;
+      args.push("--tools", selected.join(","));
+      if (!tools.some((tool) => /^mcp__|_mcp_resource/.test(tool))) args.push("--no-mcp");
+    } else {
+      // The last entry for each name counts. Exclude removed extension tools as well as Pi's own tools.
+      const changes = new Map(tools.map((tool) => [tool.slice(1), tool[0]]));
+      const added: string[] = [];
+      for (const [name, sign] of changes) {
+        if (sign === "+") added.push(`+${name}`);
+        else excluded.add(name);
+      }
+      if (added.length) args.push("--tools", added.join(","));
+    }
   }
-  // As in Pi, the last entry for a name counts. Pi's own `-name` leaves tools that an extension registers, such as pi-console's edit, active.
-  const changes = [...new Map(tools.map((tool) => [tool.slice(1), tool[0]]))];
-  const names = (sign: string) => changes.filter((change) => change[1] === sign).map(([name]) => name);
-  const added = names("+"), removed = names("-");
-  return [...(added.length ? ["--tools", added.map((name) => `+${name}`).join(",")] : []), ...(removed.length ? ["--exclude-tools", removed.join(",")] : [])];
+  // Keep the original selection, even when all selected tools are excluded or a wildcard matches them.
+  if (check) {
+    excluded.add("workspace");
+    excluded.add("check_on_host");
+  }
+  if (excluded.size) args.push("--exclude-tools", [...excluded].join(","));
+  return args;
 }
 
 /** Private host-side JSONL transport. Never expose request() as a frontend API. */
@@ -101,7 +117,7 @@ export class PiProcess {
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);
     if (options.role) args.push("--tools", COORDINATOR_TOOLS.join(","), "--no-mcp");
-    else if (options.threadTools?.length) args.push(...threadToolArguments(options.threadTools));
+    else if (options.threadTools) args.push(...threadToolArguments(options.threadTools));
     if (options.assignment?.tools?.length) args.push("--tools", options.assignment.tools.join(","));
     if (options.assignment?.promptFile) args.push("--append-system-prompt", options.assignment.promptFile);
     const env = { ...options.environment };
