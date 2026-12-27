@@ -309,24 +309,27 @@ For the browser, see the [web UI](../web/README.md#behavior).
 
 ### Set up the hub
 
-Choose a host that is usually on. Update pi-console on all your hosts, then add this to
-`config.yaml` (`config-dev.yaml` for dev) on that host only:
+Choose one machine that is usually on. In `:PiHosts` on that machine, select the built-in
+local host, choose **Make project hub**, then **Restart server**. Or edit its
+[hosts file](#configuration) (`hosts-dev.yaml` for dev, `hosts.yaml` for stable):
 
 ```yaml
-server:
-  projects:
+version: 1
+hosts:
+  - alias: desktop
     hub: true
+  - alias: laptop
+    remote: http://laptop:8444
 ```
 
-Run `pi-console server restart` there. Threads can run on the hub and on every enabled
-host in the hub's own [hosts file](#configuration). To see the projects elsewhere, add
-the hub to the hosts of that machine.
+Set `hub: true` on the entry without `remote` or `root`. If one exists, edit it rather than
+adding another. Restart with `pi-console-dev server restart` (stable: `pi-console server restart`).
+Remove any old `server.projects` section from the general settings file.
 
-- After the update, reopen running frontends and reload web pages.
-- Don't share the hub's config file with other machines, for example through a dotfiles
-  repository. Each of them would become a hub.
-- A version without projects doesn't start while `server.projects` or `thread-report` is set.
-  Remove both before you go back to one.
+On other machines, add the hub as a normal remote host. They discover its role when they
+connect. Aliases can differ. Keep each machine's hosts file local; the general settings
+file can be shared. The hub sends every project's settings, instructions and memory to
+all enabled remote execution hosts in its own list. Keep separate networks' lists apart.
 
 ### Create a project
 
@@ -555,9 +558,9 @@ time, detach and reattach existing tmux clients. Graphics need the
 
 ## Configuration
 
-Client-local hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/pi-console/hosts.yaml`.
+Machine-specific hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/pi-console/hosts.yaml`.
 Dev uses `hosts-dev.yaml` in the same directory. Add hosts directly in the file
-or use `:PiHosts` to manage connections. Saved file changes are picked up automatically:
+or use `:PiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
 
 ```yaml
 version: 1

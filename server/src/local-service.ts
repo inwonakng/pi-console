@@ -16,10 +16,11 @@ import { CommandError } from "./session-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
-import { endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { defaultRoot, endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceRestart } from "./service-restart.js";
 import { planInstall } from "./service-install.js";
 import { RexHost } from "./rex-host.js";
+import { localProjectHub } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
 
@@ -56,7 +57,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const webSettings = settings.server?.webui;
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
-  const owner = await HostOwner.open({ ...options, projectHub: settings.server?.projects?.hub });
+  const projectHub = options.root === defaultRoot(options.channel) && localProjectHub(options.channel);
+  const owner = await HostOwner.open({ ...options, projectHub });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   const rexHost = new RexHost();
   void rexHost.current();

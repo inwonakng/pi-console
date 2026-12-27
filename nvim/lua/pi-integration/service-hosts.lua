@@ -72,6 +72,7 @@ local function normalize(data)
 		assert(target.enabled == nil or type(target.enabled) == "boolean", prefix .. "enabled must be boolean")
 		assert(target.host_id == nil or type(target.host_id) == "string" and target.host_id ~= "", prefix .. "invalid legacy host_id")
 		target.key = target_key(target)
+		assert(target.hub == nil or target.key == "local" and type(target.hub) == "boolean", prefix .. "hub must be a boolean on the built-in local host only")
 		assert(not seen[target.key], prefix .. "duplicate endpoint")
 		seen[target.key] = true
 		target.alias = target.alias and target.alias:match("%S") and target.alias or target.remote or target.root or "localhost"
@@ -83,7 +84,7 @@ local function config()
 	return normalize(store.load("hosts", initial, "config"))
 end
 local function public_target(target)
-	return { alias = target.alias, remote = target.remote, root = target.root, enabled = target.enabled }
+	return { alias = target.alias, remote = target.remote, root = target.root, enabled = target.enabled, hub = target.hub }
 end
 local function update(callback)
 	local ok, err = store.update("hosts", initial, function(data)
@@ -111,7 +112,9 @@ local function persist(target, previous_key)
 		for i, saved in ipairs(data.hosts) do
 			if saved.key == (previous_key or target_key(target)) then index = i end
 		end
-		data.hosts[index or (#data.hosts + 1)] = vim.deepcopy(target)
+		local saved = vim.deepcopy(target)
+		if saved.key == "local" then saved.hub = index and data.hosts[index].hub end
+		data.hosts[index or (#data.hosts + 1)] = saved
 		return true
 	end)
 end
@@ -538,7 +541,7 @@ local function hub_host()
 			warned_hubs = key
 			vim.schedule(function()
 				notify("More than one connected host is a projects hub: " .. table.concat(names, ", ") .. ". Showing the projects of "
-					.. names[1] .. ". Keep server.projects.hub on one host only.")
+					.. names[1] .. ". Set hub: true on only one local host.")
 			end)
 		end
 	end
@@ -598,7 +601,7 @@ end
 -- the hub did not answer. Returns the connection; closing it deliberately drops the callback.
 function M.hub_request(method, payload, callback)
 	local hub = hub_host()
-	if not hub then return callback(false, { message = "No connected host is a projects hub. Set server.projects.hub on one host." }) end
+	if not hub then return callback(false, { message = "No connected host is a projects hub. Choose a local project hub in :PiHosts and restart its server." }) end
 	if not hub.connected then
 		return callback(false, { message = "The projects hub " .. hub.alias .. " is not connected; projects can't be opened or changed." })
 	end
@@ -1356,6 +1359,7 @@ local function confirm_target(target, previous)
 end
 local function edit(previous)
 	local target = previous and vim.deepcopy(previous.target) or {}
+	if previous and previous.key == "local" then return confirm_target(target, previous) end
 	vim.ui.input({ prompt = "Host alias (optional): ", default = target.alias or "" }, function(alias)
 		if not alias or alias:find("%c") then return end
 		target.alias = vim.trim(alias)
@@ -1497,9 +1501,28 @@ local function last_restart(host)
 		notify(restart_message(host, receipt))
 	end)
 end
+local function set_hub(enabled)
+	local label = enabled and "Make project hub" or "Stop being project hub"
+	local prompt = enabled and "Run coordinators here and copy project settings and memory to enabled remote hosts? Choose only one hub."
+		or "Stop running coordinators here? Project files stay on this machine."
+	vim.ui.select({ label, "Cancel" }, { prompt = prompt }, function(choice)
+		if choice ~= label then return end
+		if update(function(data)
+			for _, target in ipairs(data.hosts) do
+				if target.key == "local" then target.hub = enabled or nil; return true end
+			end
+			if enabled then table.insert(data.hosts, { hub = true }) end
+			return true
+		end) then
+			M.refresh()
+			tell("Restart the local server to apply the project hub setting.")
+		end
+	end)
+end
 function M.picker(on_attach)
 	pick_host(function(host)
 		local actions = { "Connect/retry", "Disconnect", "Restart server", "Last server restart", "Edit alias", "Edit / confirm identity", "Forget" }
+		if host.key == "local" then table.insert(actions, host.target.hub and "Stop being project hub" or "Make project hub") end
 		if on_attach then table.insert(actions, 1, "Attach current frontend") end
 		vim.ui.select(actions, { prompt = host.alias }, function(action)
 			if action == "Attach current frontend" then
@@ -1531,6 +1554,8 @@ function M.picker(on_attach)
 				end
 			elseif action == "Restart server" then restart_server(host, false)
 			elseif action == "Last server restart" then last_restart(host)
+			elseif action == "Make project hub" then set_hub(true)
+			elseif action == "Stop being project hub" then set_hub(false)
 			elseif action == "Edit alias" then
 				vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
 					if not alias or vim.trim(alias) == "" or alias:find("%c") then return end

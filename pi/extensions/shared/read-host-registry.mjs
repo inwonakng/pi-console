@@ -20,12 +20,10 @@ function load(path, privateState) {
 	return readFileSync(path, "utf8");
 }
 
-/** Read-only counterpart of frontend-store/service-hosts. Reload on every call. */
-export function readHostRegistry(channel, includeLocal = false) {
+function hostEntries(channel) {
 	if (channel !== "stable" && channel !== "dev") throw new Error("Invalid frontend channel");
 	const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-	const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-	if (!isAbsolute(config) || !isAbsolute(state)) throw new Error("Frontend XDG roots must be absolute");
+	if (!isAbsolute(config)) throw new Error("XDG_CONFIG_HOME must be absolute");
 	const source = load(join(config, "pi-console", channel === "dev" ? "hosts-dev.yaml" : "hosts.yaml"), false);
 	let data = { version: 1, hosts: [] };
 	if (source !== undefined) {
@@ -34,19 +32,38 @@ export function readHostRegistry(channel, includeLocal = false) {
 		if (problem) throw problem;
 		data = document.toJS();
 	}
+	if (!mapping(data) || data.version !== 1 || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
+	let local;
+	for (const target of data.hosts) {
+		if (!mapping(target)) throw new Error("Invalid host entry");
+		if (target.remote === undefined && target.root === undefined) {
+			if (local) throw new Error("Duplicate local host entry");
+			if (target.hub !== undefined && typeof target.hub !== "boolean") throw new Error("Local host hub must be a boolean");
+			local = target;
+		} else if (target.hub !== undefined) throw new Error("Only the built-in local host can set hub");
+	}
+	return { hosts: data.hosts, local };
+}
+
+/** Server startup needs the local role, not the frontend's saved identity pins. */
+export function localProjectHub(channel) {
+	return hostEntries(channel).local?.hub === true;
+}
+
+/** Read-only counterpart of frontend-store/service-hosts. Reload on every call. */
+export function readHostRegistry(channel, includeLocal = false) {
+	const { hosts, local } = hostEntries(channel);
+	const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+	if (!isAbsolute(state)) throw new Error("XDG_STATE_HOME must be absolute");
 	const pinsSource = load(join(state, "pi-console", "frontend", channel, "host-identities.json"), true);
 	const pins = pinsSource === undefined ? {} : JSON.parse(pinsSource);
 	if (!mapping(pins) || Object.values(pins).some((identity) => typeof identity !== "string" || !identity)) {
 		throw new Error("Invalid saved host identities");
 	}
-	if (!mapping(data) || data.version !== 1 || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
-	if (includeLocal && !data.hosts.some(host => mapping(host) && host.remote === undefined && host.root === undefined)) {
-		data.hosts.unshift({});
-	}
+	if (includeLocal && !local) hosts.unshift({});
 	const seen = new Set();
-	return data.hosts.map((target) => {
-		if (!mapping(target)
-			|| target.remote !== undefined && (typeof target.remote !== "string" || !target.remote.trim())
+	return hosts.map((target) => {
+		if (target.remote !== undefined && (typeof target.remote !== "string" || !target.remote.trim())
 			|| target.root !== undefined && (typeof target.root !== "string" || !isAbsolute(target.root) || target.root.includes("\0"))
 			|| target.remote !== undefined && target.root !== undefined
 			|| target.alias !== undefined && (typeof target.alias !== "string" || /[\x00-\x1f\x7f]/.test(target.alias))

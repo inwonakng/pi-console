@@ -13,9 +13,6 @@ server:
   port: 8444
   webui:
     enabled: false
-  # Store projects and run their coordinators here. One host only; older builds reject this.
-  # projects:
-  #   hub: true
 
 notifications:
   # enabled | disabled

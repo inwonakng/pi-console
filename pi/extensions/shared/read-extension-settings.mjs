@@ -95,7 +95,7 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 
 		if (Object.hasOwn(root, "server")) {
 			const server = requireMapping(root.server, "server");
-			requireKnownKeys(server, ["port", "webui", "projects"], "server");
+			requireKnownKeys(server, ["port", "webui"], "server");
 			settings.server = {};
 			if (Object.hasOwn(server, "port")) {
 				if (!Number.isInteger(server.port) || server.port < 1 || server.port > 65535) {
@@ -110,15 +110,6 @@ export function readExtensionSettings(channel = process.env.PI_CONSOLE_CHANNEL) 
 				if (Object.hasOwn(webui, "enabled")) {
 					if (typeof webui.enabled !== "boolean") throw new Error("server.webui.enabled must be a boolean");
 					settings.server.webui.enabled = webui.enabled;
-				}
-			}
-			if (Object.hasOwn(server, "projects")) {
-				const projects = requireMapping(server.projects, "server.projects");
-				requireKnownKeys(projects, ["hub"], "server.projects");
-				settings.server.projects = {};
-				if (Object.hasOwn(projects, "hub")) {
-					if (typeof projects.hub !== "boolean") throw new Error("server.projects.hub must be a boolean");
-					settings.server.projects.hub = projects.hub;
 				}
 			}
 		}

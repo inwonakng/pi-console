@@ -205,8 +205,6 @@ cat > "$XDG_CONFIG_HOME/pi-console/$config_name" <<'EOF'
 server:
   webui:
     enabled: true
-  projects:
-    hub: true
 access-mode:
   write-paths: []
 EOF
@@ -214,6 +212,7 @@ EOF
 cat > "$XDG_CONFIG_HOME/pi-console/$hosts_name" <<'EOF'
 version: 1
 hosts:
+  - hub: true
   - alias: laptop
     remote: http://127.0.0.1:9
     host_id: 00000000-0000-4000-8000-000000000000

@@ -208,7 +208,7 @@ function hubChanged(hostId) {
 async function hubRequest(method, payload, hostId, timeout) {
   const hub = projectHubs()[0], changed = hubChanged(hostId);
   if (changed) throw new Error(changed);
-  if (!hub) throw new Error("No connected host is a projects hub. Set server.projects.hub on one host.");
+  if (!hub) throw new Error("No connected host is a projects hub. Set hub: true on one local host in its hosts file and restart that server.");
   if (!hub.online) throw new Error(`The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
   return hub.host.client.request(method, payload, timeout);
 }
@@ -931,7 +931,7 @@ function renderHubStatus() {
   const offline = Boolean(hub && !hub.online && !starting);
   const online = hubs.filter(item => item.online);
   const message = offline ? `The projects hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
-    : online.length > 1 ? `More than one connected host is a projects hub: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Keep server.projects.hub on one host only.` : "";
+    : online.length > 1 ? `More than one connected host is a projects hub: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Set hub: true on only one local host.` : "";
   if ($("hub-status").textContent !== message) $("hub-status").textContent = message;
   return { hub, offline };
 }
@@ -1743,7 +1743,7 @@ function sessionProjectIssue(host, row) {
   return row.role === "coordinator" ? "A project's coordinator can't be moved to another project."
     : row.check ? "A check stays in its project."
     : !supports(host, "projects") ? `${host.alias} does not support projects. Update it first.`
-    : !projectHubs().length ? "No connected host is a projects hub. Set server.projects.hub on one host." : "";
+    : !projectHubs().length ? "No connected host is a projects hub. Set hub: true on one local host in its hosts file and restart that server." : "";
 }
 async function organizeSession(host, id, change) {
   if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this session.");

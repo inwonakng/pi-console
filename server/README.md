@@ -630,19 +630,21 @@ by the current service epoch and an explicit boolean `force`; it is not a Pi RPC
 
 #### Projects
 
-[PROJECTS.md](../docs/PROJECTS.md) describes the design. One host is the hub. Set this in
-its `config.yaml` (`config-dev.yaml` for dev), then restart the service.
+[PROJECTS.md](../docs/PROJECTS.md) describes the design. Choose one hub per connected set of
+hosts. Set `hub: true` in that machine's `hosts.yaml` (`hosts-dev.yaml` for dev), on the built-in
+local entry without `remote` or `root`. The default service reads its role at startup. Restart
+it after a role change. A separate `--root` profile does not inherit the role. The local entry's
+`enabled` flag controls frontend connections independently of the service role.
 
 ```yaml
-server:
-  projects:
+version: 1
+hosts:
+  - alias: desktop
     hub: true
 ```
 
-- **Older builds:** a build without projects does not start while `server.projects` or
-  `thread-report` is set. Upgrade before setting them, and remove both before going back.
-- **Shared config:** do not share the hub's config file with other machines, for example
-  through a dotfiles repository. Each of them would become a hub.
+Other hosts list this machine as an ordinary remote. Only the hosts file needs to differ
+between machines. Remove any previous `server.projects` section from `config.yaml` or `config-dev.yaml`.
 
 Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
 live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are

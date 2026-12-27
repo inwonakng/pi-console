@@ -10,7 +10,6 @@ export interface ExtensionSettings {
 	server?: {
 		port?: number;
 		webui?: { enabled?: boolean };
-		projects?: { hub?: boolean };
 	};
 	notifications?: {
 		default?: "enabled" | "disabled";

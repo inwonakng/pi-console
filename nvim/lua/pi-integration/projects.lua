@@ -44,7 +44,7 @@ function M.move(entry)
 	if not entry then return notify("Select a conversation first") end
 	if not entry.session_id then return notify("Wait for the session to be created first") end
 	local projects = hosts.projects()
-	if not projects then return notify("No connected host is a projects hub. Set server.projects.hub on one host.") end
+	if not projects then return notify("No connected host is a projects hub. Choose a local project hub in :PiHosts and restart its server.") end
 	local choices, known = { { name = "No project" } }, hosts.project(entry.project_id) ~= nil
 	for _, project in ipairs(projects) do
 		if not project.archived and not project.error then table.insert(choices, project) end
