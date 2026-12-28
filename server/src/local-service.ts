@@ -15,6 +15,7 @@ import { RemoteNotifications } from "./remote-notifications.js";
 import { DesktopNotifications } from "./desktop-notifications.js";
 import { WebPushNotifications } from "./web-push.js";
 import type { SessionSubscription } from "./session-subscription.js";
+import { projectSettingsDraft, projectTools } from "./project-definition.js";
 import { CommandError } from "./session-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
@@ -374,7 +375,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           }
           case "host.directories": {
-            exact(p, ["serviceEpoch", "path", "projectId", "offset"]);
+            exact(p, ["serviceEpoch", "path", "projectId", "offset", "origin"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; select a directory again");
             const { serviceEpoch: _epoch, ...query } = p;
             result = await owner.directories(query, () => {
@@ -387,9 +388,16 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             await owner.organize(p, remoteAdmission);
             result = {};
             break;
-          case "project.read":
-            exact(p, ["projectId", "memory"]);
-            result = await owner.readProject(p.projectId, p.memory);
+          case "project.read": {
+            exact(p, ["projectId", "memory", "editor"]);
+            if (p.editor !== undefined && typeof p.editor !== "boolean") throw new CommandError("invalid_command", "Expected a boolean editor flag");
+            const project = await owner.readProject(p.projectId, p.memory);
+            result = p.editor ? { ...project, toolSuggestions: projectTools } : project;
+            break;
+          }
+          case "project.settings":
+            exact(p, ["draft"]);
+            result = projectSettingsDraft(p.draft);
             break;
           case "project.edit": result = await owner.editProject(p, remoteAdmission); break;
           case "project.coordinator":

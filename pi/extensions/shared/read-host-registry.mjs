@@ -67,9 +67,9 @@ function registryDocument(source) {
 
 function hostEntries(channel) {
 	const source = load(registryPath(channel), false);
-	let data = { version: 1, hosts: [] };
+	let data = { hosts: [] };
 	if (source !== undefined) data = registryDocument(source).toJS();
-	if (!mapping(data) || data.version !== 1 || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
+	if (!mapping(data) || (data.version !== undefined && data.version !== 1) || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
 	let local;
 	for (const target of data.hosts) {
 		if (!mapping(target)) throw new Error("Invalid host entry");
@@ -156,7 +156,10 @@ export function clearPeerIdentity(channel, endpoint) {
 			}
 			if (changed) replace(JSON.stringify(pins) + "\n");
 		});
-		if (document.deleteIn(["hosts", index, "host_id"])) replace(String(document));
+		if (document.deleteIn(["hosts", index, "host_id"])) {
+			document.delete("version");
+			replace(String(document));
+		}
 	});
 }
 

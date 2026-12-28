@@ -210,7 +210,6 @@ access-mode:
 EOF
 # A host that is never online, for the waiting start. Nothing listens on this port.
 cat > "$XDG_CONFIG_HOME/pi-console/$hosts_name" <<'EOF'
-version: 1
 hosts:
   - hub: true
   - alias: laptop

@@ -256,7 +256,7 @@ export class ProjectStore {
       }) === contentRevision) return { current: true };
       if (!content) return { current: false };
       const { definition, instructions, memories } = content;
-      const source = this.encode("", { version: 1, ...definition });
+      const source = this.encode("", definition);
       const summaries = memories.map(({ name, content }) => {
         const summary = memorySummary(content);
         if (!summary) throw new CommandError("invalid_command", "A mirrored memory has no summary");
@@ -311,7 +311,7 @@ export class ProjectStore {
     const exists = () => new CommandError("resource_conflict", "A project with this ID already exists");
     if (await lstat(join(this.root, id)).catch((error: unknown) => { if (!missing(error)) throw error; })) throw exists();
     const colors = this.summaries().flatMap((project) => "color" in project ? [project.color] : []);
-    const source = this.encode("", { version: 1, name, color: leastUsedColor(colors), merge: "ask", tools: [], repos: [], ...settings });
+    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", tools: [], repos: [], ...settings });
     // Publish a complete directory in one rename.
     const temporary = join(this.root, `.create-${randomUUID()}`);
     try {
@@ -330,7 +330,7 @@ export class ProjectStore {
 
   /** Validate the exact text to be stored before it replaces a readable file. */
   private encode(source: string, changes: Record<string, unknown>): string {
-    const text = updateYaml(source, changes);
+    const text = updateYaml(source, { ...changes, version: undefined });
     if (Buffer.byteLength(text) > DEFINITION_BYTES) throw new CommandError("resource_limit", `project.yaml would exceed ${DEFINITION_BYTES / 1024} KiB`);
     projectDefinition(parseYaml(text));
     return text;

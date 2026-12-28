@@ -1,3 +1,4 @@
+import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { resolve } from "node:path";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
@@ -45,7 +46,7 @@ function knownKeys(value: Record<string, unknown>, keys: string[], path: string)
 }
 
 /** Errors here never quote rejected text: a remote may contain a credential. */
-function validRemote(value: unknown): value is string {
+export function validRemote(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048 || /[\s\p{Cc}\\]/u.test(value)) return false;
   if (!value.includes("://")) return /^(?:\w[\w.-]*@)?[A-Za-z0-9][\w.-]*:(?!:)[^@]+$/.test(value);
   let url: URL;
@@ -93,11 +94,34 @@ function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
 export function projectDefinition(value: unknown): ProjectDefinition {
   if (!object(value)) fail("must be a mapping");
   knownKeys(value, ["version", "archived", ...settingKeys], "settings");
-  if (value.version !== 1) fail("version must be 1");
+  if (value.version !== undefined && value.version !== 1) fail("unsupported legacy project version");
   if (value.name === undefined || value.color === undefined) fail("name and color are required");
   if (value.archived !== undefined && typeof value.archived !== "boolean") fail("archived must be true or false");
   return { merge: "ask", tools: [], repos: [], ...settings(value) as Pick<ProjectSettings, "name" | "color">,
     ...(value.archived ? { archived: true } : {}) };
+}
+
+// Suggestions only: extensions and MCP servers can provide other names.
+export const projectTools = {
+  read: "Read files", edit: "Edit files", write: "Write files", bash: "Run shell commands",
+  workspace: "Work in an isolated Git checkout", check_on_host: "Run checks on another host",
+  spawn: "Start workers", spawn_control: "Manage workers", team: "Message teammates",
+  question: "Ask a question", todowrite: "Track tasks", codemode: "Combine tool calls in JavaScript",
+  web_search: "Search the web", web_fetch: "Read a web page",
+};
+
+/** Convert an unsaved editor draft without giving the browser a second YAML parser. */
+export function projectSettingsDraft(input: unknown): ProjectSettings | { yaml: string } {
+  const decoding = typeof input === "string";
+  let value = input;
+  if (decoding) {
+    if (Buffer.byteLength(input) > 65536) fail("Settings exceed 64 KiB");
+    try { value = parseYaml(input); } catch (error) { fail("Invalid YAML: " + (error as Error).message); }
+  }
+  if (!object(value)) fail("Expected a settings mapping");
+  knownKeys(value, settingKeys, "settings");
+  const parsed = projectDefinition(value);
+  return decoding ? parsed : { yaml: updateYaml("", parsed) };
 }
 
 export function projectEdit(value: Record<string, unknown>): ProjectEdit {

@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { validRemote } from "./project-definition.js";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats, type Dirent } from "node:fs";
 import { lstat, open, opendir, realpath, stat, type FileHandle } from "node:fs/promises";
@@ -569,11 +572,21 @@ async function completionEntries(path: string, check: () => void, include?: (ent
   return { path: resolve(path), canonical: listed.path, entries };
 }
 
-/** Resolve home paths on this owner, never against the frontend's filesystem.
- * Entries are absolute child directory paths; no file names or contents escape. */
-export async function completeDirectory(input: unknown, check: () => void): Promise<{ path: string; entries: string[]; nextOffset: number | null }> {
+// Only inspect the selected checkout. Never expand includes, contact the remote or return credentials.
+async function checkoutOrigin(path: string): Promise<string | undefined> {
+  try {
+    await lstat(join(path, ".git"));
+    const { stdout } = await promisify(execFile)("git", ["config", "--local", "--no-includes", "--get", "remote.origin.url"],
+      { cwd: path, timeout: 2000, maxBuffer: 4096 });
+    const url = stdout.trim();
+    if (validRemote(url)) return url;
+  } catch { /* No usable origin. The user can still supply a remote. */ }
+}
+
+/** Resolve home paths on this owner, never against the frontend's filesystem. */
+export async function completeDirectory(input: unknown, check: () => void): Promise<{ path: string; entries: string[]; nextOffset: number | null; origin?: string }> {
   return limited(check, async () => {
-    if (!exact(input, ["path", "offset"]) || !pathString(input.path) || !offset(input.offset)) {
+    if (!exact(input, ["path", "offset", "origin"]) || (input.origin !== undefined && input.origin !== true) || !pathString(input.path) || !offset(input.offset)) {
       refuse("resource_payload", "Directory completion requires an absolute or ~/ path and optional offset");
     }
     const expanded = input.path === "~" ? homedir()
@@ -584,7 +597,9 @@ export async function completeDirectory(input: unknown, check: () => void): Prom
     const start = (input.offset as number | undefined) ?? 0;
     if (start > directories.length) refuse("resource_offset", "Completion offset is beyond the directory page");
     const page = directories.slice(start, start + PAGE_SIZE).map((entry) => join(path, entry.name));
-    return { path, entries: page, nextOffset: start + page.length < directories.length ? start + page.length : null };
+    const origin = input.origin ? await checkoutOrigin(path) : undefined;
+    check();
+    return { path, entries: page, nextOffset: start + page.length < directories.length ? start + page.length : null, origin };
   });
 }
 

@@ -7,7 +7,7 @@ local hosts, started, timer = {}, false, nil
 local forgotten_explicit = {}
 local reminder_checked = {}
 local pending_deletions = {}
-local initial = { version = 1, hosts = {} }
+local initial = { hosts = {} }
 local peer_endpoints = {}
 local function peer_endpoint(remote)
 	if not peer_endpoints[remote] then peer_endpoints[remote] = store.yaml("peer-endpoint", remote) end
@@ -68,8 +68,9 @@ local function identities()
 	return data
 end
 local function normalize(data, for_write)
-	assert(type(data) == "table" and data.version == 1 and type(data.hosts) == "table" and vim.islist(data.hosts),
+	assert(type(data) == "table" and (data.version == nil or data.version == 1) and type(data.hosts) == "table" and vim.islist(data.hosts),
 		"Invalid hosts file: " .. store.path("hosts", "config"))
+	data.version = nil
 	local saved, seen = identities(), {}
 	for i, target in ipairs(data.hosts) do
 		local prefix = "Invalid host entry " .. i .. ": "

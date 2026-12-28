@@ -404,7 +404,7 @@ function M.open(config)
 		control_selected("toggle_notifications")
 	end, "Toggle selected conversation notifications")
 	map("<leader>s", function() require("pi-integration.service-hosts").history_picker() end, "Pick session")
-	map("<leader>gs", function()
+	map("<leader>Ps", function()
 		local node = selected()
 		if not node then
 			require("pi-integration.logs").notify("Select a project or conversation first", vim.log.levels.WARN, { title = "Pi overview" })

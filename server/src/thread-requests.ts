@@ -188,5 +188,5 @@ export function projectMirror(value: unknown): ProjectMirror {
     if (!validMemoryName(memory.name) || names.has(memory.name) || !text(memory.content, MEMORY_BYTES)) fail("Invalid memory");
     names.add(memory.name);
   }
-  return { projectId, contentRevision, content: { definition: projectDefinition({ version: 1, ...definition }), instructions, memories } };
+  return { projectId, contentRevision, content: { definition: projectDefinition(definition), instructions, memories } };
 }

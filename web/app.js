@@ -4,7 +4,7 @@ import { renderMarkdown } from "./markdown.js";
 import { snapshotQuery, mergeSnapshot } from "./snapshot.js";
 import { exportDiagnostics, clearDiagnostics, recordDiagnostic } from "./diagnostics.js";
 import { setupNotifications } from "./notifications.js";
-import { setupProjects, projectMessageLabel, projectName, projectPalette, projectProblems } from "./projects.js";
+import { setupProjects, projectMessageLabel, projectName, projectProblems } from "./projects.js";
 import { buildHistoryTree, historyText, historyTitle, historyView, isTurn } from "./history-tree.js";
 
 const $ = id => document.getElementById(id);
@@ -240,7 +240,14 @@ function toast(message) {
   $("stop-notices").append(node);
   setTimeout(() => node.remove(), 12000);
 }
-const projects = setupProjects({ request: hubRequest, toast });
+const projects = setupProjects({ request: hubRequest, toast,
+  hosts: () => overviewHosts().map(host => ({ id: lastKnown(host)?.hostId, alias: host.alias })).filter(host => host.id),
+  directories(id, query) {
+    const host = uniqueHosts().find(host => host.hostId === id && hostOnline(host));
+    if (!host) throw new Error("Connect to this host for directory suggestions and remote detection.");
+    return host.client.request("host.directories", { serviceEpoch: host.hello.serviceEpoch, ...query });
+  },
+});
 const keyOf = (host, row) => sessionKey(host.hostId || cachedHost(host)?.hostId, row.id);
 const findSessionEntry = key => [...$("session-list").querySelectorAll(".session-entry")].find(entry => entry.dataset.key === key);
 let sessionDrag, revealedSession, sessionActionsTarget, projectActionsTarget;
@@ -1314,7 +1321,7 @@ function showProjectActions(id) {
     choices.push(action("Open coordinator", () => openProject(id, hub.hostId), !editable || project.archived),
       action("New thread", () => showCreate({ projectId: id }), Boolean(project.error || project.archived) || !uniqueHosts().some(hostOnline)),
       action("Edit instructions", () => projects.showEditor(project, "instructions", hub.hostId), !editable || project.archived),
-      action("Rename project", () => projects.showEditor(project, "name", hub.hostId), !editable || project.archived),
+      action("Project settings", () => projects.showEditor(project, "settings", hub.hostId), !editable || project.archived),
       action("Move up", () => moveProject(id, -1), !neighboringProject(id, -1)),
       action("Move down", () => moveProject(id, 1), !neighboringProject(id, 1)),
       action(project.archived ? "Unarchive project" : "Archive project", () => listAction(async () => {
@@ -1322,26 +1329,6 @@ function showProjectActions(id) {
         await projects.change(id, { action: "archive", archived: !project.archived }, hub.hostId);
       }), !editable));
   } else choices.push(action("New session here", () => showCreate(), !uniqueHosts().some(hostOnline)));
-  const colorable = editable && !project?.archived;
-  const pickColor = color => { dialog.close(); void perform(() => projects.change(id, { action: "update", color }, hub.hostId)); };
-  const swatches = projectPalette.map(([label, color]) => {
-    const swatch = button("", () => pickColor(color), !colorable, "project-swatch");
-    swatch.style.setProperty("--swatch", color);
-    swatch.setAttribute("aria-label", label);
-    swatch.title = `${label} ${color}`;
-    swatch.setAttribute("aria-pressed", String(color === project?.color));
-    return swatch;
-  });
-  const custom = document.createElement("input");
-  custom.type = "color";
-  custom.className = "project-custom-color";
-  custom.value = hexColor(project?.color) ? project.color : "#8caaee";
-  custom.disabled = !colorable;
-  custom.title = "Custom color";
-  custom.setAttribute("aria-label", "Custom color");
-  custom.addEventListener("change", () => pickColor(custom.value.toLowerCase()));
-  $("project-actions-colors").replaceChildren(...swatches, custom);
-  $("project-actions-colors").hidden = !project;
   $("project-actions-name").textContent = name;
   $("project-actions-status").textContent = !project ? "" : !online ? `The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
     : project.error ? `Invalid on the hub; repair its files there: ${project.error}`

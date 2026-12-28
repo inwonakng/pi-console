@@ -116,12 +116,13 @@ Archived entries are read-only in this picker.
 
 The folder button beside the host filter creates a project. Tap a project to open its
 coordinator, which the hub creates or resumes if needed; the arrow beside it collapses
-the project. Its **...** menu starts a thread by hand, edits the instructions, name and
-color, moves it in the list, and archives it. Archived projects are at the end of the
+the project. Its **...** menu starts a thread by hand, edits instructions and settings,
+moves the project in the list, and archives it. Archived projects are at the end of the
 list, and also in place while one of their threads runs. If the instructions changed on
 the hub meanwhile, your text stays and the current version is shown below it. Unsaved
-text survives closing the dialog, but not a page reload. Repositories, tools, the merge
-setting and memories are changed in Neovim or in the project's files.
+text survives closing the dialog, but not a page reload. In **Project settings**, edit the name, color, integration, tools and repositories or
+choose **Edit as YAML**. Add a checkout to browse directories on a host and fill an
+empty remote from its Git origin. Edit memories in Neovim or in the project's files.
 
 If the hub disconnects while the page is open, the overview shows the last known projects. On connected hosts that
 support projects, you can keep working in threads, move sessions between projects or start

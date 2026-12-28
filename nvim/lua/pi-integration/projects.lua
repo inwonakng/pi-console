@@ -13,8 +13,8 @@ local function clean(text) return (tostring(text):gsub("%c", " ")) end
 
 function M.label(project) return clean(project.name or project.id or project.projectId) end
 
-local function read(id, callback)
-	hosts.hub_request("project.read", { projectId = id }, function(ok, result)
+local function read(id, callback, editor)
+	hosts.hub_request("project.read", { projectId = id, editor = editor }, function(ok, result)
 		if ok then callback(result) else notify(result.message) end
 	end)
 end
@@ -31,12 +31,6 @@ local function editable(id)
 	if not project then notify("Select a project or one of its threads first")
 	elseif project.error then notify("Project " .. id .. " is invalid; repair its files on the hub: " .. project.error)
 	else return project end
-end
-
-local function update(id, fields)
-	read(id, function(current)
-		edit(vim.tbl_extend("force", { action = "update", projectId = id, expectedRevision = current.revision }, fields))
-	end)
 end
 
 -- Move a session to a project or to none.
@@ -60,22 +54,6 @@ function M.move(entry)
 		if not choice then return end
 		local ok, err = hosts.organize({ action = "project", projectId = choice.id or vim.NIL }, entry)
 		if not ok then notify(err) end
-	end)
-end
-
-function M.recolor(id)
-	local project = editable(id)
-	if not project then return end
-	require("pi-integration.project-colors").pick(M.label(project), project.color, function(_, err) notify(err) end,
-		function(color) update(id, { color = color }) end)
-end
-
-function M.rename(id)
-	local project = editable(id)
-	if not project then return end
-	vim.ui.input({ prompt = "Rename project: ", default = project.name }, function(name)
-		name = name and vim.trim(name)
-		if name and name ~= "" and name ~= project.name then update(id, { name = name }) end
 	end)
 end
 
@@ -103,7 +81,7 @@ function M.create()
 					answer = answer and vim.trim(answer)
 					if not answer or answer == "" then return end
 					edit({ action = "create", projectId = answer, name = name }, function(ok, result)
-						if ok then notify("Project " .. name .. " created. <leader>ge adds its repositories, <leader>gi its instructions.", vim.log.levels.INFO)
+						if ok then notify("Project " .. name .. " created. <leader>Pe adds its repositories, <leader>Pi its instructions.", vim.log.levels.INFO)
 						elseif result.code == "resource_conflict" then vim.schedule(function() ask_id(answer, "ID already exists") end)
 						-- The message says whether the name or the ID is at fault.
 						elseif result.code == "invalid_command" then vim.schedule(function() ask_name(name, answer, clean(result.message)) end)
@@ -123,7 +101,7 @@ function M.archive(id)
 	local archived = not project.archived
 	local label = archived and "Archive project" or "Unarchive project"
 	vim.ui.select({ label, "Cancel" }, { prompt = label .. " " .. M.label(project) .. "?"
-		.. (archived and " Its threads keep running and its reports wait. <leader>gu brings it back." or "") }, function(choice)
+		.. (archived and " Its threads keep running and its reports wait. <leader>Pu brings it back." or "") }, function(choice)
 		if choice ~= label then return end
 		read(id, function(current)
 			edit({ action = "archive", projectId = id, expectedRevision = current.revision, archived = archived })
@@ -192,13 +170,27 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		vim.api.nvim_buf_set_name(buf, name)
 		-- Wiping on close makes :q refuse while there are unsaved changes.
 		vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "wipe", false
-		local function load(lines)
-			vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines or to_lines(render(project)))
-			vim.bo[buf].modified = lines ~= nil
+		local form
+		local title = " " .. kind:gsub("^%l", string.upper) .. " of " .. M.label(project):gsub("%%", "%%%%")
+		local function input_lines()
+			return form and to_lines(render(form.draft)) or vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 		end
-		load(draft and draft.value.input_lines)
-		vim.bo[buf].filetype = filetype
-		vim.wo[win].winbar = " " .. kind:gsub("^%l", string.upper) .. " of " .. M.label(project):gsub("%%", "%%%%") .. "  :w save  :q close"
+		local function load(lines)
+			if form then form.close(); form = nil end
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines or to_lines(render(project)))
+			vim.bo[buf].filetype, vim.bo[buf].modified = filetype, lines ~= nil
+			if vim.api.nvim_win_is_valid(win) then vim.wo[win].winbar = title .. "  :w save  :q close" end
+		end
+		local function raw()
+			if not form then return end
+			local modified = vim.bo[buf].modified
+			load(input_lines())
+			vim.bo[buf].modified = modified
+		end
+		if kind == "settings" and not draft then
+			form = require("pi-integration.project-settings").open(buf, project, raw, notify)
+			vim.wo[win].winbar = title .. "  Enter edit  :w save  :q close"
+		else load(draft and draft.value.input_lines) end
 
 		-- Closing the pane does not ask, so unsaved text is also kept on disk, with the version it
 		-- was last in line with. A conflict that is not saved yet is then reported again.
@@ -209,7 +201,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			if not vim.bo[buf].modified then return drafts.remove(draft_id) end
 			local ok, err = pcall(drafts.save, draft_id, { project_buffer = name, project = settled, host = host_id, pid = vim.uv.os_getpid(),
 				channel = vim.env.PI_CONSOLE_CHANNEL or "stable", saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-				input_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false) })
+				input_lines = input_lines() })
 			if not ok then notify("Could not keep a copy of the unsaved text: " .. tostring(err)) end
 		end
 
@@ -218,6 +210,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		local sent_on, uncertain, other = nil, draft ~= nil, nil
 		-- Not wiped when hidden: Neovim crashes when :only or :tabclose wipes both buffers of a diff.
 		local function show_current()
+			raw()
 			other = other or vim.api.nvim_create_buf(false, true)
 			vim.bo[other].modifiable = true
 			vim.api.nvim_buf_set_lines(other, 0, -1, false, to_lines(render(project)))
@@ -230,7 +223,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		end
 		local function save()
 			if sent_on and not sent_on.closed then return notify("Still saving") end
-			local lines, tick = vim.api.nvim_buf_get_lines(buf, 0, -1, false), vim.api.nvim_buf_get_changedtick(buf)
+			local lines, tick = input_lines(), vim.api.nvim_buf_get_changedtick(buf)
 			local fields, err = parse(table.concat(lines, "\n") .. "\n")
 			if not fields then return notify(err) end
 			local function changes()
@@ -289,7 +282,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 				end)
 			end
 			if vim.v.cmdbang == 0 and vim.uv.fs_stat(file) then return notify("Nothing written: " .. file .. " exists; add ! to overwrite it") end
-			local ok, err = pcall(vim.fn.writefile, vim.api.nvim_buf_get_lines(buf, 0, -1, false), file)
+			local ok, err = pcall(vim.fn.writefile, input_lines(), file)
 			if ok then notify("Wrote a copy to " .. file .. "; nothing was saved to the hub", vim.log.levels.INFO)
 			else notify("Nothing written: " .. tostring(err)) end
 		end
@@ -316,7 +309,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		offer_draft(name, hub.host_id, kind:gsub("^%l", string.upper) .. " of " .. M.label(project), function(draft)
 			open(project, hub.host_id, draft)
 		end)
-	end)
+	end, kind == "settings" or nil)
 end
 
 function M.edit_instructions(id)
@@ -327,27 +320,17 @@ end
 
 local function settings_text(project)
 	local store = require("pi-integration.frontend-store")
-	local function encode(key, value) return store.yaml("encode", '{"' .. key .. '":' .. value .. "}") end
-	local repos = {}
-	for _, repo in ipairs(project.repos) do
-		local fields = {}
-		for _, key in ipairs({ "remote", "paths", "host", "checks" }) do
-			if repo[key] ~= nil then table.insert(fields, '"' .. key .. '":' .. vim.json.encode(repo[key])) end
-		end
-		table.insert(repos, "{" .. table.concat(fields, ",") .. "}")
-	end
-	return table.concat({
-		"# ask | allowed | allowed-push: how threads started by the coordinator integrate\n", encode("merge", vim.json.encode(project.merge)),
-		"# Tool names for an exact list, or +name / -name to change the defaults\n", encode("tools", #project.tools > 0 and vim.json.encode(project.tools) or "[]"),
-		"# - remote: git@example.com:me/repo.git\n#   paths:\n#     <host ID>: /absolute/checkout\n#   host: <host ID>     (optional, default host for threads)\n#   checks: <host ID>   (optional, host for checks)\n",
-		encode("repos", "[" .. table.concat(repos, ",") .. "]"),
-	})
+	return store.yaml("encode", vim.json.encode({ name = project.name, color = project.color,
+		merge = project.merge, tools = project.tools, repos = project.repos }))
 end
 
 local function parse_settings(text)
 	local ok, value = pcall(function() return vim.json.decode(require("pi-integration.frontend-store").yaml("decode", text)) end)
 	if not ok then return nil, "Not saved: " .. tostring(value):gsub("^.-Invalid hosts YAML: ", "Invalid YAML: ") end
-	if type(value) ~= "table" or vim.islist(value) and #value > 0 then return nil, "Not saved: expected merge, tools and repos" end
+	if type(value) ~= "table" or vim.islist(value) and #value > 0 then return nil, "Not saved: expected a settings mapping" end
+	for key in pairs(value) do
+		if not vim.tbl_contains({ "name", "color", "merge", "tools", "repos" }, key) then return nil, "Unknown project setting: " .. tostring(key) end
+	end
 	for _, key in ipairs({ "tools", "repos" }) do
 		if value[key] == nil or value[key] == vim.NIL then value[key] = {} end
 	end

@@ -46,7 +46,6 @@ projects/
 `<project-id>` is a lowercase slug, fixed at creation. The display name can change.
 
 ```yaml
-version: 1
 name: app
 color: "#81c8be"
 merge: ask                   # ask | allowed | allowed-push, for coordinator-started threads

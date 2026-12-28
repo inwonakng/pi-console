@@ -179,13 +179,12 @@ Both lists use the same controls:
 | `J` / `K` | Move a session within its project, or reorder a selected project |
 | `n` or `<leader>pn` | Start a thread yourself in the selected project |
 | `<leader>pN` | Overview only: new conversation with the selected session's host, directory and project |
-| `<leader>gs` | Overview only: search the project's sessions, including stopped ones |
-| `<leader>ga` | Move a session to a project or to none |
-| `<leader>gn` | Create a project |
-| `<leader>gr` / `<leader>gc` | Rename the project / change its color |
-| `<leader>gi` / `<leader>ge` | Edit the project's instructions / its repositories, tools and merge setting |
-| `<leader>gm` | Read one of the project's memories |
-| `<leader>gx` / `<leader>gu` | Archive the project / unarchive one from a list |
+| `<leader>Ps` | Overview only: search the project's sessions, including stopped ones |
+| `<leader>Pa` | Move a session to a project or to none |
+| `<leader>Pn` | Create a project |
+| `<leader>Pi` / `<leader>Pe` | Edit the project's instructions / its settings |
+| `<leader>Pm` | Read one of the project's memories |
+| `<leader>Px` / `<leader>Pu` | Archive the project / unarchive one from a list |
 | `p` | Toggle a session's pin |
 | `dd` | Kill/close a session, cancel a waiting start, or dismiss a failed one |
 | `H` | Show one host only |
@@ -311,7 +310,6 @@ local host, choose **Make project hub**, then **Restart server**. Or edit its
 [hosts file](#configuration) (`hosts-dev.yaml` for dev, `hosts.yaml` for stable):
 
 ```yaml
-version: 1
 hosts:
   - alias: desktop
     hub: true
@@ -330,10 +328,17 @@ and memory to its connected execution hosts.
 
 ### Create a project
 
-Press `<leader>gn` in the overview and enter a name and an ID. The ID is used in file and
-branch names and can't be changed later. Then press `<leader>ge` to add repositories:
+Press `<leader>Pn` in the overview and enter a name and an ID. The ID is used in file and
+branch names and can't be changed later. Then press `<leader>Pe` to edit the name, color, integration,
+tools and repositories. Press Enter on a field to change it. Use **Add repository** and
+**Add checkout** to choose a host by alias and a directory on that host. Ctrl-o browses
+directories. If the remote is blank, the editor tries the checkout's Git origin.
+
+Choose **Edit as YAML** to edit the settings directly. For example:
 
 ```yaml
+name: app
+color: "#81c8be"
 merge: ask
 tools: []
 repos:
@@ -363,12 +368,12 @@ there meanwhile, yours is kept and the current version opens beside it: merge, t
 again. `:w FILE` only writes a copy. Unsaved text survives closing the pane and is offered
 the next time.
 
-`<leader>gx` archives a project. It is hidden except while one of its threads is running,
-and its reports wait until you unarchive it with `<leader>gu`.
+`<leader>Px` archives a project. It is hidden except while one of its threads is running,
+and its reports wait until you unarchive it with `<leader>Pu`.
 
 ### Talk to the coordinator
 
-Press Enter on a project, or `<leader>gg` in one of its threads. The first time, this
+Press Enter on a project, or `<leader>Pp` in one of its threads. The first time, this
 creates the coordinator. Describe the work as you would to any session. You can name a
 host, ask how a thread is doing, or have it send a thread a follow-up.
 
@@ -385,7 +390,7 @@ Press `n` on a project, or `<leader>pn` in its coordinator. Choose a host, then 
 project's checkouts there or another directory. In a thread, `<leader>pN` opens a new one
 with the same host, directory and project.
 
-`<leader>ga` moves an existing session to a project or to none. Wait until the session is
+`<leader>Pa` moves an existing session to a project or to none. Wait until the session is
 idle and has answered any coordinator work already accepted on its host. Ordinary messages
 still waiting for the host are refused if their project membership changed. Check results
 still go to the thread that asked for them.
@@ -399,11 +404,11 @@ membership.
 ### Instructions and memory
 
 Instructions are yours: what every session of the project should know or do. Edit them with
-`<leader>gi`. The coordinator can propose a change, but you always decide.
+`<leader>Pi`. The coordinator can propose a change, but you always decide.
 
 Memory is the coordinator's: short notes about decisions and results. Every session sees the
 first line of each note and can read the rest. Ask the coordinator to add, correct or delete
-one. `<leader>gm` shows a note.
+one. `<leader>Pm` shows a note.
 
 Changes reach a session with its next turn.
 
@@ -411,7 +416,7 @@ Changes reach a session with its next turn.
 
 A thread that works for the coordinator reports by itself when it is done, including its
 subagents and background commands. What you discuss with a thread yourself is summarized for
-the coordinator after the thread was idle for an hour. Press `<leader>gp` in the thread to
+the coordinator after the thread was idle for an hour. Press `<leader>Pr` in the thread to
 report now. If there is nothing new or nothing worth keeping, no report is made.
 
 The summary is written by a model of the provider that the thread used last, by default the
@@ -560,7 +565,6 @@ Dev uses `hosts-dev.yaml` in the same directory. Add hosts directly in the file
 or use `:PiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
 
 ```yaml
-version: 1
 hosts:
   - alias: workstation
     remote: https://workstation:8444

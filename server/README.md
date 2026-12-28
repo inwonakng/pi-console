@@ -579,7 +579,7 @@ reports capabilities, host/channel, service epoch, resolved application path, ru
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `sessions`, `sessions.subscribe`, `host.organize`, `project.read`, `project.edit`, `project.coordinator`, `project.mirror`, `thread.start`, `thread.message`, `thread.read`, `thread.cancel`, `thread.reports`, `thread.reports.ack`, `thread.report`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `sessions`, `sessions.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `thread.start`, `thread.message`, `thread.read`, `thread.cancel`, `thread.reports`, `thread.reports.ack`, `thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `session.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
 owns at most one session attachment. `command` accepts the existing version-1 session
@@ -615,6 +615,8 @@ for provisional sessions. It is part of the command fingerprint. `projectId` req
 the `projects` capability. For a thread without a checkout, `host.directories` with `projectId`
 instead of `path` returns the project's `home/` on that host, creating it if needed; its `path` is
 then the `cwd`. This also requires the `projects` capability, and the project must be active there.
+For a checkout path, `host.directories` with `origin: true` also returns the local Git origin
+if it is a supported remote without embedded credentials.
 Their receipt means allocation/scheduling, **not startup readiness or completed agent work**.
 Same ID/payload resolves disk state without launching twice; changed payload conflicts.
 Use status lookups for lost acknowledgments. New epochs never reauthorize old envelopes.
@@ -630,7 +632,6 @@ it after a role change. A separate `--root` profile does not inherit the role. T
 `enabled` flag controls frontend connections independently of the service role.
 
 ```yaml
-version: 1
 hosts:
   - alias: desktop
     hub: true
@@ -652,7 +653,9 @@ An ID is lowercase words joined by hyphens, at most 64 characters. A project val
 with `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
 covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memory.
 
-- `project.read` `{projectId}` returns the project value. With `memory: NAME` it returns
+- `project.settings` `{draft}` converts editable fields to `{yaml}` or YAML text to validated
+  fields without saving.
+- `project.read` `{projectId}` returns the project value. Set `editor: true` for tool suggestions. With `memory: NAME` it returns
   `{projectId,name,content}` for that memory.
 - `project.edit` (hub only) returns the new project value:
   - `{action:"create",projectId,name,color?,merge?,tools?,repos?,instructions?}`
@@ -709,7 +712,7 @@ The hub uses these methods on every thread host. All need the `projects` capabil
 - `project.mirror` `{projectId,contentRevision,content?}` returns `{current}`. Without `content` it
   only asks whether the host's copy has that revision. `content` is
   `{definition,instructions,memories:[{name,content}]}`, where `definition` holds the
-  `project.yaml` settings without `version`, including `archived`. It replaces the copy and never
+  `project.yaml` settings including `archived`. It replaces the copy and never
   touches `home/` or anything else there. A hub refuses it. The whole request must fit the 2 MiB request limit.
 - `thread.start` `{threadId,projectId,name,repo,task,model?:{provider,modelId},thinking?,check?:{ref,commit}}` returns
   `{threadId}`. The caller chooses `threadId`, a UUID that becomes the session ID. `repo` is
