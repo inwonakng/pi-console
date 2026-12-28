@@ -1206,12 +1206,11 @@ local function sorted_hosts()
 	end)
 	return choices
 end
--- Checkouts of the project on this host, or its home/ if it has no repositories.
+-- Project threads get a new task checkout. Browsing a directory remains explicit.
 local function pick_directory(host, project, connection, browse, done)
 	local choices = {}
 	for _, repo in ipairs(project.repos or {}) do
-		local path = type(repo.paths) == "table" and repo.paths[host.host_id]
-		if path then table.insert(choices, { label = path, path = path }) end
+		table.insert(choices, { label = "Managed: " .. repo.remote, remote = repo.remote })
 	end
 	if #(project.repos or {}) == 0 then table.insert(choices, { label = "Project home directory (no repositories)", home = true }) end
 	if #choices == 0 then return browse() end
@@ -1220,8 +1219,8 @@ local function pick_directory(host, project, connection, browse, done)
 		format_item = function(choice) return choice.label end }, function(choice)
 		if not choice then return end
 		if choice.browse then return browse() end
-		if choice.path then return done(choice.path) end
-		connection.request("host.directories", { projectId = project.id, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
+		local method = choice.remote and "project.checkout" or "host.directories"
+		connection.request(method, { projectId = project.id, repo = choice.remote, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
 			if ok then done(page.path) else tell(page.message) end
 		end)
 	end)
@@ -1546,12 +1545,6 @@ local function preferred_host(project_id)
 		end
 	end
 	if preferred or not project then return preferred end
-	for _, repo in ipairs(project.repos or {}) do
-		if repo.host and owners[repo.host] then return owners[repo.host] end
-	end
-	for _, repo in ipairs(project.repos or {}) do
-		for identity in pairs(repo.paths or {}) do if owners[identity] then return owners[identity] end end
-	end
 	return hub_host()
 end
 local function pick_host(callback, on_all, project_id)

@@ -81,7 +81,7 @@ export class ThreadHost {
     const delivery: Delivery = { id: threadId, threadId, kind: "start", request };
     if (!this.store.accepted(delivery)) {
       if (this.catalog.find(threadId)) throw new CommandError("command_conflict", "This thread ID belongs to an existing session");
-      await this.projects.directory(request.projectId, request.repo, this.host.hostId);
+      await this.projects.requireRepo(request.projectId, request.repo);
       admission();
       this.store.accept(delivery);
     }
@@ -275,8 +275,11 @@ export class ThreadHost {
     const { threadId } = delivery;
     if (!this.catalog.find(threadId) && delivery.kind === "start") {
       const { projectId, repo, name, check } = delivery.request;
+      const directory = await this.projects.directory(projectId, repo, threadId, !!check).catch((error: unknown) => {
+        throw error instanceof CommandError ? new Undeliverable(error.message) : error;
+      });
       await this.host.admit(async () => {
-        const directory = await this.projects.directory(projectId, repo, this.host.hostId).catch((error: unknown) => {
+        await this.projects.requireRepo(projectId, repo).catch((error: unknown) => {
           throw error instanceof CommandError ? new Undeliverable(error.message) : error;
         });
         await this.catalog.create(directory, undefined, undefined, { id: threadId, projectId, name, origin: "coordinator", ...(check ? { check: true } : {}) });
@@ -300,13 +303,12 @@ export class ThreadHost {
 
   private async startup({ request }: Delivery & { kind: "start" }): Promise<ThreadStartup> {
     const { projectId, repo, check } = request;
-    const { merge, repos } = await this.projects.read(projectId).catch((error: unknown) => {
+    const { merge } = await this.projects.read(projectId).catch((error: unknown) => {
       throw error instanceof CommandError ? new Undeliverable(error.message) : error;
     });
-    const path = repos.find(({ remote }) => remote === repo)?.paths[this.host.hostId];
     // A check's edits are never integrated, whatever the project allows.
     return { "access.set": { mode: "edit" }, "integration.set": { mode: check ? "ask" : merge },
-      ...(check && repo ? { "workspace.checkout": { repo, ...(path ? { path } : {}), ...check } } : {}),
+      ...(check && repo ? { "workspace.checkout": { repo, ...check } } : {}),
       ...(request.model ? { "model.set": request.model } : {}),
       ...(request.thinking ? { "thinking.set": { level: request.thinking } } : {}) } as ThreadStartup;
   }

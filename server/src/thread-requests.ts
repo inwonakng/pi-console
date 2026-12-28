@@ -120,7 +120,6 @@ export function checkTarget<T extends { hostId?: string; alias: string }>(repos:
   if (!wanted) throw new CommandError("resource_unavailable", "The project names no checks host for this repository, so the request must name a host");
   const target = find(wanted, host === undefined ? "The repository's checks host" : `The host ${JSON.stringify(host)}`);
   if (target.hostId === from) throw new CommandError("invalid_command", "The thread already runs on that host, so it can run the check itself");
-  if (target.hostId && !checkout.paths[target.hostId]) throw new CommandError("resource_unavailable", `The project has no checkout path for this repository on ${target.alias}`);
   return target;
 }
 

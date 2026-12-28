@@ -35,8 +35,6 @@ function labelled(text, field) {
   return label;
 }
 
-// Keep incomplete checkout rows as rows until save: two rows on the same host
-// must not silently overwrite one another in the paths mapping.
 function settingsForm(settings, suggestions, hosts, directories) {
   const name = $("project-name"), merge = $("project-merge"), tools = $("project-tools"), picker = $("project-tool-picker");
   name.value = settings.name;
@@ -79,48 +77,43 @@ function settingsForm(settings, suggestions, hosts, directories) {
     toolOptions();
   };
   toolOptions();
-  function hostSelect(value, optional) {
-    const select = element("select");
-    if (optional) select.append(new Option("Default", ""));
-    for (const { alias, id } of hosts) select.append(new Option(alias + " · " + id.slice(0, 8), id));
-    if (value && !hosts.some(host => host.id === value)) select.append(new Option(value, value));
-    if (value) select.value = value;
-    return select;
-  }
   const repos = $("project-repos");
   repos.replaceChildren();
   let listId = 0;
   const resolving = new Set();
-  function addRepo(repo) {
+  const fields = new WeakMap();
+  function addRepo(repo, detect = false) {
     const section = element("section", "project-repo"), heading = element("div", "dialog-heading"), title = element("h3");
     title.textContent = "Repository";
     heading.append(title, action("Remove", () => section.remove()));
-    const remote = element("input"), targets = element("div", "project-hosts"), paths = element("div");
+    const remote = element("input");
+    fields.set(section, { remote, repo });
     remote.value = repo.remote;
-    remote.placeholder = "Detect from checkout or enter a URL";
+    remote.placeholder = "Git remote URL";
     remote.spellcheck = false;
     remote.autocapitalize = "off";
-    const host = hostSelect(repo.host, true), checks = hostSelect(repo.checks, true);
-    targets.append(labelled("Thread host", host), labelled("Checks host", checks));
-    function checkout(id, path) {
-      const row = element("div", "project-checkout"), header = element("div", "dialog-heading");
-      const owner = hostSelect(id, false), input = element("input"), list = element("datalist"), status = element("p", "muted");
-      owner.setAttribute("aria-label", "Checkout host");
-      header.append(owner, action("Remove path", () => row.remove()));
+    section.append(heading);
+    let focus = remote;
+    if (detect) {
+      const row = element("div", "project-checkout");
+      const owner = element("select"), input = element("input"), list = element("datalist"), status = element("p", "muted");
+      for (const { alias, id } of hosts) owner.append(new Option(alias + " · " + id.slice(0, 8), id));
+      focus = input;
       list.id = "project-paths-" + ++listId;
       input.setAttribute("list", list.id);
       input.autocomplete = "off";
       input.autocapitalize = "off";
       input.spellcheck = false;
       input.placeholder = "~/ or absolute path";
-      input.value = path;
+      remote.readOnly = true;
       status.setAttribute("role", "status");
       let timer, generation = 0;
       function refresh(detect) {
         clearTimeout(timer);
         list.replaceChildren();
         status.textContent = "";
-        const value = input.value, mine = ++generation;
+        remote.value = "";
+        const value = input.value.trim(), mine = ++generation;
         const current = () => generation === mine && row.isConnected && !$("project-fields").hidden;
         if (!value || !owner.value) return;
         const split = value.lastIndexOf("/") + 1;
@@ -128,11 +121,11 @@ function settingsForm(settings, suggestions, hosts, directories) {
           if (!current()) return;
           try {
             if (detect) {
-              const page = await directories(owner.value, { path: value, origin: !remote.value || undefined });
+              const page = await directories(owner.value, { path: value, origin: true });
               if (!current()) return;
               input.value = page.path;
-              if (!remote.value && page.origin) remote.value = page.origin;
-              if (!remote.value) status.textContent = "No usable origin found. Enter the Git remote above.";
+              if (page.origin) remote.value = page.origin;
+              else status.textContent = "No usable origin found. Choose another directory or add a remote URL.";
               return;
             }
             const parent = value === "~" ? "~" : value.slice(0, split);
@@ -159,37 +152,28 @@ function settingsForm(settings, suggestions, hosts, directories) {
       }
       input.oninput = () => refresh(false);
       owner.onchange = input.onchange = () => refresh(true);
-      row.append(header, labelled("Checkout directory", input), list, status);
-      paths.append(row);
-      return input;
+      row.append(labelled("Read origin on", owner), labelled("Existing checkout directory", input), list, status);
+      section.append(row);
     }
-    for (const [id, path] of Object.entries(repo.paths)) checkout(id, path);
-    section.append(heading, labelled("Git remote", remote), targets, paths, action("Add checkout", () => {
-      const used = [...paths.querySelectorAll("select")].map(select => select.value);
-      checkout(hosts.find(h => !used.includes(h.id))?.id, "").focus();
-    }));
+    section.append(labelled("Git remote", remote));
     repos.append(section);
-    return remote;
+    return focus;
   }
   for (const repo of settings.repos) addRepo(repo);
-  $("project-add-repo").onclick = () => addRepo({ remote: "", paths: {} }).focus();
+  $("project-add-repo").onclick = () => addRepo({ remote: "" }).focus();
+  $("project-add-local").onclick = () => addRepo({ remote: "" }, true).focus();
   const collect = () => ({ name: name.value.trim(), color: color.value, merge: merge.value, tools: toolList(tools.value),
     repos: [...repos.children].map(section => {
-      const [host, checks] = section.querySelectorAll(".project-hosts select");
-      const paths = {};
-      for (const row of section.querySelectorAll(".project-checkout")) {
-        const id = row.querySelector("select").value;
-        if (Object.hasOwn(paths, id)) throw new Error("Choose each checkout host only once per repository.");
-        paths[id] = row.querySelector("input").value;
-      }
-      return { remote: section.querySelector("input").value.trim(), paths,
-        ...(host.value && { host: host.value }), ...(checks.value && { checks: checks.value }) };
+      const { remote: input, repo } = fields.get(section);
+      const remote = input.value.trim();
+      if (!remote) throw new Error("Enter a Git remote or choose a checkout with a usable origin.");
+      return repo.remote === remote ? repo : { remote };
     }) });
   return { collect, async resolve() { await Promise.all(resolving); return collect(); } };
 }
 
 // `request` sends to the hub with the given host ID, or to the current hub.
-export function setupProjects({ request, toast, hosts, directories }) {
+export function setupProjects({ request, toast, hosts, directories, storage }) {
   async function change(projectId, fields, hubId) {
     const { revision } = await request("project.read", { projectId }, hubId);
     await request("project.edit", { ...fields, projectId, expectedRevision: revision }, hubId);
@@ -289,7 +273,8 @@ export function setupProjects({ request, toast, hosts, directories }) {
     drafts.delete(key);
     if (kept && !kept.sending && !kept.conflict) edit.status = "Restored your unsaved changes.";
     $("project-editor-title").textContent = edit.settings ? "Project settings" : "Project instructions";
-    $("project-editor-project").textContent = edit.label + " · " + edit.id;
+    const hub = hosts().find(host => host.id === hubId);
+    $("project-editor-project").textContent = edit.label + " · " + edit.id + (hub ? " · Hub: " + hub.alias : "");
     $("project-editor-text-field").hidden = edit.settings;
     $("project-editor-text").value = edit.text;
     // Keeping the form itself preserves even incomplete or invalid checkout rows.
@@ -297,6 +282,18 @@ export function setupProjects({ request, toast, hosts, directories }) {
       edit.panel ??= blank.cloneNode(true);
       $("project-settings").replaceWith(edit.panel);
       $("project-yaml-toggle").onclick = () => toggle(edit);
+      $("project-measure").onclick = () => {
+        const results = $("project-storage");
+        results.replaceChildren();
+        for (const { id, alias } of hosts()) {
+          const row = element("p", "muted");
+          results.append(row);
+          row.textContent = alias + ": Measuring…";
+          Promise.resolve(storage(id, edit.id)).then(value => {
+            row.textContent = alias + ": " + (value ? (value.bytes / 1048576).toFixed(1) + " MiB" : "Offline");
+          }, () => { row.textContent = alias + ": Unavailable"; });
+        }
+      };
     }
     $("project-settings").hidden = !edit.settings;
     $("project-editor-dialog").scrollTop = 0;

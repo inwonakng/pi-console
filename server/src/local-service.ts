@@ -388,6 +388,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             await owner.organize(p, remoteAdmission);
             result = {};
             break;
+          case "project.checkout":
+          case "project.storage": {
+            const checkout = record.method === "project.checkout";
+            exact(p, checkout ? ["serviceEpoch", "projectId", "repo"] : ["serviceEpoch", "projectId"]);
+            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; try again");
+            result = checkout ? await owner.checkoutProject(p.projectId, p.repo) : await owner.projectStorage(p.projectId);
+            break;
+          }
           case "project.read": {
             exact(p, ["projectId", "memory", "editor"]);
             if (p.editor !== undefined && typeof p.editor !== "boolean") throw new CommandError("invalid_command", "Expected a boolean editor flag");

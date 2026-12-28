@@ -456,11 +456,9 @@ dialog p { font-size: 12px; margin-top: 10px; }
 #project-yaml { font-family: monospace; max-height: 52dvh; }
 #project-tool-picker, #project-add-repo { margin-top: 10px; }
 .project-repo { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
-.project-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 0 10px; }
 .project-repo label > :is(select, input) { display: block; margin-top: 6px; color: var(--text); }
 .project-checkout { margin: 10px 0; border-left: 3px solid var(--border); padding-left: 12px; }
-.project-checkout .dialog-heading { gap: 6px; flex-wrap: wrap; }
-.project-checkout .dialog-heading select { flex: 1; min-width: 100px; }
+#project-add-repo, #project-add-local, #project-measure { margin-top: 10px; }
 .project-editor-current { margin-top: 12px; }
 .project-editor-current pre { max-height: 24dvh; overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .move-to-project summary { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 13px; }

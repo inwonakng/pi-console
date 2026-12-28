@@ -5,8 +5,8 @@ import { CommandError } from "./session-commands.js";
 
 export type ProjectRepo = {
   remote: string;
-  /** Checkout directories keyed by host ID. */
-  paths: Record<string, string>;
+  /** Legacy checkout hints for publishing from existing threads. */
+  paths?: Record<string, string>;
   host?: string;
   checks?: string;
 };
@@ -69,7 +69,7 @@ function repo(value: unknown, path: string): ProjectRepo {
   for (const key of ["host", "checks"]) {
     if (value[key] !== undefined && !validHostId(value[key])) fail(`${path}.${key} must be a host ID`);
   }
-  return { ...value, paths } as ProjectRepo;
+  return value as ProjectRepo;
 }
 
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {

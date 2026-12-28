@@ -242,6 +242,10 @@ function toast(message) {
 }
 const projects = setupProjects({ request: hubRequest, toast,
   hosts: () => overviewHosts().map(host => ({ id: lastKnown(host)?.hostId, alias: host.alias })).filter(host => host.id),
+  storage(id, projectId) {
+    const host = uniqueHosts().find(host => host.hostId === id && hostOnline(host));
+    return host?.client.request("project.storage", { projectId, serviceEpoch: host.hello.serviceEpoch }, 130000);
+  },
   directories(id, query) {
     const host = uniqueHosts().find(host => host.hostId === id && hostOnline(host));
     if (!host) throw new Error("Connect to this host for directory suggestions and remote detection.");
@@ -1350,21 +1354,18 @@ function newestSession(rows) {
 function defaultDirectory(rows, projectId) {
   return (newestSession(rows.filter(row => (row.projectId ?? noProject) === projectId)) ?? newestSession(rows))?.cwd ?? "";
 }
-// The host of the project's newest thread, else one its repositories name, else the hub.
+// The host of the project's newest thread, else the hub.
 function defaultHost(projectId) {
   const online = uniqueHosts().filter(hostOnline), project = findProject(projectId);
   if (!project) return online[0];
   const usable = online.filter(host => supports(host, "projects"));
   const newest = newestSession(usable.flatMap(host => host.sessions).filter(row => row.projectId === projectId));
-  const repos = project.repos || [];
   return usable.find(host => newest && host.sessions.includes(newest))
-    || usable.find(host => repos.some(repo => repo.host === host.hostId))
-    || usable.find(host => repos.some(repo => repo.paths?.[host.hostId]))
     || usable.find(host => host === projectHubs()[0]?.host) || usable[0] || online[0];
 }
 // `createOpening` tells one opening of the dialog from the next, so a late reply finds only its own.
 let createNote = "", createHub, createOpening = 0, submittedOpening;
-const placeOther = "other", placeHome = "home", placePath = "path:";
+const placeOther = "other", placeHome = "home", placeRepo = "repo:";
 function showCreate({ host = null, directory = "", projectId = noProject } = {}) {
   const { id = noProject, problem } = startableProject(projectId);
   // Only a session started from an existing one goes on without its project.
@@ -1385,11 +1386,10 @@ function showCreate({ host = null, directory = "", projectId = noProject } = {})
   $("create-dialog").showModal();
   refreshDirectories();
 }
-// Checkouts of the project on this host, or its home/ if it has no repositories.
-function projectPlaces(host, project) {
+function projectPlaces(project) {
   const repos = project.repos || [];
   if (!repos.length) return [[placeHome, "Project home directory (no repositories)"]];
-  return [...new Set(repos.map(repo => repo.paths?.[host.hostId]).filter(Boolean))].map(path => [placePath + path, path]);
+  return repos.map(({ remote }) => [placeRepo + remote, "Managed: " + remote]);
 }
 function renderCreateProject(directory) {
   const host = createHost(), id = $("create-project").value, project = findProject(id);
@@ -1402,21 +1402,21 @@ function renderCreateProject(directory) {
   $("create-title").textContent = id ? "New thread" : "New session";
   $("create-submit").textContent = id ? "Start thread" : "Create session";
   $("create-submit").disabled = submittedOpening === createOpening || Boolean(status && status !== createNote);
-  const places = host && project ? projectPlaces(host, project) : [], select = $("create-place");
+  const places = host && project ? projectPlaces(project) : [], select = $("create-place");
   // Keep a chosen place that the project no longer lists, instead of moving on to another one.
   const chosen = directory === undefined && id ? select.selectedOptions[0] : undefined;
   if (chosen && chosen.value !== placeOther && !places.some(([value]) => value === chosen.value)) places.push([chosen.value, chosen.text]);
   if (places.length) places.push([placeOther, "Another directory…"]);
   const selected = directory === undefined ? select.value
-    : directory && !places.some(([value]) => value === placePath + directory) ? placeOther : placePath + directory;
+    : directory ? placeOther : "";
   if (select.length !== places.length || places.some(([value], index) => select.options[index].value !== value)) {
     select.replaceChildren(...places.map(([value, label]) => new Option(label, value)));
   }
   if (places.length) select.value = places.some(([value]) => value === selected) ? selected : places[0][0];
   const other = !places.length || select.value === placeOther;
   $("create-place-field").hidden = !places.length;
-  // A closed select cuts off long paths.
-  $("create-place-path").textContent = select.value.startsWith(placePath) ? select.value.slice(placePath.length) : "";
+  // A closed select cuts off long URLs.
+  $("create-place-path").textContent = select.value.startsWith(placeRepo) ? select.value.slice(placeRepo.length) : "";
   $("cwd-field").hidden = $("cwd").disabled = !other;
 }
 function refreshCreateDirectory() {
@@ -1793,7 +1793,7 @@ $("create-form").addEventListener("submit", event => {
       const connection = host.client, epoch = host.hello.serviceEpoch;
       const directories = query => connection.request("host.directories", { serviceEpoch: epoch, ...query });
       const path = place === placeHome ? (await directories({ projectId })).path
-        : place !== placeOther ? place.slice(placePath.length)
+        : place.startsWith(placeRepo) ? (await connection.request("project.checkout", { projectId, serviceEpoch: epoch, repo: place.slice(placeRepo.length) }, 130000)).path
         : cwd.startsWith("~") ? (await directories({ path: cwd })).path : cwd;
       if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the session again.");
       const id = await hostCommand(host, "host.create", { cwd: path, ...(projectId && { projectId }) });

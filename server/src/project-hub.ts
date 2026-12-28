@@ -182,8 +182,7 @@ export class ProjectHub {
       const { repos } = await this.projects.requireActive(projectId);
       const checkout = repos.find(({ remote }) => remote === repo);
       if (repo !== null && !checkout) throw new CommandError("resource_unavailable", "The repository is not part of this project");
-      const target = this.chooseHost(host ?? checkout?.host ?? this.host.hostId, host === undefined ? undefined : "This host");
-      if (checkout && !checkout.paths[target.hostId]) throw new CommandError("resource_unavailable", `The project has no checkout path for this repository on ${target.alias}`);
+      const target = this.chooseHost(host ?? this.host.hostId, host === undefined ? undefined : "This host");
       if (!this.store.known(threadId, input)) {
         this.store.enqueue({ id: threadId, threadId, projectId, hostId: target.hostId, hostAlias: target.alias, kind: "start", request }, input);
         this.changed();

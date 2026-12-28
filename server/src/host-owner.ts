@@ -258,6 +258,18 @@ export class HostOwner {
   get projectHub(): boolean { return this.projects.hub; }
   refreshProjects(): Promise<void> { return this.projects.refresh(); }
 
+  async checkoutProject(projectId: unknown, repo: unknown): Promise<{ path: string }> {
+    this.assertOpen();
+    if (!validProjectId(projectId) || typeof repo !== "string") throw new CommandError("invalid_command", "Invalid project or repository");
+    return { path: await this.projects.directory(projectId, repo) };
+  }
+
+  async projectStorage(projectId: unknown): Promise<{ bytes: number }> {
+    this.assertOpen();
+    if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
+    return { bytes: await this.projects.repositories.storage(projectId) };
+  }
+
   async readProject(projectId: unknown, memory: unknown): Promise<Project | { projectId: string; name: string; content: string }> {
     if (!validProjectId(projectId) || memory !== undefined && !validMemoryName(memory)) throw new CommandError("invalid_command", "Invalid project or memory name");
     this.assertOpen();

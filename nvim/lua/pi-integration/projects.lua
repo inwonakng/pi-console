@@ -340,9 +340,7 @@ end
 
 function M.edit_settings(id)
 	if not editable(id) then return end
-	local lines = { "# Host IDs:" }
-	for _, host in ipairs(hosts.identified()) do table.insert(lines, "#   " .. host.host_id .. "  " .. host.alias:gsub("%c", " ")) end
-	local header = table.concat(lines, "\n") .. "\n\n"
+	local header = "# Each repository needs only a remote URL. Project threads use private checkouts.\n\n"
 	edit_buffer(id, "settings", "update", "yaml", function(project) return header .. settings_text(project) end, parse_settings)
 end
 

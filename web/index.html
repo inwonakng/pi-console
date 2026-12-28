@@ -322,7 +322,11 @@
           <p class="muted" id="project-tools-help">List only the tools to use, or adjust defaults with +name and -name.</p>
           <select aria-label="Add tool" id="project-tool-picker"></select>
           <div id="project-repos"></div>
-          <button class="button quiet" type="button" id="project-add-repo">Add repository</button>
+          <button class="button" type="button" id="project-add-repo">Add remote URL</button>
+          <button class="button" type="button" id="project-add-local">Read origin from checkout</button>
+          <p class="muted">Project threads use private checkouts. Only the Git remote is saved.</p>
+          <button class="button quiet" type="button" id="project-measure">Measure managed repository storage</button>
+          <div id="project-storage" role="status"></div>
         </div>
         <textarea id="project-yaml" rows="16" autocapitalize="off" spellcheck="false" hidden></textarea>
       </fieldset>

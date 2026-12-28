@@ -1130,7 +1130,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description: "Have something checked on another host, for example a test that only runs on a Mac. This publishes the active task workspace's current state to this thread's own branch, as workspace action=publish does, and a separate thread on that host runs the check at exactly that commit, in a worktree of its own. It returns at once; the result arrives later as a message, also when the host is offline now or the check cannot run. Do not poll or wait for it. A check must be safe to run again. What it changes is thrown away, so it cannot fix anything.",
     parameters: Type.Object({
-      host: Type.Optional(Type.String({ description: "Host name or ID. Omit for the repository's checks host." })),
+      host: Type.Optional(Type.String({ description: "Name or ID of the other host. Required unless the project has a legacy checks host." })),
       run: Type.String({ description: "What to run, with everything needed: the check thread does not see this conversation, and its worktree has no ignored files or installed dependencies. At most 16 KiB." }),
       expect: Type.String({ description: "What should happen if the work is correct. At most 16 KiB." }),
     }),

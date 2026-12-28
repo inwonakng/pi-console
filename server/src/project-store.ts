@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
 import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit, type ProjectRepo } from "./project-definition.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
+import { ProjectRepositories } from "./project-repositories.js";
 import type { ProjectMirror } from "./thread-requests.js";
 
 const DEFINITION_BYTES = 64 * 1024;
@@ -110,7 +111,10 @@ export class ProjectStore {
   private scannedAt = -Infinity;
   private scanFailure?: string;
 
-  private constructor(private readonly root: string, readonly hub: boolean) {}
+  readonly repositories: ProjectRepositories;
+  private constructor(private readonly root: string, readonly hub: boolean) {
+    this.repositories = new ProjectRepositories(join(dirname(root), "repositories"));
+  }
 
   static async open(serviceRoot: string, hub: boolean): Promise<ProjectStore> {
     const store = new ProjectStore(join(serviceRoot, "projects"), hub);
@@ -279,16 +283,14 @@ export class ProjectStore {
     });
   }
 
-  /** Where a thread runs on this host: a checkout of one of the project's repositories, or home/. */
-  async directory(id: string, remote: string | null, hostId: string): Promise<string> {
+  async requireRepo(id: string, remote: string | null): Promise<void> {
     const { repos } = await this.requireActive(id);
-    if (remote === null) return this.home(id);
-    const repo = repos.find((repo) => repo.remote === remote);
-    if (!repo) throw unavailable("The repository is not part of this project");
-    const path = repo.paths[hostId];
-    if (!path) throw unavailable("The project has no checkout path for this repository on this host");
-    if (!await stat(path).then((entry) => entry.isDirectory(), () => false)) throw unavailable(`The checkout directory is missing on this host: ${path}`);
-    return path;
+    if (remote !== null && !repos.some(repo => repo.remote === remote)) throw unavailable("The repository is not part of this project");
+  }
+
+  async directory(id: string, remote: string | null, task?: string, check = false): Promise<string> {
+    await this.requireRepo(id, remote);
+    return remote === null ? this.home(id) : this.repositories.checkout(id, remote, task, check);
   }
 
   memoryDirectory(id: string): string { return join(this.root, id, "memory"); }

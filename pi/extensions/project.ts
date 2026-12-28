@@ -34,7 +34,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
       name: Type.String({ description: "Short name for the thread, at most 128 bytes" }),
       repo: Type.Union([Type.String(), Type.Null()], { description: "Remote of one of the project's repositories, exactly as listed, or null for work without a checkout" }),
       task: Type.String({ description: "The complete assignment: goal, constraints, decisions already made and what to report. The thread does not see this conversation." }),
-      host: Type.Optional(Type.String({ description: "Host name or ID. Omit for the repository's default host, else this host." })),
+      host: Type.Optional(Type.String({ description: "Host name or ID. Omit for the hub. The selected host prepares a private checkout automatically." })),
       model: Type.Optional(Type.Object({ provider: Type.String(), modelId: Type.String() }, { description: "Only if the user asked for a specific model" })),
       thinking: Type.Optional(Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)),
         { description: "Only if the user asked for a specific level" })),

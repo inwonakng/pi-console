@@ -56,5 +56,5 @@ export async function publishingThread(projects: ProjectStore, session: Session,
   if (!canPublishBranch(session)) throw new CommandError("session_unavailable", "Only a project's threads can publish a branch");
   const { id, name, projectId } = session;
   const { repos } = await projects.read(projectId);
-  return { threadId: id, name: liveName || name || "", projectId, repos: repos.map(({ remote, paths }) => ({ remote, path: paths[hostId] })) };
+  return { threadId: id, name: liveName || name || "", projectId, repos: repos.map(({ remote, paths }) => ({ remote, path: paths?.[hostId] })) };
 }

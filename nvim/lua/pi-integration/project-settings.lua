@@ -18,38 +18,31 @@ local function input(label, default, callback)
 	end)
 end
 
-local function alias(id)
-	local host = id and hosts.find(id)
-	return host and host.alias or id or "Default"
-end
-
-local function pick_host(label, optional, callback)
-	local choices = optional and { { label = "Default" } } or {}
+local function detect_remote(done, current, notify)
+	local choices = {}
 	for _, host in ipairs(hosts.identified()) do
-		table.insert(choices, { label = host.alias .. "  " .. host.host_id:sub(1, 8), host = host })
+		if host.connected then
+			table.insert(choices, { label = host.alias .. (host.remote and "" or " (local)"), host = host })
+		end
 	end
-	pick(label, choices, function(item) callback(item.host) end)
-end
-
-local function checkout(host, repo, current, changed)
-	local id = host.host_id
-	local function set(path, origin)
-		if not current() then return end
-		repo.paths[id] = path
-		if repo.remote == "" and origin then repo.remote = origin end
-		changed()
-	end
-	if not host.connected then return input("Absolute path on " .. host.alias, repo.paths[id] or "", set) end
-	local connection, epoch = host.connection, host.hello.serviceEpoch
-	local function connected() return current() and host.connected and host.connection == connection and host.hello.serviceEpoch == epoch end
-	require("pi-integration.directory-history").owner_input({ label = host.alias,
-		key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. id, default = repo.paths[id] or "~/",
-		current = connected, request = function(query, callback)
+	if #choices == 0 then return notify("Connect to the host with your existing checkout first") end
+	pick("Read Git origin on which host?", choices, function(item)
+		local host = item.host
+		if not host.connected then return notify("Host disconnected") end
+		local connection, epoch = host.connection, host.hello.serviceEpoch
+		local function connected() return current() and host.connected and host.connection == connection and host.hello.serviceEpoch == epoch end
+		local function request(query, callback)
 			connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
-		end }, function(path)
-		if repo.remote ~= "" then return set(path) end
-		connection.request("host.directories", { serviceEpoch = epoch, path = path, origin = true }, function(ok, page)
-			if connected() then set(path, ok and page.origin) end
+		end
+		require("pi-integration.directory-history").owner_input({ label = host.alias,
+			key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. host.host_id, default = "~/",
+			current = connected, request = request }, function(path)
+			request({ path = path, origin = true }, function(ok, page)
+				if not connected() then return end
+				if not ok then return notify(page.message) end
+				if not page.origin then return notify("No usable Git origin found. Enter a remote URL instead.") end
+				done(page.origin)
+			end)
 		end)
 	end)
 end
@@ -57,6 +50,8 @@ end
 function M.open(buf, project, raw, notify)
 	local draft = vim.deepcopy(project)
 	local actions, render
+	local storage = {}
+	local _, _, hub = hosts.projects()
 	local function current() return vim.api.nvim_buf_is_valid(buf) and not vim.bo[buf].modifiable end
 	local function changed()
 		if current() then render(); vim.bo[buf].modified = true end
@@ -92,47 +87,54 @@ function M.open(buf, project, raw, notify)
 			local prefix = value and ("  %-15s "):format(label) or "  " .. label
 			table.insert(lines, prefix .. (value or ""))
 			actions[#lines] = action
-			table.insert(highlights, { hl or (value and "Identifier" or "Title"), #prefix })
+			table.insert(highlights, { hl or (action and not value and "Special" or value and "Identifier" or "Title"), #prefix })
 		end
+		if hub then row("Project hub", hub.alias, nil, "Comment") end
 		row("Name", draft.name, function() input("Project name", draft.name, function(value) draft.name = value; changed() end) end)
 		row("Color", draft.color, function()
 			colors.pick(draft.name, draft.color, function(_, err) notify(err) end, function(value) draft.color = value; changed() end)
 		end, colors.highlight(draft.color))
-		row("Merge", draft.merge, function()
+		row("Integration", draft.merge, function()
 			pick("Integration for coordinator threads", { "ask", "allowed", "allowed-push" }, function(value) draft.merge = value; changed() end)
 		end)
 		row("Tools", #draft.tools == 0 and "Defaults" or table.concat(draft.tools, ", "), edit_tools)
+		row("Repositories (private checkouts)")
 		for index, repo in ipairs(draft.repos) do
-			row("Repository " .. index, nil, nil, "Title")
-			row("Remote", repo.remote ~= "" and repo.remote or "Enter URL or add a checkout", function()
-				input("Git remote", repo.remote, function(value) repo.remote = value; changed() end)
-			end)
-			for _, key in ipairs({ "host", "checks" }) do
-				local label = key == "host" and "Thread host" or "Checks host"
-				row(label, alias(repo[key]), function()
-					pick_host(label, true, function(host) repo[key] = host and host.host_id; changed() end)
+			row("Remote " .. index, repo.remote, function()
+				input("Git remote URL", repo.remote, function(value)
+					if value ~= "" and value ~= repo.remote then draft.repos[index] = { remote = value }; changed() end
 				end)
-			end
-			for _, id in ipairs(vim.fn.sort(vim.tbl_keys(repo.paths))) do
-				row(alias(id), repo.paths[id], function()
-					pick(alias(id), { "Change checkout", "Remove checkout" }, function(choice)
-						if choice == "Remove checkout" then repo.paths[id] = nil; changed()
-						else checkout(hosts.find(id) or { host_id = id, alias = id }, repo, current, changed) end
-					end)
-				end)
-			end
-			row("+ Add checkout", nil, function()
-				pick_host("Checkout host", false, function(host) checkout(host, repo, current, changed) end)
 			end)
 			row("Remove repository", nil, function() table.remove(draft.repos, index); changed() end, "WarningMsg")
 		end
-		row("+ Add repository", nil, function()
-			table.insert(draft.repos, { remote = "", paths = vim.empty_dict() }); changed()
+		local function add(remote)
+			if current() and remote ~= "" then table.insert(draft.repos, { remote = remote }); changed() end
+		end
+		row("+ Add remote URL", nil, function() input("Git remote URL", "", add) end)
+		row("+ Read origin from local checkout", nil, function() detect_remote(add, current, notify) end)
+		row("Measure managed repository storage", nil, function()
+			storage = {}
+			local results = storage
+			for _, host in ipairs(hosts.identified()) do
+				local entry = { name = host.alias, size = host.connected and "Measuring..." or "Offline" }
+				table.insert(results, entry)
+				if host.connected then
+					host.connection.request("project.storage", { projectId = project.projectId, serviceEpoch = host.hello.serviceEpoch }, function(ok, result)
+						if results ~= storage or not current() then return end
+						entry.size = ok and ("%.1f MiB"):format(result.bytes / 1048576) or "Unavailable"
+						render()
+					end)
+				end
+			end
+			render()
 		end)
+		for _, entry in ipairs(storage) do row(entry.name, entry.size, nil, "Comment") end
 		row("Edit as YAML", nil, raw)
+		local modified = vim.bo[buf].modified
 		vim.bo[buf].modifiable = true
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 		vim.bo[buf].modifiable = false
+		vim.bo[buf].modified = modified
 		vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
 		for i, mark in ipairs(highlights) do
 			vim.api.nvim_buf_set_extmark(buf, ns, i - 1, 0, { end_col = mark[2], hl_group = mark[1] })
