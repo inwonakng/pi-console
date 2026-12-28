@@ -477,6 +477,7 @@ dialog p { font-size: 12px; margin-top: 10px; }
 .host-state { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .host-heading, .host-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .host-actions { justify-content: flex-end; flex-wrap: wrap; gap: 2px 6px; }
+.host-hub { color: var(--accent); font-weight: 700; }
 .host-name, .host-message, .host-error { overflow-wrap: anywhere; min-width: 0; }
 .host-error { color: var(--danger); }
 

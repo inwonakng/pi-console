@@ -323,7 +323,8 @@ Disabling the grant does not sandbox session or project operations.
 
 The [optional web UI](../web/README.md) serves assets over HTTPS. Registry data,
 push APIs and browser WebSockets require a browser paired on the serving machine.
-Approval and revocation use the private local socket. Browser enrollment does not
+Only the private local socket can revoke access. Paired peers with both `sessions`
+and `browserPairing` can also approve browsers. Browser enrollment does not
 change peer trust or permissions. For browser-trusted HTTPS through Tailscale
 Serve, proxy to the local TLS listener and preserve the browser-facing Host and
 Origin; proxy headers are never peer authentication.

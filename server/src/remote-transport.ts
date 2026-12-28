@@ -156,8 +156,10 @@ export class RemoteListener {
           response.writeHead(405, { Allow: "GET", Connection: "close" }); response.end(); return;
         }
         try {
-          const hosts = [{ key: "local", alias: "localhost", enabled: true, hostId: web.hostId, stream: "/v1/stream" },
-            ...readHostRegistry(web.channel).filter((host) => host.remote !== undefined
+          const registry = readHostRegistry(web.channel);
+          const local = registry.find(host => !host.remote && resolve(host.root ?? defaultRoot(web.channel)) === resolve(web.serviceRoot));
+          const hosts = [{ key: "local", alias: local?.alias ?? "localhost", enabled: true, hostId: web.hostId, stream: "/v1/stream" },
+            ...registry.filter((host) => host.remote !== undefined
               || resolve(host.root ?? defaultRoot(web.channel)) !== resolve(web.serviceRoot))
               .map(({ key, alias, enabled, hostId }) =>
               ({ key, alias, enabled, hostId, stream: `/v1/hosts/${key}/stream` }))];

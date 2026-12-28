@@ -109,7 +109,7 @@ export class BrowserDevices {
   approve(code: unknown, name: unknown, origin: unknown, confirmed: unknown): void {
     const attempt = this.byCode(code);
     if (!validName(name)) throw new CommandError("invalid_command", "Enter a device name of up to 80 characters without control characters");
-    if (confirmed !== true || origin !== attempt.origin) throw new CommandError("invalid_command", "Confirm the browser origin and owner access locally");
+    if (confirmed !== true || origin !== attempt.origin) throw new CommandError("invalid_command", "Confirm the browser origin and owner access");
     attempt.name = name;
   }
   async claim(claim: unknown, origin: string): Promise<"expired" | "pending" | { cookie: string }> {

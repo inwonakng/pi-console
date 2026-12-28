@@ -998,7 +998,8 @@ function renderOverview() {
     const heading = text("div", "", "host-heading");
     const status = text("span", state, "status");
     status.dataset.state = state;
-    heading.append(text("span", host.alias, "host-name"), status);
+    const isHub = hostOnline(host) ? supports(host, "projects.hub") : Boolean(cachedHost(host)?.projects);
+    heading.append(isHub ? text("strong", host.alias + " [Hub]", "host-name host-hub") : text("span", host.alias, "host-name"), status);
     node.append(heading);
     const actions = text("div", "", "host-actions");
     if (!host.connected && !host.connecting && host.enabled !== false) actions.append(button("Reconnect", () => perform(() => connectHost(host)), navigator.onLine === false, "button quiet"));

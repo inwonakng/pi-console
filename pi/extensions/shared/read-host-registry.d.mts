@@ -1,4 +1,4 @@
-export interface PeerPermissions { sessions: boolean; projects: boolean; bash: boolean }
+export interface PeerPermissions { sessions: boolean; projects: boolean; bash: boolean; browserPairing: boolean }
 export const DEFAULT_PEER_PERMISSIONS: Readonly<PeerPermissions>;
 export function peerEndpoint(value: unknown): string;
 export function persistPeerPermissions(channel: "stable" | "dev", endpoint: string): void;

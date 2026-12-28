@@ -21,7 +21,7 @@ function load(path, privateState) {
 	return readFileSync(path, "utf8");
 }
 
-export const DEFAULT_PEER_PERMISSIONS = Object.freeze({ sessions: true, projects: true, bash: false });
+export const DEFAULT_PEER_PERMISSIONS = Object.freeze({ sessions: true, projects: true, bash: false, browserPairing: false });
 
 /** Legacy HTTP entries keep their host and port, but are only ever dialed using TLS. */
 export function peerEndpoint(value) {

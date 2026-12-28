@@ -66,7 +66,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
           }
           const { endpoint: _endpoint, remoteEndpoint: _remoteEndpoint, ...publicHello } = hello;
           await send({ type: "response", id: record.id, success: true, result: { ...publicHello,
-            connectionId: diagnostics.connectionId, transport: "ws", capabilities: hello.capabilities.filter((cap) => cap !== "service.stop") } });
+            connectionId: diagnostics.connectionId, transport: "ws", capabilities: hello.capabilities.filter((cap) => cap !== "service.stop" && cap !== "browser.devices" && cap !== "browser.pair") } });
           handshaken = true;
           clearTimeout(deadline);
         } catch (error) {

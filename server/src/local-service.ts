@@ -141,6 +141,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   async function connection(socket: Duplex, isRemote = false, onDetach?: (detach: (error?: Error) => void) => void,
     connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local"), access?: PeerAccess): Promise<void> {
     const grants = access?.();
+    // Browser streams and web relays use REMOTE_METHODS only. Enrollment grants owner access.
+    const peerCanPair = grants?.sessions && grants.browserPairing;
     const writer = new RecordWriter(socket);
     const pages = new SnapshotPages();
     let handshaken = false;
@@ -185,7 +187,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     const current = () => {
       if (!access) return true;
       const actual = access();
-      return !!grants && !!actual && actual.sessions === grants.sessions && actual.projects === grants.projects && actual.bash === grants.bash;
+      return !!grants && !!actual && actual.sessions === grants.sessions && actual.projects === grants.projects && actual.bash === grants.bash
+        && actual.browserPairing === grants.browserPairing;
     };
     const revoke = () => {
       if (closing) return;
@@ -263,7 +266,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         if (!identifier(record.id) || typeof record.method !== "string" || !object(record.payload)) throw new CommandError("invalid_command", "Invalid IPC request");
         const p = record.payload;
         if (socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
-        if (isRemote && !REMOTE_METHODS.has(record.method)) {
+        if (isRemote && !REMOTE_METHODS.has(record.method)
+          && !(peerCanPair && (record.method === "browser.pair.preview" || record.method === "browser.pair.approve"))) {
           throw new CommandError("unsupported_command", "Method is not available on remote transport");
         }
         remoteAdmission();
@@ -284,7 +288,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             clearTimeout(handshakeDeadline);
             result = { version: PROTOCOL, capabilities: [...CAPABILITIES.filter((c) => !isRemote || c !== "service.stop" && c !== "notifications.desktop.toggle"),
               ...(owner.projectHub && (!access || grants?.projects) ? ["projects.hub"] : []),
-              ...(!isRemote && browserDevices ? ["browser.devices"] : [])],
+              ...(!isRemote && browserDevices ? ["browser.devices"] : []),
+              ...(peerCanPair && browserDevices ? ["browser.pair"] : [])],
               ...(grants && { permissions: grants }),
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,

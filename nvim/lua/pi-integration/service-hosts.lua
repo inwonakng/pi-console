@@ -8,7 +8,7 @@ local forgotten_explicit = {}
 local reminder_checked = {}
 local pending_deletions = {}
 local initial = { version = 1, hosts = {} }
-local peer_defaults = { sessions = true, projects = true, bash = false }
+local peer_defaults = { sessions = true, projects = true, bash = false, browserPairing = false }
 local peer_endpoints = {}
 local function peer_endpoint(remote)
 	if not peer_endpoints[remote] then peer_endpoints[remote] = store.yaml("peer-endpoint", remote) end
@@ -1382,23 +1382,30 @@ local function local_peer_connection(callback)
 end
 local function browser_request(host, method, payload, callback)
 	local connection
-	connection = transport.open({ root = host.root, host_id = host.host_id }, function(record)
+	connection = transport.open(host, function(record)
 		if record.type == "hello" then
-			if not vim.tbl_contains(record.result.capabilities or {}, "browser.devices") then
-				connection.close(); tell("Enable the WebUI and restart this local server first."); return
+			local capability = host.remote and "browser.pair" or "browser.devices"
+			if not vim.tbl_contains(record.result.capabilities or {}, capability) then
+				connection.close()
+				tell(host.remote and ("On " .. host.alias .. ", enable the WebUI and grant this peer sessions and browserPairing in :PiHosts > Edit incoming permissions. Update the server if needed.")
+					or "Enable the WebUI and restart this local server first.")
+				return
 			end
 			connection.request(method, payload, function(ok, result)
 				connection.close()
 				if ok then callback(result) else tell(result.message) end
 			end)
 		elseif record.type == "disconnected" then
-			tell("Local server unavailable: " .. tostring(record.message))
+			tell(host.alias .. " unavailable: " .. tostring(record.message))
 		end
 	end)
 end
 local function pair_browser(host)
+	if host.remote and (not host.host_id or host.target.enabled == false) then
+		return tell("Pair and connect to " .. host.alias .. " before approving a browser.")
+	end
 	local previous = vim.fn.histnr("input")
-	local ok, code = pcall(vim.fn.input, "Browser pairing code (Enter to cancel): ")
+	local ok, code = pcall(vim.fn.input, "Browser pairing code for " .. host.alias .. " (Enter to cancel): ")
 	if vim.fn.histnr("input") > previous then vim.fn.histdel("input", -1) end
 	if not ok or code == "" then return end
 	browser_request(host, "browser.pair.preview", { code = code }, function(result)
@@ -1406,7 +1413,7 @@ local function pair_browser(host)
 			if not name or vim.trim(name) == "" then return end
 			name = vim.trim(name)
 			local approve = "Approve owner access"
-			vim.ui.select({ approve, "Cancel" }, { prompt = "Pair " .. name .. " at " .. result.origin .. "?\nVerify the address in the browser. This grants session control as your user." }, function(choice)
+			vim.ui.select({ approve, "Cancel" }, { prompt = "Pair " .. name .. " with " .. host_label(host) .. " at " .. result.origin .. "?\nVerify the address in the browser. This grants owner access on " .. host.alias .. "." }, function(choice)
 				if choice ~= approve then return end
 				browser_request(host, "browser.pair.approve", { code = code, name = name, origin = result.origin, confirmed = true }, function()
 					tell("Approved. Return to the browser to finish pairing.")
@@ -1458,8 +1465,8 @@ local function edit_permissions(selected)
 	local original = vim.tbl_extend("force", peer_defaults, selected.permissions or {})
 	local grants = vim.deepcopy(original)
 	local function pick()
-		local choices = { "sessions", "projects", "bash", "Save", "Cancel" }
-		vim.ui.select(choices, { prompt = "Incoming permissions for " .. host_label(selected) .. "\nSession control can run code as your user.",
+		local choices = { "sessions", "projects", "bash", "browserPairing", "Save", "Cancel" }
+		vim.ui.select(choices, { prompt = "Incoming permissions for " .. host_label(selected) .. "\nSession control can run code as your user. With sessions, browserPairing lets this peer grant browsers owner access here.",
 			format_item = function(item)
 				local value = grants[item]
 				return value == nil and item or (item .. ": " .. tostring(value))
@@ -1585,7 +1592,11 @@ local function pick_host(callback, on_all, project_id)
 		if host.all or host.add then return host.alias end
 		local status = host.target.enabled == false and "disabled"
 			or host.connected and "connected" or host.connecting and "connecting" or "disconnected"
-		return host.alias .. " [" .. status .. "]"
+		local label = host.alias
+		if host.connected and M.supports(host, "projects.hub") or not host.connected and host.projects then
+			label = "\27[1;36m" .. label .. " [Hub]\27[0m"
+		end
+		return label .. " [" .. status .. "]"
 	end }, function(host)
 		if not host then return end
 		if host.all then on_all(); return end
@@ -1690,7 +1701,7 @@ function M.picker(on_attach)
 	pick_host(function(host)
 		local actions = { "Connect/retry", "Disconnect", "Restart server", "Last server restart", "Edit alias", "Forget" }
 		if host.remote then
-			vim.list_extend(actions, { "Pair host", "Edit incoming permissions", "Revoke pairing", "Reset peer identity" })
+			vim.list_extend(actions, { "Pair host", "Pair browser", "Edit incoming permissions", "Revoke pairing", "Reset peer identity" })
 		else vim.list_extend(actions, { "Edit / confirm identity", "Pair browser", "Manage paired browsers" }) end
 		if host.key == "local" then table.insert(actions, host.target.hub and "Stop being project hub" or "Make project hub") end
 		if on_attach then table.insert(actions, 1, "Attach current frontend") end

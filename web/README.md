@@ -39,8 +39,8 @@ provide authorization. Keep mutual TLS peer connections on the service's own por
 
 ## Pair a browser or Home Screen app
 
-Open the HTTPS address and select **Get pairing code**. On the serving machine,
-open `:PiHosts`, select the local service, and choose **Pair browser**. Enter the
+Open the HTTPS address and select **Get pairing code**. In `:PiHosts` on the
+server or an authorized peer, select the serving host and choose **Pair browser**. Enter the
 code, name the device, verify the HTTPS address shown in the confirmation, then
 approve. The browser finishes automatically. The code expires after five minutes
 and can be used once. For iPhone notifications, add the WebUI to the Home Screen
@@ -73,8 +73,8 @@ Browser data routes (`/v1/hosts`, `/v1/push/*`) and same-origin browser WebSocke
 (`/v1/stream`, `/v1/hosts/<key>/stream`) require the enrolled browser's secure
 HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
 (mode 0600) stores device names, origins, expirations and credential digests in
-the service profile. Pairing, device listing and revocation are administered
-only through private local IPC. Registered relays only target enabled entries in the serving machine's `hosts.yaml`
+the service profile. Device listing and revocation require private local IPC.
+Paired peers with both `sessions` and `browserPairing` can approve a browser directly. Registered relays only target enabled entries in the serving machine's `hosts.yaml`
 (`hosts-dev.yaml` for dev). Remote upstream connections use the serving host's
 pairing and the destination's incoming permissions. Manage registrations in `:PiHosts`.
 Service stop remains local-IPC-only.

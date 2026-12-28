@@ -565,7 +565,7 @@ version: 1
 hosts:
   - alias: workstation
     remote: https://workstation:8444
-    permissions: {sessions: true, projects: true, bash: false}
+    permissions: {sessions: true, projects: true, bash: false, browserPairing: false}
 ```
 
 Use `remote` for an HTTPS origin or `root` for an absolute local service directory.
@@ -579,6 +579,8 @@ Edit the receiving machine's YAML or select **Edit incoming permissions** in `:P
 Session control can run code as the server user. `projects` governs project and thread
 RPCs; those can start project work and are also for trusted peers. Direct Bash access
 requires `bash: true`; `bash: false` does not sandbox session or project control.
+With `sessions`, `browserPairing` lets the peer grant browsers owner access to this
+machine. Turning it off does not revoke previously approved browsers.
 Registration and pairing save the defaults shown above without overwriting explicit grants.
 Changed grants disconnect live peer streams; peers must reconnect.
 
