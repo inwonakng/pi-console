@@ -185,18 +185,6 @@ async function manageBrowser(action: string, client: LocalClient, id?: string): 
   }
   if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Browser pairing and revocation require a local terminal or :PiHosts");
   if (action === "revoke-browser" && !id) throw new Error("Use server browsers to find the ID, then pass --device ID");
-  let code: string | undefined;
-  if (action === "pair-browser") {
-    // Read the temporary code without echo or command-line arguments.
-    const hidden = createInterface({ input: process.stdin, terminal: true });
-    const cancel = new AbortController();
-    hidden.on("SIGINT", () => cancel.abort());
-    hidden.on("close", () => cancel.abort());
-    process.stderr.write("Code from this browser (or Enter to cancel): ");
-    try { code = await hidden.question("", { signal: cancel.signal }); }
-    finally { hidden.close(); console.error(); }
-    if (!code) return;
-  }
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   const cancel = new AbortController();
   prompt.on("SIGINT", () => cancel.abort());
@@ -211,6 +199,8 @@ async function manageBrowser(action: string, client: LocalClient, id?: string): 
       await client.request("browser.devices.revoke", { id, confirmed: true });
       console.log("Browser access revoked.");
     } else {
+      const code = await ask("Browser pairing code (Enter to cancel): ");
+      if (!code) return;
       const attempt = await client.request("browser.pair.preview", { code });
       if (!object(attempt) || typeof attempt.origin !== "string") throw new Error("Invalid browser pairing response");
       const name = (await ask("Name this device (or Enter to cancel): ")).trim();

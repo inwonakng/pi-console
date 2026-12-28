@@ -95,7 +95,7 @@ export class BrowserDevices {
     } while ([...this.pending.values()].some(attempt => attempt.codeDigest === codeDigest));
     const expiresAt = now + PAIR_MS;
     this.pending.set(digest(claim), { origin, codeDigest, expiresAt });
-    return { claim, code: `${code.slice(0, 5)}-${code.slice(5)}`, expiresAt };
+    return { claim, code, expiresAt };
   }
   private byCode(code: unknown): Attempt {
     const value = typeof code === "string" ? code.trim().toUpperCase() : "";

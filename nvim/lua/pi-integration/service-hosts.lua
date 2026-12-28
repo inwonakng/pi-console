@@ -1397,7 +1397,9 @@ local function browser_request(host, method, payload, callback)
 	end)
 end
 local function pair_browser(host)
-	local ok, code = pcall(vim.fn.inputsecret, "Code from this browser (or Enter to cancel): ")
+	local previous = vim.fn.histnr("input")
+	local ok, code = pcall(vim.fn.input, "Browser pairing code (Enter to cancel): ")
+	if vim.fn.histnr("input") > previous then vim.fn.histdel("input", -1) end
 	if not ok or code == "" then return end
 	browser_request(host, "browser.pair.preview", { code = code }, function(result)
 		vim.ui.input({ prompt = "Name this browser or Home Screen app: " }, function(name)
