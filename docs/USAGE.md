@@ -776,11 +776,11 @@ auto-permission:
     provider-id: [first-model-id, fallback-model-id]
 ```
 
-Selecting `auto` sends the classifier a short test request. If no model answers,
-the mode does not change. If you later switch to a provider without a working
-classifier, or reopen a conversation where none is available, the mode changes to
-`edit`. Both cases show a notification. `<leader>a` skips `auto` when the current
-provider has no available classifier model.
+With a classifier configured, `auto` takes effect immediately. Pi checks the
+classifier in the background when you enter `auto`, switch providers, or reopen
+an `auto` conversation. If the check fails, Pi notifies you and switches to
+`edit` for manual approval. `<leader>a` skips `auto` when the current provider
+has no available classifier model.
 
 Subagents do not use `auto` themselves. In an `auto` conversation, the classifier
 also reviews their requests after the orchestrator approves them.

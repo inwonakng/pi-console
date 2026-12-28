@@ -517,7 +517,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     },
   });
 
-  // Requests made before this finishes still fall back to the approval dialog.
+  // While the probe runs, each request still falls back to manual approval if its review fails.
   const recheckClassifier = async (ctx: ExtensionContext) => {
     if (getAccessMode() !== "auto") return;
     const generation = accessGeneration();
@@ -659,23 +659,17 @@ export default function accessModeExtension(pi: ExtensionAPI) {
 
   const applyMode = async (mode: ReturnType<typeof getAccessMode>, ctx: ExtensionContext) => {
     if (process.env.PI_SIDE_AGENT === "1" && mode !== "ask") return;
-    if (mode === "auto" && getAccessMode() !== "auto") {
-      const generation = accessGeneration();
-      const problem = await classifierProblem(ctx);
-      // A newer mode or session change wins over this one.
-      if (generation !== accessGeneration()) return { mode: getAccessMode() };
-      if (problem) {
-        // Completed, not failed: a refused startup setting would block the first
-        // message. That message must not run with more access than auto, though.
-        const starting = !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
-        mode = starting && getAccessMode() === "full" ? "edit" : getAccessMode();
-        ctx.ui.notify(`Auto mode is unavailable; using ${mode}. ${problem}`, "warning");
-      }
+    if (mode === "auto" && getAccessMode() !== "auto" && !classifierConfigured(ctx)) {
+      // A refused startup setting must neither block the first message nor leave it in full mode.
+      const starting = !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+      mode = starting && getAccessMode() === "full" ? "edit" : getAccessMode();
+      ctx.ui.notify(`No classifier available for the current provider; using ${mode}. Check auto-permission.provider-models.`, "warning");
     }
     const changed = mode !== getAccessMode();
     setAccessMode(mode);
     if (changed) saveAccessState(pi);
     setStatus(ctx);
+    if (changed && mode === "auto") void recheckClassifier(ctx);
     return { mode: getAccessMode() };
   };
   registerServiceOperation(pi, "access.set", ({ mode }, ctx) => applyMode(mode, ctx));
