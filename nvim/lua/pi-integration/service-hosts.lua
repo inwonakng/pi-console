@@ -1428,48 +1428,18 @@ local function browser_devices(host)
 	end)
 end
 local function pairing(target)
-	vim.ui.select({ "Start pairing", "Receive pairing", "Cancel" }, { prompt = "Pair " .. host_label(target) .. " [" .. channel .. "]" }, function(choice)
-		if choice ~= "Start pairing" and choice ~= "Receive pairing" then return end
-		local receive = choice == "Receive pairing"
-		local_peer_connection(function(connection)
-			local attempt, prompted
-			local function close(message)
-				connection.close()
-				if message then tell(message) end
-			end
-			local function status(ok, result)
-				if not ok then close(result.message); return end
-				attempt = result.id
-				if result.state == "failed" then close(result.message); return end
-				if result.state == "paired" then
-					close("Paired with " .. host_label(target))
-					local host = hosts[target_key(target)]
-					if host then stop(host); host.retry_at = nil end
-					M.refresh()
-					return
-				end
-				if result.state == "compare" and not prompted then
-					prompted = true
-					vim.ui.select({ "Codes match: pair", "Cancel" }, { prompt = "Pairing code: " .. result.code
-						.. "\nCompare with the other host before confirming on both machines. Session access can run code as your user." }, function(answer)
-						if answer == "Codes match: pair" then connection.request("peer.pair.confirm", { id = attempt, code = result.code }, status, true)
-						else connection.request("peer.pair.cancel", { id = attempt }, function() close("Pairing cancelled") end, true) end
-					end)
-					return
-				end
-				vim.defer_fn(function()
-					if not connection.closed then connection.request("peer.pair.status", { id = attempt }, status, true) end
-				end, 400)
-			end
-			connection.request("peer.pair.start", { endpoint = target.remote, receive = receive }, function(ok, result)
-				if ok and result.state == "waiting" then
-					tell(receive and "Ready to receive pairing. Select this host and Start pairing on the other machine."
-						or "Waiting for a code. The other machine must select Receive pairing first.")
-				end
-				status(ok, result)
-			end, true)
-		end)
-	end)
+	require("pi-integration.peer-pairing").open({
+		label = host_label(target), remote = target.remote, channel = channel, endpoint = peer_endpoint,
+		local_network = function()
+			local host = hosts["local"]
+			return host and host.connected and host.hello.network or nil
+		end,
+		on_paired = function()
+			local host = hosts[target_key(target)]
+			if host then stop(host); host.retry_at = nil end
+			M.refresh()
+		end,
+	})
 end
 local function revoke_pairing(host, clear_identity, done)
 	local_peer_connection(function(connection)

@@ -118,7 +118,8 @@ html:not([data-browser-locked]) #browser-pairing { display: none !important; }
 .pair-heading { display: flex; align-items: center; gap: 8px; }
 #pair-instructions { border-left: 2px solid var(--accent); padding-left: 16px; }
 #pair-instructions kbd { color: var(--accent); }
-#pair-code { display: block; font-size: clamp(22px, 8vw, 34px); color: var(--accent); letter-spacing: .07em; margin-top: 8px; }
+#pair-code { display: block; font-size: clamp(22px, 8vw, 34px); color: var(--accent); letter-spacing: .07em; margin-block: 8px 16px; }
+#pair-command { display: block; margin-block: 6px 8px; overflow-wrap: anywhere; user-select: all; }
 #pair-start { min-height: 44px; }
 
 /* Layout and overview */

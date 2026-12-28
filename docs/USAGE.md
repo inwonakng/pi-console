@@ -586,9 +586,10 @@ Changed grants disconnect live peer streams; peers must reconnect.
 
 Start both servers on the same channel. In `:PiHosts`, add the other machine as an
 **HTTPS peer** on each machine (or select an existing entry and choose **Pair host**).
-Choose **Receive pairing** on one machine, then **Start pairing** on the other. Compare
-the codes aloud or through another channel you trust, then choose **Codes match: pair**
-locally on both machines. Cancel if the codes differ. Attempts expire after two minutes.
+In the pairing float, press `r` (**Receive pairing**) on one machine, then `s` (**Start pairing**)
+on the other. Compare the codes aloud or through another channel you trust. On each machine,
+press `gY` and enter the code shown on the other machine. If the codes differ, press `q` or
+`Esc` to cancel. Attempts expire after two minutes.
 Each machine can then connect to the other, subject to the other machine's permissions.
 
 **Revoke pairing** ends incoming and outgoing trust on this machine and keeps the

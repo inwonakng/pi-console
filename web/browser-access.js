@@ -3,7 +3,21 @@ const button = document.getElementById("pair-start");
 const status = document.getElementById("pair-status");
 const instructions = document.getElementById("pair-instructions");
 const code = document.getElementById("pair-code");
+const command = document.getElementById("pair-command");
+const copyStatus = document.getElementById("pair-copy-status");
 let unlocked = false, reloading = false, checking;
+
+command.textContent = `${page.dataset.piChannel === "dev" ? "pi-console-dev" : "pi-console"} server pair-browser`;
+document.getElementById("pair-copy").addEventListener("click", async () => {
+  copyStatus.textContent = "";
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    copyStatus.textContent = "Copied.";
+  } catch {
+    getSelection()?.selectAllChildren(command);
+    copyStatus.textContent = "Copy the selected command manually.";
+  }
+});
 
 function lock() { page.setAttribute("data-browser-locked", ""); }
 function unlock() { page.removeAttribute("data-browser-locked"); }
@@ -68,6 +82,7 @@ async function start() {
     if (!response.ok) throw new Error();
     const attempt = await response.json();
     code.textContent = attempt.code;
+    copyStatus.textContent = "";
     instructions.hidden = false;
     button.hidden = true;
     status.textContent = "Waiting for approval. This code expires in five minutes.";
