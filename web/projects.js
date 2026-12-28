@@ -81,13 +81,12 @@ function settingsForm(settings, suggestions, hosts, directories) {
   repos.replaceChildren();
   let listId = 0;
   const resolving = new Set();
-  const fields = new WeakMap();
   function addRepo(repo, detect = false) {
     const section = element("section", "project-repo"), heading = element("div", "dialog-heading"), title = element("h3");
     title.textContent = "Repository";
     heading.append(title, action("Remove", () => section.remove()));
     const remote = element("input");
-    fields.set(section, { remote, repo });
+    remote.className = "project-remote";
     remote.value = repo.remote;
     remote.placeholder = "Git remote URL";
     remote.spellcheck = false;
@@ -164,10 +163,9 @@ function settingsForm(settings, suggestions, hosts, directories) {
   $("project-add-local").onclick = () => addRepo({ remote: "" }, true).focus();
   const collect = () => ({ name: name.value.trim(), color: color.value, merge: merge.value, tools: toolList(tools.value),
     repos: [...repos.children].map(section => {
-      const { remote: input, repo } = fields.get(section);
-      const remote = input.value.trim();
+      const remote = section.querySelector(".project-remote").value.trim();
       if (!remote) throw new Error("Enter a Git remote or choose a checkout with a usable origin.");
-      return repo.remote === remote ? repo : { remote };
+      return { remote };
     }) });
   return { collect, async resolve() { await Promise.all(resolving); return collect(); } };
 }

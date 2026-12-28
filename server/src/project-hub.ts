@@ -179,10 +179,8 @@ export class ProjectHub {
     const input = ["start", projectId, name, repo, task, host ?? null, model ?? null, thinking ?? null];
     const request = threadStart({ threadId, projectId, name, repo, task, ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) });
     if (!this.store.known(threadId, input)) {
-      const { repos } = await this.projects.requireActive(projectId);
-      const checkout = repos.find(({ remote }) => remote === repo);
-      if (repo !== null && !checkout) throw new CommandError("resource_unavailable", "The repository is not part of this project");
-      const target = this.chooseHost(host ?? this.host.hostId, host === undefined ? undefined : "This host");
+      await this.projects.requireRepo(projectId, repo);
+      const target = this.chooseHost(host);
       if (!this.store.known(threadId, input)) {
         this.store.enqueue({ id: threadId, threadId, projectId, hostId: target.hostId, hostAlias: target.alias, kind: "start", request }, input);
         this.changed();
@@ -276,7 +274,7 @@ export class ProjectHub {
 
   /** Where a check that a thread on `from` asks for would run. */
   checkHost(repos: Project["repos"], check: Pick<CheckRequest["check"], "repo" | "host">, from: string): { hostId: string; alias: string } {
-    return checkTarget(repos, check, from, (wanted, label) => this.chooseHost(wanted, label));
+    return checkTarget(repos, check, from, (host) => this.chooseHost(host));
   }
 
   /** A host without a pinned ID that has not connected since the hub started, so that only earlier requests tell its ID or
@@ -289,11 +287,12 @@ export class ProjectHub {
     if (byId ? !unknown.some(({ enabled }) => !enabled) && this.links.unidentified().length : named.length === 1 && unknown[0]?.enabled) return known;
   }
 
-  /** The host with this ID, or with this name if the request `named` it. Never another one instead. */
-  private chooseHost(wanted: string, named: string | undefined): { hostId: string; alias: string } {
+  /** Unspecified thread starts run on the hub. Only explicit selections match aliases. */
+  private chooseHost(host?: string): { hostId: string; alias: string } {
     this.links.refresh();
-    const matches = this.links.hosts().filter(({ hostId, alias }) => hostId === wanted || named !== undefined && alias === wanted);
-    const label = named ?? "The repository's default host";
+    const wanted = host ?? this.host.hostId;
+    const matches = this.links.hosts().filter(({ hostId, alias }) => hostId === wanted || alias === host);
+    const label = host === undefined ? "The hub" : `The host ${JSON.stringify(host)}`;
     const unreached = this.unreachedHost(wanted);
     if (unreached) return unreached;
     const enabled = matches.filter((host) => host.enabled);
@@ -463,7 +462,7 @@ export class ProjectHub {
   private async startCheck({ id, projectId, threadId, check }: CheckRequest, from: { hostId: string; hostAlias: string }): Promise<void> {
     const { name: asking, repo, ref, commit, run, expect } = check;
     const name = threadName(`Check: ${asking}`);
-    const start: Parameters<HubStore["enqueueCheck"]>[1] = { id, projectId, name, hostId: "", hostAlias: check.host ?? "the checks host" };
+    const start: Parameters<HubStore["enqueueCheck"]>[1] = { id, projectId, name, hostId: "", hostAlias: check.host };
     try {
       const { hostId, alias } = this.checkHost((await this.projects.read(projectId)).repos, check, from.hostId);
       Object.assign(start, { hostId, hostAlias: alias });

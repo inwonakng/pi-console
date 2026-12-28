@@ -1,6 +1,6 @@
 import type { ProjectRunContext } from "../../pi/extensions/shared/project-tools.mjs";
 import { projectSection, unavailableSection } from "./project-section.js";
-import type { ProjectStore } from "./project-store.js";
+import type { Project, ProjectStore } from "./project-store.js";
 import type { CatalogSession } from "./session-catalog.js";
 import { CommandError } from "./session-commands.js";
 
@@ -50,11 +50,11 @@ export async function projectRunContext(projects: ProjectStore, caller: Session,
 }
 
 /** What an eligible thread needs to name and place its branch. */
-export async function publishingThread(projects: ProjectStore, session: Session, hostId: string, liveName?: string): Promise<{
-  threadId: string; name: string; projectId: string; repos: { remote: string; path?: string }[];
+export async function publishingThread(projects: ProjectStore, session: Session, liveName?: string): Promise<{
+  threadId: string; name: string; projectId: string; repos: Project["repos"];
 }> {
   if (!canPublishBranch(session)) throw new CommandError("session_unavailable", "Only a project's threads can publish a branch");
   const { id, name, projectId } = session;
   const { repos } = await projects.read(projectId);
-  return { threadId: id, name: liveName || name || "", projectId, repos: repos.map(({ remote, paths }) => ({ remote, path: paths?.[hostId] })) };
+  return { threadId: id, name: liveName || name || "", projectId, repos };
 }

@@ -1,15 +1,8 @@
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
-import { resolve } from "node:path";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
 
-export type ProjectRepo = {
-  remote: string;
-  /** Legacy checkout hints for publishing from existing threads. */
-  paths?: Record<string, string>;
-  host?: string;
-  checks?: string;
-};
+export type ProjectRepo = { remote: string };
 export type ProjectSettings = {
   name: string;
   color: string;
@@ -57,19 +50,9 @@ export function validRemote(value: unknown): value is string {
 
 function repo(value: unknown, path: string): ProjectRepo {
   if (!object(value)) fail(`${path} must be a mapping`);
-  knownKeys(value, ["remote", "paths", "host", "checks"], path);
+  knownKeys(value, ["remote"], path);
   if (!validRemote(value.remote)) fail(`${path}.remote must be an SSH, HTTP or git remote without credentials`);
-  const paths = value.paths ?? {};
-  if (!object(paths)) fail(`${path}.paths must map host IDs to directories`);
-  for (const [host, directory] of Object.entries(paths)) {
-    if (!validHostId(host)) fail(`${path}.paths keys must be host IDs`);
-    if (typeof directory !== "string" || Buffer.byteLength(directory) > 4096 || /\p{Cc}/u.test(directory)
-      || resolve(directory) !== directory) fail(`${path}.paths.${host} must be an absolute path without "..", "." or a trailing slash`);
-  }
-  for (const key of ["host", "checks"]) {
-    if (value[key] !== undefined && !validHostId(value[key])) fail(`${path}.${key} must be a host ID`);
-  }
-  return value as ProjectRepo;
+  return { remote: value.remote };
 }
 
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {

@@ -8,7 +8,7 @@ export type BashTransitionPayload = { action: "acquire" | "release"; token: stri
 export const BASH_TRANSITION_COMMAND = "pi-console-bash-transition";
 
 /** For the service only: the last step before a check thread gets its task. Not in validPublicBundled or CAPABILITIES, so clients cannot send it. */
-export type BranchCheckout = { repo: string; path?: string; ref: string; commit: string };
+export type BranchCheckout = { repo: string; ref: string; commit: string };
 
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }

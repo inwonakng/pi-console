@@ -330,9 +330,9 @@ and memory to its connected execution hosts.
 
 Press `<leader>pn` in the overview and enter a name and an ID. The ID is used in file and
 branch names and can't be changed later. Then press `<leader>pe` to edit the name, color, integration,
-tools and repositories. Press Enter on a field to change it. Use **Add repository** and
-**Add checkout** to choose a host by alias and a directory on that host. Ctrl-o browses
-directories. If the remote is blank, the editor tries the checkout's Git origin.
+tools and repositories. Press Enter on a field to change it. Choose **Add remote URL** or
+**Read origin from local checkout**. The latter reads the Git remote on the selected host.
+Project threads use private checkouts.
 
 Choose **Edit as YAML** to edit the settings directly. For example:
 
@@ -343,16 +343,8 @@ merge: ask
 tools: []
 repos:
   - remote: git@github.com:me/app.git
-    paths:
-      <host ID>: /home/me/app
-    host: <host ID>
-    checks: <host ID>
 ```
 
-- `paths` has the checkout on each host. The IDs of your hosts are listed at the top of the text.
-- `host` is where the coordinator starts threads for this repository unless you name
-  another host. Without it, that is the hub.
-- `checks` is the host for [checks](#check-on-another-host). Both are optional.
 - `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
   or `allowed-push` to also commit and push.
 - An empty `tools` list keeps your defaults. A plain list selects tools by name or `*`
@@ -387,7 +379,7 @@ A coordinator can't be cloned, forked, handed off or moved, and has no side chat
 ### Start a thread yourself
 
 Press `n` on a project, or `<leader>cn` in its coordinator. Choose a host, then one of the
-project's checkouts there or another directory. In a thread, `<leader>cN` opens a new one
+project's repositories or another directory. In a thread, `<leader>cN` opens a new one
 with the same host, directory and project.
 
 `<leader>pa` moves an existing session to a project or to none. Wait until the session is
@@ -466,8 +458,7 @@ for at least 7 days, in `refs/pi/workspaces/<id>/thread-branch`.
 A thread can have something checked on another host, for example a test that only runs on a
 Mac. Ask for it; the agent uses `check_on_host`. This publishes the active workspace as above,
 and a separate thread on that host runs the check at exactly that commit. The result comes
-back as a message. If the host is offline, the check waits for it. Without a named host, the
-repository's `checks` host is used.
+back as a message. If the host is offline, the check waits for it. The check request must name a host.
 
 The check has its own worktree with edit access, without your ignored files or installed
 dependencies. It uses the project's tool selection with `workspace` and `check_on_host`

@@ -1130,7 +1130,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description: "Have something checked on another host, for example a test that only runs on a Mac. This publishes the active task workspace's current state to this thread's own branch, as workspace action=publish does, and a separate thread on that host runs the check at exactly that commit, in a worktree of its own. It returns at once; the result arrives later as a message, also when the host is offline now or the check cannot run. Do not poll or wait for it. A check must be safe to run again. What it changes is thrown away, so it cannot fix anything.",
     parameters: Type.Object({
-      host: Type.Optional(Type.String({ description: "Name or ID of the other host. Required unless the project has a legacy checks host." })),
+      host: Type.String({ description: "Name or ID of the other host." }),
       run: Type.String({ description: "What to run, with everything needed: the check thread does not see this conversation, and its worktree has no ignored files or installed dependencies. At most 16 KiB." }),
       expect: Type.String({ description: "What should happen if the work is correct. At most 16 KiB." }),
     }),
@@ -1189,13 +1189,13 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   registerWorkspaceTool(true, []);
   // The service's last step before a check thread gets its task. It starts no turn, and it can be repeated: a start is retried
   // until its task is delivered. A refusal is an answer for the thread that asked, not a failure of this session.
-  registerServiceOperation(pi, "workspace.checkout", async ({ repo, path, ref, commit }, ctx) => {
+  registerServiceOperation(pi, "workspace.checkout", async ({ repo, ref, commit }, ctx) => {
     const checkout = ctx.sessionManager.getHeader()?.cwd, source = sessionFile(ctx);
     if (!checkout || !source) return;
     let record = taskWorkspacesForSession(source).find(({ startedFrom }) => startedFrom?.commit === commit);
     if (!record || taskForCurrentContext(ctx)?.id !== record.id) {
       try {
-        record ??= await createBranchWorkspace({ checkout, repos: [{ remote: repo, path }], repo, ref, commit, ancestor: true, sourceSessionFile: source }, runtimeCancellation.signal);
+        record ??= await createBranchWorkspace({ checkout, repos: [{ remote: repo }], repo, ref, commit, ancestor: true, sourceSessionFile: source }, runtimeCancellation.signal);
       } catch (error) { return { changed: false, status: (error instanceof Error ? error.message : String(error)).slice(0, 512) }; }
       if (!await moveToLocation(ctx, record.workspaceCwd, ctx.sessionManager.getLeafId(), { markLocation: true, workspaceId: record.id, workspaceLabel: record.label })) {
         throw new Error("Workspace switch was cancelled.");

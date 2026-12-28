@@ -1,12 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
 import { backgroundGit, git, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
 /** Pushes ignore replacement refs, so nothing here may see history through them. */
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
 
-/** The calling thread, as its service knows it. `path` is the repository's checkout on this host. */
-export type ProjectThread = { threadId: string; name: string; projectId: string; repos: { remote: string; path?: string }[] };
+/** The calling thread and its registered project remotes. */
+export type ProjectThread = { threadId: string; name: string; projectId: string; repos: { remote: string }[] };
 
 type Published = { commit: string; tree: string };
 /** A thread's branch in one repository, kept on the record of the workspace that published last. */
@@ -58,23 +57,21 @@ function repository(url: string): { host: string; path: string } | undefined {
 /** The Git remote of one of the project's repositories, and that repository as the project lists it. A branch goes nowhere
  * else, so the remote of an existing branch is checked again. */
 export function threadRemote(root: string, repos: ProjectThread["repos"], current?: string): { remote: string; repo: string; at: string } {
-  const remotes = text(root, ["remote"]).split("\n").filter(Boolean)
-    .map((name) => ({ name, at: repository(text(root, ["config", "--default", "", "--get", `remote.${name}.url`])) }));
-  const declared = repos.find(({ path }) => path && existsSync(path) && realpathSync.native(path) === root);
-  const candidates = declared ? [declared] : repos;
-  const wanted = candidates.map(({ remote }) => repository(remote));
-  const matching = (sameHost: boolean) => remotes.filter(({ at }) => at && wanted.some((repo) => repo?.path === at.path && (!sameHost || repo.host === at.host))).map(({ name }) => name);
-  let accepted = matching(true);
-  // The project names this checkout, so its only remote may differ in the host: an SSH alias.
-  if (!accepted.length && declared && remotes.length === 1) accepted = matching(false);
-  if (current && !accepted.includes(current)) {
-    throw new Error(`This thread's branch is on the Git remote ${current}, which no longer belongs to one of the project's repositories in this checkout. Nothing was pushed.`);
+  const accepted = new Map<string, { remote: string; repo: string; at: string }>();
+  for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
+    const at = repositoryAt(remoteUrl(root, remote));
+    if (!at) continue;
+    const repo = repos.find(repo => repositoryAt(repo.remote) === at);
+    if (repo) accepted.set(remote, { remote, repo: repo.remote, at });
   }
-  const remote = current ?? [upstream(root)?.remote, "origin", accepted[0]].find((name) => name && accepted.includes(name));
-  if (!remote) throw new Error("This checkout has no Git remote that belongs to one of the project's repositories.");
-  const url = remoteUrl(root, remote);
-  // A project can list the same path on two hosts. Only an alias has no exact match.
-  return { remote, at: repositoryAt(url)!, repo: (repos.find((repo) => sameRepository(repo.remote, url)) ?? candidates.find((repo) => samePath(repo.remote, url)))!.remote };
+  if (current) {
+    const existing = accepted.get(current);
+    if (!existing) throw new Error(`This thread's branch is on the Git remote ${current}, which no longer belongs to one of the project's repositories in this checkout. Nothing was pushed.`);
+    return existing;
+  }
+  const selected = accepted.get(upstream(root)?.remote ?? "") ?? accepted.get("origin") ?? accepted.values().next().value;
+  if (!selected) throw new Error("This checkout has no Git remote that belongs to one of the project's repositories.");
+  return selected;
 }
 
 const remoteUrl = (root: string, remote: string): string => text(root, ["config", "--default", "", "--get", `remote.${remote}.url`]);
@@ -84,13 +81,9 @@ function repositoryAt(url: string): string | undefined {
   return at && `${at.host}/${at.path}`;
 }
 
-/** The host can differ for one repository: an SSH alias. Only the same host too proves that two remotes are the same. */
-function samePath(left: string, right: string): boolean {
-  const path = repository(left)?.path;
-  return !!path && repository(right)?.path === path;
-}
 export function sameRepository(left: string, right: string): boolean {
-  return samePath(left, right) && repository(left)!.host === repository(right)!.host;
+  const at = repositoryAt(left);
+  return !!at && at === repositoryAt(right);
 }
 
 /** Whether a commit is on a remote and still in effect, from what the last push or fetch left here. A thread branch does not

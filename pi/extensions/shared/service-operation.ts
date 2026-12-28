@@ -5,7 +5,7 @@ import { validPublicBundled } from "./bundled-payload.mjs";
 import { TEAM_DELIVERY_RESULT } from "./team.mjs";
 
 /** A commit of a project thread's branch, and what is needed to find it from this host's checkout. */
-export type BranchCheckout = { repo: string; path?: string; ref: string; commit: string };
+export type BranchCheckout = { repo: string; ref: string; commit: string };
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
@@ -48,7 +48,7 @@ export function validBundled(operation: unknown, p: Record<string, unknown>): bo
     case "session.handoff-finish":
     case "team.deliver":
     case "spawn.cancel": return exact(p, []);
-    case "workspace.checkout": return Object.entries(p).every(([key, value]) => ["repo", "path", "ref", "commit"].includes(key) && typeof value === "string")
+    case "workspace.checkout": return Object.entries(p).every(([key, value]) => ["repo", "ref", "commit"].includes(key) && typeof value === "string")
       && !!p.repo && !!p.ref && !!p.commit;
     case "bash.transition": return exact(p, ["action", "token"]) && ["acquire", "release"].includes(String(p.action))
       && typeof p.token === "string" && /^[\w-]{1,128}$/.test(p.token);

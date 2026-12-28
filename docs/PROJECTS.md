@@ -52,10 +52,6 @@ merge: ask                   # ask | allowed | allowed-push, for coordinator-sta
 tools: []                    # optional tools for threads, see below
 repos:
   - remote: git@github.com:me/app.git
-    paths:                   # checkout per host, keyed by host ID
-      <host ID>: /home/me/app
-    host: <host ID>          # optional default host for threads on this repo
-    checks: <host ID>        # optional host for checks
 ```
 
 A repo can belong to several projects. An archived project has `archived: true`.
@@ -261,8 +257,7 @@ result returns to the requesting thread. While the host is offline the request s
 
 Thread hosts never dial the hub, so the request is stored on the thread's host and collected by
 the hub like a report. The hub starts the check thread, and sends its report back to the
-requesting thread as a message. The tool returns at once; the thread does not poll. Without a
-named host, the repo's `checks` host is used.
+requesting thread as a message. The tool returns at once; the thread does not poll.
 
 - **Moved branch:** the check runs at the requested commit even if the thread has published
   again, as long as the branch still contains that commit. If the branch is gone or was
@@ -289,7 +284,7 @@ Neovim and the web UI show the same model.
   under their project by `projectId`. Sessions without a project are listed last, under
   `No project`.
 - **Opening a project** opens its coordinator. Starting a thread by hand is a separate action
-  on the project. It offers the project's checkouts on the chosen host.
+  on the project. The chosen host prepares a private checkout for the selected repository.
 - **Shown on a project:** starts that wait for a host or failed, with cancel and dismiss;
   problems from `hostErrors` and `memoryErrors`; and an offline hub. With the hub offline,
   the last known projects are shown. On connected hosts that support projects, users can

@@ -102,7 +102,7 @@ function M.open(buf, project, raw, notify)
 		for index, repo in ipairs(draft.repos) do
 			row("Remote " .. index, repo.remote, function()
 				input("Git remote URL", repo.remote, function(value)
-					if value ~= "" and value ~= repo.remote then draft.repos[index] = { remote = value }; changed() end
+					if value ~= "" and value ~= repo.remote then repo.remote = value; changed() end
 				end)
 			end)
 			row("Remove repository", nil, function() table.remove(draft.repos, index); changed() end, "WarningMsg")

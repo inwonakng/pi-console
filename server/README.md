@@ -725,7 +725,7 @@ The hub uses these methods on every thread host. All need the `projects` capabil
 - `thread.reports` `{}` returns `{reports:[{id,projectId,threadId,outcome,summary?,text,time}],more}`, oldest
   first, at most 32. `outcome` is `completed`, `error` or `aborted`. `summary: true` marks a summary of the
   user's own conversation, always `completed`. An entry can also be a request for a check:
-  `{id,projectId,threadId,time,check:{name,host?,repo,ref,commit,run,expect}}`.
+  `{id,projectId,threadId,time,check:{name,host,repo,ref,commit,run,expect}}`.
 - `thread.reports.ack` `{reportIds}` deletes up to 128 collected reports and returns `{}`.
 
 A reply to `thread.start` or `thread.message` means "stored". Repeating a request with the same
@@ -794,7 +794,7 @@ other report, with `summary: true`, and the coordinator sees it as `Summary of t
 ##### What sessions are told
 
 Before every run, the bundled `pi/extensions/project.ts` asks its own service for the session's project and puts the answer in
-the `project` section of the system prompt: name, instructions, repositories with this host's checkouts, and the first line of
+the `project` section of the system prompt: name, instructions, repository remotes, and the first line of
 each memory with the directory to read the rest from. It is read from this host's copy each time, so edits and moves to
 another project apply from the next run. A worker gets the section of its orchestrator's project. If the project is missing or
 malformed, or cannot be read within 5 seconds, the section says so and the run continues; Stop also ends that wait. Pi records system prompt sections in the session file like all others;
@@ -815,8 +815,7 @@ calling session's stored project membership, role, parent and check flag. The me
 The extension asks the service for the calling thread's ID, name, project and repositories; the service applies the same
 eligibility check again. The extension enforces publish permissions and pushes from its own process:
 
-- **Destination:** the Git remote whose URL matches one of the project's repositories; SSH and HTTPS forms are equal. If the project lists
-  this checkout for this host and it has only one remote, the host may differ, as with an SSH host alias, but not the path. This is checked
+- **Destination:** the Git remote whose URL matches one of the project's repositories; SSH and HTTPS forms with the same host and path match. This is checked
   on every publish; the remote's name stays the one of the first publish. Any other checkout is refused, and
   so is a mirror or a remote with a separate push URL.
 - **Commit:** the workspace's changes merged onto the commit that was `HEAD` when the workspace was created, with the user's Git identity,
@@ -866,17 +865,17 @@ eligibility check again. The extension enforces publish permissions and pushes f
 
 ##### Checks on another host
 
-An ordinary project thread can use `check_on_host` `{host?,run,expect}` when it has workspace access and the tool selection
+An ordinary project thread can use `check_on_host` `{host,run,expect}` when it has workspace access and the tool selection
 permits it. A plain `tools` list that names `workspace` includes `check_on_host`. Its permission rules are those of `publish`.
 The path of a check:
 
 1. The tool asks its own service whether the check can run (`check_target`), publishes the active workspace, and stores the request
    (`check`). It returns at once. Refused before anything is pushed: no active workspace, an archived project, a repository outside the project, no
-   named host where the repository has no `checks` host, the thread's own host, and a host without a checkout. The hub also refuses
+   named host, or the thread's own host. The hub also refuses
    names that are not registered or are disabled. Other hosts do not know the names, so there the hub's answer arrives as a message.
 2. The request waits in `reports` until the hub collects it. At most 256 can wait. Its ID, derived from the tool call, becomes the ID of the check
    thread, so repeating any step starts nothing twice. The hub stores the start before it acknowledges the request.
-3. The hub sends `thread.start` with `check`. The session is created in the user's checkout. After the access and integration
+3. The hub sends `thread.start` with `check`. The session starts in the managed clone. After the access and integration
    modes, and before the task is delivered, the private operation `workspace.checkout` creates the worktree in the thread's own Pi process
    with `createBranchWorkspace` and moves the session there without starting a turn. After a retry or a restart it finds the worktree
    of the first attempt. If the branch no longer contains the commit, or the worktree cannot be created, nothing is run.
@@ -938,11 +937,11 @@ edit of the project or a reconnect tries its copy again at once.
 
 The hub's own threads take steps 2 and 3 in process. Hosts are asked for reports, so one can take 5 seconds to arrive.
 
-A start runs on the host named in the request, else the repository's `host`, else the hub, and never on another one
-instead. An unknown or disabled host, or a missing checkout path, is refused at once, and so is a message to a thread on
+A start runs on the named host or, if none is specified, the hub.
+An unknown or disabled host is refused at once, and so is a message to a thread on
 a host that was removed or disabled. A host without a pinned ID that has not connected since the hub started is also waited for. By name, this needs
 an earlier request to that name, and exactly one registered host that has the name now; if the ID from that request belongs to another registered
-host, the name is refused. By ID, such as a project's default host, a removed host cannot be told from one that was not reached yet, so the start waits until it is cancelled. If a host without a pinned ID is renamed and another new host takes its old name before the hub has reached either, a request by that name can wait for the renamed one; it can be cancelled. Messages queued before that stay queued and are sent if the host returns; they are
+host, the name is refused. By ID, a removed host cannot be told from one that was not reached yet, so the start waits until it is cancelled. If a host without a pinned ID is renamed and another new host takes its old name before the hub has reached either, a request by that name can wait for the renamed one; it can be cancelled. Messages queued before that stay queued and are sent if the host returns; they are
 not shown in the summary. A request that a host refuses for good
 becomes an `error` report to the coordinator.
 

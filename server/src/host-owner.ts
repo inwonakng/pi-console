@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
 import { INSTRUCTIONS_BYTES, projectEdit, validInstructions, validHostId, validMemoryName, validProjectId } from "./project-definition.js";
-import { checkRequest, checkTarget, checkTexts } from "./thread-requests.js";
+import { checkHostName, checkRequest, checkTarget, checkTexts } from "./thread-requests.js";
 import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
 import { projectRunContext, publishingThread, threadToolSelection, type ThreadToolSelection } from "./project-session.js";
 import { ThreadBranches, type ThreadBranch } from "./thread-branches.js";
@@ -369,15 +369,14 @@ export class HostOwner {
   }
 
   private projectThread(caller: OwnedSession): ReturnType<typeof publishingThread> {
-    return publishingThread(this.projects, this.catalog.getMetadata(caller.id), this.hostId, caller.name);
+    return publishingThread(this.projects, this.catalog.getMetadata(caller.id), caller.name);
   }
 
   /** The host a check would run on, by name where that is known. Other hosts accept an unknown name, and the hub answers the thread. */
   private async checkTarget(caller: OwnedSession, { repo, host }: Record<string, unknown>): Promise<string> {
-    if (typeof repo !== "string" || host !== undefined && (typeof host !== "string" || !host.trim() || Buffer.byteLength(host) > 256)) {
-      throw new CommandError("invalid_command", "Name the host with at most 256 bytes");
-    }
-    const { projectId } = await this.projectThread(caller), check = { repo, ...(host === undefined ? {} : { host }) };
+    if (typeof repo !== "string") throw new CommandError("invalid_command", "Name a project repository");
+    const check = { repo, host: checkHostName(host) };
+    const { projectId } = await this.projectThread(caller);
     const { repos } = await this.projects.requireActive(projectId);
     return this.hub ? this.hub.checkHost(repos, check, this.hostId).alias
       : checkTarget(repos, check, this.hostId, (wanted) => ({ alias: wanted, ...(validHostId(wanted) ? { hostId: wanted } : {}) })).alias;

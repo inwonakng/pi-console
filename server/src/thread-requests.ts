@@ -40,8 +40,7 @@ export type ThreadReport = {
  * of the check thread. */
 export type CheckRequest = { id: string; projectId: string; threadId: string; time: string;
   check: { name: string;
-    /** As the thread named it: only the hub knows the names. Without it, the repository's `checks` host. */
-    host?: string;
+    host: string;
     repo: string; ref: string; commit: string; run: string; expect: string } };
 export type MirrorMemory = { name: string; content: string };
 /** Without content it only asks whether the copy is current. */
@@ -102,23 +101,24 @@ export function checkTexts({ run, expect }: Record<string, unknown>): { run: str
   return { run, expect };
 }
 
+export function checkHostName(host: unknown): string {
+  if (!text(host, 256)) fail("Name the host with at most 256 bytes");
+  return host;
+}
+
 /** From a thread's own extension. The service adds the thread and the project. */
 export function checkRequest(value: unknown): CheckRequest["check"] {
   known(value, ["name", "host", "repo", "ref", "commit", "run", "expect"]);
   const { name, host, repo, ref, commit } = value;
   if (!text(name, 1024) || !text(repo, 2048) || !branchCommit(ref, commit)) fail("A check needs a repository, a thread branch and a full commit ID");
-  if (host !== undefined && !text(host, 256)) fail("Name the host with at most 256 bytes");
-  return { name, ...(host === undefined ? {} : { host }), repo, ref: String(ref), commit: String(commit), ...checkTexts(value) };
+  return { name, host: checkHostName(host), repo, ref: String(ref), commit: String(commit), ...checkTexts(value) };
 }
 
-/** Where a check runs, or why it cannot run. `find` resolves the name or ID in the request, or an ID from the project; it
- * leaves out the ID of a host that only the hub could know. */
+/** Only the hub can resolve an alias to a host ID. */
 export function checkTarget<T extends { hostId?: string; alias: string }>(repos: ProjectDefinition["repos"], { repo, host }: Pick<CheckRequest["check"], "repo" | "host">,
-  from: string, find: (wanted: string, label: string) => T): T {
-  const checkout = repos.find(({ remote }) => remote === repo), wanted = host ?? checkout?.checks;
-  if (!checkout) throw new CommandError("resource_unavailable", "The repository is not part of this project");
-  if (!wanted) throw new CommandError("resource_unavailable", "The project names no checks host for this repository, so the request must name a host");
-  const target = find(wanted, host === undefined ? "The repository's checks host" : `The host ${JSON.stringify(host)}`);
+  from: string, find: (host: string) => T): T {
+  if (!repos.some(({ remote }) => remote === repo)) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+  const target = find(host);
   if (target.hostId === from) throw new CommandError("invalid_command", "The thread already runs on that host, so it can run the check itself");
   return target;
 }
