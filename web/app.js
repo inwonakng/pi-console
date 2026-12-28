@@ -916,7 +916,7 @@ function overviewSections() {
 function renderHubStatus() {
   const hubs = projectHubs(), [hub] = hubs;
   // A first connection attempt in progress is not reported as offline.
-  const starting = hub && navigator.onLine !== false && (registryLoaded ? hub.host.connecting && !hub.host.recovery.attempt : connecting);
+  const starting = hub && navigator.onLine !== false && hub.host.connecting && !hub.host.recovery.attempt;
   const offline = Boolean(hub && !hub.online && !starting);
   const online = hubs.filter(item => item.online);
   const message = offline ? `The projects hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
