@@ -57,7 +57,17 @@ M.specs = {
 	},
 }
 
-local function action_fn(ctx, action)
+M.mode_presets = {
+	{ lhs = "<leader>pa", action = "set_mode_preset", desc = "Auto access + commit and push", access = "auto", integration = "allowed-push" },
+	{ lhs = "<leader>pA", action = "set_mode_preset", desc = "Ask for access and integration", access = "ask", integration = "ask" },
+}
+vim.list_extend(M.specs.shared, M.mode_presets)
+
+local function action_fn(ctx, spec)
+	local action = spec.action
+	if action == "set_mode_preset" then
+		return function() ctx.actions.set_mode_preset(spec.access, spec.integration) end
+	end
 	if action == "open_transcript_item" then
 		return ctx.actions.open_transcript_item
 	end
@@ -77,7 +87,7 @@ local function set_keymaps(ctx, buf, specs)
 		return
 	end
 	for _, spec in ipairs(specs) do
-		vim.keymap.set(spec.modes or "n", spec.lhs, action_fn(ctx, spec.action), {
+		vim.keymap.set(spec.modes or "n", spec.lhs, action_fn(ctx, spec), {
 			buffer = buf,
 			desc = spec.desc,
 		})

@@ -2531,17 +2531,29 @@ local function owner_read(kind, callback, captured)
 		if ok and same_context(captured) then callback(result.data, captured) end
 	end)
 end
-local function setting(operation, payload, captured)
+local function setting(operation, payload, captured, integration)
 	if starting then notify("Wait for session startup before changing settings."); return end
 	if ctx.ui.window_submission then notify("Wait for first message acceptance before changing settings."); return end
 	if ctx.ui.window_id or not session_id or next(pending_settings) then
 		if captured and not same_selection(captured) then return end
 		pending_settings[operation] = payload
+		if integration then pending_settings["integration.set"] = { mode = integration } end
 		if operation == "model.set" then pending_settings["thinking.set"] = nil end
 		render()
 		vim.cmd("redraw")
 		backup()
+	elseif integration then
+		-- The owner accepts only one mode change at a time.
+		local target = stamp()
+		command(operation, payload, nil, nil, function(receipt)
+			if receipt.status ~= "completed" then return end
+			if receipt.result.mode ~= payload.mode then notify("Access mode unavailable; integration unchanged."); return end
+			command("integration.set", { mode = integration }, nil, target)
+		end)
 	else command(operation, payload, nil, captured) end
+end
+function M.set_mode_preset(access, integration)
+	setting("access.set", { mode = access }, nil, integration)
 end
 local function pick_setting(operation, values, label)
 	local captured = stamp()
@@ -3518,11 +3530,11 @@ for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart"
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
 	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
-	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode" }) do
+	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode", "set_mode_preset" }) do
 	local fn = M[name]
 	M[name] = function(...)
 		if M.config.role ~= "conversation" then return fn(...) end
-		if (not session_id or ctx.ui.window_id) and (name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)) then
+		if (not session_id or ctx.ui.window_id) and (name == "set_mode_preset" or name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)) then
 			return fn(...)
 		end
 		local args = { ... }

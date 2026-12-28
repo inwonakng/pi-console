@@ -1308,6 +1308,8 @@ function M.manage(entry, action, argument)
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected; mutations disabled" end
 	if not vim.tbl_contains(host.hello.capabilities or {}, "session.manage") then return nil, "Server does not support session management" end
+	local preset = action == "set_mode_preset" and argument
+	if preset then action, argument = "set_access_mode", preset.access end
 	local operations = { cycle_access_mode = "access.cycle", set_access_mode = "access.set",
 		cycle_integration_mode = "integration.cycle", set_integration_mode = "integration.set",
 		kill = "session.kill", interrupt = "turn.abort" }
@@ -1333,6 +1335,13 @@ function M.manage(entry, action, argument)
 			if not ok then notify(tostring(receipt.message) .. " Inspect :PiManagement."); return end
 			local stored, failure = save_management(entry.host_id, envelope, receipt)
 			if not stored then notify(failure) end
+			local function finish(outcome)
+				if preset and outcome.status == "completed" then
+					if outcome.result.mode ~= preset.access then notify("Access mode unavailable; integration unchanged."); return end
+					local sent, problem = M.manage(entry, "set_integration_mode", preset.integration)
+					if not sent then notify(problem) end
+				else notify(operation .. ": " .. outcome.status .. (outcome.error and ("\n" .. outcome.error.message) or "")) end
+			end
 			local attempts = 0
 			local function inspect()
 				if not host.connected or host.connection ~= connection then return end
@@ -1343,11 +1352,11 @@ function M.manage(entry, action, argument)
 					if not persisted then notify(problem) end
 					attempts = attempts + 1
 					if outcome.status == "accepted" and attempts < 30 then vim.defer_fn(inspect, 1000)
-					else notify(operation .. ": " .. outcome.status .. (outcome.error and ("\n" .. outcome.error.message) or "")) end
+					else finish(outcome) end
 				end)
 			end
 			if receipt.status == "accepted" then vim.defer_fn(inspect, 250)
-			else notify(operation .. ": " .. receipt.status) end
+			else finish(receipt) end
 		end)
 	end
 	if action == "kill" then

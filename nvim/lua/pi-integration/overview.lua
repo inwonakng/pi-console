@@ -383,6 +383,11 @@ function M.open(config)
 	map("r", function() refresh(true) end, "Refresh overview")
 	map("<leader>pr", function() require("pi-integration").restart_console() end, "Restart frontend")
 	map("<leader>pu", "<cmd>PiUpdate<cr>", "Update Pi on enabled hosts")
+	for _, preset in ipairs(require("pi-integration.keymaps").mode_presets) do
+		map(preset.lhs, function()
+			control_selected(preset.action, preset)
+		end, preset.desc)
+	end
 	map("<leader>a", function()
 		control_selected("cycle_access_mode")
 	end, "Cycle selected conversation access mode")
