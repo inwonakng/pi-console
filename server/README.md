@@ -307,25 +307,20 @@ bin/pi-console --remote https://host.example:8443 --resume SESSION_ID
 ```
 
 [Pair hosts in `:PiHosts`](../docs/USAGE.md#pair-hosts). Every peer connection to
-`/v1/stream` authenticates both TLS identities before service operations. The
-receiving machine grants permissions in `hosts.yaml` (`hosts-dev.yaml` for dev).
-An unpaired/disabled peer receives no service operations. A malformed registry or
+`/v1/stream` authenticates both TLS identities before service operations. An
+unpaired or disabled peer receives no service operations. A malformed registry or
 removed trust invalidates live peer access. Revoking or removing access does not
 undo work the owner already accepted. Each service reports only its own sessions.
 
-`permissions.sessions` allows ordinary session management, subscriptions, software
-updates and restart. **Only grant it to someone you trust to run code as the service
-user.** `permissions.projects` separately governs project and thread RPCs; these can
-also start work under that user. `permissions.bash` must be explicitly enabled for
-Bash RPCs, including [foreground Bash on a paired host](../docs/USAGE.md#run-bash-on-a-paired-host).
-Its dedicated peer endpoint is separate from the generic service stream and the web UI.
-Disabling the grant does not sandbox session or project operations.
+**Pairing trusts a host to run commands as the service user.** Enabled peers can
+manage sessions and projects, update and restart the service, approve browsers and
+run [foreground Bash](../docs/USAGE.md#run-bash-on-a-paired-host). The dedicated
+Bash endpoint is separate from the generic service stream and the web UI.
 
 The [optional web UI](../web/README.md) serves assets over HTTPS. Registry data,
 push APIs and browser WebSockets require a browser paired on the serving machine.
-Only the private local socket can revoke access. Paired peers with both `sessions`
-and `browserPairing` can also approve browsers. Browser enrollment does not
-change peer trust or permissions. For browser-trusted HTTPS through Tailscale
+Only the private local socket can revoke access. Browser enrollment does not
+change peer trust. For browser-trusted HTTPS through Tailscale
 Serve, proxy to the local TLS listener and preserve the browser-facing Host and
 Origin; proxy headers are never peer authentication.
 

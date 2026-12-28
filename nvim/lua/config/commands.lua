@@ -71,6 +71,11 @@ vim.api.nvim_create_user_command("YankThisAbsoluteLocation", function(opts)
 	})
 end, { range = true })
 
+vim.api.nvim_create_user_command("PiLogs", function()
+	if vim.g.pi_overview then require("pi-integration.logs").show()
+	else require("pi-integration").show_logs() end
+end, { desc = "Show pi-console client log" })
+
 if vim.g.pi_overview then
 	return
 end
@@ -106,7 +111,3 @@ end, { desc = "Start a new side conversation with fresh main context" })
 vim.api.nvim_create_user_command("PiSideAbort", function()
 	require("pi-integration").abort_side()
 end, { desc = "Abort only the side conversation" })
-
-vim.api.nvim_create_user_command("PiLogs", function()
-	require("pi-integration").show_logs()
-end, { desc = "Show pi-console client log" })

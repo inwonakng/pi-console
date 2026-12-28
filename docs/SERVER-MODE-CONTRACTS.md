@@ -15,7 +15,7 @@ live full mode before requesting a connection, again after preparation, and befo
 the command. Workers, checks, coordinators, and standalone Pi receive no broker authority.
 
 The dedicated `/v1/peer/bash` WebSocket is outside the generic service stream and browser
-relay. It accepts only a pinned mTLS peer with current destination `permissions.bash: true`.
+relay. It accepts only an enabled, pinned mTLS peer.
 The source verifies the destination certificate, host ID, channel, and method version
 before sending the one `{command, timeout}` request. It also rechecks the live alias and
 pin at dispatch. No local cwd, environment, sandbox flags, or credentials are in the command

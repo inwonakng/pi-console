@@ -326,8 +326,7 @@ Remove any old `server.projects` section from the general settings file.
 On other machines, register the hub as a remote host and [pair](#pair-hosts). They discover
 its role when they connect. Aliases can differ. Keep each machine's hosts file local;
 the general settings file can be shared. The hub sends project settings, instructions
-and memory to its connected execution hosts. Grant the hub sessions and projects on
-those hosts.
+and memory to its connected execution hosts.
 
 ### Create a project
 
@@ -565,7 +564,6 @@ version: 1
 hosts:
   - alias: workstation
     remote: https://workstation:8444
-    permissions: {sessions: true, projects: true, bash: false, browserPairing: false}
 ```
 
 Use `remote` for an HTTPS origin or `root` for an absolute local service directory.
@@ -573,16 +571,10 @@ Use `remote` for an HTTPS origin or `root` for an absolute local service directo
 directions on this machine, without deleting its pairing. An entry without an endpoint
 configures the built-in local source. Duplicate endpoints and remote identities are rejected.
 
-Permissions on a remote entry describe **what that peer may do on this machine**.
-Edit the receiving machine's YAML or select **Edit incoming permissions** in `:PiHosts`.
-`sessions` allows ordinary session operations, subscriptions, restart and updates.
-Session control can run code as the server user. `projects` governs project and thread
-RPCs; those can start project work and are also for trusted peers. Direct Bash access
-requires `bash: true`; `bash: false` does not sandbox session or project control.
-With `sessions`, `browserPairing` lets the peer grant browsers owner access to this
-machine. Turning it off does not revoke previously approved browsers.
-Registration and pairing save the defaults shown above without overwriting explicit grants.
-Changed grants disconnect live peer streams; peers must reconnect.
+**Pair only machines you trust to run commands as your user.** Enabled, paired hosts
+can control sessions and projects, run remote Bash and approve browsers. Existing
+`permissions` blocks are ignored. Disconnect to suspend access or revoke pairing
+to remove trust. Revoke previously approved browsers separately.
 
 ### Pair hosts
 
@@ -615,15 +607,13 @@ Ask Pi to run the command on the host by its exact, case-sensitive alias. For ex
 Omit `host` for the usual local Bash tool. A missing match, offline host, or denied
 request never falls back to local Bash.
 
-Remote Bash requires a service-managed session in `full` mode and an explicit
-incoming `permissions.bash: true` grant **on the destination**, on the entry for the
-source service. Standalone Pi, subagents, checks, and project coordinators cannot use it.
+Remote Bash requires a service-managed session in `full` mode and an enabled pairing. Standalone Pi, subagents, checks, and project coordinators cannot use it.
 It runs in the destination service account's home with that account's access. Use only
 foreground commands and leave out local sandbox options and `background`. The timeout
 defaults to 60 seconds (0.01–300 seconds); combined output is capped at 48 KiB or 2,000
 lines. The transcript labels the target host, including in folded activity.
 
-Interrupting the call, losing the service connection, or revoking the grant stops the
+Interrupting the call, losing the service connection, or unpairing stops the
 managed process group. Side effects already made are not undone. If a result is
 unconfirmed, check the destination before trying again.
 

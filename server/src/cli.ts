@@ -162,7 +162,7 @@ async function managePeer(action: string, client: LocalClient, endpoint: string)
       if (status.state === "compare" && !confirmed) {
         const remaining = Number(status.expiresAt) - Date.now();
         if (remaining <= 0) throw new Error("Pairing expired");
-        console.error(`Pairing code: ${status.code}. Session control can run code as this user. Confirm only if both machines show the same code.`);
+        console.error(`Pairing code: ${status.code}. Paired hosts can run commands as this user and approve browsers. Confirm only if both machines show the same code.`);
         const code = await prompt.question("Type the matching code (or press Enter to cancel): ", { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]) });
         if (!code) return;
         status = await client.request("peer.pair.confirm", { id, code });
@@ -199,14 +199,14 @@ async function manageBrowser(action: string, client: LocalClient, id?: string): 
       await client.request("browser.devices.revoke", { id, confirmed: true });
       console.log("Browser access revoked.");
     } else {
-      const code = await ask("Browser pairing code (Enter to cancel): ");
+      const code = await ask("4-digit browser code (Enter to cancel): ");
       if (!code) return;
       const attempt = await client.request("browser.pair.preview", { code });
-      if (!object(attempt) || typeof attempt.origin !== "string") throw new Error("Invalid browser pairing response");
+      if (!object(attempt) || typeof attempt.origin !== "string" || typeof attempt.approvalId !== "string") throw new Error("Invalid browser pairing response");
       const name = (await ask("Name this device (or Enter to cancel): ")).trim();
       if (!name) return;
       if (await ask(`Give ${name} at ${attempt.origin} owner access to this service? Verify the address in the browser. Type yes: `) !== "yes") return;
-      await client.request("browser.pair.approve", { code, name, origin: attempt.origin, confirmed: true });
+      await client.request("browser.pair.approve", { approvalId: attempt.approvalId, name, origin: attempt.origin, confirmed: true });
       console.log("Approved. Return to the browser to finish pairing.");
     }
   } finally { prompt.close(); }
@@ -340,8 +340,13 @@ async function main(): Promise<void> {
     return;
   }
   if (action && ["pair-browser", "browsers", "revoke-browser"].includes(action)) {
-    const { client } = await LocalClient.open(root, channel);
-    try { await manageBrowser(action, client, flags.get("--device")); } finally { client.close(); }
+    const { client, hello } = await LocalClient.open(root, channel);
+    try {
+      if (action === "pair-browser" && (!Array.isArray(hello.capabilities) || !hello.capabilities.includes("browser.pair"))) {
+        throw new Error("Browser pairing unavailable. Enable the WebUI and restart the updated server.");
+      }
+      await manageBrowser(action, client, flags.get("--device"));
+    } finally { client.close(); }
     return;
   }
   if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--channel stable|dev] [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");

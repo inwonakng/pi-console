@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
-import { peerEndpoint, persistPeerPermissions } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { object } from "./pi-records.js";
 import { peerConnection, PeerTrust, validHostId, type TrustedPeer } from "./peer-trust.js";
 
@@ -21,7 +21,6 @@ export class PeerPairing {
     const endpoint = peerEndpoint(remote);
     if (this.attempt && this.live(this.attempt)) throw new Error("A pairing is already open; cancel it before starting another");
     this.trust.check(endpoint);
-    persistPeerPermissions(this.trust.channel, endpoint);
     const a: Attempt = { id: randomUUID(), endpoint, expiresAt: Date.now() + PAIR_MS, state: "waiting", receive,
       timer: setTimeout(() => this.stop(a, "Pairing expired"), PAIR_MS) };
     this.attempt = a;

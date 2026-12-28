@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { MAX_REQUEST } from "./local-protocol.js";
-import { readHostRegistry, type PeerPermissions, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { webRelay } from "./web-relay.js";
 import type { WebPushNotifications } from "./web-push.js";
 import type { Channel } from "./session-catalog.js";
@@ -20,7 +20,7 @@ import { BrowserDevices, browserOrigin } from "./browser-devices.js";
 import { object } from "./pi-records.js";
 import { acceptPeerBash, PEER_BASH_FRAME, PEER_BASH_PATH } from "./peer-bash.js";
 
-export type PeerAccess = () => PeerPermissions | undefined;
+export type PeerAccess = () => boolean;
 
 function browserReply(response: ServerResponse, status: number, value: object = {}, cookie?: string): void {
   const body = JSON.stringify(value);
@@ -220,10 +220,10 @@ export class RemoteListener {
         return;
       }
       const peer = fingerprint ? trust.incoming(fingerprint) : undefined;
-      const access: PeerAccess | undefined = peer ? () => trust.permissions(peer) : undefined;
+      const access: PeerAccess | undefined = peer ? () => trust.allows(peer) : undefined;
       if (request.url === PEER_BASH_PATH) {
         const allowed = () => {
-          try { return !tls.destroyed && bash?.available() === true && access?.()?.bash === true && peerFingerprint(tls) === fingerprint; }
+          try { return !tls.destroyed && bash?.available() === true && access?.() === true && peerFingerprint(tls) === fingerprint; }
           catch { return false; }
         };
         if (!bash || this.bashCalls >= 8 || !allowed()) { deny(); return; }

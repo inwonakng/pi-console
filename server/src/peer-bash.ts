@@ -147,7 +147,7 @@ export class PeerBashSource {
     flight.dispose = () => { clearInterval(tick); clearTimeout(deadline); };
     let hello: Record<string, unknown>;
     try { hello = await receive(ws, flight.abort.signal, PREPARE_MS); }
-    catch { throw new Error("Remote Bash peer is offline or refused the connection; check pairing and the destination's incoming Bash permission"); }
+    catch { throw new Error("Remote Bash peer is offline or refused the connection; check that both hosts are paired and enabled"); }
     if (hello.version !== VERSION || hello.channel !== channel || hello.hostId !== peer.hostId || Object.keys(hello).length !== 3) {
       throw new Error("Incompatible remote Bash peer identity, channel or protocol");
     }

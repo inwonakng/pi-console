@@ -151,7 +151,7 @@ for dev by default.
 Register each machine on the other using `:PiHosts`, then [pair the hosts](docs/USAGE.md#pair-hosts).
 Connect with `pi-console --remote https://HOST:8444`; `pi-console server status`
 reports candidate URLs. Use `server start/restart/enable --port PORT` for another port.
-Only pair hosts you trust to run code as your user if you grant session control.
+Only pair hosts you trust to run commands as your user and approve browsers.
 
 The optional [web UI](web/README.md#enable-and-connect) works over HTTPS. On the
 serving machine, use `:PiHosts` to [pair a browser or Home Screen app](web/README.md#pair-a-browser-or-home-screen-app).

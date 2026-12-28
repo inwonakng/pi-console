@@ -1,11 +1,12 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { privateJson, replacePrivateJson } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
 import type { Channel } from "./session-catalog.js";
 
-const MAX_PENDING = 32;
+const MAX_PENDING = 8;
+const MAX_MISSES = 5;
 const MAX_DEVICES = 64;
 const STORAGE_LIMIT = 64 * 1024;
 const PAIR_MS = 5 * 60 * 1000;
@@ -15,7 +16,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
 
-type Attempt = { origin: string; codeDigest: string; expiresAt: number; name?: string };
+type Attempt = { approvalId: string; origin: string; codeDigest: string; expiresAt: number; name?: string };
 export type BrowserDevice = { id: string; origin: string; name: string; expiresAt: number };
 type StoredDevice = BrowserDevice & { tokenDigest: string };
 
@@ -36,6 +37,7 @@ function validName(name: unknown): name is string {
 /** Only digests of claims, codes, and browser bearer tokens are kept. Pending approvals never survive restart. */
 export class BrowserDevices {
   private readonly pending = new Map<string, Attempt>();
+  private misses: number[] = [];
   private devices = new Map<string, StoredDevice>();
   private writes: Promise<void> = Promise.resolve();
   private constructor(private readonly path: string, private readonly channel: Channel, private readonly hostId: string) {}
@@ -90,24 +92,32 @@ export class BrowserDevices {
     const claim = token();
     let code: string, codeDigest: string;
     do {
-      code = randomBytes(5).toString("hex").toUpperCase();
+      code = String(randomInt(10000)).padStart(4, "0");
       codeDigest = digest(code);
     } while ([...this.pending.values()].some(attempt => attempt.codeDigest === codeDigest));
     const expiresAt = now + PAIR_MS;
-    this.pending.set(digest(claim), { origin, codeDigest, expiresAt });
+    this.pending.set(digest(claim), { approvalId: randomUUID(), origin, codeDigest, expiresAt });
     return { claim, code, expiresAt };
   }
-  private byCode(code: unknown): Attempt {
-    const value = typeof code === "string" ? code.trim().toUpperCase() : "";
-    if (!/^[A-F0-9]{5}-?[A-F0-9]{5}$/.test(value)) throw new CommandError("invalid_command", "Enter the pairing code shown in the browser");
-    const hash = digest(value.replace("-", ""));
-    const attempt = [...this.pending.values()].find(item => item.codeDigest === hash && !item.name && item.expiresAt > Date.now());
-    if (!attempt) throw new CommandError("invalid_command", "Pairing code expired, already used, or unknown. Get a new code in the browser.");
-    return attempt;
+  preview(code: unknown): { origin: string; approvalId: string } {
+    const now = Date.now();
+    // Shared across local prompts and peer connections, including reconnects.
+    this.misses = this.misses.filter(time => time + PAIR_MS > now);
+    if (this.misses.length >= MAX_MISSES) throw new CommandError("command_limit", "Too many incorrect codes. Wait five minutes and get a new code.");
+    const value = typeof code === "string" ? code.trim() : "";
+    if (!/^\d{4}$/.test(value)) throw new CommandError("invalid_command", "Enter the four digits shown in the browser");
+    const hash = digest(value);
+    const attempt = [...this.pending.values()].find(item => item.codeDigest === hash && !item.name && item.expiresAt > now);
+    if (!attempt) {
+      this.misses.push(now);
+      throw new CommandError("invalid_command", "Code expired, already used, or incorrect. Check the code and host in the browser.");
+    }
+    return { origin: attempt.origin, approvalId: attempt.approvalId };
   }
-  preview(code: unknown): { origin: string } { return { origin: this.byCode(code).origin }; }
-  approve(code: unknown, name: unknown, origin: unknown, confirmed: unknown): void {
-    const attempt = this.byCode(code);
+  approve(approvalId: unknown, name: unknown, origin: unknown, confirmed: unknown): void {
+    // A delayed confirmation must not approve another browser that reused the short code.
+    const attempt = [...this.pending.values()].find(item => item.approvalId === approvalId);
+    if (!attempt || attempt.name || attempt.expiresAt <= Date.now()) throw new CommandError("invalid_command", "Pairing expired or already used. Get a new code.");
     if (!validName(name)) throw new CommandError("invalid_command", "Enter a device name of up to 80 characters without control characters");
     if (confirmed !== true || origin !== attempt.origin) throw new CommandError("invalid_command", "Confirm the browser origin and owner access");
     attempt.name = name;
@@ -118,7 +128,7 @@ export class BrowserDevices {
     const attempt = this.pending.get(hash);
     if (!attempt || attempt.origin !== origin || attempt.expiresAt <= Date.now()) return "expired";
     if (!attempt.name) return "pending";
-    // Consume before the first await. Retrying a lost response needs local approval again.
+    // Consume before the first await. Retrying a lost response needs approval again.
     this.pending.delete(hash);
     const secret = token();
     const device = { id: randomUUID(), name: attempt.name, origin, expiresAt: Date.now() + DEVICE_SECONDS * 1000, tokenDigest: digest(secret) };

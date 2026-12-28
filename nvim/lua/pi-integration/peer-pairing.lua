@@ -61,7 +61,7 @@ function M.open(opts)
 		elseif phase == "compare" then
 			vim.list_extend(lines, {
 				"Pairing code: " .. code, "",
-				"Compare with the other machine before confirming on both. Session access can run code as your user.", "",
+				"Compare with the other machine before confirming on both. A paired host can run commands as your user and approve browsers.", "",
 				"[gY] Confirm with the code from the other machine",
 			})
 		end

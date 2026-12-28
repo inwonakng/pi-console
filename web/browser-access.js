@@ -102,7 +102,7 @@ async function poll(attempt) {
     code.textContent = "";
     if (response.ok || response.status === 409) { await initialize(); return; }
     if (response.status !== 410) {
-      ready("Could not finish pairing. Get a new code and approve it on the serving machine.", start, "Get a new code");
+      ready("Could not finish pairing. Get a new code and approve it in :PiHosts.", start, "Get a new code");
       return;
     }
     break;

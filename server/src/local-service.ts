@@ -18,7 +18,7 @@ import type { SessionSubscription } from "./session-subscription.js";
 import { CommandError } from "./session-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
-import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, peerGrants, records, RecordWriter } from "./local-protocol.js";
+import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
 import { defaultRoot, endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceRestart } from "./service-restart.js";
 import { planInstall } from "./service-install.js";
@@ -140,9 +140,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   };
   async function connection(socket: Duplex, isRemote = false, onDetach?: (detach: (error?: Error) => void) => void,
     connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local"), access?: PeerAccess): Promise<void> {
-    const grants = access?.();
-    // Browser streams and web relays use REMOTE_METHODS only. Enrollment grants owner access.
-    const peerCanPair = grants?.sessions && grants.browserPairing;
     const writer = new RecordWriter(socket);
     const pages = new SnapshotPages();
     let handshaken = false;
@@ -184,12 +181,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       }, (error) => { diagnostics.action("destroy", "disconnect_write_failed", error); socket.destroy(); });
     };
     onDetach?.((error) => { if (error) disconnect(error); else closeViews(); });
-    const current = () => {
-      if (!access) return true;
-      const actual = access();
-      return !!grants && !!actual && actual.sessions === grants.sessions && actual.projects === grants.projects && actual.bash === grants.bash
-        && actual.browserPairing === grants.browserPairing;
-    };
     const revoke = () => {
       if (closing) return;
       closing = true;
@@ -199,10 +190,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       socket.destroy();
     };
     const remoteAdmission = () => {
-      if (!current()) { revoke(); throw new CommandError("peer_revoked", "Peer trust or permissions changed; reconnect"); }
+      if (access && !access()) { revoke(); throw new CommandError("peer_revoked", "Peer disconnected or unpaired"); }
       if (closing || socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
     };
-    const checkAccess = access ? setInterval(() => { if (!current()) revoke(); }, 750) : undefined;
+    const checkAccess = access ? setInterval(() => { if (!access()) revoke(); }, 750) : undefined;
     checkAccess?.unref();
     const handshakeDeadline = setTimeout(() => disconnect(new Error("Service handshake timed out after 10 seconds"), "handshake_timeout"), 10000);
     socket.once("close", () => { clearInterval(checkAccess); clearTimeout(handshakeDeadline); clearTimeout(closeDeadline); });
@@ -223,8 +214,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       return writer.send(value, options).then(() => completed).catch((error: Error) => { disconnect(error, "output_error"); throw error; });
     };
     const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]> } => {
-      const { projects, ...summary } = owner.summaries();
-      return { ...summary, ...((!access || grants?.projects) && { projects }), ...(!isRemote && { desktopNotifications: desktop.preferences() }) };
+      return { ...owner.summaries(), ...(!isRemote && { desktopNotifications: desktop.preferences() }) };
     };
     async function pumpSummaries(feed: NonNullable<typeof summaryFeed>, initial?: HostSummaries): Promise<void> {
       if (summaryFeed !== feed) return;
@@ -267,15 +257,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         const p = record.payload;
         if (socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
         if (isRemote && !REMOTE_METHODS.has(record.method)
-          && !(peerCanPair && (record.method === "browser.pair.preview" || record.method === "browser.pair.approve"))) {
+          && !(access && (record.method === "browser.pair.preview" || record.method === "browser.pair.approve"))) {
           throw new CommandError("unsupported_command", "Method is not available on remote transport");
         }
         remoteAdmission();
-        if (grants) {
-          for (const grant of peerGrants(record.method, p)) {
-            if (grants[grant] !== true) throw new CommandError("permission_denied", `This host has not granted ${grant} access to this peer`);
-          }
-        }
         let result: unknown;
         if (!handshaken && record.method !== "hello") throw new CommandError("unsupported_command", "Handshake is required");
         switch (record.method) {
@@ -287,10 +272,9 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             writer.chunks = p.responseChunks === true;
             clearTimeout(handshakeDeadline);
             result = { version: PROTOCOL, capabilities: [...CAPABILITIES.filter((c) => !isRemote || c !== "service.stop" && c !== "notifications.desktop.toggle"),
-              ...(owner.projectHub && (!access || grants?.projects) ? ["projects.hub"] : []),
+              ...(owner.projectHub ? ["projects.hub"] : []),
               ...(!isRemote && browserDevices ? ["browser.devices"] : []),
-              ...(peerCanPair && browserDevices ? ["browser.pair"] : [])],
-              ...(grants && { permissions: grants }),
+              ...((!isRemote || access) && browserDevices ? ["browser.pair"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
@@ -319,8 +303,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "browser.pair.preview":
             exact(p, ["code"]); result = browsers().preview(p.code); break;
           case "browser.pair.approve":
-            exact(p, ["code", "name", "origin", "confirmed"]);
-            browsers().approve(p.code, p.name, p.origin, p.confirmed); result = {}; break;
+            exact(p, ["approvalId", "name", "origin", "confirmed"]);
+            browsers().approve(p.approvalId, p.name, p.origin, p.confirmed); result = {}; break;
           case "browser.devices.list":
             exact(p, []); result = browsers().list(); break;
           case "browser.devices.revoke": {
@@ -363,7 +347,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
             if (!notificationListener) {
               notificationListener = (notification) => {
-                if (!current()) { revoke(); return; }
                 void send({ type: "desktop_notification", notification }).catch(() => undefined);
               };
               owner.notifications.on("notification", notificationListener);
@@ -603,9 +586,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
                 exact(p, ["serviceEpoch", "commandId"]);
                 if (!identifier(p.serviceEpoch) || !identifier(p.commandId)) throw new CommandError("invalid_command", "Invalid command lookup");
                 result = target.commandStatus(p.serviceEpoch, p.commandId);
-                if (grants && !grants.bash && object(result) && typeof result.operation === "string" && result.operation.startsWith("bash.")) {
-                  throw new CommandError("permission_denied", "This host has not granted bash access to this peer");
-                }
                 break;
               case "effect.inspect":
                 exact(p, ["controlToken", "update"]);

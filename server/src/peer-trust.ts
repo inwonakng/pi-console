@@ -6,7 +6,7 @@ import type { ClientRequestArgs } from "node:http";
 import { join } from "node:path";
 import { connect, type TLSSocket } from "node:tls";
 import { promisify } from "node:util";
-import { peerEndpoint, readHostRegistry, type PeerPermissions, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { peerEndpoint, readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { object } from "./pi-records.js";
 import type { Channel } from "./session-catalog.js";
 
@@ -132,25 +132,26 @@ export function outboundPeer(root: string, channel: Channel, endpoint: string): 
   } };
 }
 
-/** Only the local owner writes trust. Registry grants are read independently on each admission. */
+/** Only the local owner writes trust. Check the registry and pin again on each admission. */
 export class PeerTrust {
   constructor(private readonly root: string, readonly channel: Channel, private readonly hostId: string, readonly identity: Identity) {}
 
   private entries(): TrustedPeer[] { return trust(this.root, this.channel, this.identity, this.hostId); }
 
-  permissions(peer: TrustedPeer): PeerPermissions | undefined {
+  allows(peer: TrustedPeer): boolean {
     try {
       const entry = registered(this.channel, peer.endpoint);
       const pin = this.entries().find((item) => item.endpoint === peer.endpoint);
       if (entry?.enabled && (!entry.hostId || peer.hostId === entry.hostId) && pin?.hostId === peer.hostId
-        && pin.fingerprint === peer.fingerprint) return entry.permissions;
+        && pin.fingerprint === peer.fingerprint) return true;
     } catch { /* A malformed registry or trust store grants no access. */ }
+    return false;
   }
 
   incoming(fingerprint: string): TrustedPeer | undefined {
     try {
       const peer = this.entries().find((item) => item.fingerprint === fingerprint);
-      if (peer && this.permissions(peer)) return peer;
+      if (peer && this.allows(peer)) return peer;
     } catch { /* Invalid trust grants no access. */ }
   }
 

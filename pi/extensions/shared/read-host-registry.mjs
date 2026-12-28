@@ -21,8 +21,6 @@ function load(path, privateState) {
 	return readFileSync(path, "utf8");
 }
 
-export const DEFAULT_PEER_PERMISSIONS = Object.freeze({ sessions: true, projects: true, bash: false, browserPairing: false });
-
 /** Legacy HTTP entries keep their host and port, but are only ever dialed using TLS. */
 export function peerEndpoint(value) {
 	if (typeof value !== "string" || !/^https?:\/\/[^/?#@\s]+\/?$/i.test(value) || /[\\\x00-\x20\x7f]/.test(value)) {
@@ -106,10 +104,8 @@ export function readHostRegistry(channel, includeLocal = false) {
 			|| target.remote !== undefined && target.root !== undefined
 			|| target.alias !== undefined && (typeof target.alias !== "string" || /[\x00-\x1f\x7f]/.test(target.alias))
 			|| target.enabled !== undefined && typeof target.enabled !== "boolean"
-			|| target.host_id !== undefined && (typeof target.host_id !== "string" || !/^[\w-]{1,128}$/.test(target.host_id))
-			|| target.permissions !== undefined && (!target.remote || !mapping(target.permissions)
-				|| Object.entries(target.permissions).some(([name, grant]) => !Object.hasOwn(DEFAULT_PEER_PERMISSIONS, name) || typeof grant !== "boolean"))) {
-			throw new Error("Invalid host entry or peer permissions");
+			|| target.host_id !== undefined && (typeof target.host_id !== "string" || !/^[\w-]{1,128}$/.test(target.host_id))) {
+			throw new Error("Invalid host entry");
 		}
 		const endpoint = target.remote === undefined ? undefined : peerEndpoint(target.remote);
 		const pinKey = pinKeyFor(target.remote, target.root);
@@ -136,27 +132,8 @@ export function readHostRegistry(channel, includeLocal = false) {
 			enabled: target.enabled !== false,
 			hostId,
 			remote: target.remote,
-			permissions: endpoint ? { ...DEFAULT_PEER_PERMISSIONS, ...target.permissions } : undefined,
 			root: target.root,
 		};
-	});
-}
-
-/** Use the same write lock as :PiHosts; preserve unrelated YAML fields and comments. */
-export function persistPeerPermissions(channel, endpoint) {
-	const path = realpathSync(registryPath(channel));
-	locked(path, (replace) => {
-		readHostRegistry(channel); // Validate the whole document and pins before changing it.
-		const document = registryDocument(readFileSync(path, "utf8"));
-		const index = document.toJS().hosts.findIndex((host) => host.remote !== undefined && peerEndpoint(host.remote) === endpoint);
-		if (index < 0) throw new Error("Register this peer in Hosts first");
-		const key = ["hosts", index, "permissions"];
-		if (!document.hasIn(key)) document.setIn(key, document.createNode({}));
-		let changed = false;
-		for (const [name, value] of Object.entries(DEFAULT_PEER_PERMISSIONS)) {
-			if (!document.hasIn([...key, name])) { document.setIn([...key, name], value); changed = true; }
-		}
-		if (changed) replace(String(document));
 	});
 }
 

@@ -40,10 +40,11 @@ provide authorization. Keep mutual TLS peer connections on the service's own por
 ## Pair a browser or Home Screen app
 
 Open the HTTPS address and select **Get pairing code**. In `:PiHosts` on the
-server or an authorized peer, select the serving host and choose **Pair browser**. Enter the
-code, name the device, verify the HTTPS address shown in the confirmation, then
+server or a paired host, select the serving host and choose **Pair browser**. Enter the
+four-digit code, name the device, verify the HTTPS address shown in the confirmation, then
 approve. The browser finishes automatically. The code expires after five minutes
-and can be used once. For iPhone notifications, add the WebUI to the Home Screen
+and can be used once. Five incorrect codes pause lookups for five minutes.
+For iPhone notifications, add the WebUI to the Home Screen
 and open it there before pairing. Safari and the Home Screen app can use separate
 browser storage, so pairing in Safari might not pair the Home Screen app. If an
 older Home Screen icon opens an HTTP address or a different hostname, add the
@@ -51,8 +52,7 @@ app again from the new HTTPS address.
 
 Only approve a browser or app you control. It gets owner access to the serving
 service, including session control that can run code as the service user. Its
-registered remote connections use the serving machine's existing peer trust and
-are limited by the destination's permissions. Host-to-host TLS pairing does not
+registered remote connections use the serving machine's existing peer trust. Host-to-host TLS pairing does not
 approve a browser.
 
 Pairing survives service and browser restarts. It applies to the exact HTTPS
@@ -74,9 +74,10 @@ Browser data routes (`/v1/hosts`, `/v1/push/*`) and same-origin browser WebSocke
 HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
 (mode 0600) stores device names, origins, expirations and credential digests in
 the service profile. Device listing and revocation require private local IPC.
-Paired peers with both `sessions` and `browserPairing` can approve a browser directly. Registered relays only target enabled entries in the serving machine's `hosts.yaml`
+An enabled, paired host can approve a browser directly. Registered relays only
+target enabled entries in the serving machine's `hosts.yaml`
 (`hosts-dev.yaml` for dev). Remote upstream connections use the serving host's
-pairing and the destination's incoming permissions. Manage registrations in `:PiHosts`.
+pairing. Manage registrations in `:PiHosts`.
 Service stop remains local-IPC-only.
 
 `client.js` uses the existing protocol-1 LF-delimited JSON records, including
