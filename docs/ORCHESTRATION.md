@@ -74,9 +74,9 @@ Only one unresolved writer is supported. The parent cannot write the repository 
 
 Workers stay grouped under their orchestrator in the Neovim overview/sidebar and browser session list. Expand the session to see its workers. The Neovim overview/sidebar includes input waits, review, failures and unresolved contributions. Its rows identify the confirmed provider/model, execution state, assignment and pending request IDs, and integration/ownership state. Closed workers remain readable as sessions.
 
-Each worker is an ordinary session with its own transcript. In Neovim, `<leader>pS` lists workers and opens a worker session, the team board, or join/stop actions. Spawn tool calls and worker reports render as ordinary tool output and agent messages.
+Each worker is an ordinary session with its own transcript. In Neovim, `<leader>cS` lists workers and opens a worker session, the team board, or join/stop actions. Spawn tool calls and worker reports render as ordinary tool output and agent messages.
 
-In the browser, select a worker under its orchestrator to open its transcript. **Team** opens the shared board; **Parent** returns to the orchestrator. In Neovim, `<leader>pB` opens the board directly.
+In the browser, select a worker under its orchestrator to open its transcript. **Team** opens the shared board; **Parent** returns to the orchestrator. In Neovim, `<leader>cB` opens the board directly.
 
 To message a live worker as the user, take control of its session and send from the normal conversation input in either frontend. The host checks whether the worker can receive messages. A busy worker reads a message between tool calls; an idle worker starts a turn. Stopped workers and writers under review cannot receive messages. The team board keeps assignments, reports, and messages with their attribution.
 

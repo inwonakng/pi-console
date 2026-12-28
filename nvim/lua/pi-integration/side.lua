@@ -259,9 +259,9 @@ function M.open(transcript_buf, input_buf, resources, state)
 					"- `<leader>w{H,J,K,L}` moves both panes to an edge; `<leader>wT` moves them to a new tab.",
 					"- `<leader>wr` enters resize mode; `h/l` resize width, `j/k` resize height.",
 					"- `<CR>` in the transcript toggles `html source` or an activity, follows a link, or opens output.",
-					"- `q` / `<leader>ps` / `:q` hides both windows, preserving the draft and conversation.",
+					"- `q` / `<leader>cs` / `:q` hides both windows, preserving the draft and conversation.",
 					"- `<leader>s` / `:PiSides` picks a side chat; Ctrl-x in the picker deletes it.",
-					"- `<leader>pn` / `:PiSideNew` starts a new side chat, keeping this chat (normal mode).",
+					"- `<leader>cn` / `:PiSideNew` starts a new side chat, keeping this chat (normal mode).",
 					"- Switching or creating a chat asks before aborting a running side chat.",
 					"- `:PiSideAbort` stops only side work.",
 					"- Pending questions/approvals use the side input pane and stay visible until answered or cancelled (Ctrl-q).",
@@ -275,7 +275,7 @@ function M.open(transcript_buf, input_buf, resources, state)
 		end
 		vim.keymap.set("n", "<leader><tab><cr>", function() M.move("T") end,
 			{ buffer = buf, desc = "Move side conversation to a new tab" })
-		vim.keymap.set("n", "<leader>ps", M.hide, { buffer = buf, desc = "Hide side conversation" })
+		vim.keymap.set("n", "<leader>cs", M.hide, { buffer = buf, desc = "Hide side conversation" })
 		vim.keymap.set("n", "q", M.hide, { buffer = buf, silent = true, desc = "Hide side conversation" })
 	end
 	if input_view then vim.api.nvim_win_call(input_win, function() vim.fn.winrestview(input_view) end) end

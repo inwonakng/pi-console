@@ -81,7 +81,7 @@ function M.create()
 					answer = answer and vim.trim(answer)
 					if not answer or answer == "" then return end
 					edit({ action = "create", projectId = answer, name = name }, function(ok, result)
-						if ok then notify("Project " .. name .. " created. <leader>Pe adds its repositories, <leader>Pi its instructions.", vim.log.levels.INFO)
+						if ok then notify("Project " .. name .. " created. <leader>pe adds its repositories, <leader>pi its instructions.", vim.log.levels.INFO)
 						elseif result.code == "resource_conflict" then vim.schedule(function() ask_id(answer, "ID already exists") end)
 						-- The message says whether the name or the ID is at fault.
 						elseif result.code == "invalid_command" then vim.schedule(function() ask_name(name, answer, clean(result.message)) end)
@@ -101,7 +101,7 @@ function M.archive(id)
 	local archived = not project.archived
 	local label = archived and "Archive project" or "Unarchive project"
 	vim.ui.select({ label, "Cancel" }, { prompt = label .. " " .. M.label(project) .. "?"
-		.. (archived and " Its threads keep running and its reports wait. <leader>Pu brings it back." or "") }, function(choice)
+		.. (archived and " Its threads keep running and its reports wait. <leader>pu brings it back." or "") }, function(choice)
 		if choice ~= label then return end
 		read(id, function(current)
 			edit({ action = "archive", projectId = id, expectedRevision = current.revision, archived = archived })

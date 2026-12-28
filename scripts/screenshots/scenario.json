@@ -29,7 +29,7 @@
       "slug": "session-search",
       "prompt": "I closed a pi-console window yesterday. I remember the project but not the session title. How do I get it back?",
       "turn": "reply",
-      "reply": "Closing the window leaves the conversation in your history. In normal mode, press **Space s** to open the session picker.\n\n1. Type the project name. The search also checks the directory.\n2. Move through the matches and read the transcript preview.\n3. Press **Enter** to resume the conversation.\n\nIf you use it often, press **Space p p** to pin it in the overview."
+      "reply": "Closing the window leaves the conversation in your history. In normal mode, press **Space s** to open the session picker.\n\n1. Type the project name. The search also checks the directory.\n2. Move through the matches and read the transcript preview.\n3. Press **Enter** to resume the conversation.\n\nIf you use it often, press **Space c p** to pin it in the overview."
     },
     {
       "dir": "pi-console",

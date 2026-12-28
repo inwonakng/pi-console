@@ -244,7 +244,7 @@ function M.new()
 			refresh()
 		end
 		do
-			map("<leader>ph", function() require("pi-integration.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
+			map("<leader>ch", function() require("pi-integration.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
 			map("H", function()
 				local choices, seen = { { name = "All hosts" } }, {}
 				local entries, err = hosts.list()
@@ -302,14 +302,14 @@ function M.new()
 		end
 		local function new_thread() hosts.new_conversation(section()) end
 		map("n", new_thread, "New conversation in selected project")
-		map("<leader>pn", new_thread, "New conversation in selected project on chosen host")
-		map("<leader>Pa", function() projects.move(session()) end, "Move session to a project or to none")
-		map("<leader>Pn", projects.create, "New project")
-		map("<leader>Pi", function() projects.edit_instructions(section()) end, "Edit project instructions")
-		map("<leader>Pe", function() projects.edit_settings(section()) end, "Edit project settings")
-		map("<leader>Pm", function() projects.read_memory(section()) end, "Read a project memory")
-		map("<leader>Px", function() projects.archive(section()) end, "Archive project")
-		map("<leader>Pu", projects.unarchive, "Unarchive a project")
+		map("<leader>cn", new_thread, "New conversation in selected project on chosen host")
+		map("<leader>pa", function() projects.move(session()) end, "Move session to a project or to none")
+		map("<leader>pn", projects.create, "New project")
+		map("<leader>pi", function() projects.edit_instructions(section()) end, "Edit project instructions")
+		map("<leader>pe", function() projects.edit_settings(section()) end, "Edit project settings")
+		map("<leader>pm", function() projects.read_memory(section()) end, "Read a project memory")
+		map("<leader>px", function() projects.archive(section()) end, "Archive project")
+		map("<leader>pu", projects.unarchive, "Unarchive a project")
 		if config.role == "overview" then
 			map("<Esc><Esc>", function()
 				local entry = session()
@@ -320,7 +320,7 @@ function M.new()
 			local node = selected()
 			if not node then return end
 			if node.kind == "start" then return projects.cancel_start(node.section, node.start) end
-			if node.kind == "project" and node.id ~= layout.NONE then return report(nil, "Projects can't be deleted here; <leader>Px archives one") end
+			if node.kind == "project" and node.id ~= layout.NONE then return report(nil, "Projects can't be deleted here; <leader>px archives one") end
 			local entry = session()
 			if not entry then return end
 			report(hosts.manage(entry, "kill"))

@@ -1,7 +1,7 @@
 local M = {}
 
 local which_key = require("which-key")
-local kill_spec = { lhs = "<leader>pk", action = "kill_session", desc = "Stop session" }
+local kill_spec = { lhs = "<leader>ck", action = "kill_session", desc = "Stop session" }
 
 M.specs = {
 	input = {
@@ -12,37 +12,37 @@ M.specs = {
 		{ lhs = "<leader>a", action = "cycle_access_mode", desc = "Cycle access mode" },
 		{ lhs = "<leader>i", action = "cycle_integration_mode", desc = "Cycle integration mode" },
 		{ lhs = "<leader>?", action = "show_help", desc = "Session help" },
-		{ lhs = "<leader>ph", action = "pick_hosts", desc = "Hosts" },
-		{ lhs = "<leader>Pa", action = "move_to_project", desc = "Move session to a project or to none" },
-		{ lhs = "<leader>Pp", action = "open_project", desc = "Open the project's coordinator" },
-		{ lhs = "<leader>Pr", action = "report_to_project", desc = "Report this thread to its project now" },
-		{ lhs = "<leader>Ps", action = "pick_project_session", desc = "Search project sessions (including stopped)" },
+		{ lhs = "<leader>ch", action = "pick_hosts", desc = "Hosts" },
+		{ lhs = "<leader>pa", action = "move_to_project", desc = "Move session to a project or to none" },
+		{ lhs = "<leader>pp", action = "open_project", desc = "Open the project's coordinator" },
+		{ lhs = "<leader>pr", action = "report_to_project", desc = "Report this thread to its project now" },
+		{ lhs = "<leader>ps", action = "pick_project_session", desc = "Search project sessions (including stopped)" },
 		{ lhs = "<leader>/", action = "pick_command", desc = "Pick Pi command" },
-		{ lhs = "<leader>pi", action = "show_input", desc = "Show Pi input" },
-		{ lhs = "<leader>pc", action = "take_control", desc = "Take control" },
-		{ lhs = "<leader>pH", action = "handoff", desc = "Hand off to a new session" },
-		{ lhs = "<leader>pD", action = "change_cwd", desc = "Choose directory on current host" },
-		{ lhs = "<leader>pd", action = "show_workspace_diff", desc = "Diff" },
-		{ lhs = "<leader>pr", action = "restart_console", desc = "Restart frontend" },
-		{ lhs = "<leader>pR", action = "restart", desc = "Restart conversation worker" },
-		{ lhs = "<leader>pt", action = "show_transcript", desc = "Show Pi transcript" },
-		{ lhs = "<leader>pT", action = "retitle", desc = "Generate session title" },
-		{ lhs = "<leader>pl", action = "show_logs", desc = "Show Pi logs" },
-		{ lhs = "<leader>pL", action = "reset_layout", desc = "Reset Pi layout in current tab" },
-		{ lhs = "<leader>pB", action = "show_team", desc = "Team board" },
-		{ lhs = "<leader>pS", action = "pick_spawn", desc = "Workers" },
-		{ lhs = "<leader>pj", action = "pick_jobs", desc = "Show Bash jobs" },
-		{ lhs = "<leader>ps", action = "toggle_side", desc = "Open/hide side chat" },
-		{ lhs = "<leader>pq", action = "pick_queue", desc = "View/edit queued messages" },
-		{ lhs = "<leader>pp", action = "toggle_pin", desc = "Pin/unpin session" },
+		{ lhs = "<leader>ci", action = "show_input", desc = "Show Pi input" },
+		{ lhs = "<leader>cc", action = "take_control", desc = "Take control" },
+		{ lhs = "<leader>cH", action = "handoff", desc = "Hand off to a new session" },
+		{ lhs = "<leader>cD", action = "change_cwd", desc = "Choose directory on current host" },
+		{ lhs = "<leader>cd", action = "show_workspace_diff", desc = "Diff" },
+		{ lhs = "<leader>cr", action = "restart_console", desc = "Restart frontend" },
+		{ lhs = "<leader>cR", action = "restart", desc = "Restart conversation worker" },
+		{ lhs = "<leader>ct", action = "show_transcript", desc = "Show Pi transcript" },
+		{ lhs = "<leader>cT", action = "retitle", desc = "Generate session title" },
+		{ lhs = "<leader>cl", action = "show_logs", desc = "Show Pi logs" },
+		{ lhs = "<leader>cL", action = "reset_layout", desc = "Reset Pi layout in current tab" },
+		{ lhs = "<leader>cB", action = "show_team", desc = "Team board" },
+		{ lhs = "<leader>cS", action = "pick_spawn", desc = "Workers" },
+		{ lhs = "<leader>cj", action = "pick_jobs", desc = "Show Bash jobs" },
+		{ lhs = "<leader>cs", action = "toggle_side", desc = "Open/hide side chat" },
+		{ lhs = "<leader>cq", action = "pick_queue", desc = "View/edit queued messages" },
+		{ lhs = "<leader>cp", action = "toggle_pin", desc = "Pin/unpin session" },
 		{ lhs = "<leader>A", action = "pick_access_mode", desc = "Pick access mode" },
 		{ lhs = "<leader>I", action = "pick_integration_mode", desc = "Pick integration mode" },
 		{ lhs = "<leader>m", action = "pick_model", desc = "Pick model" },
 		{ lhs = "<leader>t", action = "pick_thinking", desc = "Pick thinking level" },
 		{ lhs = "<leader>s", action = "pick_session", desc = "Pick session" },
 		{ lhs = "<leader>h", action = "show_tree", desc = "Conversation history tree" },
-		{ lhs = "<leader>pn", action = "new_session", desc = "New conversation in original directory" },
-		{ lhs = "<leader>pN", action = "new_session_window", desc = "New conversation window in original directory" },
+		{ lhs = "<leader>cn", action = "new_session", desc = "New conversation in original directory" },
+		{ lhs = "<leader>cN", action = "new_session_window", desc = "New conversation window in original directory" },
 		{ lhs = "<leader>n", action = "toggle_notifications", desc = "Toggle notifications" },
 		{ lhs = "<leader>r", action = "refresh_messages", desc = "Refresh transcript" },
 		{ lhs = "<leader>R", action = "rename_session", desc = "Rename session" },
@@ -58,8 +58,8 @@ M.specs = {
 }
 
 M.mode_presets = {
-	{ lhs = "<leader>pa", action = "set_mode_preset", desc = "Auto access + commit and push", access = "auto", integration = "allowed-push" },
-	{ lhs = "<leader>pA", action = "set_mode_preset", desc = "Ask for access and integration", access = "ask", integration = "ask" },
+	{ lhs = "<leader>ca", action = "set_mode_preset", desc = "Auto access + commit and push", access = "auto", integration = "allowed-push" },
+	{ lhs = "<leader>cA", action = "set_mode_preset", desc = "Ask for access and integration", access = "ask", integration = "ask" },
 }
 vim.list_extend(M.specs.shared, M.mode_presets)
 

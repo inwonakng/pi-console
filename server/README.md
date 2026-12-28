@@ -162,7 +162,7 @@ previous status snapshot. `--force` is intentional authorization to interrupt
 owned work; an in-flight host lifecycle admission can still refuse and require
 an explicit retry. Idle sessions are stopped and saved, not resumed on restart.
 
-Neovim Hosts (`<leader>ph`) and the web Hosts panel offer a confirmed Restart
+Neovim Hosts (`<leader>ch`) and the web Hosts panel offer a confirmed Restart
 server action for local or connected hosts. `service.restart` accepts only the
 current host ID/epoch, a request ID, explicit confirmation and a force boolean.
 A coordinator uses the same guarded management path as the CLI, selects
@@ -338,30 +338,30 @@ the file. Existing running services retain their old runtime until restarted.
 ### Attachment UI
 
 C adds typed model/thinking/mode pickers and cycles,
-native steering / `:PiFollowUp`, session handoff (`:PiHandoff` / `<leader>pH`),
+native steering / `:PiFollowUp`, session handoff (`:PiHandoff` / `<leader>cH`),
 history navigation/fork/clone/delete, `:PiWorkspace` enter/integrate/discard,
 side/spawn controls, retitle/notifications and confirmed owner-session restart.
-`:PiKill` / `<leader>pk` stops the session worker and closes this frontend after
+`:PiKill` / `<leader>ck` stops the session worker and closes this frontend after
 preserving drafts. `<leader>qq` offers Stop, Detach and Cancel, in that order.
 Detach closes the frontend while the worker keeps running. Stop uses the
-same confirmation as `<leader>pk`. `<leader>pd` opens the workspace diff.
+same confirmation as `<leader>ck`. `<leader>cd` opens the workspace diff.
 In the Neovim overview, `dd` stops the selected session and closes the controller
 attachment captured when the stop is accepted. Other attachments remain open.
-`<leader>pi` interrupts the selected turn without stopping the worker or taking control.
+`<Esc><Esc>` interrupts the selected turn without stopping the worker or taking control.
 Pinned sessions without a runtime display `Stopped`; an unreachable host displays
 `(unreachable)` in the Host column and its session activity is `Unknown`.
 `:PiOperations` inspects outcomes/recovered history text; `:PiHostRequest` reviews an
 unresolved create/resume ID. These do not replay work. See the C report for exact
 arguments, confirmations and what completion means.
 
-- `:PiControl` / `<leader>pC` acquires control, confirming before replacing another
+- `:PiControl` / `<leader>cc` acquires control, confirming before replacing another
   controller. Attach/reconnect automatically acquires unclaimed control; otherwise
-  it stays view-only. `<leader>ph` / `:PiHosts` manages hosts;
+  it stays view-only. `<leader>ch` / `:PiHosts` manages hosts;
   select a host and "Attach current frontend" to switch the conversation frontend
-  to it. `<leader>pc` / `:PiCd` selects a directory on that host. These
+  to it. `<leader>cD` / `:PiCd` selects a directory on that host. These
   selections and new frontend windows create no session until the first prompt
   submission. Pre-start settings are applied before that submission.
-- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:PiQueue` / `<leader>pq`.
+- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:PiQueue` / `<leader>cq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
   A stale revision or dispatched item refuses saving and retains local text.
 - `:PiPending` inspects full retained payloads/previews; only the current controller

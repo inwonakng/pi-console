@@ -217,7 +217,7 @@ in normal mode.
 | `<leader>s`               | Resume a saved conversation                   |
 | `<leader>h`               | Open the searchable conversation history tree |
 | `<leader>m` / `<leader>t` | Choose the model / thinking level             |
-| `<leader>pq`              | Review queued prompts                         |
+| `<leader>cq`              | Review queued prompts                         |
 
 The [user guide](docs/USAGE.md) covers conversation controls and optional features. To
 coordinate work across sessions and hosts, see [Projects](docs/USAGE.md#projects).

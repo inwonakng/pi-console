@@ -6,8 +6,8 @@ which_key.setup({
 which_key.add({
 	{ "<leader><tab>", group = "tabs" },
 	{ "<leader>b", group = "buffers" },
-	{ "<leader>P", group = "project" },
-	{ "<leader>p", group = "pi" },
+	{ "<leader>p", group = "project" },
+	{ "<leader>c", group = "console" },
 	{ "<leader>u", group = "ui" },
 	{ "<leader>w", group = "windows" },
 	{ "<leader>y", group = "yank" },

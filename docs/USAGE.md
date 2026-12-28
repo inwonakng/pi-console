@@ -25,9 +25,9 @@ It does not start a replacement owner when the target is unavailable.
 Legacy file-based history remains available through `pi-stable`/`pi-dev --session PATH`.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:PiHosts` / `<leader>ph` manages local profiles and paired HTTPS hosts.
+by the service. `:PiHosts` / `<leader>ch` manages local profiles and paired HTTPS hosts.
 Select a host, then "Attach current frontend" to switch this conversation frontend to it.
-`:PiCd` / `<leader>pD` chooses a directory on that host. These selections leave existing
+`:PiCd` / `<leader>cD` chooses a directory on that host. These selections leave existing
 sessions running. After [pairing](#pair-hosts), explicit remote launches accept
 `--remote https://HOST:8444`; remote creation selects a directory on that host, never
 this machine's cwd. The service listens on all IPv4 interfaces, port `8444` by default
@@ -56,7 +56,7 @@ opening fence to switch between the preview and its HTML. In the web UI, expand
 **Source** to see or copy the HTML. Plain `html` fences still display code.
 
 Submitting a prompt while Pi is working adds it to a queue. Open the queue with
-`<leader>pq` to preview, edit, or delete messages. They run in order after the
+`<leader>cq` to preview, edit, or delete messages. They run in order after the
 current turn finishes. In the message editor, Ctrl+Enter saves; `:q` or `:q!`
 closes without submitting further changes.
 
@@ -73,7 +73,7 @@ even after the workspace has been cleaned up.
 To stop the current run, press Escape twice in the transcript buffer.
 
 Pi compacts model context automatically when it is nearly full. To hand off an
-idle session, use `<leader>pH` or `:PiHandoff` in Neovim, or **Handoff** under
+idle session, use `<leader>cH` or `:PiHandoff` in Neovim, or **Handoff** under
 **Session settings > Session actions** in the web UI. You can add optional instructions. Writing the
 briefing runs as a normal turn in the source session and can reuse its prompt cache.
 While it runs, you can't submit or queue input. Use the normal Stop action to
@@ -90,7 +90,7 @@ history remains viewable. Resolve any child workspaces before handing off.
 
 ### Side conversations
 
-Use `<leader>ps` or `:PiSide` to open the most recently used side chat for this
+Use `<leader>cs` or `:PiSide` to open the most recently used side chat for this
 main session, creating one if needed. Use the same key to hide it.
 It has a transcript float above an editable input float. Normal Vim editing,
 including Escape and macro recording, remains available. In normal mode,
@@ -104,7 +104,7 @@ agent keeps working; neither side prompts nor answers enter its model context.
 
 The first side prompt references the finalized main-history point. Follow-ups
 retain that context even as the main conversation advances. In either side buffer,
-normal-mode `<leader>pn` (or `:PiSideNew`) creates another side chat with fresh
+normal-mode `<leader>cn` (or `:PiSideNew`) creates another side chat with fresh
 main context, preserving the previous chat's history and draft. Inside either
 side window, `<leader>s` (or `:PiSides`) opens the side-chat picker, with recent
 message previews. Enter switches chats; Ctrl-x deletes the selected chat after
@@ -128,7 +128,7 @@ A different main session has its own side chats. Stop side work before restartin
 
 ### Restarting
 
-Use `<leader>pr` or `:PiConsoleRestart` to restart only the frontend in the same
+Use `<leader>cr` or `:PiConsoleRestart` to restart only the frontend in the same
 terminal, retaining the selection, drafts and unresolved request IDs. Execution
 continues independently. Attach/reconnect automatically acquires control if unclaimed;
 otherwise it stays view-only. Mutations are never replayed.
@@ -139,7 +139,7 @@ After an update, open installed frontends restart themselves once their host run
 the newly installed build. Unsaved regular files and workspace file edits ask
 before being discarded; other unsent drafts stay available in `:PiDrafts`.
 
-To explicitly restart the selected Pi session, use `<leader>pR` or `:PiRestart`.
+To explicitly restart the selected Pi session, use `<leader>cR` or `:PiRestart`.
 To change the running service release, use `pi-console server restart`; active
 work refuses unless interruption is explicitly authorized. Check frontend identity
 with `:PiConsoleVersion`, and service builds with `pi-console server status`.
@@ -163,7 +163,7 @@ its coordinator. The rows below it show problems, and threads that wait for a ho
 failed to start. In the overview, a session's second row also shows the branches it published.
 
 The overview and sidebar share a local display order. Pins (``) stay within
-their projects. Press `p` in the list or `<leader>pp` in the session view to pin a
+their projects. Press `p` in the list or `<leader>cp` in the session view to pin a
 saved session and keep it visible after its window closes and across restarts,
 with status `Stopped`. Enter attaches here to an open session or explicitly
 resumes a stopped pin on its owning host.
@@ -177,14 +177,14 @@ Both lists use the same controls:
 | `Tab` | Expand/collapse a project or a session's running subagents |
 | `Enter` | Open a project's coordinator, focus/reopen a session, or show a problem or waiting start in full |
 | `J` / `K` | Move a session within its project, or reorder a selected project |
-| `n` or `<leader>pn` | Start a thread yourself in the selected project |
-| `<leader>pN` | Overview only: new conversation with the selected session's host, directory and project |
-| `<leader>Ps` | Overview only: search the project's sessions, including stopped ones |
-| `<leader>Pa` | Move a session to a project or to none |
-| `<leader>Pn` | Create a project |
-| `<leader>Pi` / `<leader>Pe` | Edit the project's instructions / its settings |
-| `<leader>Pm` | Read one of the project's memories |
-| `<leader>Px` / `<leader>Pu` | Archive the project / unarchive one from a list |
+| `n` or `<leader>cn` | Start a thread yourself in the selected project |
+| `<leader>cN` | Overview only: new conversation with the selected session's host, directory and project |
+| `<leader>ps` | Overview only: search the project's sessions, including stopped ones |
+| `<leader>pa` | Move a session to a project or to none |
+| `<leader>pn` | Create a project |
+| `<leader>pi` / `<leader>pe` | Edit the project's instructions / its settings |
+| `<leader>pm` | Read one of the project's memories |
+| `<leader>px` / `<leader>pu` | Archive the project / unarchive one from a list |
 | `p` | Toggle a session's pin |
 | `dd` | Kill/close a session, cancel a waiting start, or dismiss a failed one |
 | `H` | Show one host only |
@@ -328,8 +328,8 @@ and memory to its connected execution hosts.
 
 ### Create a project
 
-Press `<leader>Pn` in the overview and enter a name and an ID. The ID is used in file and
-branch names and can't be changed later. Then press `<leader>Pe` to edit the name, color, integration,
+Press `<leader>pn` in the overview and enter a name and an ID. The ID is used in file and
+branch names and can't be changed later. Then press `<leader>pe` to edit the name, color, integration,
 tools and repositories. Press Enter on a field to change it. Use **Add repository** and
 **Add checkout** to choose a host by alias and a directory on that host. Ctrl-o browses
 directories. If the remote is blank, the editor tries the checkout's Git origin.
@@ -368,12 +368,12 @@ there meanwhile, yours is kept and the current version opens beside it: merge, t
 again. `:w FILE` only writes a copy. Unsaved text survives closing the pane and is offered
 the next time.
 
-`<leader>Px` archives a project. It is hidden except while one of its threads is running,
-and its reports wait until you unarchive it with `<leader>Pu`.
+`<leader>px` archives a project. It is hidden except while one of its threads is running,
+and its reports wait until you unarchive it with `<leader>pu`.
 
 ### Talk to the coordinator
 
-Press Enter on a project, or `<leader>Pp` in one of its threads. The first time, this
+Press Enter on a project, or `<leader>pp` in one of its threads. The first time, this
 creates the coordinator. Describe the work as you would to any session. You can name a
 host, ask how a thread is doing, or have it send a thread a follow-up.
 
@@ -386,11 +386,11 @@ A coordinator can't be cloned, forked, handed off or moved, and has no side chat
 
 ### Start a thread yourself
 
-Press `n` on a project, or `<leader>pn` in its coordinator. Choose a host, then one of the
-project's checkouts there or another directory. In a thread, `<leader>pN` opens a new one
+Press `n` on a project, or `<leader>cn` in its coordinator. Choose a host, then one of the
+project's checkouts there or another directory. In a thread, `<leader>cN` opens a new one
 with the same host, directory and project.
 
-`<leader>Pa` moves an existing session to a project or to none. Wait until the session is
+`<leader>pa` moves an existing session to a project or to none. Wait until the session is
 idle and has answered any coordinator work already accepted on its host. Ordinary messages
 still waiting for the host are refused if their project membership changed. Check results
 still go to the thread that asked for them.
@@ -404,11 +404,11 @@ membership.
 ### Instructions and memory
 
 Instructions are yours: what every session of the project should know or do. Edit them with
-`<leader>Pi`. The coordinator can propose a change, but you always decide.
+`<leader>pi`. The coordinator can propose a change, but you always decide.
 
 Memory is the coordinator's: short notes about decisions and results. Every session sees the
 first line of each note and can read the rest. Ask the coordinator to add, correct or delete
-one. `<leader>Pm` shows a note.
+one. `<leader>pm` shows a note.
 
 Changes reach a session with its next turn.
 
@@ -416,7 +416,7 @@ Changes reach a session with its next turn.
 
 A thread that works for the coordinator reports by itself when it is done, including its
 subagents and background commands. What you discuss with a thread yourself is summarized for
-the coordinator after the thread was idle for an hour. Press `<leader>Pr` in the thread to
+the coordinator after the thread was idle for an hour. Press `<leader>pr` in the thread to
 report now. If there is nothing new or nothing worth keeping, no report is made.
 
 The summary is written by a model of the provider that the thread used last, by default the
@@ -507,7 +507,7 @@ sessions, but their overview lists can show conversations from both and from any
 other session on the same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
-`pi-console` or `pi-console-dev` there. `<leader>pN` opens a new conversation tab
+`pi-console` or `pi-console-dev` there. `<leader>cN` opens a new conversation tab
 in that same tmux session, inheriting the current host, workspace directory and project.
 Its worker starts immediately; closing it before any work is accepted removes the unused session. `<prefix>G` always
 creates in the channel's central agents session and opens its popup when invoked
@@ -674,7 +674,7 @@ Foreground Bash is unchanged. Jobs have independent stdout/stderr logs, survive 
 detach, and stop when their owning runtime ends. No interactive stdin or PTY is
 provided. Permission-mode changes affect subsequent admissions, not running jobs.
 
-In Neovim, use `:PiJobs` or `<leader>pj`. Select a job for details:
+In Neovim, use `:PiJobs` or `<leader>cj`. Select a job for details:
 
 - `j`: wait for completion; `s`: stop (also works while waiting).
 - `c`: cancel only the join wait, leaving the command running.
@@ -867,9 +867,9 @@ Tool selection is separate from permissions.
 
 Workers are sessions under their orchestrator, not separate threads or pins.
 Expand the orchestrator in the overview and open a worker to see its own
-conversation. In Neovim, `<leader>pS` lists workers with session, board, join and
+conversation. In Neovim, `<leader>cS` lists workers with session, board, join and
 stop actions; in a worker it returns to the parent.
-Open the team board with `b` in the overview or `<leader>pB` in a session.
+Open the team board with `b` in the overview or `<leader>cB` in a session.
 The board starts filtered to the selected worker; use `f` to change the filter
 and `/` to search. On the web, select **Team**.
 

@@ -290,7 +290,7 @@ function M.open(config)
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then
-			table.insert(lines, " No matching conversations. Press <leader>pn to start one.")
+			table.insert(lines, " No matching conversations. Press <leader>cn to start one.")
 		end
 		cursor = cursor or nearest_row or math.max(1, math.min(view.lnum, #lines))
 		updating = true
@@ -381,8 +381,8 @@ function M.open(config)
 		refresh()
 	end, "Clear filter")
 	map("r", function() refresh(true) end, "Refresh overview")
-	map("<leader>pr", function() require("pi-integration").restart_console() end, "Restart frontend")
-	map("<leader>pu", "<cmd>PiUpdate<cr>", "Update Pi on enabled hosts")
+	map("<leader>cr", function() require("pi-integration").restart_console() end, "Restart frontend")
+	map("<leader>cu", "<cmd>PiUpdate<cr>", "Update Pi on enabled hosts")
 	for _, preset in ipairs(require("pi-integration.keymaps").mode_presets) do
 		map(preset.lhs, function()
 			control_selected(preset.action, preset)
@@ -404,7 +404,7 @@ function M.open(config)
 		control_selected("toggle_notifications")
 	end, "Toggle selected conversation notifications")
 	map("<leader>s", function() require("pi-integration.service-hosts").history_picker() end, "Pick session")
-	map("<leader>Ps", function()
+	map("<leader>ps", function()
 		local node = selected()
 		if not node then
 			require("pi-integration.logs").notify("Select a project or conversation first", vim.log.levels.WARN, { title = "Pi overview" })
@@ -416,7 +416,7 @@ function M.open(config)
 		local node = selected()
 		hosts.new_conversation(node and node.section)
 	end, {})
-	map("<leader>pN", function()
+	map("<leader>cN", function()
 		local entry = require_selected()
 		if entry then report(hosts.new_in_directory(entry)) end
 	end, "New conversation in selected directory")
