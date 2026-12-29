@@ -7,7 +7,7 @@ import { checkPi } from "../../pi/scripts/check-pi.mjs";
 import { unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
-import { reconcileCommand, serverCommand, serviceInstallation } from "./service-paths.js";
+import { reconcileCommand, serverCommand, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { catalogOwnerEpochs } from "./catalog-storage.js";
 import { listenerPort } from "./remote-transport.js";
 import { managementLock, ServiceSupervisor } from "./service-supervisor.js";
@@ -77,10 +77,30 @@ export async function manageService(action: ManagementAction, options: HostOwner
     progress?.("Checking supervisor registration and current server");
     supervisor = await ServiceSupervisor.load(root, options.appRoot, supervisorDirectory);
     if (supervisor) await supervisor.loaded();
-    const existing = await connect();
+    // Epoch-bound restarts must never follow a replacement service.
+    const restartSupervisor = action === "restart" && !expectedEpoch ? supervisor : undefined;
+    let existing = await connect(!!restartSupervisor);
     if (expectedEpoch && (!existing || existing.hello.serviceEpoch !== expectedEpoch)) {
       existing?.client.close();
       throw new Error("Service instance changed; restart was not sent");
+    }
+    // A supervisor can be retrying a failed launch before the socket is ready.
+    let waited = false;
+    if (restartSupervisor) {
+      const deadline = Date.now() + 60_000;
+      while (!existing || existing.hello.stopping) {
+        if (existing) {
+          existing.client.close();
+          await assertManagementOwner(existing.hello);
+        } else if (!await restartSupervisor.running()) break;
+        if (!waited) progress?.("Waiting for the supervised server to become ready or stop");
+        waited = true;
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for the supervised server to become ready or stop.\nInspect: ${restartSupervisor.logLocation()}`);
+        }
+        await delay(500);
+        existing = await connect(true);
+      }
     }
     let startupExit: string | undefined;
     let startupLogOffset = 0;
@@ -114,6 +134,10 @@ export async function manageService(action: ManagementAction, options: HostOwner
       try {
         await assertManagementOwner(existing.hello);
         if (existing.hello.stopping) throw new Error("Service is stopping; wait for closure and retry explicitly");
+        if (waited && supervisor && !explicitPort && existing.hello.buildId === await serviceBuild(supervisor.config.application)) {
+          existing.client.close();
+          return { hello: existing.hello, alreadyRunning: true };
+        }
         if (action === "restart" && !supervisor && !explicitPort && object(existing.hello.network)
           && typeof existing.hello.network.port === "number") extraArgs.push("--port", String(listenerPort(existing.hello.network.port)));
       }

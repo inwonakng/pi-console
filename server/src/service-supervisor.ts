@@ -246,7 +246,7 @@ export class ServiceSupervisor {
       "--", "/usr/bin/env", "-i", ...Object.entries(config.environment).map(([key, value]) => `${key}=${value}`),
       config.node, helper, config.root, appRoot], { env: await systemdEnvironment() });
   }
-  private async running(): Promise<boolean> {
+  async running(): Promise<boolean> {
     if (!await this.loaded()) return false;
     const { stdout } = this.config.platform === "darwin"
       ? await exec("launchctl", ["print", `${domain()}/${this.config.label}`])
