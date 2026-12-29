@@ -47,7 +47,7 @@ require("catppuccin").setup({
 			PiInputSidebarAsk = { fg = colors.peach, bg = M.ui_bg },
 			PiInputSidebarReadonly = { fg = colors.red, bg = M.ui_bg },
 			PiInputSidebarUnknown = { fg = colors.overlay0, bg = M.ui_bg },
-			PiBuildDev = { fg = colors.yellow, bg = M.ui_bg, bold = true },
+			PiBuildNightly = { fg = colors.yellow, bg = M.ui_bg, bold = true },
 			PiBuildStable = { fg = colors.subtext1, bg = M.ui_bg },
 			PiUsageStats = { fg = colors.subtext1 },
 			PiStatusSeparator = { fg = colors.text },
@@ -161,7 +161,7 @@ require("catppuccin").setup({
 			DiffText = { fg = colors.text, bg = "#3a3214", bold = true },
 		}
 		-- Status bar variants drop the background so they take the bar's own.
-		for _, group in ipairs({ "PiBuildDev", "PiBuildStable", "PiSubagent", "PiOverviewStatusLine", "PiOverviewKey" }) do
+		for _, group in ipairs({ "PiBuildNightly", "PiBuildStable", "PiSubagent", "PiOverviewStatusLine", "PiOverviewKey" }) do
 			highlights[group .. "Bar"] = vim.tbl_extend("force", highlights[group], { bg = "NONE" })
 		end
 		return highlights

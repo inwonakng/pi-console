@@ -393,8 +393,8 @@ record_command = function(receipt, envelope, live)
 	local host_action = envelope and envelope.operation:match("^host%.")
 	local target = host_action and (envelope.payload.sessionId or "host") or receipt.sessionId or envelope and envelope.sessionId or session_id
 	if not id or not epoch then return end
-	local host, channel = owner_key(), hello and hello.channel or vim.env.PI_CONSOLE_CHANNEL or "stable"
-	local key = table.concat({ host, channel, target or "", epoch, id }, "/")
+	local host = owner_key()
+	local key = table.concat({ host, target or "", epoch, id }, "/")
 	local previous = logs.get(key)
 	envelope = envelope or unresolved[id] or previous and previous.envelope
 	if previous and previous.envelope == envelope and vim.deep_equal(previous.receipt, receipt) then return end
@@ -436,7 +436,7 @@ record_command = function(receipt, envelope, live)
 	local entry = logs.add(failed and "warn" or "info", message, operation_summary(envelope, receipt), {
 		key = key, session = target, host = host, host_label = current_owner_label(),
 		inspect = function()
-			if not job or not hello or owner_key() ~= host or hello.channel ~= channel or not host_action and session_id ~= target then
+			if not job or not hello or owner_key() ~= host or not host_action and session_id ~= target then
 				logs.detail(operation_summary(envelope, receipt) .. "\n\nReconnect to the original host/session to refresh this outcome.")
 				return
 			end
@@ -464,8 +464,8 @@ local function record_queue(item)
 end
 local function resource_options()
 	return { request = request, stamp = stamp, current = function(s) return job and attachment and same_context(s) end, notify = notify, state = state,
-		label = current_owner_label() .. "/" .. tostring(hello and hello.channel or ""),
-		key = table.concat({ tostring(hello and hello.hostId or owner_key()), tostring(hello and hello.channel or ""),
+		label = current_owner_label(),
+		key = table.concat({ tostring(hello and hello.hostId or owner_key()),
 			tostring(snapshot and snapshot.serviceEpoch), tostring(session_id), tostring(current_revision()),
 			tostring(snapshot and snapshot.interactions.runtime and snapshot.interactions.runtime.cwd) }, "/") }
 end
@@ -487,7 +487,7 @@ function M.complete_files(prefix, callback)
 	end
 	local epoch, cwd, connection = hello.serviceEpoch, selected_cwd, job
 	local options = resource_options()
-	options.key = table.concat({ "host", hello.hostId, hello.channel, epoch, cwd }, "/")
+	options.key = table.concat({ "host", hello.hostId, epoch, cwd }, "/")
 	options.current = function(captured)
 		return job == connection and hello and not session_id and not attachment and same_selection(captured)
 			and hello.serviceEpoch == epoch and selected_cwd == cwd
@@ -599,11 +599,11 @@ local function recovered_draft(draft)
 	local buf = draft_buffer(scratch_name("recovered"), draft.text)
 	if draft.endofline ~= nil then vim.bo[buf].endofline, vim.bo[buf].fixendofline = draft.endofline, false end
 	vim.b[buf].pi_review_command_id, vim.b[buf].pi_review_command_epoch = draft.review_command_id, draft.review_command_epoch
-	vim.b[buf].pi_review_host, vim.b[buf].pi_review_session, vim.b[buf].pi_review_channel = draft.review_host, draft.review_session, draft.review_channel
+	vim.b[buf].pi_review_host, vim.b[buf].pi_review_session = draft.review_host, draft.review_session
 	if draft.review_command_id and draft.review_command_epoch then
 		vim.keymap.set("n", "gS", function()
 			if not draft.review_host or not draft.review_session or session_id ~= draft.review_session or not hello
-				or hello.hostId ~= draft.review_host or hello.channel ~= draft.review_channel then
+				or hello.hostId ~= draft.review_host then
 				notify("Attach to the original review session on " .. owner_label(draft.review_host) .. " before status lookup."); return
 			end
 			request("command.status", { serviceEpoch = draft.review_command_epoch, commandId = draft.review_command_id }, function(ok, result)
@@ -616,13 +616,13 @@ end
 local function local_snapshot()
 	local saved_drafts = {}
 	for buf, name in pairs(drafts) do if valid(buf) then table.insert(saved_drafts, { name = name, text = text(buf), endofline = vim.bo[buf].endofline, review_command_id = vim.b[buf].pi_review_command_id, review_command_epoch = vim.b[buf].pi_review_command_epoch,
-			review_host = vim.b[buf].pi_review_host, review_session = vim.b[buf].pi_review_session, review_channel = vim.b[buf].pi_review_channel }) end end
+			review_host = vim.b[buf].pi_review_host, review_session = vim.b[buf].pi_review_session }) end end
 	return { cwd = vim.fn.getcwd(), service_session = session_id, service_root = M.config.service_root,
 		service_remote = M.config.service_remote,
 		expected_host = M.config.expected_host, owner_states = owner_states,
 		selected_cwd = selected_cwd, new_session_project = state.new_session_project, pending_settings = pending_settings, feedback = feedback,
 		role = M.config.role,
-		host = hello and hello.hostId, channel = hello and hello.channel, saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		host = hello and hello.hostId, saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		input_lines = valid(state.input_buf) and vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false) or { "" },
 		side_draft = valid(side_input_buf) and text(side_input_buf) or restored_side_draft,
 		unresolved = unresolved, pending_host = pending_host, pending_host_select = pending_host_select,
@@ -1470,7 +1470,7 @@ connect = function(automatic)
 	end
 	generation = generation + 1
 	local gen = generation
-	local args = { "node", vim.fs.joinpath(vim.g.pi_console_root, "server", "dist", "bridge.js"), "--channel", vim.env.PI_CONSOLE_CHANNEL or "stable" }
+	local args = { "node", vim.fs.joinpath(vim.g.pi_console_root, "server", "dist", "bridge.js") }
 	if M.config.service_remote then
 		vim.list_extend(args, { "--remote", M.config.service_remote })
 	elseif M.config.service_root and M.config.service_root ~= "" then vim.list_extend(args, { "--root", M.config.service_root }) end
@@ -1489,7 +1489,7 @@ connect = function(automatic)
 		if gen ~= generation then return end
 		if value.type == "hello" then
 			local result = value.result
-			if type(result) ~= "table" or result.version ~= 1 or result.channel ~= (vim.env.PI_CONSOLE_CHANNEL or "stable")
+			if type(result) ~= "table" or result.version ~= 1
 				or type(result.hostId) ~= "string" or type(result.capabilities) ~= "table"
 				or not vim.tbl_contains(result.capabilities, "snapshot") or not vim.tbl_contains(result.capabilities, "updates")
 				or (M.config.service_remote and result.transport ~= "ws") then
@@ -2497,7 +2497,7 @@ function M.change_cwd(path)
 			return
 		end
 		local directories = require("pi-integration.directory-history")
-		directories.owner_input({ label = current_owner_label(), key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. host,
+		directories.owner_input({ label = current_owner_label(), key = host,
 			current = selection_current, default = directories.default_cwd(result.sessions, project_id),
 			request = function(query, callback)
 				request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
@@ -2989,12 +2989,12 @@ function M.pick_workspace()
 	end)
 end
 open_owner_file = function(resource, query, title, filetype, anchor)
-	resources.edit({ owner = hello and hello.hostId, channel = hello and hello.channel,
+	resources.edit({ owner = hello and hello.hostId,
 		request = request, stamp = stamp, current = function(s) return job and attachment and same_context(s) end,
 		control_stamp = stamp, command = command, draft = draft_buffer, notify = notify }, resource, query, title, filetype, anchor)
 end
 open_workspace_review = function(workspace_id, pinned)
-	require("pi-integration.service-review").open({ resource = owner_resources(), owner = hello and hello.hostId, channel = hello and hello.channel,
+	require("pi-integration.service-review").open({ resource = owner_resources(), owner = hello and hello.hostId,
 		request = request, stamp = stamp,
 		current = function(s) return job and attachment and same_context(s) end,
 		control_stamp = stamp, command = command, draft = draft_buffer, notify = notify }, workspace_id, pinned)
@@ -3198,7 +3198,7 @@ function M.show_drafts()
 	vim.ui.select(values, { prompt = "Local draft recovery", format_item = function(item)
 		local value = item.value
 		return (item.current and "Current frontend " or "") .. tostring(value.saved_at) .. " " .. owner_label(value.host or value.expected_host, value.service_remote, value.service_root)
-			.. " " .. tostring(value.channel or "") .. ": " .. preview(table.concat(value.input_lines or {}, " "))
+			.. ": " .. preview(table.concat(value.input_lines or {}, " "))
 	end }, function(item)
 		if item then
 			local value = item.value

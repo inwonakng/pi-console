@@ -56,12 +56,12 @@ export async function runService(options: HostOwnerOptions & { root: string; por
 async function serve(options: HostOwnerOptions & { root: string; port?: number }): Promise<void> {
   const path = endpoint(options.root);
   if (Buffer.byteLength(path) > 100) throw new Error("Unix endpoint path is too long; select a shorter private --root");
-  const port = listenerPort(options.port, options.channel);
-  const settings = readExtensionSettings(options.channel);
+  const port = listenerPort(options.port);
+  const settings = readExtensionSettings();
   const webSettings = settings.server?.webui;
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
-  const projectHub = options.root === defaultRoot(options.channel) && localProjectHub(options.channel);
+  const projectHub = options.root === defaultRoot() && localProjectHub();
   const owner = await HostOwner.open({ ...options, projectHub, remoteBash: true });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   const rexHost = new RexHost();
@@ -77,7 +77,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     desktop.publish(event);
     webPush?.publish(event);
   };
-  const remoteNotifications = new RemoteNotifications(options.channel, owner.hostId, deliverNotification, options.root);
+  const remoteNotifications = new RemoteNotifications(owner.hostId, deliverNotification, options.root);
   let trust: PeerTrust, pairing: PeerPairing | undefined;
   const clients = new Map<Socket, ConnectionDiagnostics>();
   const summaryStops = new Set<() => void>();
@@ -266,9 +266,9 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         if (!handshaken && record.method !== "hello") throw new CommandError("unsupported_command", "Handshake is required");
         switch (record.method) {
           case "hello":
-            exact(p, ["version", "channel", "responseChunks"]);
+            exact(p, ["version", "responseChunks"]);
             if (p.responseChunks !== undefined && typeof p.responseChunks !== "boolean") throw new CommandError("invalid_command", "Invalid transport negotiation");
-            if (handshaken || p.version !== PROTOCOL || p.channel !== options.channel) throw new CommandError("unsupported_command", "Incompatible protocol/channel; select a compatible endpoint explicitly (no fallback)");
+            if (handshaken || p.version !== PROTOCOL) throw new CommandError("unsupported_command", "Incompatible protocol; select a compatible endpoint explicitly (no fallback)");
             handshaken = true;
             writer.chunks = p.responseChunks === true;
             clearTimeout(handshakeDeadline);
@@ -276,7 +276,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               ...(owner.projectHub ? ["projects.hub"] : []),
               ...(!isRemote && browserDevices ? ["browser.devices"] : []),
               ...((!isRemote || access) && browserDevices ? ["browser.pair"] : [])],
-              transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId, channel: options.channel,
+              transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
             break;
@@ -297,7 +297,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (p.confirmed !== true || p.clearIdentity !== undefined && p.clearIdentity !== true) throw new CommandError("invalid_command", "Confirm revocation locally");
             const endpoint = peerEndpoint(p.endpoint);
             pairing!.revoke(endpoint);
-            if (p.clearIdentity === true) clearPeerIdentity(options.channel, endpoint);
+            if (p.clearIdentity === true) clearPeerIdentity(endpoint);
             result = {};
             break;
           }
@@ -318,11 +318,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "health":
             exact(p, []);
-            result = { sessions: [], serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId, channel: options.channel };
+            result = { sessions: [], serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
             break;
           case "sessions":
             exact(p, []);
-            result = { sessions: owner.list(), serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId, channel: options.channel };
+            result = { sessions: owner.list(), serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
             break;
           case "sessions.subscribe": {
             exact(p, []);
@@ -517,7 +517,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             remoteAdmission();
             if (installing || stopping || restart?.status === "accepted") throw new CommandError("session_busy", "Install or restart pending");
             if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
-              const preview = await planInstall(options.appRoot, options.channel);
+              const preview = await planInstall(options.appRoot);
               // Already-current hosts keep working while other hosts catch up.
               if (!preview.summary.upToDate) owner.checkShutdown();
               plan = preview;
@@ -534,7 +534,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               finally { installing = false; }
               result = { buildId: installedBuild };
             } else if (p.action === "ready" && p.confirmed === false && installedBuild) {
-              const { application } = await serviceInstallation(options.appRoot, options.channel);
+              const { application } = await serviceInstallation(options.appRoot);
               if (await serviceBuild(application) !== installedBuild) throw new Error("Selected build changed. Check again.");
               result = { buildId: installedBuild };
             } else throw new CommandError("invalid_command", "Check first, then confirm installation on the same connection");
@@ -672,7 +672,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   }
   // Only the successfully claimed catalog owner may remove a leftover endpoint.
   try {
-    trust = new PeerTrust(options.root, options.channel, owner.hostId, await openPeerIdentity(options.root));
+    trust = new PeerTrust(options.root, owner.hostId, await openPeerIdentity(options.root));
     pairing = new PeerPairing(trust, owner.hostId);
     desktop = await DesktopNotifications.open(options.root, settings.notifications?.default !== "disabled");
     try {
@@ -686,12 +686,12 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     });
     await chmod(path, 0o600);
     if (webRoot) {
-      browserDevices = await BrowserDevices.open(options.root, options.channel, owner.hostId);
+      browserDevices = await BrowserDevices.open(options.root, owner.hostId);
       webPush = await WebPushNotifications.open(options.root, owner.hostId, browserDevices);
     }
     owner.notifications.on("notification", deliverNotification);
     remote = new RemoteListener(port, trust, pairing, (stream, onDetach, connectionId, diagnostics, access) => connection(stream, true, onDetach, connectionId, diagnostics, access),
-      webRoot && browserDevices && webPush ? { root: webRoot, serviceRoot: options.root, channel: options.channel, hostId: owner.hostId,
+      webRoot && browserDevices && webPush ? { root: webRoot, serviceRoot: options.root, hostId: owner.hostId,
         devices: browserDevices, push: webPush } : undefined,
       { hostId: owner.hostId, available: () => !stopping && !owner.shutdownStarted, run: (command, timeout, signal) => owner.runPeerBash(command, timeout, signal) });
     await remote.listen();

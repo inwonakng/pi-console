@@ -22,16 +22,15 @@ The first prompt creates a session; an unused frontend creates none.
 `--overview` and `--sidebar` show discovery without creating a conversation.
 `--resume ID` attaches to a live service conversation or restarts a stopped one.
 It does not start a replacement owner when the target is unavailable.
-Legacy file-based history remains available through `pi-stable`/`pi-dev --session PATH`.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
 by the service. `:PiHosts` / `<leader>ch` manages local profiles and paired HTTPS hosts.
 Select a host, then "Attach current frontend" to switch this conversation frontend to it.
 `:PiCd` / `<leader>cD` chooses a directory on that host. These selections leave existing
 sessions running. After [pairing](#pair-hosts), explicit remote launches accept
-`--remote https://HOST:8444`; remote creation selects a directory on that host, never
-this machine's cwd. The service listens on all IPv4 interfaces, port `8444` by default
-(`8443` for dev). `server status` reports candidate URLs.
+`--remote https://HOST:8443`; remote creation selects a directory on that host, never
+this machine's cwd. The service listens on all IPv4 interfaces, port `8443` by default.
+`server status` reports candidate URLs.
 
 `server status` reports running/selected builds and restart needs. `server
 stop|restart|disable` saves/stops idle conversations but refuses active work,
@@ -307,18 +306,18 @@ For the browser, see the [web UI](../web/README.md#behavior).
 
 Choose one machine that is usually on. In `:PiHosts` on that machine, select the built-in
 local host, choose **Make project hub**, then **Restart server**. Or edit its
-[hosts file](#configuration) (`hosts-dev.yaml` for dev, `hosts.yaml` for stable):
+[hosts file](#configuration):
 
 ```yaml
 hosts:
   - alias: desktop
     hub: true
   - alias: laptop
-    remote: https://laptop:8444
+    remote: https://laptop:8443
 ```
 
 Set `hub: true` on the entry without `remote` or `root`. If one exists, edit it rather than
-adding another. Restart with `pi-console-dev server restart` (stable: `pi-console server restart`).
+adding another. Restart with `pi-console server restart`.
 Remove any old `server.projects` section from the general settings file.
 
 On other machines, register the hub as a remote host and [pair](#pair-hosts). They discover
@@ -469,15 +468,11 @@ began, nothing is run and the thread that asked is told so.
 
 ## tmux integration
 
-Run this once to enable the installed release's shortcuts:
+Run this once to enable the shortcuts:
 
 ```sh
 pi-console tmux setup
 ```
-
-For a development checkout, use `pi-console-dev tmux setup` instead. Running
-either command selects that version for the shortcuts; installing or updating
-alone does not switch between release and development.
 
 Setup backs up changed configuration and adds a managed block to `~/.tmux.conf`
 (or the existing `$XDG_CONFIG_HOME/tmux/tmux.conf`). It preserves symlinks and
@@ -493,15 +488,14 @@ server. If no server is running, they take effect next startup. A custom
 | `<prefix> C-o` | Toggle the sidebar in the current window |
 
 The popup uses a modal pane on servers that support it. Closing it leaves the
-conversations running. Release and development builds use separate central popup
-sessions, but their overview lists can show conversations from both and from any
-other session on the same tmux server.
+conversations running. The overview lists conversations from any session on the
+same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
-`pi-console` or `pi-console-dev` there. `<leader>cN` opens a new conversation tab
+`pi-console` there. `<leader>cN` opens a new conversation tab
 in that same tmux session, inheriting the current host, workspace directory and project.
 Its worker starts immediately; closing it before any work is accepted removes the unused session. `<prefix>G` always
-creates in the channel's central agents session and opens its popup when invoked
+creates in the central agents session and opens its popup when invoked
 from another session; `<prefix>g` toggles access to that popup.
 The overview stays global: selecting a running conversation visits its existing
 location; reopening a stopped conversation creates a tab in the overview's own
@@ -552,13 +546,13 @@ time, detach and reattach existing tmux clients. Graphics need the
 ## Configuration
 
 Machine-specific hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/pi-console/hosts.yaml`.
-Dev uses `hosts-dev.yaml` in the same directory. Add hosts directly in the file
+Add hosts directly in the file
 or use `:PiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
 
 ```yaml
 hosts:
   - alias: workstation
-    remote: https://workstation:8444
+    remote: https://workstation:8443
 ```
 
 Use `remote` for an HTTPS origin or `root` for an absolute local service directory.
@@ -573,7 +567,7 @@ to remove trust. Revoke previously approved browsers separately.
 
 ### Pair hosts
 
-Start both servers on the same channel. In `:PiHosts`, add the other machine as an
+Start both servers. In `:PiHosts`, add the other machine as an
 **HTTPS peer** on each machine (or select an existing entry and choose **Pair host**).
 In the pairing float, press `r` (**Receive pairing**) on one machine, then `s` (**Start pairing**)
 on the other. Compare the codes aloud or through another channel you trust. On each machine,
@@ -590,8 +584,8 @@ Old service ID pins are still checked. Upgrade and restart both servers before p
 there is no plaintext fallback.
 
 For headless hosts, register the entries in YAML and run `pi-console server receive-pair
---peer https://OTHER:8444` on one machine and `pi-console server pair --peer https://OTHER:8444`
-on the other (use `pi-console-dev` and the dev port for dev). Compare and type the displayed
+--peer https://OTHER:8443` on one machine and `pi-console server pair --peer https://OTHER:8443`
+on the other. Compare and type the displayed
 code on both terminals. `server peer-status`, `revoke-peer`, and `reset-peer` take the same
 `--peer` option.
 
@@ -615,10 +609,8 @@ unconfirmed, check the destination before trying again.
 ### General settings
 
 Copy [the example configuration](../pi/pi-console-config.example.yaml) to
-`${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml` for stable or `config-dev.yaml`
-in the same directory for dev, and change only the settings you need. Dev does not
-fall back to the stable file. Existing `~/.pi/agent/pi-console-config.yaml` files are no longer read;
-move your settings to the new location manually. Pi-owned settings remain in Pi's
+`${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml` and change
+only the settings you need. Pi-owned settings remain in Pi's
 agent directory. Access and integration settings apply on the execution host.
 The main defaults are:
 
@@ -901,8 +893,7 @@ approved tasks. Discover role/model defaults with `spawn_control action=models`.
 See [orchestration and role models](ORCHESTRATION.md) for the YAML schema,
 selection precedence, sequential writing/review, and personal-skill migration.
 
-The matching bundle loads through `pi-console`, `pi-console-dev`, `pi-stable`,
-or `pi-dev`, not plain `pi`. Do not register another copy globally: duplicate
+The matching bundle loads through `pi-console`, not plain `pi`. Do not register another copy globally: duplicate
 tool registrations can conflict.
 
 Question, todo, web-search, and LiteLLM extensions must be installed separately

@@ -60,7 +60,7 @@ export class PeerPairing {
     try {
       const key = tls.exportKeyingMaterial(4, "EXPORTER-pi-console-host-pair-v1", Buffer.alloc(0));
       a.code = String(key.readUInt32BE() % 100_000_000).padStart(8, "0");
-      a.ws!.send(JSON.stringify({ type: "hello", channel: this.trust.channel, hostId: this.localHostId }));
+      a.ws!.send(JSON.stringify({ type: "hello", hostId: this.localHostId }));
     } catch { this.stop(a, "Pairing TLS session is unavailable"); }
   }
 
@@ -74,15 +74,15 @@ export class PeerPairing {
         if (binary || Date.now() >= a.expiresAt) throw new Error("Invalid or expired pairing message");
         const message: unknown = JSON.parse(raw.toString());
         if (!object(message)) throw new Error("Invalid pairing message");
-        if (message.type === "hello" && Object.keys(message).length === 3 && a.state === "waiting" && a.code
-          && validHostId(message.hostId) && message.channel === this.trust.channel && fingerprint()) {
+        if (message.type === "hello" && Object.keys(message).length === 2 && a.state === "waiting" && a.code
+          && validHostId(message.hostId) && fingerprint()) {
           const peer = { endpoint: a.endpoint, hostId: message.hostId, fingerprint: fingerprint() };
           this.trust.checkCandidate(peer);
           a.peer = peer; a.state = "compare";
         } else if (message.type === "confirmed" && Object.keys(message).length === 1 && a.peer && !a.remoteConfirmed) {
           a.remoteConfirmed = true;
           this.complete(a);
-        } else throw new Error("Invalid pairing message or different stable/dev channel");
+        } else throw new Error("Invalid pairing message");
       } catch (error) { this.stop(a, error instanceof Error ? error.message : "Invalid pairing message"); }
     });
   }

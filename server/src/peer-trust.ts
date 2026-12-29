@@ -8,7 +8,6 @@ import { connect, type TLSSocket } from "node:tls";
 import { promisify } from "node:util";
 import { peerEndpoint, readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { object } from "./pi-records.js";
-import type { Channel } from "./session-catalog.js";
 
 export const validHostId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 const isFingerprint = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -55,13 +54,13 @@ export async function openPeerIdentity(root: string): Promise<Identity> {
   finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
-function trust(root: string, channel: Channel, identity: Identity, hostId?: string): TrustedPeer[] {
+function trust(root: string, identity: Identity, hostId?: string): TrustedPeer[] {
   const source = readPrivate(trustFile(root), root);
   if (source === undefined) return [];
   const data: unknown = JSON.parse(source);
-  if (!object(data) || data.version !== 1 || data.channel !== channel || data.localFingerprint !== identity.fingerprint
+  if (!object(data) || data.version !== 1 || data.localFingerprint !== identity.fingerprint
     || !validHostId(data.hostId) || hostId !== undefined && data.hostId !== hostId
-    || !Array.isArray(data.peers) || Object.keys(data).length !== 5) throw new Error("Invalid peer trust for this service profile/channel");
+    || !Array.isArray(data.peers) || Object.keys(data).length !== 4) throw new Error("Invalid peer trust for this service profile");
   const endpoints = new Set<string>(), ids = new Set<string>(), fingerprints = new Set<string>();
   for (const peer of data.peers) {
     if (!object(peer) || Object.keys(peer).length !== 3 || typeof peer.endpoint !== "string" || peer.endpoint !== peerEndpoint(peer.endpoint)
@@ -72,8 +71,8 @@ function trust(root: string, channel: Channel, identity: Identity, hostId?: stri
   return data.peers as TrustedPeer[];
 }
 
-function registered(channel: Channel, endpoint: string): RegisteredHost | undefined {
-  return readHostRegistry(channel).find((host) => host.remote !== undefined && peerEndpoint(host.remote) === endpoint);
+function registered(endpoint: string): RegisteredHost | undefined {
+  return readHostRegistry().find((host) => host.remote !== undefined && peerEndpoint(host.remote) === endpoint);
 }
 
 export function peerFingerprint(socket: TLSSocket): string | undefined {
@@ -116,12 +115,12 @@ export function peerConnection(origin: string, identity: Identity, verify: (fing
   return create as unknown as NonNullable<ClientRequestArgs["createConnection"]>;
 }
 
-export function outboundPeer(root: string, channel: Channel, endpoint: string): { identity: Identity; peer: TrustedPeer; current: () => boolean } {
+export function outboundPeer(root: string, endpoint: string): { identity: Identity; peer: TrustedPeer; current: () => boolean } {
   const identity = loadIdentity(root);
   if (!identity) throw new Error("Local peer identity is missing; start the local server and pair in :PiHosts");
   const usable = () => {
-    const entry = registered(channel, endpoint);
-    const peer = trust(root, channel, identity).find((item) => item.endpoint === endpoint);
+    const entry = registered(endpoint);
+    const peer = trust(root, identity).find((item) => item.endpoint === endpoint);
     return entry?.enabled && peer && (!entry.hostId || entry.hostId === peer.hostId) ? peer : undefined;
   };
   const peer = usable();
@@ -134,13 +133,13 @@ export function outboundPeer(root: string, channel: Channel, endpoint: string): 
 
 /** Only the local owner writes trust. Check the registry and pin again on each admission. */
 export class PeerTrust {
-  constructor(private readonly root: string, readonly channel: Channel, private readonly hostId: string, readonly identity: Identity) {}
+  constructor(private readonly root: string, private readonly hostId: string, readonly identity: Identity) {}
 
-  private entries(): TrustedPeer[] { return trust(this.root, this.channel, this.identity, this.hostId); }
+  private entries(): TrustedPeer[] { return trust(this.root, this.identity, this.hostId); }
 
   allows(peer: TrustedPeer): boolean {
     try {
-      const entry = registered(this.channel, peer.endpoint);
+      const entry = registered(peer.endpoint);
       const pin = this.entries().find((item) => item.endpoint === peer.endpoint);
       if (entry?.enabled && (!entry.hostId || peer.hostId === entry.hostId) && pin?.hostId === peer.hostId
         && pin.fingerprint === peer.fingerprint) return true;
@@ -156,7 +155,7 @@ export class PeerTrust {
   }
 
   check(endpoint: string): RegisteredHost {
-    const entry = registered(this.channel, endpoint);
+    const entry = registered(endpoint);
     if (!entry?.enabled) throw new Error("Register and enable the other host in Hosts first");
     return entry;
   }
@@ -191,7 +190,7 @@ export class PeerTrust {
     const fd = openSync(temp, "wx", 0o600);
     try {
       try {
-        writeFileSync(fd, JSON.stringify({ version: 1, channel: this.channel, localFingerprint: this.identity.fingerprint, hostId: this.hostId, peers }) + "\n");
+        writeFileSync(fd, JSON.stringify({ version: 1, localFingerprint: this.identity.fingerprint, hostId: this.hostId, peers }) + "\n");
         fsyncSync(fd);
       } finally { closeSync(fd); }
       renameSync(temp, path);

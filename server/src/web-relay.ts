@@ -5,11 +5,10 @@ import { identifier } from "./host-commands.js";
 import { MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter, type RecordWriteOptions } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import { defaultRoot } from "./service-paths.js";
-import type { Channel } from "./session-catalog.js";
 import { ConnectionDiagnostics, diagnosticCode, diagnosticUUID, type DiagnosticCause } from "./connection-diagnostics.js";
 
 /** One browser, one upstream attachment. Never starts an owner or retries work. */
-export async function webRelay(stream: Duplex, target: RegisteredHost, channel: Channel, sourceRoot: string,
+export async function webRelay(stream: Duplex, target: RegisteredHost, sourceRoot: string,
   onDetach: (detach: () => void) => void, diagnostics: ConnectionDiagnostics): Promise<void> {
   const writer = new RecordWriter(stream);
   const controller = new AbortController();
@@ -32,10 +31,10 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
       if (!identifier(record.id) || typeof record.method !== "string" || !object(record.payload)
         || Object.keys(record).some((key) => !["id", "method", "payload"].includes(key))) throw new Error("Invalid relay request");
       if (!handshaken) {
-        if (record.method !== "hello" || record.payload.version !== PROTOCOL || record.payload.channel !== channel
+        if (record.method !== "hello" || record.payload.version !== PROTOCOL
           || (record.payload.responseChunks !== undefined && typeof record.payload.responseChunks !== "boolean")
-          || Object.keys(record.payload).some((key) => !["version", "channel", "responseChunks"].includes(key))) {
-          await reject(record.id, "unsupported_command", "Compatible protocol/channel handshake is required"); return;
+          || Object.keys(record.payload).some((key) => !["version", "responseChunks"].includes(key))) {
+          await reject(record.id, "unsupported_command", "Compatible protocol handshake is required"); return;
         }
         try {
           writer.chunks = record.payload.responseChunks === true;
@@ -50,16 +49,16 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, channel: 
             }, (error) => stop("relay_write_failed", error));
           };
           const opened = target.remote !== undefined
-            ? await LocalClient.openRemote(target.remote, channel, event, controller.signal, sourceRoot)
-            : await LocalClient.open(target.root ?? defaultRoot(channel), channel, event, controller.signal);
+            ? await LocalClient.openRemote(target.remote, event, controller.signal, sourceRoot)
+            : await LocalClient.open(target.root ?? defaultRoot(), event, controller.signal);
           client = opened.client;
           const hello = opened.hello;
           diagnostics.log("relay_handshake", diagnosticUUID(hello.connectionId) ? { upstreamConnectionId: hello.connectionId } : {});
           if (stream.destroyed || controller.signal.aborted) return;
-          if (hello.version !== PROTOCOL || hello.channel !== channel || typeof hello.hostId !== "string" || !hello.hostId
+          if (hello.version !== PROTOCOL || typeof hello.hostId !== "string" || !hello.hostId
             || !Array.isArray(hello.capabilities)
             || !["snapshot", "updates", "control.acquire", "command.status"].every((cap) => (hello.capabilities as unknown[]).includes(cap))) {
-            throw new Error("Incompatible service identity/protocol/channel/capabilities; no fallback");
+            throw new Error("Incompatible service identity/protocol/capabilities; no fallback");
           }
           if (target.hostId && hello.hostId !== target.hostId) {
             throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching.");

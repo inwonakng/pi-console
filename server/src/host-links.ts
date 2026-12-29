@@ -2,7 +2,6 @@ import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/share
 import { identifier } from "./host-commands.js";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
-import type { Channel } from "./session-catalog.js";
 
 const REQUEST_MS = 60_000;
 const MAX_BACKOFF_MS = 30_000;
@@ -39,7 +38,7 @@ export class HostLinks {
   private registryError?: string;
   private open = true;
 
-  constructor(private readonly channel: Channel, private readonly hostId: string, private readonly events: Events) {}
+  constructor(private readonly hostId: string, private readonly events: Events) {}
 
   close(): void {
     this.open = false;
@@ -73,7 +72,7 @@ export class HostLinks {
   refresh(): void {
     if (!this.open) return;
     try {
-      this.registry = readHostRegistry(this.channel);
+      this.registry = readHostRegistry();
       this.registryError = undefined;
     } catch (error) {
       // Invalid configuration must revoke existing connections, not leave stale targets active.
@@ -126,7 +125,7 @@ export class HostLinks {
       link.error = error.message;
     };
     try {
-      const { client, hello } = await LocalClient.openRemote(link.target.remote!, this.channel, (record) => {
+      const { client, hello } = await LocalClient.openRemote(link.target.remote!, (record) => {
         if (!current()) return;
         if (record.type === "disconnected") fail(new Error(String(record.message)));
         else if (record.type === "summaries") {

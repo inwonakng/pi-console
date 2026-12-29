@@ -8,10 +8,8 @@ bin_dir=${PI_CONSOLE_BIN_DIR:-"$HOME/.local/bin"}
 install_root=${install_root%/}
 bin_dir=${bin_dir%/}
 requested_version=
-requested_ref=
+nightly=no
 requested_mode=
-# Keep these progress helpers identical in install.sh and _install-common.sh:
-# the stable installer must also work when piped directly to Bash.
 install_progress() {
     local percent=$1 label=$2 bar= i=0
     while [ "$i" -lt 20 ]; do
@@ -67,17 +65,17 @@ install_complete() {
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: install.sh [--full | --server-only] [--version VERSION | --ref REF]' >&2
-    printf '%s\n' 'Defaults to the latest published GitHub Release; --ref explicitly selects a branch or tag.' >&2
+    printf '%s\n' 'Usage: install.sh [--full | --server-only] [--version VERSION | --nightly]' >&2
+    printf '%s\n' 'Installs the latest published GitHub Release, or with --nightly this checkout and its local changes.' >&2
     exit "${1:-2}"
 }
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --version|--ref)
-            [ "$#" -ge 2 ] && [ -n "$2" ] || usage
-            [ -z "$requested_version$requested_ref" ] || fail 'Use only one version or ref selector.'
-            if [ "$1" = --version ]; then requested_version=$2; else requested_ref=$2; fi
+        --version)
+            [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$requested_version" ] || usage
+            requested_version=$2
             shift 2 ;;
+        --nightly) nightly=yes; shift ;;
         --full|--server-only)
             [ -z "$requested_mode" ] || fail 'Use only one installation mode flag.'
             if [ "$1" = --full ]; then requested_mode=full; else requested_mode=server-only; fi
@@ -86,6 +84,16 @@ while [ "$#" -gt 0 ]; do
         *) usage ;;
     esac
 done
+[ "$nightly" = no ] || [ -z "$requested_version" ] || fail 'Use either --version or --nightly.'
+checkout=
+if [ "$nightly" = yes ]; then
+    checkout=${PI_CONSOLE_UPDATE_CHECKOUT-}
+    if [ -z "$checkout" ]; then
+        [ -n "${BASH_SOURCE[0]:-}" ] || fail 'Run --nightly from a checkout: scripts/install.sh --nightly'
+        checkout=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+    fi
+    [ "$(git -C "$checkout" rev-parse --show-toplevel)" = "$checkout" ] || fail "Not a pi-console checkout: $checkout"
+fi
 
 # This installer is intentionally self-contained so it can be piped to bash.
 validate_directory() {
@@ -102,10 +110,7 @@ valid_commit() {
     [ "${#1}" -eq 40 ] || return 1
     case "$1" in *[!0-9a-f]*) return 1 ;; esac
 }
-valid_release() {
-    valid_commit "$1" && return 0
-    [[ "$1" =~ ^[0-9a-f]{40}-(full|server-only)-[a-zA-Z0-9]{6}$ ]]
-}
+valid_release() { [[ "$1" =~ ^[0-9a-f]{40}-(full|server-only)-[a-zA-Z0-9]{6}$ ]]; }
 install_start
 validate_directory "$install_root"
 validate_directory "$bin_dir"
@@ -117,44 +122,22 @@ mkdir -p "$(dirname -- "$install_root")"
 install_lock="$install_root.install-lock"
 mkdir -- "$install_lock" 2>/dev/null || fail "Installer already running or stale lock: $install_lock (remove only after confirming no installer is running)."
 trap 'status=$?; rmdir -- "$install_lock" || status=$?; install_finish "$status"' EXIT
-legacy=no
 mode=$requested_mode
 marker="$install_root/.pi-console-install"
-if [ -d "$install_root" ] && [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
-    # Older Neovim configurations stored plugins/parsers here before an
-    # application was installed. Preserve site/, but never adopt other data.
-    for path in "$install_root"/* "$install_root"/.[!.]* "$install_root"/..?*; do
-        [ -e "$path" ] || [ -L "$path" ] || continue
-        if [ "$path" = "$install_root/site" ] && [ -d "$path" ] && [ ! -L "$path" ]; then
-            continue
-        fi
-        fail "Refusing an unowned installation directory: $install_root (unexpected path: $path)"
-    done
-elif [ -d "$install_root" ]; then
-    [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(value "$marker" source)" = "$repository" ] \
+if [ -d "$install_root" ]; then
+    [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(value "$marker" layout)" = versioned ] \
         || fail "Refusing an unowned installation directory: $install_root"
-    layout=$(value "$marker" layout)
-    if [ "$layout" != versioned ]; then
-        [ -z "$layout" ] || fail "Unknown installation layout: $layout"
-        legacy=yes
-        legacy_commit=$(value "$marker" commit)
-        valid_commit "$legacy_commit" || fail 'Legacy installation has an invalid commit marker.'
-        [ -f "$install_root/bin/pi-console" ] && [ -d "$install_root/pi/node_modules" ] \
-            || fail 'Legacy installation is incomplete; leaving it unchanged.'
-    else
-        [ ! -L "$install_root/versions" ] && [ -d "$install_root/versions" ] || fail 'Invalid versions directory.'
-        if [ -L "$install_root/current" ]; then
-            link=$(readlink "$install_root/current")
-            case "$link" in versions/*) valid_release "${link#versions/}" || fail 'Invalid current link.' ;; *) fail 'Unmanaged current link.' ;; esac
-            selected="$install_root/$link"
-            [ ! -L "$selected" ] && [ -d "$selected" ] \
-                && [ ! -L "$selected/.pi-console-install" ] && [ -f "$selected/.pi-console-install" ] \
-                && [ "$(value "$selected/.pi-console-install" source)" = "$repository" ] \
-                || fail 'Invalid selected stable runtime.'
-            mode=${mode:-$(value "$selected/.pi-console-install" mode)}
-        elif [ -e "$install_root/current" ]; then
-            fail "Refusing unmanaged path: $install_root/current"
-        fi
+    [ ! -L "$install_root/versions" ] && [ -d "$install_root/versions" ] || fail 'Invalid versions directory.'
+    if [ -L "$install_root/current" ]; then
+        link=$(readlink "$install_root/current")
+        case "$link" in versions/*) valid_release "${link#versions/}" || fail 'Invalid current link.' ;; *) fail 'Unmanaged current link.' ;; esac
+        selected="$install_root/$link"
+        [ ! -L "$selected" ] && [ -d "$selected" ] \
+            && [ ! -L "$selected/.pi-console-install" ] && [ -f "$selected/.pi-console-install" ] \
+            || fail 'Invalid selected runtime.'
+        mode=${mode:-$(value "$selected/.pi-console-install" mode)}
+    elif [ -e "$install_root/current" ]; then
+        fail "Refusing unmanaged path: $install_root/current"
     fi
 fi
 
@@ -162,9 +145,9 @@ mode=${mode:-full}
 case "$mode" in full|server-only) ;; *) fail "Unknown installation mode: $mode" ;; esac
 install_progress 10 'Checking prerequisites'
 missing=
-required_commands='curl git node npm openssl realpath rg'
+required_commands='curl git node npm openssl realpath rg tar'
 if [ "$mode" = full ]; then
-    required_commands="$required_commands nvim fzf cargo cc tree-sitter tar unzip"
+    required_commands="$required_commands nvim fzf cargo cc tree-sitter unzip"
     if ! command -v tmux >/dev/null 2>&1 && ! command -v rex >/dev/null 2>&1 \
         && [ ! -x '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex' ]; then
         fail 'Full installation requires tmux or Rex. Install one and retry, or use --server-only for a headless installation.'
@@ -177,7 +160,6 @@ done
 [ -z "$missing" ] || fail "Missing required commands:$missing. Install them and retry; full mode requires tree-sitter CLI >=0.26.1 (not the npm package). Use --server-only only for a headless installation."
 node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' \
     || fail 'Node.js 22.19.0 or newer is required. Update Node.js and retry.'
-# Keep this preflight identical in both installers; stable is pipe-to-Bash self-contained.
 node - "$mode" <<'NODE'
 const { execFileSync } = require("node:child_process");
 const { mkdtempSync, rmSync } = require("node:fs");
@@ -220,136 +202,86 @@ try {
   process.exitCode = 1;
 } finally { rmSync(scratch, { recursive: true, force: true }); }
 NODE
-if [ -e "$install_root/pi" ] || [ -L "$install_root/pi" ]; then
-    [ "$legacy" = yes ] || { [ -L "$install_root/pi" ] && [ "$(readlink "$install_root/pi")" = current/pi ]; } \
-        || fail 'Unmanaged compatibility package link.'
-fi
 mkdir -p "$bin_dir"
 staging=$(mktemp -d "$(dirname -- "$install_root")/.pi-console-install.XXXXXX")
-migration_started=no
-activation_done=no
-cleanup() {
-    local status=$1
-    if [ "$status" -ne 0 ] && [ "$migration_started" = yes ] && [ "$activation_done" = no ]; then
-        # Restore the original tree AND command paths on any activation failure.
-        # Its Pi registration has not been removed yet.
-        if [ ! -d "$staging/legacy" ] && [ -d "$install_root/versions/$legacy_commit" ]; then
-            mv -- "$install_root/versions/$legacy_commit" "$staging/legacy" || return
-        fi
-        if [ -d "$staging/legacy" ]; then
-            rm -rf -- "$install_root" || return
-            mv -- "$staging/legacy" "$install_root" || return
-            for name in pi-console pi-stable; do
-                rm -f -- "$bin_dir/$name" || return
-                if [ -e "$staging/commands/$name" ] || [ -L "$staging/commands/$name" ]; then
-                    cp -P -- "$staging/commands/$name" "$bin_dir/$name" || return
-                fi
-            done
-        else
-            printf 'Could not locate the original installation; recovery files retained at %s.\n' "$staging" >&2
-            return
-        fi
-    fi
-    rm -rf -- "$staging" || return
-    rmdir -- "$install_lock"
-}
-trap 'status=$?; cleanup "$status" || status=$?; install_finish "$status"' EXIT
+trap 'status=$?; rm -rf -- "$staging" && rmdir -- "$install_lock" || status=$?; install_finish "$status"' EXIT
 source_dir="$staging/source"
 
-# Generate stable wrappers now and preflight every destination before downloads.
-for name in pi-console pi-stable; do
-    case "$name" in
-        pi-console) target='current/bin/pi-console' ;;
-        pi-stable) target='current/bin/pi-shell' ;;
-    esac
-    {
-        printf '#!/usr/bin/env bash\n# Managed by the pi-console installer.\n'
-        printf 'exec %q "$@"\n' "$install_root/$target"
-    } >"$staging/$name"
-    chmod 755 "$staging/$name"
-    path="$bin_dir/$name"
-    if [ -e "$path" ] || [ -L "$path" ]; then
-        owned=no
-        if [ ! -L "$path" ] && [ -f "$path" ]; then
-            if cmp -s "$path" "$staging/$name"; then owned=yes; fi
-            if [ "$name" = pi-console ] && [ "$legacy" = yes ]; then
-                printf '#!/usr/bin/env bash\n# Managed by the pi-console installer.\nexec %q "$@"\n' \
-                    "$install_root/bin/pi-console" >"$staging/old-wrapper"
-                if cmp -s "$path" "$staging/old-wrapper"; then owned=yes; fi
-            fi
-        elif [ "$name" = pi-console ] && [ -L "$path" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
-            # Only the exact symlink created by this checkout's old dev installer.
-            script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-            checkout=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
-            if [ "$(readlink "$path")" = "$checkout/bin/pi-console" ]; then
-                owned=yes
-            fi
-        fi
-        [ "$owned" = yes ] || fail "Refusing to replace an unrelated command: $path"
-    fi
-    if [ "$legacy" = yes ] && { [ -e "$path" ] || [ -L "$path" ]; }; then
-        mkdir -p "$staging/commands"
-        cp -P -- "$path" "$staging/commands/$name"
-    fi
-done
+# Preflight the command before downloads.
+printf '#!/usr/bin/env bash\n# Managed by the pi-console installer.\nexec %q "$@"\n' "$install_root/current/bin/pi-console" >"$staging/pi-console"
+chmod 755 "$staging/pi-console"
+path="$bin_dir/pi-console"
+if [ -e "$path" ] || [ -L "$path" ]; then
+    [ ! -L "$path" ] && [ -f "$path" ] && cmp -s "$path" "$staging/pi-console" \
+        || fail "Refusing to replace an unrelated command: $path"
+fi
 
-install_progress 20 'Selecting release'
-if [ -n "$requested_version" ]; then
-    case "$requested_version" in v*) install_ref=$requested_version ;; *) install_ref="v$requested_version" ;; esac
-elif [ -n "$requested_ref" ]; then
-    install_ref=$requested_ref
+dirty=0
+if [ "$nightly" = yes ]; then
+    install_ref=checkout
+    commit=$(git -C "$checkout" rev-parse HEAD)
+    valid_commit "$commit" || fail 'Invalid checkout commit.'
+    changes=$(git --no-optional-locks -C "$checkout" status --porcelain)
+    [ -z "$changes" ] || dirty=1
+    install_progress 30 'Copying checkout snapshot'
+    mkdir "$source_dir"
+    if [ -n "${PI_CONSOLE_UPDATE_COMMIT-}" ]; then
+        [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] && [ "$dirty" = 0 ] || fail 'Checkout changed during update.'
+        # Use only the pushed tree, never ignored files or edits made while copying.
+        git -C "$checkout" archive -o "$staging/source.tar" "$commit" bin nvim pi server tmux rex scripts web
+    else
+        tar -C "$checkout" --exclude=node_modules --exclude=dist --exclude=.DS_Store \
+            -cf "$staging/source.tar" bin nvim pi server tmux rex scripts web
+    fi
+    tar -C "$source_dir" -xf "$staging/source.tar"
 else
-    http_status=$(curl -sS -L -o "$staging/release.json" -w '%{http_code}' "$releases_api") \
-        || fail 'Could not fetch the latest GitHub Release.'
-    [ "$http_status" = 200 ] || fail "No latest GitHub Release is available (HTTP $http_status); select --version or an explicit --ref."
-    install_ref=$(node - "$staging/release.json" <<'NODE'
+    install_progress 20 'Selecting release'
+    if [ -n "$requested_version" ]; then
+        case "$requested_version" in v*) install_ref=$requested_version ;; *) install_ref="v$requested_version" ;; esac
+    else
+        http_status=$(curl -sS -L -o "$staging/release.json" -w '%{http_code}' "$releases_api") \
+            || fail 'Could not fetch the latest GitHub Release.'
+        [ "$http_status" = 200 ] || fail "No latest GitHub Release is available (HTTP $http_status); select --version."
+        install_ref=$(node - "$staging/release.json" <<'NODE'
 const release = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
 if (release.draft || release.prerelease || typeof release.tag_name !== "string" || !release.tag_name) process.exit(1);
 process.stdout.write(release.tag_name);
 NODE
-    ) || fail 'Invalid latest-release response.'
+        ) || fail 'Invalid latest-release response.'
+    fi
+    case "$install_ref" in ''|-*|*$'\n'*|*$'\r'*) fail 'Invalid installation ref.' ;; esac
+    git check-ref-format --branch "$install_ref" >/dev/null || fail 'Invalid branch or tag name.'
+    install_progress 30 "Downloading $install_ref"
+    git clone --quiet --depth 1 --branch "$install_ref" "$repository" "$source_dir"
+    commit=$(git -C "$source_dir" rev-parse HEAD)
+    valid_commit "$commit" || fail 'Git returned an invalid commit.'
+    [ -z "${PI_CONSOLE_UPDATE_COMMIT-}" ] || [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] || fail 'Release changed during update.'
 fi
-case "$install_ref" in ''|-*|*$'\n'*|*$'\r'*) fail 'Invalid installation ref.' ;; esac
-git check-ref-format --branch "$install_ref" >/dev/null || fail 'Invalid branch or tag name.'
-install_progress 30 "Downloading $install_ref"
-git clone --quiet --depth 1 --branch "$install_ref" "$repository" "$source_dir"
-commit=$(git -C "$source_dir" rev-parse HEAD)
-valid_commit "$commit" || fail 'Git returned an invalid commit.'
-[ -z "${PI_CONSOLE_UPDATE_COMMIT-}" ] || [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] || fail 'Release changed during update.'
-[ -f "$source_dir/bin/pi-console" ] && [ -f "$source_dir/bin/pi-shell" ] \
-    && [ -f "$source_dir/bin/channel-env.sh" ] || fail 'Selected ref does not contain the channel-aware launchers.'
-[ -f "$source_dir/scripts/build-runtime.sh" ] || fail 'Selected ref predates service packaging; select a release with F1 packaging.'
+[ -f "$source_dir/bin/pi-console" ] && [ -f "$source_dir/bin/env.sh" ] && [ -f "$source_dir/scripts/build-runtime.sh" ] \
+    || fail 'The selected source is not a compatible pi-console version.'
 install_progress 50 "Building $mode runtime"
 bash "$source_dir/scripts/build-runtime.sh"
-if [ "$mode" = full ] && [ -f "$source_dir/scripts/install-chrome.sh" ]; then
+if [ "$mode" = full ]; then
     install_progress 80 'Installing headless Chrome'
     if ! chrome_output=$(bash "$source_dir/scripts/install-chrome.sh" 2>&1); then
         printf '\nWarning: Headless Chrome setup failed: %s\nNeovim HTML previews can use Chrome or Chromium on PATH. Rerun the installer to retry.\n' "${chrome_output##*$'\n'}" >&3
     fi
 fi
 rm -rf -- "$source_dir/.git"
-printf 'ref=%s\ncommit=%s\nsource=%s\nchannel=stable\nmode=%s\nbin_dir=%s\n' "$install_ref" "$commit" "$repository" "$mode" "$bin_dir" >"$source_dir/.pi-console-install"
+channel=stable
+if [ "$nightly" = yes ]; then channel=nightly; fi
+printf 'channel=%s\nref=%s\ncommit=%s\ndirty=%s\nsource=%s\ncheckout=%s\nmode=%s\nbin_dir=%s\n' \
+    "$channel" "$install_ref" "$commit" "$dirty" "$repository" "$checkout" "$mode" "$bin_dir" >"$source_dir/.pi-console-install"
 # Every activation gets a fresh immutable directory, including same-commit mode changes.
 release="$commit-$mode-${staging##*.}"
 
 install_progress 90 'Activating runtime'
-if [ "$legacy" = yes ]; then
-    mv -- "$install_root" "$staging/legacy"
-    migration_started=yes
-fi
 mkdir -p "$install_root/versions"
-if [ "$legacy" = yes ]; then
-    mv -- "$staging/legacy" "$install_root/versions/$legacy_commit"
-    ln -s "versions/$legacy_commit" "$install_root/current"
-    ln -s current/pi "$install_root/pi"
-fi
-printf 'layout=versioned\nsource=%s\n' "$repository" >"$staging/root-marker"
-mv -f -- "$staging/root-marker" "$install_root/.pi-console-install"
+printf 'layout=versioned\n' >"$staging/root-marker"
+mv -f -- "$staging/root-marker" "$marker"
 [ ! -e "$install_root/versions/$release" ] && [ ! -L "$install_root/versions/$release" ] \
     || fail "Refusing to replace a runtime: $release"
-if [ -f "$source_dir/scripts/install-skills.mjs" ]; then
-    node "$source_dir/scripts/install-skills.mjs" "$install_root" "$release"
-fi
+node "$source_dir/scripts/install-skills.mjs" "$install_root" "$release"
 mv -- "$source_dir" "$install_root/versions/$release"
 # Activate only after required downloads and dependency installation have succeeded.
 ln -s "versions/$release" "$staging/current"
@@ -357,13 +289,5 @@ case "$(uname -s)" in
     Darwin) mv -fh -- "$staging/current" "$install_root/current" ;;
     *) mv -fT -- "$staging/current" "$install_root/current" ;;
 esac
-for name in pi-console pi-stable; do
-    mv -f -- "$staging/$name" "$bin_dir/$name"
-done
-activation_done=yes
-if [ "$legacy" = yes ] || [ -L "$install_root/pi" ]; then
-    [ "$(readlink "$install_root/pi")" = current/pi ] || fail 'Unmanaged compatibility package link.'
-    rm -- "$install_root/pi"
-fi
-
+mv -f -- "$staging/pi-console" "$bin_dir/pi-console"
 install_complete "$release"

@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [script, channel] = process.argv.slice(2);
-if (!script || !path.isAbsolute(script) || /[\r\n]/.test(script) || !["dev", "stable"].includes(channel)) {
-    throw new Error("Expected an absolute setup script path and dev/stable channel");
+const [script] = process.argv.slice(2);
+if (!script || !path.isAbsolute(script) || /[\r\n]/.test(script)) {
+    throw new Error("Expected an absolute setup script path");
 }
 const homeConfig = path.join(os.homedir(), ".tmux.conf");
 const xdgConfig = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "tmux/tmux.conf");
@@ -33,17 +33,14 @@ for (const line of lines) {
 }
 if (inBlock) throw new Error(`Unclosed pi-console block in ${config}; leaving it unchanged`);
 
-// Remove only the exact old installer-style unmarked entry (including its
-// two-line spelling). Leave includes and arbitrary user commands untouched.
-const legacy = /^[\t ]*if-shell "command -v (pi-console(?:-dev)?) >\/dev\/null 2>&1"[\t ]*(?:\\\r?\n[\t ]*)?"run-shell '\1 --tmux setup'"[\t ]*(?:\r?\n|$)/gm;
-const rest = kept.join("\n").replace(legacy, "").replace(/\n*$/, "");
+const rest = kept.join("\n").replace(/\n*$/, "");
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 const tmuxQuote = (value) => '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("$", "\\$") + '"';
 const command = `bash ${shellQuote(script)} --apply`;
-const block = `${start}\n# Default channel: ${channel}\nrun-shell ${tmuxQuote(command)}\n${end}\n`;
+const block = `${start}\nrun-shell ${tmuxQuote(command)}\n${end}\n`;
 const updated = (rest ? rest + "\n\n" : "") + block;
 if (updated === original) {
-    console.log(`Tmux default is already ${channel} in ${config}.`);
+    console.log(`The tmux setup is already in ${config}.`);
 } else {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const suffix = `${Date.now()}.${process.pid}`;
@@ -54,5 +51,5 @@ if (updated === original) {
     } finally {
         if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
     }
-    console.log(`Saved ${channel} as the tmux default in ${config}.`);
+    console.log(`Saved the tmux setup in ${config}.`);
 }

@@ -482,7 +482,6 @@ dialog p { font-size: 12px; margin-top: 10px; }
 #connection-state.connected, .host-state .status[data-state="Connected"] { color: var(--status-done); }
 .connection-form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; }
 #update-status { font-size: 12px; }
-#channel { margin-right: auto; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 #hosts { display: grid; font-size: 12px; }
 .host-state { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .host-heading, .host-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

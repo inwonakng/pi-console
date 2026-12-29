@@ -34,7 +34,7 @@ import { SessionSubscription } from "./session-subscription.js";
 import { CommandError, SessionControl, commandFingerprint, sessionCommand, type CommandReceipt, type Controller,
   type ControlGrant, type SessionCommand, validPromptText } from "./session-commands.js";
 import { managementCommand, managementFingerprint, type ManagementCommand } from "./session-management.js";
-import { SessionCatalog, type CatalogSession, type CatalogSummary, type Channel } from "./session-catalog.js";
+import { SessionCatalog, type CatalogSession, type CatalogSummary } from "./session-catalog.js";
 import { QueueReservations, editableItem, STARTUP_OPERATIONS, validStartupSettings, type StartupSetting, type StartupSettings, type ThreadStartup, type AcceptedQueueItem, type AcceptedQueueSnapshot } from "./session-queue.js";
 import { RENAME_COMMAND, RENAME_RESULT, renameResult, type RenameResult } from "./session-rename.js";
 import { prepareHostResources, type HostResources } from "./host-resources.js";
@@ -115,7 +115,6 @@ export type HostSummaries = {
   /** Hub only. */
   projects?: (ProjectSummary & HubProjectFields & { coordinatorSessionId?: string })[];
   hostId: string;
-  channel: Channel;
   serviceEpoch: string;
 };
 export type OriginNotification = DesktopNotification & { hostId: string; serviceEpoch: string; sessionId: string };
@@ -139,7 +138,6 @@ export type OwnedSessionUpdate = {
 };
 export type HostOwnerOptions = {
   root?: string;
-  channel: Channel;
   binary: string;
   appRoot: string;
   environment?: NodeJS.ProcessEnv;
@@ -184,7 +182,7 @@ export class HostOwner {
     this.threads = new ThreadHost(new ThreadStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, lookup: (id) => this.lookup(id),
       resume: (id) => this.resume(id), admit: (run) => this.admitThread(run), putAway: (id) => this.putAwayCheck(id), summarize: (request, signal) => this.summarizeThread(request, signal) });
     if (projects.hub) {
-      this.hub = new ProjectHub(new HubStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, channel: options.channel, threads: this.threads,
+      this.hub = new ProjectHub(new HubStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, threads: this.threads,
         lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries() });
     }
     void catalog.whenFailed.then((error) => {
@@ -252,7 +250,7 @@ export class HostOwner {
       const branches = record.projectId ? published.get(record.id) : undefined;
       return { ...record, name: session?.name || record.name, ...(archived === true ? { archived: true as const } : {}), ...(branches ? { branches } : {}),
         ...(session ? { live: session.summary() } : {}) };
-    }), ...(projects ? { projects } : {}), hostId: this.hostId, channel: this.options.channel, serviceEpoch: this.serviceEpoch };
+    }), ...(projects ? { projects } : {}), hostId: this.hostId, serviceEpoch: this.serviceEpoch };
   }
 
   get projectHub(): boolean { return this.projects.hub; }
@@ -3082,7 +3080,7 @@ export class OwnedSession {
           role: this.record.role,
           threadTools,
           remoteBash: this.options.remoteBash && !this.parentSessionId && !this.assignment && !this.record.role && !threadTools?.check && !this.record.check ? {
-            root: this.catalog.root, channel: this.options.channel, check: (runtimeId: string) => {
+            root: this.catalog.root, check: (runtimeId: string) => {
               this.commandRuntime(this.runtimeRevision, process);
               this.assertReady(this.runtimeRevision);
               if (this.serviceStopping || this.host?.shutdownStarted || this.aborting || process.interactionRuntime()?.id !== runtimeId

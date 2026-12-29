@@ -6,7 +6,7 @@ import { validHostId, validProjectId } from "./project-definition.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import type { Project, ProjectStore } from "./project-store.js";
-import type { CatalogSession, Channel, SessionCatalog } from "./session-catalog.js";
+import type { CatalogSession, SessionCatalog } from "./session-catalog.js";
 import { CommandError } from "./session-commands.js";
 import { threadBranches, type ThreadBranch } from "./thread-branches.js";
 import type { ThreadHost } from "./thread-host.js";
@@ -22,7 +22,6 @@ const RETRY = new Set(["storage_pressure", "queue_limit", "service_error", "sess
 
 type Host = {
   hostId: string;
-  channel: Channel;
   threads: ThreadHost;
   lookup: (id: string) => OwnedSession | undefined;
   /** Creates, unarchives or resumes it as needed. */
@@ -78,7 +77,7 @@ export class ProjectHub {
   private tickError?: string;
 
   constructor(private readonly store: HubStore, private readonly projects: ProjectStore, private readonly catalog: SessionCatalog, private readonly host: Host) {
-    this.links = new HostLinks(host.channel, host.hostId, {
+    this.links = new HostLinks(host.hostId, {
       needed: () => projects.any,
       connected: (peer) => this.sync(peer),
       // Other sessions on the host stream too; only this hub's threads matter here.

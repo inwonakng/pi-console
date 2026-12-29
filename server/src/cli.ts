@@ -13,7 +13,6 @@ import { runService } from "./local-service.js";
 import { applicationRoot, defaultRoot, reconcileCommand, requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
 import { LiveWorkersBlockRecovery, reconcileService } from "./service-recovery.js";
-import type { Channel } from "./session-catalog.js";
 
 process.umask(0o077);
 
@@ -76,7 +75,7 @@ function listenerScheme(network: Record<string, unknown>): "http" | "https" | un
 }
 
 function reportStatus(status: Record<string, unknown>, root: string): void {
-  console.log(terminalText(`pi-console ${status.channel}`, "1", process.stdout));
+  console.log(terminalText("pi-console", "1", process.stdout));
   row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.claimPresent ? "Unreachable (owner lock remains)" : status.recoveryRequired ? "Recovery required (ownership remains)" : "Stopped",
     status.running && !status.stopping ? "32" : "33");
   reportStartup(object(status.startup) ? status.startup : { enabled: false });
@@ -115,7 +114,7 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
   if (status.claimPresent || status.recoveryRequired) {
     console.log();
     if (status.claimPresent) row("Owner lock", join(root, "owner.lock"));
-    console.log(terminalText(`Recovery is explicit: ${reconcileCommand(status.channel as Channel, root)}. Do not delete ownership files.`, "33", process.stdout));
+    console.log(terminalText(`Recovery is explicit: ${reconcileCommand(root)}. Do not delete ownership files.`, "33", process.stdout));
   }
 }
 
@@ -219,54 +218,42 @@ async function main(): Promise<void> {
   const flags = new Map<string, string>();
   let force = false;
   let json = false;
-  let startupBinary: string | undefined;
   let systemd = false;
   while (args.length) {
     const key = args.shift()!;
     if (key === "--force") { force = true; continue; }
     if (key === "--systemd" && action === "run" && !systemd) { systemd = true; continue; }
     if (key === "--json" && action === "status" && !json) { json = true; continue; }
-    // Existing startup definitions pinned Pi in argv. New definitions use the
-    // captured environment; retain run-only decoding so updates still boot.
-    if (action === "run" && key === "--binary" && args.length && startupBinary === undefined) {
-      startupBinary = args.shift(); continue;
-    }
-    // Old OS startup definitions can still contain this flag until re-registration.
-    if (action === "run" && key === "--tls-config" && args.length) {
-      args.shift(); console.error("Ignoring obsolete --tls-config; using this service profile's automatically generated TLS identity."); continue;
-    }
-    if (!["--channel", "--root", "--app-root", "--cwd", "--session", "--id", "--provider", "--model", "--port", "--supervisor-dir", "--path", "--peer", ...(action === "revoke-browser" ? ["--device"] : [])].includes(key) || !args.length || flags.has(key)) throw new Error(`Invalid service argument: ${key}`);
+    if (!["--root", "--app-root", "--cwd", "--session", "--id", "--provider", "--model", "--port", "--supervisor-dir", "--path", "--peer", ...(action === "revoke-browser" ? ["--device"] : [])].includes(key) || !args.length || flags.has(key)) throw new Error(`Invalid service argument: ${key}`);
     flags.set(key, args.shift()!);
   }
-  const channel = flags.get("--channel") ?? process.env.PI_CONSOLE_CHANNEL ?? "stable";
-  if (channel !== "stable" && channel !== "dev") throw new Error("Channel must be stable or dev");
-  const root = resolve(flags.get("--root") ?? defaultRoot(channel));
-  const binary = startupBinary ?? process.env.PI_BINARY;
-  const options = { root, channel: channel as Channel, binary: binary ?? "", appRoot: await realpath(flags.get("--app-root") ?? applicationRoot()),
+  const root = resolve(flags.get("--root") ?? defaultRoot());
+  const binary = process.env.PI_BINARY;
+  const options = { root, binary: binary ?? "", appRoot: await realpath(flags.get("--app-root") ?? applicationRoot()),
     provider: flags.get("--provider") ?? process.env.PI_PROVIDER, model: flags.get("--model") ?? process.env.PI_MODEL };
   const connect = async (allowDisconnect = false): Promise<Awaited<ReturnType<typeof LocalClient.open>> | undefined> => {
-    try { return await LocalClient.open(root, channel); }
+    try { return await LocalClient.open(root); }
     catch (error) {
       const code = String((error as NodeJS.ErrnoException).code);
       if (["ENOENT", "ECONNREFUSED"].includes(code) || allowDisconnect && ["service_disconnected", "ECONNRESET", "EPIPE"].includes(code)) return;
       throw error;
     }
   };
-  const port = listenerPort(flags.get("--port"), channel);
+  const port = listenerPort(flags.get("--port"));
   if (action === "reconcile") {
     if (force) console.error("Forced reconciliation may leave old workers running.");
-    await reconcileService({ root, channel, appRoot: options.appRoot, force });
+    await reconcileService({ root, appRoot: options.appRoot, force });
     console.log("Reconciled ownership. Start the service, then resume sessions as needed."); return;
   }
   if (action === "run") {
-    await serviceInstallation(options.appRoot, channel);
+    await serviceInstallation(options.appRoot);
     if (!binary || !isAbsolute(binary)) throw new Error("Pi >=1.3.0 is required to run a local server. Install Pi and make sure pi is available on PATH.");
     let systemdUnit: string | undefined;
     if (systemd) {
-      const supervisor = await ServiceSupervisor.load(root, channel, options.appRoot);
+      const supervisor = await ServiceSupervisor.load(root, options.appRoot);
       if (!supervisor) throw new Error("Systemd startup registration is missing");
       systemdUnit = await supervisor.systemdStartupUnit();
-      await reconcileService({ root, channel, appRoot: options.appRoot }, systemdUnit);
+      await reconcileService({ root, appRoot: options.appRoot }, systemdUnit);
     }
     await runService({ ...options, port, systemdUnit }); return;
   }
@@ -297,12 +284,12 @@ async function main(): Promise<void> {
       if (!await confirm("Reconcile interrupted ownership and start the server? [y/N] ")) throw error;
       // Management has released its lock. Recovery acquires its own locks and
       // rechecks ownership; the retry then performs normal startup checks again.
-      try { await reconcileService({ root, channel, appRoot: options.appRoot }); }
+      try { await reconcileService({ root, appRoot: options.appRoot }); }
       catch (blocked) {
         if (!(blocked instanceof LiveWorkersBlockRecovery)) throw blocked;
         console.error(terminalText(blocked.reason, "33", process.stderr));
         if (!await confirm("Force reconciliation? Old workers may keep running. [y/N] ")) throw blocked;
-        await reconcileService({ root, channel, appRoot: options.appRoot, force: true });
+        await reconcileService({ root, appRoot: options.appRoot, force: true });
       }
       console.error("Reconciled ownership. Starting the server.");
       result = await manage();
@@ -312,14 +299,14 @@ async function main(): Promise<void> {
     return;
   }
   if (action === "status") {
-    const supervisor = await ServiceSupervisor.load(root, channel, options.appRoot, flags.get("--supervisor-dir"));
+    const supervisor = await ServiceSupervisor.load(root, options.appRoot, flags.get("--supervisor-dir"));
     const selectedBuildId = await serviceBuild();
     const view = await connect();
     if (!view) {
       let claimPresent = false;
       try { await lstat(join(root, "owner.lock")); claimPresent = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      const recoveryRequired = claimPresent || (await catalogOwnerEpochs(root, channel)).length > 0 || unreconciledEpochs(join(root, "processes.sqlite")).length > 0;
-      const status = { running: false, channel, endpoint: join(root, "service.sock"), selectedBuildId, claimPresent, recoveryRequired, startup: supervisor ? await supervisor.status() : { enabled: false } };
+      const recoveryRequired = claimPresent || (await catalogOwnerEpochs(root)).length > 0 || unreconciledEpochs(join(root, "processes.sqlite")).length > 0;
+      const status = { running: false, endpoint: join(root, "service.sock"), selectedBuildId, claimPresent, recoveryRequired, startup: supervisor ? await supervisor.status() : { enabled: false } };
       if (json) console.log(JSON.stringify(status)); else reportStatus(status, root);
       return;
     }
@@ -335,12 +322,12 @@ async function main(): Promise<void> {
   if (action && ["pair", "receive-pair", "peer-status", "revoke-peer", "reset-peer"].includes(action)) {
     const endpoint = flags.get("--peer");
     if (!endpoint) throw new Error(`Usage: pi-console server ${action} --peer https://HOST:PORT`);
-    const { client } = await LocalClient.open(root, channel);
+    const { client } = await LocalClient.open(root);
     try { await managePeer(action, client, endpoint); } finally { client.close(); }
     return;
   }
   if (action && ["pair-browser", "browsers", "revoke-browser"].includes(action)) {
-    const { client, hello } = await LocalClient.open(root, channel);
+    const { client, hello } = await LocalClient.open(root);
     try {
       if (action === "pair-browser" && (!Array.isArray(hello.capabilities) || !hello.capabilities.includes("browser.pair"))) {
         throw new Error("Browser pairing unavailable. Enable the WebUI and restart the updated server.");
@@ -349,8 +336,8 @@ async function main(): Promise<void> {
     } finally { client.close(); }
     return;
   }
-  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--channel stable|dev] [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
-  const { client, hello } = await LocalClient.open(root, channel);
+  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
+  const { client, hello } = await LocalClient.open(root);
   try {
     let result: unknown;
     if (action === "create" || action === "resume") result = await client.request("host.command", { id: flags.get("--id") ?? randomUUID(),

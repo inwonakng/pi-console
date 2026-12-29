@@ -10,7 +10,6 @@ import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs"
 import { outboundPeer, peerConnection } from "./peer-trust.js";
 import { MAX_RESPONSE, PROTOCOL, records, RecordWriter, TransportChunks } from "./local-protocol.js";
 import { performance } from "node:perf_hooks";
-import type { Channel } from "./session-catalog.js";
 import { object } from "./pi-records.js";
 
 export type ControlTiming = { queuedAt: number; writeStartedAt?: number; writtenAt?: number; acknowledgedAt?: number; handlingMs?: number; serverQueuedBytes?: number };
@@ -29,7 +28,7 @@ export class LocalClient {
     socket.on("error", (error: Error) => this.failed(error));
     void this.read().catch((error) => this.failed(error)).finally(() => this.failed(Object.assign(new Error("Service disconnected. Reconnect to check command status."), { code: "service_disconnected" })));
   }
-  static async open(root: string, channel: Channel, event: (record: Record<string, unknown>) => void = () => undefined,
+  static async open(root: string, event: (record: Record<string, unknown>) => void = () => undefined,
     signal?: AbortSignal): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
     const path = endpoint(root);
     const directory = await lstat(dirname(path));
@@ -44,19 +43,19 @@ export class LocalClient {
       await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
       const client = new LocalClient(socket, event);
       try {
-        const hello = await client.request("hello", { version: PROTOCOL, channel, responseChunks: true });
-        if (!object(hello) || hello.version !== PROTOCOL || hello.channel !== channel || !Array.isArray(hello.capabilities)) throw new Error("Incompatible service handshake");
+        const hello = await client.request("hello", { version: PROTOCOL, responseChunks: true });
+        if (!object(hello) || hello.version !== PROTOCOL || !Array.isArray(hello.capabilities)) throw new Error("Incompatible service handshake");
         client.connectionId = typeof hello.connectionId === "string" ? hello.connectionId : undefined;
         return { client, hello };
       } catch (error) { client.close(); throw error; }
     } catch (error) { socket.destroy(); throw error; }
     finally { clearTimeout(deadline); }
   }
-  static async openRemote(endpoint: string, channel: Channel,
+  static async openRemote(endpoint: string,
     event: (record: Record<string, unknown>) => void = () => undefined,
-    signal?: AbortSignal, sourceRoot = defaultRoot(channel)): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
+    signal?: AbortSignal, sourceRoot = defaultRoot()): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
     const origin = peerEndpoint(endpoint);
-    const { identity, peer, current } = outboundPeer(sourceRoot, channel, origin);
+    const { identity, peer, current } = outboundPeer(sourceRoot, origin);
     const url = new URL("/v1/stream", origin); url.protocol = "wss:";
     signal?.throwIfAborted();
     const ws = new WebSocket(url, {
@@ -96,10 +95,10 @@ export class LocalClient {
     const deadline = setTimeout(() => client.failed(Object.assign(new Error("Service handshake timed out after 10 seconds"),
       { code: "handshake_timeout" })), 10000);
     try {
-      const hello = await client.request("hello", { version: PROTOCOL, channel, responseChunks: true });
-      if (!object(hello) || hello.version !== PROTOCOL || hello.channel !== channel || hello.hostId !== peer.hostId
+      const hello = await client.request("hello", { version: PROTOCOL, responseChunks: true });
+      if (!object(hello) || hello.version !== PROTOCOL || hello.hostId !== peer.hostId
         || hello.transport !== "ws" || !Array.isArray(hello.capabilities)
-        || !["snapshot", "updates", "control.acquire", "command.status"].every((c) => (hello.capabilities as unknown[]).includes(c))) throw new Error("Incompatible remote service identity/protocol/channel/capabilities; no fallback");
+        || !["snapshot", "updates", "control.acquire", "command.status"].every((c) => (hello.capabilities as unknown[]).includes(c))) throw new Error("Incompatible remote service identity/protocol/capabilities; no fallback");
       client.connectionId = typeof hello.connectionId === "string" ? hello.connectionId : undefined;
       return { client, hello: { ...hello, remoteEndpoint: origin } };
     } catch (error) { client.close(); throw error; }

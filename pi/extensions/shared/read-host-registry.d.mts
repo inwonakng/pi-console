@@ -1,5 +1,5 @@
 export function peerEndpoint(value: unknown): string;
-export function clearPeerIdentity(channel: "stable" | "dev", endpoint: string): void;
+export function clearPeerIdentity(endpoint: string): void;
 export interface RegisteredHost {
 	key: string;
 	alias: string;
@@ -8,5 +8,5 @@ export interface RegisteredHost {
 	remote?: string;
 	root?: string;
 }
-export function localProjectHub(channel: "stable" | "dev"): boolean;
-export function readHostRegistry(channel: "stable" | "dev", includeLocal?: boolean): RegisteredHost[];
+export function localProjectHub(): boolean;
+export function readHostRegistry(includeLocal?: boolean): RegisteredHost[];

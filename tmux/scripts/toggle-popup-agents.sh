@@ -10,7 +10,7 @@ fi
 pane_id=$1
 client_name=${2-}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-source "$script_dir/../../bin/channel-env.sh"
+source "$script_dir/../../bin/env.sh"
 current_session=$(tmux display-message -p -t "$pane_id" '#{session_name}')
 socket_path=$(tmux display-message -p '#{socket_path}')
 owned=$(bash "$script_dir/popup-client.sh" --owned "$socket_path" "$client_name")

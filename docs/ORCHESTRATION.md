@@ -6,7 +6,7 @@ Without an orchestration request, ordinary task handling stays unchanged. For su
 
 ## Configure models
 
-Use `${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml` for stable and `config-dev.yaml` for dev. Dev never falls back to stable. The existing validated reader reloads settings on demand; unknown keys, malformed YAML, missing provider/model fields, and invalid IDs are errors. An absent file or omitted role inherits the next default.
+Use `${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml`. The existing validated reader reloads settings on demand; unknown keys, malformed YAML, missing provider/model fields, and invalid IDs are errors. An absent file or omitted role inherits the next default.
 
 ```yaml
 subagents:

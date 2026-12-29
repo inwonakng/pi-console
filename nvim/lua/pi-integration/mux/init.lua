@@ -1,10 +1,10 @@
 -- Select once per Neovim. tmux takes priority inside nested multiplexers.
-local backend, is_rex
+local backend
 if (vim.env.TMUX or "") ~= "" then
 	local tmux = require("pi-integration.backends.tmux")
 	if tmux.available() then backend = tmux end
 elseif (vim.env.REX_BLOCK or "") ~= "" then
-	backend, is_rex = require("pi-integration.backends.rex"), true
+	backend = require("pi-integration.backends.rex")
 end
 
 local function unavailable()
@@ -27,7 +27,7 @@ local M = setmetatable({}, { __index = function(_, key)
 end })
 
 function M.restore_argv(config, session_id, cwd)
-	return restore.argv(config, session_id, cwd, is_rex)
+	return restore.argv(config, session_id, cwd)
 end
 
 function M.prepare(callback)

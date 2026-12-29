@@ -6,7 +6,6 @@ import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
 import { defaultRoot, snapshotCommit } from "./service-paths.js";
 
-const channel = process.env.PI_CONSOLE_CHANNEL === "dev" ? "dev" : "stable";
 const frontend = process.argv[2] === "--frontend";
 function progress(message: string) {
   console.log(frontend ? JSON.stringify({ type: "progress", message }) : message);
@@ -18,8 +17,8 @@ function reportError(message: string) {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
 async function connect(host: RegisteredHost) {
-  const { client, hello } = host.remote ? await LocalClient.openRemote(host.remote, channel)
-    : await LocalClient.open(host.root ?? defaultRoot(channel), channel);
+  const { client, hello } = host.remote ? await LocalClient.openRemote(host.remote)
+    : await LocalClient.open(host.root ?? defaultRoot());
   const { hostId, serviceEpoch, capabilities } = hello;
   if (typeof hostId !== "string" || typeof serviceEpoch !== "string" || host.hostId && host.hostId !== hostId) {
     client.close(); throw new Error("Server identity changed. Check :PiHosts first.");
@@ -68,7 +67,7 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
 }
 
 async function update() {
-  const hosts = readHostRegistry(channel, true);
+  const hosts = readHostRegistry(true);
   for (const host of hosts) if (!host.enabled) progress(`${host.alias}: disabled, excluded`);
   const enabled = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
   if (!enabled.length) throw new Error("No enabled hosts");
@@ -85,15 +84,15 @@ async function update() {
     if (failed) throw new Error(failure);
   }
   try {
-    progress(`Checking ${channel} hosts...`);
-    const revisions = new Set<string>();
+    progress("Checking hosts...");
+    const revisions = new Map<RegisteredHost, { commit: string; tag: string }>();
     await all(enabled, async host => {
       const peer = await connect(host);
       peers.set(host, peer);
       const { commit, tag, installed, running, upToDate } = await peer.install("check");
       if (typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) || typeof tag !== "string"
-        || (channel === "dev" ? tag !== "" : !/^v\d+(\.\d+)+$/.test(tag))) throw new Error("Invalid update target");
-      revisions.add(`${tag} ${commit}`);
+        || tag !== "" && !/^v\d+(\.\d+)+$/.test(tag)) throw new Error("Invalid update target");
+      revisions.set(host, { commit, tag });
       // Older installers mark dirty snapshots with a trailing '*'. Never
       // decide to skip based on an abbreviated commit alone.
       if (upToDate === true || (upToDate === undefined && peer.commit === commit && running === commit.slice(0, 10))) {
@@ -102,14 +101,17 @@ async function update() {
       } else progress(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
     });
     if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== enabled.length) throw new Error("Duplicate server in :PiHosts");
-    if (revisions.size !== 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
+    // Stable hosts follow the latest release and nightly hosts their checkout's upstream.
+    const [releases, commits] = [true, false].map(stable => new Set([...revisions.values()].filter(({ tag }) => !!tag === stable).map(({ commit }) => commit)));
+    if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
     const targets = enabled.filter(host => !current.has(host));
     if (!targets.length) { progress("All enabled hosts are up to date."); return; }
     const warning = "Idle sessions will be saved and stopped. Active work won't be interrupted.";
-    const names = targets.map(h => h.alias).join(", ");
-    const [tag, commit] = [...revisions][0].split(" ");
-    const target = tag || commit.slice(0, 10);
-    const prompt = `Update and restart ${names} to ${target}?`;
+    const names = targets.map(host => {
+      const { commit, tag } = revisions.get(host)!;
+      return `${host.alias} to ${tag || commit.slice(0, 10)}`;
+    }).join(", ");
+    const prompt = `Update and restart ${names}?`;
     if (frontend) console.log(JSON.stringify({ type: "confirm", prompt, warning }));
     else console.log(warning);
     const terminal = createInterface({ input: process.stdin, output: frontend ? undefined : process.stdout });
@@ -139,7 +141,8 @@ async function update() {
       await restart(host, peers.get(host)!, builds.get(host)!);
       progress(`${host.alias}: restarted and verified`);
     }, "Some hosts may have restarted. Inspect and retry.");
-    if (frontend) console.log(JSON.stringify({ type: "updated", commit }));
+    // The local host is last. Its build is the one that open frontends here can restart into.
+    if (frontend) console.log(JSON.stringify({ type: "updated", commit: revisions.get(enabled.at(-1)!)!.commit }));
     else console.log("Open installed frontends restart themselves when their host is ready.");
   } finally { for (const peer of peers.values()) peer.client.close(); }
 }

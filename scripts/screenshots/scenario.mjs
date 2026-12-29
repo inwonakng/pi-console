@@ -54,7 +54,7 @@ if (mode === "prompts") {
 	const state = status(), { serviceEpoch } = state;
 	const rows = rowsByTitle(state);
 	const { LocalClient } = await import(pathToFileURL(join(app, "server/dist/local-client.js")));
-	const { client } = await LocalClient.open(dirname(state.endpoint), state.channel);
+	const { client } = await LocalClient.open(dirname(state.endpoint));
 	try {
 		for (const { id, name } of scenario.projects) await client.request("project.edit", { action: "create", projectId: id, name });
 		for (const [index, { project }] of scenario.sessions.entries()) {

@@ -1,8 +1,6 @@
--- Machine-local, channel-stable stores. Never read or migrate legacy state.
+-- Machine-local stores.
 local M = {}
 local uv = vim.uv
-local channel = vim.env.PI_CONSOLE_CHANNEL or "stable"
-assert(channel == "stable" or channel == "dev", "Invalid frontend channel")
 function M.root(kind)
 	local base
 	if kind == "config" then base = vim.env.XDG_CONFIG_HOME else base = vim.env.XDG_STATE_HOME end
@@ -11,7 +9,7 @@ function M.root(kind)
 	end
 	assert(base:sub(1, 1) == "/", "Frontend XDG roots must be absolute")
 	if kind == "config" then return vim.fs.joinpath(base, "pi-console") end
-	return vim.fs.joinpath(base, "pi-console", "frontend", channel)
+	return vim.fs.joinpath(base, "pi-console", "frontend")
 end
 local function check_permissions(stat, kind)
 	return kind == "config" or stat.uid == uv.getuid() and bit.band(stat.mode, 63) == 0
@@ -23,7 +21,7 @@ function M.prepare(directory, kind)
 		"Frontend directory has invalid ownership or permissions: " .. directory)
 end
 function M.path(name, kind)
-	local suffix = kind == "config" and (channel == "dev" and "-dev.yaml" or ".yaml") or ".json"
+	local suffix = kind == "config" and ".yaml" or ".json"
 	return vim.fs.joinpath(M.root(kind), name .. suffix)
 end
 local decoded_yaml = {}

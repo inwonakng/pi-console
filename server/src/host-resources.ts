@@ -5,7 +5,6 @@ import { access, lstat, mkdir, open, readFile, readdir, realpath } from "node:fs
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import type { Channel } from "./session-catalog.js";
 import type { ResourceManifest, ResourceStamp } from "../../pi/scripts/managed-process.mjs";
 export type { ResourceStamp } from "../../pi/scripts/managed-process.mjs";
 
@@ -18,7 +17,6 @@ const MAX_DEPTH = 128;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 
 export type HostResourcesOptions = {
-  channel: Channel;
   root?: string;
   appRoot: string;
   /** An explicit host path, not a command to look up in a frontend's PATH. */
@@ -28,8 +26,7 @@ export type HostResourcesOptions = {
 };
 
 export type HostResources = ResourceManifest & {
-  readonly channel: Channel;
-  /** Canonical private profile; defaults to HOME/.local/state/pi-console/service/<channel>
+  /** Canonical private profile; defaults to HOME/.local/state/pi-console/service
    * on both Linux and macOS, independent of release directories and XDG overrides. */
   readonly root: string;
   readonly appRoot: string;
@@ -50,10 +47,7 @@ type Manifest = {
  * Pin resolved paths, not mutable launcher links such as `current`. Existing running
  * workers are not stopped when a change is detected; the caller fences new launches. */
 export async function prepareHostResources(options: HostResourcesOptions): Promise<HostResources> {
-  const channel = options.channel;
-  if (channel !== "stable" && channel !== "dev") throw new Error("Unknown service channel");
   const environment = hostEnvironment(options.environment ?? process.env);
-  environment.PI_CONSOLE_CHANNEL = channel;
   const appRoot = await realpath(resolve(options.appRoot));
   checkPi(options.binary, environment);
   const binary = await resolveManagedLauncher(await realpath(resolve(options.binary)), environment);
@@ -63,7 +57,7 @@ export async function prepareHostResources(options: HostResourcesOptions): Promi
   const bundledRoot = join(appRoot, "pi");
   if (!(await lstat(bundledRoot)).isDirectory()) throw new Error("Bundled Pi resources must be a directory");
   const packageRoot = await installedPackage(binary);
-  const rootPath = resolve(options.root ?? join(environment.HOME!, ".local", "state", "pi-console", "service", channel));
+  const rootPath = resolve(options.root ?? join(environment.HOME!, ".local", "state", "pi-console", "service"));
   await mkdir(rootPath, { recursive: true, mode: 0o700 });
   const profile = await lstat(rootPath);
   if (!profile.isDirectory() || profile.uid !== process.getuid?.() || (profile.mode & 0o077) !== 0) {
@@ -71,7 +65,7 @@ export async function prepareHostResources(options: HostResourcesOptions): Promi
   }
   const root = await realpath(rootPath);
   const resources = new ResourceFingerprint();
-  resources.record(["host-resources-v1", channel, appRoot, binary, packageRoot]);
+  resources.record(["host-resources-v1", appRoot, binary, packageRoot]);
   await resources.tree(binary);
   await resources.package(packageRoot);
   await resources.package(bundledRoot);
@@ -79,7 +73,7 @@ export async function prepareHostResources(options: HostResourcesOptions): Promi
     buildId: `sha256:${resources.digest()}`, files: Object.freeze(resources.files),
     resolutions: Object.freeze(resources.resolutions), lookup: Object.freeze(resources.lookup),
   });
-  return Object.freeze({ channel, root, appRoot, binary, packageRoot, environment: Object.freeze(environment), ...manifest });
+  return Object.freeze({ root, appRoot, binary, packageRoot, environment: Object.freeze(environment), ...manifest });
 }
 
 function hostEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

@@ -10,19 +10,16 @@ import { object } from "./pi-records.js";
 async function main(): Promise<void> {
   requireNode();
   const args = process.argv.slice(2);
-  let channel = "stable";
   let root: string | undefined, expectedHost: string | undefined;
   let remote: string | undefined;
   while (args.length) {
     const flag = args.shift(); const value = args.shift();
     if (!value) throw new Error("Missing bridge argument");
-    if (flag === "--channel") channel = value;
-    else if (flag === "--root") root = resolve(value);
+    if (flag === "--root") root = resolve(value);
     else if (flag === "--expected-host") expectedHost = value;
     else if (flag === "--remote") remote = value;
     else throw new Error("Unknown bridge option");
   }
-  if (channel !== "stable" && channel !== "dev") throw new Error("Invalid channel");
   if (remote && root) throw new Error("Remote attachment cannot use --root");
   const writer = new RecordWriter(process.stdout);
   writer.chunks = true;
@@ -119,8 +116,8 @@ async function main(): Promise<void> {
   })();
   try {
     const opened = remote
-      ? await LocalClient.openRemote(remote, channel, event, abort.signal)
-      : await LocalClient.open(root ?? defaultRoot(channel), channel, event, abort.signal);
+      ? await LocalClient.openRemote(remote, event, abort.signal)
+      : await LocalClient.open(root ?? defaultRoot(), event, abort.signal);
     client = opened.client;
     if (closed) { client.close(); return; }
     control = new BridgeControl(client, output, () => writer.queuedBytes);

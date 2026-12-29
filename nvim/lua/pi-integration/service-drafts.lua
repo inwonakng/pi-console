@@ -1,12 +1,9 @@
 -- Frontend-local recovery only. These files never authorize or replay service work.
 local M = {}
-local channel = vim.env.PI_CONSOLE_CHANNEL or "stable"
-assert(channel == "stable" or channel == "dev", "Invalid frontend channel")
 local state_root = vim.env.XDG_STATE_HOME
 if not state_root or state_root == "" then state_root = vim.fs.joinpath(vim.fn.expand("~"), ".local", "state") end
 assert(state_root:sub(1, 1) == "/", "XDG_STATE_HOME must be absolute")
--- NVIM_APPNAME changes with stable releases; recovery belongs to the channel.
-local directory = vim.fs.joinpath(state_root, "pi-console", "frontend", channel, "service-drafts")
+local directory = vim.fs.joinpath(state_root, "pi-console", "frontend", "service-drafts")
 local function private_directory()
 	vim.fn.mkdir(directory, "p", 448)
 	local stat = assert(vim.uv.fs_lstat(directory))

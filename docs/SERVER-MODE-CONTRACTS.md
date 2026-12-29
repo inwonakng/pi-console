@@ -8,7 +8,7 @@ Neovim reconnect acquires session control only if unclaimed and never takes over
 
 ## Remote Bash
 
-The `bash` tool's optional `host` selects an exact alias in the source service's channel
+The `bash` tool's optional `host` selects an exact alias in the source service's
 registry. The bundled extension uses private, runtime-bound prepare/run messages on Pi's
 extension UI pipe; these are never projected as frontend interactions. The source checks
 live full mode before requesting a connection, again after preparation, and before sending
@@ -16,7 +16,7 @@ the command. Workers, checks, coordinators, and standalone Pi receive no broker 
 
 The dedicated `/v1/peer/bash` WebSocket is outside the generic service stream and browser
 relay. It accepts only an enabled, pinned mTLS peer.
-The source verifies the destination certificate, host ID, channel, and method version
+The source verifies the destination certificate, host ID, and method version
 before sending the one `{command, timeout}` request. It also rechecks the live alias and
 pin at dispatch. No local cwd, environment, sandbox flags, or credentials are in the command
 payload. The destination runs `/bin/bash` in the service user's OS home with a minimal

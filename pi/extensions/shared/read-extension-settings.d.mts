@@ -42,4 +42,4 @@ export interface ExtensionSettings {
 	};
 }
 
-export function readExtensionSettings(channel?: "stable" | "dev"): ExtensionSettings;
+export function readExtensionSettings(): ExtensionSettings;

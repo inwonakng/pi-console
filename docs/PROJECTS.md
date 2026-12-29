@@ -12,7 +12,7 @@ Project            shared context: repos (0+), instructions, tool settings, memo
 ```
 
 - **Hub:** the one host that owns project definitions, memory and coordinators. Set with
-  `hub: true` on the built-in local entry in that machine's `hosts.yaml` / `hosts-dev.yaml`.
+  `hub: true` on the built-in local entry in that machine's `hosts.yaml`.
   Restart its server to apply the role. Other machines discover the hub on connection.
 - **Thread:** where work and conversation happen. The user can open and steer any thread.
   Threads are started by the user or by the coordinator (`origin: user | coordinator`).

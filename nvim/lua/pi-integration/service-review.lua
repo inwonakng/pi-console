@@ -212,7 +212,7 @@ function M.open(options, workspace_id, pinned)
 			vim.bo[buf].endofline, vim.bo[buf].fixendofline, vim.bo[buf].modified = eol, false, false
 			if not editable then vim.bo[buf].buftype, vim.bo[buf].modifiable, vim.bo[buf].readonly = "nofile", false, true end
 			vim.b[buf].pi_review_path = path -- display metadata only
-			vim.b[buf].pi_review_host, vim.b[buf].pi_review_session, vim.b[buf].pi_review_channel = options.owner, captured.session, options.channel
+			vim.b[buf].pi_review_host, vim.b[buf].pi_review_session = options.owner, captured.session
 			local messages = {}
 			if present(page.unsupported) then table.insert(messages, page.unsupported) end
 			if present(page.actionUnsupported) then table.insert(messages, page.actionUnsupported) end
@@ -337,7 +337,7 @@ function M.open(options, workspace_id, pinned)
 		require("pi-integration.list-cursor").attach(buf, "PiReviewSelected")
 		vim.keymap.set("n", "<CR>", function() local path = entries[vim.api.nvim_win_get_cursor(0)[1]]; if path then show_file(review, path) end end, { buffer = buf, desc = "Open workspace review file" })
 		vim.keymap.set("n", "q", function() vim.cmd("tabclose") end, { buffer = buf, desc = "Close workspace review" })
-		vim.b[buf].pi_review_host, vim.b[buf].pi_review_session, vim.b[buf].pi_review_channel = options.owner, captured.session, options.channel
+		vim.b[buf].pi_review_host, vim.b[buf].pi_review_session = options.owner, captured.session
 		if not review.historical then
 			vim.keymap.set("n", "S", function() mutate(buf, review.stageId, "stage") end, { buffer = buf, desc = "Stage all reviewed workspace files" })
 			vim.keymap.set("n", "U", function() mutate(buf, review.unstageId, "unstage") end, { buffer = buf, desc = "Reset entire workspace index to HEAD" })

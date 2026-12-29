@@ -9,7 +9,7 @@ end
 local root = text(vim.env.PI_CONSOLE_APP_ROOT or vim.g.pi_console_root)
 root = vim.uv.fs_realpath(root) or root
 local startup = {
-	channel = vim.env.PI_CONSOLE_CHANNEL == "stable" and "stable" or "dev",
+	channel = vim.env.PI_CONSOLE_CHANNEL == "stable" and "stable" or "nightly",
 	ref = text(vim.env.PI_CONSOLE_BUILD_REF),
 	commit = text(vim.env.PI_CONSOLE_BUILD_COMMIT),
 	dirty = vim.env.PI_CONSOLE_BUILD_DIRTY == "1",
@@ -36,9 +36,9 @@ end
 
 function M.label(build)
 	build = build or startup
-	if build.channel == "dev" then
+	if build.channel == "nightly" then
 		local commit = text(build.commit)
-		return "DEV " .. (commit ~= "" and commit:sub(1, 7) or "unknown") .. (build.dirty == true and "*" or "")
+		return "NIGHTLY " .. (commit ~= "" and commit:sub(1, 7) or "unknown") .. (build.dirty == true and "*" or "")
 	end
 	local ref = text(build.ref):gsub("^v", "")
 	return ref ~= "" and ref or "stable"
@@ -50,14 +50,14 @@ function M.statusline_label(width)
 	if vim.fn.strdisplaywidth(label) <= width then
 		return label
 	end
-	if startup.channel == "dev" then
-		return "DEV"
+	if startup.channel == "nightly" then
+		return "NIGHTLY"
 	end
 	return width > 1 and (vim.fn.strcharpart(label, 0, width - 1) .. "…") or vim.fn.strcharpart(label, 0, width)
 end
 
 function M.highlight()
-	return startup.channel == "dev" and "PiBuildDev" or "PiBuildStable"
+	return startup.channel == "nightly" and "PiBuildNightly" or "PiBuildStable"
 end
 
 -- Complete key hints that fit the width, styled for the status bar.

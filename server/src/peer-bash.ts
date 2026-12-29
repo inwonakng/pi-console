@@ -8,7 +8,6 @@ import {
 } from "../../pi/extensions/shared/remote-bash-wire.mjs";
 import { outboundPeer, peerConnection } from "./peer-trust.js";
 import { object, type PiEvent } from "./pi-records.js";
-import type { Channel } from "./session-catalog.js";
 
 export const PEER_BASH_PATH = "/v1/peer/bash";
 export const PEER_BASH_FRAME = 6 * REMOTE_BASH_MAX_OUTPUT + 1024;
@@ -18,8 +17,8 @@ const CLEANUP_MS = 15000;
 const TRUST_MS = 750;
 const UUID = /^[a-f0-9-]{36}$/;
 
-const aliasEndpoint = (channel: Channel, alias: string): string => {
-  const matches = readHostRegistry(channel, true).filter(entry => entry.alias === alias);
+const aliasEndpoint = (alias: string): string => {
+  const matches = readHostRegistry(true).filter(entry => entry.alias === alias);
   if (matches.length !== 1) throw new Error(matches.length ? "Ambiguous host alias" : "Unknown host alias");
   const entry = matches[0]!;
   if (!entry.enabled || !entry.remote) throw new Error("Host alias is disabled or is not a remote peer");
@@ -52,7 +51,7 @@ function receive(ws: WebSocket, signal: AbortSignal, ms: number): Promise<Record
   });
 }
 
-type SourceOptions = { root: string; channel: Channel; check: (runtimeId: string) => void };
+type SourceOptions = { root: string; check: (runtimeId: string) => void };
 type Flight = { id: string; runtimeId: string; host: string; abort: AbortController; ws?: WebSocket; sending: boolean; admit?: () => void; dispose?: () => void };
 
 /** Pi's private extension UI pipe is consumed here before public interaction projection. */
@@ -124,9 +123,9 @@ export class PeerBashSource {
     } finally { if (this.flight === flight) this.close(); }
   }
 
-  private async prepare(flight: Flight, { root, channel, check }: SourceOptions): Promise<void> {
-    const endpoint = aliasEndpoint(channel, flight.host);
-    const { identity, peer, current } = outboundPeer(root, channel, endpoint);
+  private async prepare(flight: Flight, { root, check }: SourceOptions): Promise<void> {
+    const endpoint = aliasEndpoint(flight.host);
+    const { identity, peer, current } = outboundPeer(root, endpoint);
     const url = new URL(PEER_BASH_PATH, endpoint); url.protocol = "wss:";
     const ws = new WebSocket(url, { handshakeTimeout: PREPARE_MS, followRedirects: false,
       perMessageDeflate: false, maxPayload: PEER_BASH_FRAME, createConnection: peerConnection(endpoint, identity, fingerprint => {
@@ -136,7 +135,7 @@ export class PeerBashSource {
     flight.ws = ws;
     const admission = () => {
       check(flight.runtimeId);
-      if (!current() || aliasEndpoint(channel, flight.host) !== endpoint) throw new Error("Remote Bash peer authorization changed");
+      if (!current() || aliasEndpoint(flight.host) !== endpoint) throw new Error("Remote Bash peer authorization changed");
     };
     const tick = setInterval(() => {
       try { admission(); }
@@ -148,8 +147,8 @@ export class PeerBashSource {
     let hello: Record<string, unknown>;
     try { hello = await receive(ws, flight.abort.signal, PREPARE_MS); }
     catch { throw new Error("Remote Bash peer is offline or refused the connection; check that both hosts are paired and enabled"); }
-    if (hello.version !== VERSION || hello.channel !== channel || hello.hostId !== peer.hostId || Object.keys(hello).length !== 3) {
-      throw new Error("Incompatible remote Bash peer identity, channel or protocol");
+    if (hello.version !== VERSION || hello.hostId !== peer.hostId || Object.keys(hello).length !== 2) {
+      throw new Error("Incompatible remote Bash peer identity or protocol");
     }
     admission();
     flight.admit = admission;
@@ -157,7 +156,7 @@ export class PeerBashSource {
 }
 
 /** This WebSocket is one foreground call. Closing it owns cancellation. */
-export function acceptPeerBash(ws: WebSocket, channel: Channel, hostId: string, allowed: () => boolean,
+export function acceptPeerBash(ws: WebSocket, hostId: string, allowed: () => boolean,
   run: (command: string, timeout: number, signal: AbortSignal) => Promise<RemoteBashResult>, closed: () => void): void {
   const abort = new AbortController();
   let task: Promise<void> | undefined;
@@ -192,7 +191,7 @@ export function acceptPeerBash(ws: WebSocket, channel: Channel, hostId: string, 
     // The source closes after receiving the only result. Bound even a silent peer that leaves the socket open.
     void task.then(() => { if (!abort.signal.aborted) ws.close(1000); });
   });
-  if (allowed()) send({ version: VERSION, channel, hostId }); else stop();
+  if (allowed()) send({ version: VERSION, hostId }); else stop();
 }
 
 /** Run in the service account's OS home, with no inherited application secrets or ambient shell startup file. */

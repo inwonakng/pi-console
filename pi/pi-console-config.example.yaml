@@ -1,16 +1,14 @@
 # Optional pi-console settings.
-# Copy to ${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml for stable,
-# or config-dev.yaml in the same directory for dev. Change only the values
-# you want to override. Extension changes are read on demand.
+# Copy to ${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml and change
+# only the values you want to override. Extension changes are read on demand.
 # Defaults apply on session start or tree navigation when no saved session
 # choice exists. Saved choices take precedence over these defaults.
 
-# Web frontend changes require restarting the matching service.
+# Web frontend changes require restarting the service.
 # Disabled by default. Browser data requires separate browser enrollment.
 server:
   # Shared HTTPS/WSS port for paired host connections and the web frontend (1-65535).
-  # Default: 8444 for stable, 8443 for dev.
-  port: 8444
+  port: 8443
   webui:
     enabled: false
 

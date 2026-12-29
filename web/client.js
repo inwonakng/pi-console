@@ -21,13 +21,13 @@ export class ServiceClient {
     this.recoveryBlocked = false;
   }
 
-  connect(channel, path = "/v1/stream", expectedHostId) {
+  connect(path = "/v1/stream", expectedHostId) {
     if (this.closed) return Promise.reject(new Error("Connection closed"));
     if (this.connecting) return this.connecting;
-    return this.connecting = this.open(channel, path, expectedHostId);
+    return this.connecting = this.open(path, expectedHostId);
   }
 
-  async open(channel, path, expectedHostId) {
+  async open(path, expectedHostId) {
     const url = new URL(path, location.href);
     if (url.protocol !== "https:" || url.origin !== location.origin || !/^\/v1\/(?:stream|hosts\/[\w-]+\/stream)$/.test(url.pathname) || url.search || url.hash) {
       this.recoveryBlocked = true;
@@ -99,11 +99,11 @@ export class ServiceClient {
           resolve();
         }, { once: true });
       });
-      const hello = await this.request("hello", { version: 1, channel, responseChunks: true });
-      if (!hello || hello.version !== 1 || hello.channel !== channel || !Array.isArray(hello.capabilities)
+      const hello = await this.request("hello", { version: 1, responseChunks: true });
+      if (!hello || hello.version !== 1 || !Array.isArray(hello.capabilities)
         || !["snapshot", "updates", "sessions.subscribe", "control.acquire"].every(value => hello.capabilities.includes(value))) {
         this.recoveryBlocked = true;
-        throw new Error("Incompatible host protocol or channel. Refresh its registration explicitly.");
+        throw new Error("Incompatible host protocol. Refresh its registration explicitly.");
       }
       if (expectedHostId && hello.hostId !== expectedHostId) {
         this.recoveryBlocked = true;
@@ -172,10 +172,6 @@ export class ServiceClient {
       try {
         // Runs when the page regains focus or visibility; a socket that died in the background should fail fast.
         const value = await this.request("health", {}, 2000);
-        if (value.channel !== this.hello.channel) {
-          this.recoveryBlocked = true;
-          throw new Error("Host channel changed. Refresh its registration explicitly.");
-        }
         if (value.serviceEpoch !== this.hello.serviceEpoch || value.buildId !== this.hello.buildId
           || (value.sessions !== undefined && !Array.isArray(value.sessions))) {
           throw new Error("Host service changed. Refreshing its connection.");

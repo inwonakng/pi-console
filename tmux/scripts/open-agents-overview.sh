@@ -18,7 +18,7 @@ pane_id=$1
 client_name=${2-}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
-source "$repo_root/bin/channel-env.sh"
+source "$repo_root/bin/env.sh"
 launcher="$repo_root/bin/pi-console"
 socket=$(tmux display-message -p -t "$pane_id" '#{socket_path}')
 registry() {

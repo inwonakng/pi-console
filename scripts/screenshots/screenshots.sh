@@ -48,7 +48,7 @@ if [ "$#" -gt 0 ]; then
     trap cleanup_fixtures EXIT
     unset TMUX TMUX_PANE NVIM
     while read -r name; do unset "$name"; done < <(compgen -e | grep '^PI_')
-    source "$app/bin/channel-env.sh"
+    source "$app/bin/env.sh"
     export XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
     export NVIM_APPNAME=$PI_CONSOLE_NVIM_APPNAME COLORTERM=truecolor
     cols=${SCREENSHOT_COLS:-136} rows=${SCREENSHOT_ROWS:-42}
@@ -93,9 +93,7 @@ if [ -e "$demo" ] && [ ! -e "$demo/$marker" ]; then
     printf 'Refusing to replace %s: it was not created by this script. Set SCREENSHOT_ROOT.\n' "$demo" >&2
     exit 1
 fi
-eval "$(bash -c 'source "$1/bin/channel-env.sh" && printf "channel=%q agents=%q\n" "$PI_CONSOLE_CHANNEL" "$PI_CONSOLE_TMUX_SESSION"' _ "$app")"
-config_name=config.yaml hosts_name=hosts.yaml
-[ "$channel" = stable ] || { config_name=config-dev.yaml; hosts_name=hosts-dev.yaml; }
+agents=agents
 
 # The demo HOME holds the service profile, Pi settings, frontend state and the
 # example directory. Plugin data and caches stay real so Neovim starts offline.
@@ -201,7 +199,7 @@ console.log(JSON.stringify({ defaultProvider: model.provider, defaultModel: mode
 ' "$here/scenario.json" > "$demo/.pi/agent/settings.json"
 # No default /tmp write grant: the demo lives in /tmp, and file writes should
 # ask for approval so a session shows as Waiting.
-cat > "$XDG_CONFIG_HOME/pi-console/$config_name" <<'EOF'
+cat > "$XDG_CONFIG_HOME/pi-console/config.yaml" <<'EOF'
 server:
   webui:
     enabled: true
@@ -209,7 +207,7 @@ access-mode:
   write-paths: []
 EOF
 # A host that is never online, for the waiting start. Nothing listens on this port.
-cat > "$XDG_CONFIG_HOME/pi-console/$hosts_name" <<'EOF'
+cat > "$XDG_CONFIG_HOME/pi-console/hosts.yaml" <<'EOF'
 hosts:
   - hub: true
   - alias: laptop
@@ -255,7 +253,7 @@ log "Waiting for $count conversations to get titles"
 wait_for "conversation titles" 120 titled_sessions "$count" || {
     "${launcher[@]}" server status --json | scenario diagnose >&2
     printf 'Model requests received: %s. Service log: %s\n' "$(grep -c . "$demo/fake-model.log" || true)" \
-        "$XDG_STATE_HOME/pi-console/service/$channel/service.log" >&2
+        "$XDG_STATE_HOME/pi-console/service/service.log" >&2
     exit 1
 }
 
@@ -282,5 +280,5 @@ HOME=$real_home PI_CONSOLE_APP="$app" bash "$here/screenshots.sh" regular
 
 log "Pairing the demo browser and capturing the WebUI"
 IFS=$'\t' read -r _ title < <(scenario conversation)
-render web "https://127.0.0.1:$service_port/" "$out" "$count" "$title" "$app" "$demo" "$channel"
+render web "https://127.0.0.1:$service_port/" "$out" "$count" "$title" "$app" "$demo"
 log "Wrote overview.png, regular.png, webui-overview.png and webui-conversation.png to $out"

@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { privateJson, replacePrivateJson } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./session-commands.js";
-import type { Channel } from "./session-catalog.js";
 
 const MAX_PENDING = 8;
 const MAX_MISSES = 5;
@@ -40,15 +39,15 @@ export class BrowserDevices {
   private misses: number[] = [];
   private devices = new Map<string, StoredDevice>();
   private writes: Promise<void> = Promise.resolve();
-  private constructor(private readonly path: string, private readonly channel: Channel, private readonly hostId: string) {}
+  private constructor(private readonly path: string, private readonly hostId: string) {}
 
-  static async open(root: string, channel: Channel, hostId: string): Promise<BrowserDevices> {
+  static async open(root: string, hostId: string): Promise<BrowserDevices> {
     const path = join(root, "browser-devices.json");
-    const result = new BrowserDevices(path, channel, hostId);
+    const result = new BrowserDevices(path, hostId);
     let stored: unknown;
     try { stored = await privateJson(path, STORAGE_LIMIT); }
     catch (error) { if (object(error) && error.code === "ENOENT") return result; throw error; }
-    if (!object(stored) || stored.version !== 1 || stored.channel !== channel || stored.hostId !== hostId
+    if (!object(stored) || stored.version !== 1 || stored.hostId !== hostId
       || !Array.isArray(stored.devices) || stored.devices.length > MAX_DEVICES) throw new Error("Invalid browser-devices.json");
     const hashes = new Set<string>();
     for (const row of stored.devices) {
@@ -65,7 +64,7 @@ export class BrowserDevices {
   }
 
   private cookieName(origin: string): string {
-    return `__Host-pi-${this.channel}-${digest(JSON.stringify([this.hostId, origin])).slice(0, 32)}`;
+    return `__Host-pi-${digest(JSON.stringify([this.hostId, origin])).slice(0, 32)}`;
   }
   authorize(cookie: string | undefined, origin: string): BrowserDevice | undefined {
     if (!cookie) return;
@@ -149,7 +148,7 @@ export class BrowserDevices {
     const task = this.writes.then(async () => {
       const next = new Map([...this.devices].filter(([id]) => this.active(id)));
       update(next);
-      await replacePrivateJson(this.path, { version: 1, channel: this.channel, hostId: this.hostId, devices: [...next.values()] }, STORAGE_LIMIT);
+      await replacePrivateJson(this.path, { version: 1, hostId: this.hostId, devices: [...next.values()] }, STORAGE_LIMIT);
       this.devices = next;
     });
     this.writes = task.catch(() => undefined);

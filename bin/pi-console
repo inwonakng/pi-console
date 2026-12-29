@@ -26,7 +26,7 @@ usage() {
 script_path=$(realpath -- "${BASH_SOURCE[0]}")
 script_dir=$(dirname -- "$script_path")
 app_root=$(dirname -- "$script_dir")
-source "$script_dir/channel-env.sh"
+source "$script_dir/env.sh"
 case "${1-}" in --help|-h) usage 0 ;; esac
 if [ "${1-}" = update ]; then
     [ "$#" -eq 1 ] || usage
@@ -39,9 +39,9 @@ if [ "${1-}" = server ]; then
     exec node "$app_root/server/dist/cli.js" "$@"
 fi
 
-# Headless packaging still provides service administration and the direct Pi TUI.
+# Headless packaging still provides service administration.
 if [ "$PI_CONSOLE_INSTALL_MODE" = server-only ] && [ "${1-}" != --version ]; then
-    printf 'This is a server-only installation. Use server subcommands or pi-stable/pi-dev; rerun the installer with --full for Neovim and multiplexer integration.\n' >&2
+    printf 'This is a server-only installation. Use server subcommands, or rerun the installer with --full for Neovim and multiplexer integration.\n' >&2
     exit 1
 fi
 
@@ -49,12 +49,6 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
     pi_console_build_snapshot
     pi_console_version
     exit 0
-fi
-
-# Old persisted config entries must only apply bindings, never rewrite config
-# while tmux is sourcing it. New user-facing commands use `tmux setup`.
-if [ "$#" -eq 2 ] && [ "$1" = --tmux ] && [ "$2" = setup ]; then
-    exec bash "$app_root/tmux/scripts/setup.sh" --apply
 fi
 
 if [ "${1-}" = "tmux" ]; then
@@ -114,7 +108,6 @@ while [ "$#" -gt 0 ]; do
         --overview) export PI_CONSOLE_OVERVIEW=1; shift; continue ;;
         --sidebar) export PI_CONSOLE_SIDEBAR=1; shift; continue ;;
         --new) shift; continue ;;
-        --session) printf 'Legacy session files are not service identities. Use pi-stable/pi-dev --session PATH, or --resume SERVICE_SESSION_ID. No legacy data was adopted.\n' >&2; exit 2 ;;
     esac
     [ "$#" -ge 2 ] && [ -n "$2" ] || usage
     case "$1" in
@@ -133,7 +126,7 @@ if [ -n "${PI_CONSOLE_SERVICE_REMOTE-}" ]; then
     [ -z "${PI_CONSOLE_SERVICE_ROOT-}" ] || usage
 else
     # Explicit resume must not create a replacement owner, and may target
-    # another compatible dev checkout's running service.
+    # another compatible checkout's running service.
     if [ -z "${PI_CONSOLE_SERVICE_SESSION-}" ]; then
         start_args=(server start)
         if [ -n "${PI_CONSOLE_SERVICE_ROOT-}" ]; then start_args+=(--root "$PI_CONSOLE_SERVICE_ROOT"); fi
@@ -150,7 +143,6 @@ export PI_CONSOLE_RESTART_FILE="$restart_dir/request.json"
 
 # Installed frontends follow this installation's selection on restart.
 # Checkouts keep their own edits.
-frontend_channel=$PI_CONSOLE_CHANNEL
 frontend_selection=$app_root
 frontend_versions=
 if [ -f "$app_root/.pi-console-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
@@ -165,9 +157,9 @@ while :; do
         exit 1
     fi
     script_dir="$app_root/bin"
-    source "$script_dir/channel-env.sh"
-    if [ "$PI_CONSOLE_CHANNEL" != "$frontend_channel" ] || [ "$PI_CONSOLE_INSTALL_MODE" != full ]; then
-        printf 'Frontend restart requires a full %s installation.\n' "$frontend_channel" >&2
+    source "$script_dir/env.sh"
+    if [ "$PI_CONSOLE_INSTALL_MODE" != full ]; then
+        printf 'Frontend restart requires a full installation.\n' >&2
         exit 1
     fi
     [ -f "$app_root/nvim/init.lua" ] && [ -f "$app_root/server/dist/bridge.js" ] || {

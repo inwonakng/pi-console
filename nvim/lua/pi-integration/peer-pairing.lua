@@ -9,7 +9,6 @@ function M.open(opts)
 		return
 	end
 
-	local exe = opts.channel == "dev" and "pi-console-dev" or "pi-console"
 	local target = opts.endpoint(opts.remote)
 	local function direct_origin(value)
 		if not vim.startswith(value:lower(), "https://") then return end
@@ -41,11 +40,11 @@ function M.open(opts)
 	local function command()
 		if not origin then return end
 		local arg = origin:match("^[%w.:/_%-]+$") and origin or vim.fn.shellescape(origin)
-		return exe .. " server receive-pair --peer " .. arg
+		return "pi-console server receive-pair --peer " .. arg
 	end
 	local function render()
 		if dismissed then return end
-		local lines = { "Pair with " .. opts.label .. " [" .. opts.channel .. "]", "" }
+		local lines = { "Pair with " .. opts.label, "" }
 		if message ~= "" then
 			vim.list_extend(lines, vim.split(message, "\n", { plain = true }))
 			table.insert(lines, "")
@@ -53,9 +52,9 @@ function M.open(opts)
 		if phase == "ready" then
 			vim.list_extend(lines, {
 				"On the other machine, run this command or choose Receive pairing in :PiHosts:", "",
-				command() or ("No local HTTPS origin available yet. Check " .. exe .. " server status, then press e to enter it."), "",
+				command() or ("No local HTTPS origin available yet. Check pi-console server status, then press e to enter it."), "",
 				"[e] Edit this machine's HTTPS origin" .. (origin and "   [c] Copy command" or ""),
-				"Use this machine's direct HTTPS origin and listener port, as registered and enabled on the other machine in the same channel. Don't use the WebUI proxy address.", "",
+				"Use this machine's direct HTTPS origin and listener port, as registered and enabled on the other machine. Don't use the WebUI proxy address.", "",
 				"Then [s] Start pairing, or [r] Receive pairing to wait here instead.",
 			})
 		elseif phase == "compare" then
@@ -147,7 +146,7 @@ function M.open(opts)
 	local function start(as_receiver)
 		if phase ~= "ready" or connection then return end
 		receive = as_receiver
-		view("opening", "Connecting to the local " .. opts.channel .. " server...")
+		view("opening", "Connecting to the local server...")
 		local opened
 		-- Pairing administration always uses this machine's private Unix socket.
 		opened = transport.open({}, function(record)
@@ -160,7 +159,7 @@ function M.open(opts)
 					if dismissed then cancel_attempt() else status(opened, ok, result) end
 				end, true)
 			elseif record.type == "disconnected" then
-				failed("Local " .. opts.channel .. " server unavailable: " .. tostring(record.message))
+				failed("Local server unavailable: " .. tostring(record.message))
 			end
 		end)
 		connection = opened

@@ -2,12 +2,12 @@ import { lstat, readFile, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { bootIdentity, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
-import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogSession, type Channel } from "./catalog-storage.js";
+import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogSession } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { reconcileCommand, serviceInstallation } from "./service-paths.js";
 import { managementLock } from "./service-supervisor.js";
 
-export type RecoveryOptions = { root: string; channel: Channel; appRoot: string; force?: boolean };
+export type RecoveryOptions = { root: string; appRoot: string; force?: boolean };
 const terminal = new Set(["done", "cancelled", "interrupted"]);
 
 /** Recovery cannot establish that old workers ended; only a forced reconcile proceeds. */
@@ -43,7 +43,7 @@ function bootValue(text: string | null): BootIdentity | undefined {
 export async function reconcileService(options: RecoveryOptions, systemdUnit?: string): Promise<void> {
   const root = await realpath(options.root);
   await privateDirectory(root);
-  const { owner, application, versions } = await serviceInstallation(options.appRoot, options.channel);
+  const { owner, application, versions } = await serviceInstallation(options.appRoot);
   // The CLI may hold the management lock while waiting for this service to start.
   // Supervised startup uses the lifetime lease without reacquiring that lock.
   const unlock = systemdUnit ? undefined : await managementLock(root);
@@ -55,7 +55,7 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
       const claimText = claim === undefined ? undefined : await readFile(path, "utf8");
       if (claimText && JSON.stringify(JSON.parse(claimText)) !== JSON.stringify(claim)) throw new Error("Service lock changed during recovery");
       const currentClaim = claimText === undefined ? undefined : claimValue(claimText);
-      const owned = await catalogOwnerEpochs(root, options.channel);
+      const owned = await catalogOwnerEpochs(root);
       const processes = join(root, "processes.sqlite");
       // Do not create a registry for a profile with no recovery work.
       if (!currentClaim && !owned.length) {
@@ -78,10 +78,8 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
           const text = row.claim;
           if (onDisk !== undefined && onDisk !== text) throw new Error(`Service claim differs from durable epoch ${epoch}; leaving data unchanged`);
           const identity = claimValue(text, epoch);
-          // The durable claim names the resolved snapshot even for old checkout-owned dev epochs.
           const sameRuntime = versions ? dirname(identity.appRoot) === versions : identity.appRoot === application;
-          const legacyDev = options.channel === "dev" && versions && row.owner.startsWith("dev:/");
-          if (!sameRuntime || (row.owner !== owner && !legacyDev)) {
+          if (!sameRuntime || row.owner !== owner) {
             throw new Error(`Epoch ${epoch} belongs to another installation/checkout (${row.owner}); refusing recovery from ${owner}`);
           }
           if (typeof archived === "string" && archived !== text) throw new Error(`Conflicting recovery claim evidence for ${epoch}`);
@@ -117,13 +115,13 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
               const hint = !boot || !currentBoot
                 ? " No usable boot evidence is available; worker termination cannot be established." : "";
               throw new LiveWorkersBlockRecovery(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`,
-                `${reconcileCommand(options.channel, root)} --force`);
+                `${reconcileCommand(root)} --force`);
             }
             await delay(50);
           }
         }
         if (!epochs.length) return;
-        const { db } = await openStorage(root, options.channel, () => {}, epochs);
+        const { db } = await openStorage(root, () => {}, epochs);
         try {
           db.exec("BEGIN IMMEDIATE");
           for (const epoch of epochs) for (const row of db.prepare("SELECT id,metadata FROM sessions WHERE owner_epoch=?").all(epoch)) {

@@ -15,8 +15,8 @@ import type { HostOwnerOptions } from "./host-owner.js";
 
 export type ManagementAction = "start" | "stop" | "restart" | "enable" | "disable";
 export class ServiceRecoveryRequired extends Error {
-  constructor(readonly reason: string, channel: HostOwnerOptions["channel"], root: string) {
-    super(`${reason}\nRun explicit recovery: ${reconcileCommand(channel, root)}, then ${serverCommand(channel, root, "start")}\nDo not delete ownership files. No recovery was attempted.`);
+  constructor(readonly reason: string, root: string) {
+    super(`${reason}\nRun explicit recovery: ${reconcileCommand(root)}, then ${serverCommand(root, "start")}\nDo not delete ownership files. No recovery was attempted.`);
   }
 }
 /** Shared CLI/frontend lifecycle path. Supervised Linux startup handles crash recovery. */
@@ -24,22 +24,22 @@ export async function manageService(action: ManagementAction, options: HostOwner
   force: boolean; port?: number; supervisorDirectory?: string; path?: string; expectedEpoch?: string;
   progress?: (step: string) => void;
 }): Promise<{ hello?: Record<string, unknown>; alreadyRunning?: boolean; startup?: Record<string, unknown>; message?: string }> {
-  const { root, channel, binary } = options;
+  const { root, binary } = options;
   const { force, supervisorDirectory, path, expectedEpoch, progress } = config;
   const explicitPort = config.port !== undefined;
-  const port = listenerPort(config.port, channel);
+  const port = listenerPort(config.port);
   const extraArgs: string[] = [];
   if (explicitPort) extraArgs.push("--port", String(port));
   if (options.provider) extraArgs.push("--provider", options.provider);
   if (options.model) extraArgs.push("--model", options.model);
   progress?.("Checking installation identity");
-  const { owner: selected } = await serviceInstallation(options.appRoot, channel);
+  const { owner: selected } = await serviceInstallation(options.appRoot);
   const assertManagementOwner = async (hello: Record<string, unknown>): Promise<void> => {
-    const running = typeof hello.appRoot === "string" ? (await serviceInstallation(hello.appRoot, channel)).owner : undefined;
+    const running = typeof hello.appRoot === "string" ? (await serviceInstallation(hello.appRoot)).owner : undefined;
     if (running !== selected) throw new Error(`Profile belongs to another installation/checkout (${running}); refusing management from ${selected}. Use a separate --root or its launcher. Explicit compatible frontend attachment remains allowed.`);
   };
   const connect = async (allowDisconnect = false): Promise<Awaited<ReturnType<typeof LocalClient.open>> | undefined> => {
-    try { return await LocalClient.open(root, channel); }
+    try { return await LocalClient.open(root); }
     catch (error) {
       const code = String((error as NodeJS.ErrnoException).code);
       if (["ENOENT", "ECONNREFUSED"].includes(code) || allowDisconnect && ["service_disconnected", "ECONNRESET", "EPIPE"].includes(code)) return;
@@ -56,11 +56,11 @@ export async function manageService(action: ManagementAction, options: HostOwner
     try { await lstat(claimPath); claimPresent = true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     let reason = claimPresent ? `Service owner lock remains without a reachable service: ${claimPath}.`
-      : (await catalogOwnerEpochs(root, channel)).length || unreconciledEpochs(join(root, "processes.sqlite")).length
+      : (await catalogOwnerEpochs(root)).length || unreconciledEpochs(join(root, "processes.sqlite")).length
         ? "Catalog or process registry retains ownership from an interrupted service, even though owner.lock is missing." : undefined;
     if (reason && stopFailure) reason = `The server stopped, but ${stopFailure}. ${reason}`;
     if (reason && !(supervisor?.config.platform === "linux" && ["start", "restart", "enable"].includes(action))) {
-      throw new ServiceRecoveryRequired(reason, channel, root);
+      throw new ServiceRecoveryRequired(reason, root);
     }
   };
   const privateLog = async () => {
@@ -75,7 +75,7 @@ export async function manageService(action: ManagementAction, options: HostOwner
   const unlock = await managementLock(root);
   try {
     progress?.("Checking supervisor registration and current server");
-    supervisor = await ServiceSupervisor.load(root, channel, options.appRoot, supervisorDirectory);
+    supervisor = await ServiceSupervisor.load(root, options.appRoot, supervisorDirectory);
     if (supervisor) await supervisor.loaded();
     const existing = await connect();
     if (expectedEpoch && (!existing || existing.hello.serviceEpoch !== expectedEpoch)) {
@@ -165,7 +165,7 @@ export async function manageService(action: ManagementAction, options: HostOwner
           view?.client.close();
           if (view && view.hello.serviceEpoch === existing.hello.serviceEpoch && !view.hello.stopping) {
             if (force || (error as NodeJS.ErrnoException).code !== "session_busy") throw error;
-            throw Object.assign(new Error(`${(error as Error).message}\nThe server is still running. To interrupt that work, run: ${serverCommand(channel, root, `${action} --force`)}`),
+            throw Object.assign(new Error(`${(error as Error).message}\nThe server is still running. To interrupt that work, run: ${serverCommand(root, `${action} --force`)}`),
               { code: "session_busy" });
           }
           stopFailure = `cleanup of its sessions failed: ${(error as Error).message}`;
@@ -218,7 +218,7 @@ export async function manageService(action: ManagementAction, options: HostOwner
         const log = await privateLog();
         try {
           startupLogOffset = (await log.stat()).size;
-          const child = spawn(process.execPath, [join(options.appRoot, "server/dist/cli.js"), "run", "--channel", channel, "--root", root, "--app-root", options.appRoot, ...extraArgs],
+          const child = spawn(process.execPath, [join(options.appRoot, "server/dist/cli.js"), "run", "--root", root, "--app-root", options.appRoot, ...extraArgs],
             { detached: true, cwd: options.appRoot, stdio: ["ignore", log.fd, log.fd], env: { ...process.env, PI_BINARY: binary! } });
           child.once("exit", (code, signal) => { startupExit = `code ${code}, signal ${signal}`; });
           await new Promise<void>((done, fail) => { child.once("spawn", done); child.once("error", fail); });

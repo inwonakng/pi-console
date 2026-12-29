@@ -94,7 +94,7 @@ export class ServiceRestart {
         const stat = await log.stat();
         if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o077) throw new Error("service.log must be private and same-user");
         if (this.options.systemdUnit) {
-          const supervisor = await ServiceSupervisor.load(this.options.root, this.options.channel, this.options.appRoot);
+          const supervisor = await ServiceSupervisor.load(this.options.root, this.options.appRoot);
           if (!supervisor) throw new Error("Systemd startup registration is missing");
           await supervisor.startRestartWorker(fileURLToPath(new URL("./service-restart-worker.js", import.meta.url)), this.options.appRoot);
           return receipt;

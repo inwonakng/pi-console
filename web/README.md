@@ -6,8 +6,7 @@ cache pages or session data for offline use.
 
 ## Enable and connect
 
-Merge this into `${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml`
-(`config-dev.yaml` for dev):
+Merge this into `${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml`:
 
 ```yaml
 server:
@@ -15,9 +14,8 @@ server:
     enabled: true
 ```
 
-Restart the matching service with `pi-console server restart` (`pi-console-dev
-server restart` for dev) to serve assets at `https://HOST:8444/` or
-`https://HOST:8443/` for dev. Use the configured port if different. The frontend is
+Restart the service with `pi-console server restart` to serve assets at
+`https://HOST:8443/`. Use the configured port if different. The frontend is
 disabled by default; configuration and asset changes require a service restart.
 
 The backend generates its own TLS certificate for host-to-host pairing. For a
@@ -25,11 +23,10 @@ browser-trusted HTTPS address on your tailnet, run [Tailscale Serve](https://tai
 on the serving machine:
 
 ```sh
-tailscale serve --bg https+insecure://127.0.0.1:8444
+tailscale serve --bg https+insecure://127.0.0.1:8443
 ```
 
-Use `8443` for dev or substitute the service's configured port. If serving both
-channels, use separate HTTPS ports on the Serve side. Open the `https://<machine>.<tailnet>.ts.net/`
+Substitute the service's configured port if it differs. Open the `https://<machine>.<tailnet>.ts.net/`
 address printed by Serve on a device connected to the tailnet. `https+insecure`
 applies only to the local loopback connection to the backend's self-signed
 certificate; the phone uses Tailscale's browser-trusted certificate. Use Serve,
@@ -56,7 +53,7 @@ registered remote connections use the serving machine's existing peer trust. Hos
 approve a browser.
 
 Pairing survives service and browser restarts. It applies to the exact HTTPS
-origin (hostname and port), service profile and channel, and expires after 180
+origin (hostname and port), and service profile, and expires after 180
 days. Pair again after clearing site data or changing the origin. Use a hostname
 where you trust all HTTPS services; browser cookies are not isolated by port.
 To remove a device, select **Manage paired browsers** in that local host's
@@ -64,7 +61,7 @@ To remove a device, select **Manage paired browsers** in that local host's
 sends. It cannot cancel work already accepted or notifications already sent.
 The terminal equivalents on the serving machine are `pi-console server pair-browser`,
 `pi-console server browsers`, and `pi-console server revoke-browser --device ID`.
-Use the matching channel and `--root` for a non-default profile.
+Use the matching `--root` for a non-default profile.
 
 ## Listener integration
 
@@ -75,14 +72,12 @@ HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
 (mode 0600) stores device names, origins, expirations and credential digests in
 the service profile. Device listing and revocation require private local IPC.
 An enabled, paired host can approve a browser directly. Registered relays only
-target enabled entries in the serving machine's `hosts.yaml`
-(`hosts-dev.yaml` for dev). Remote upstream connections use the serving host's
+target enabled entries in the serving machine's `hosts.yaml`. Remote upstream connections use the serving host's
 pairing. Manage registrations in `:PiHosts`.
 Service stop remains local-IPC-only.
 
 `client.js` uses the existing protocol-1 LF-delimited JSON records, including
-binary WebSocket frames. The listener embeds its channel in the served HTML; the
-browser sends that channel in `hello` and still validates the server response.
+binary WebSocket frames. The browser validates the server's `hello` response.
 Session operations use the existing service protocol. Session links use
 `/#sessions/<host-id>/<session-id>` so asset serving needs no deep-route fallback.
 
@@ -95,7 +90,7 @@ The server serving the page restarts last. Save drafts before reloading to use
 the updated web UI.
 
 Hosts also offers Restart server and Last restart for individual servers.
-Restart applies the build already installed on the selected host/channel; it does
+Restart applies the build already installed on the selected host; it does
 not install updates or reload this browser page. Active work refuses normally. A
 separate force confirmation authorizes interrupting owned work, preserving history
 and workspaces. Saved conversations remain stopped until explicitly resumed.

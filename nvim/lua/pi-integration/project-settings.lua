@@ -35,7 +35,7 @@ local function detect_remote(done, current, notify)
 			connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
 		end
 		require("pi-integration.directory-history").owner_input({ label = host.alias,
-			key = (vim.env.PI_CONSOLE_CHANNEL or "stable") .. "/" .. host.host_id, default = "~/",
+			key = host.host_id, default = "~/",
 			current = connected, request = request }, function(path)
 			request({ path = path, origin = true }, function(ok, page)
 				if not connected() then return end

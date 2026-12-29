@@ -200,7 +200,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			if not vim.api.nvim_buf_is_valid(buf) then return end
 			if not vim.bo[buf].modified then return drafts.remove(draft_id) end
 			local ok, err = pcall(drafts.save, draft_id, { project_buffer = name, project = settled, host = host_id, pid = vim.uv.os_getpid(),
-				channel = vim.env.PI_CONSOLE_CHANNEL or "stable", saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+				saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 				input_lines = input_lines() })
 			if not ok then notify("Could not keep a copy of the unsaved text: " .. tostring(err)) end
 		end

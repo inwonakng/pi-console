@@ -201,7 +201,7 @@ function M.edit(options, resource, query, title, filetype, anchor)
 		vim.bo[buf].filetype = filetype or M.filetype(page.path)
 		vim.bo[buf].endofline, vim.bo[buf].fixendofline, vim.bo[buf].modified = eol, false, false
 		vim.b[buf].pi_review_path = page.reviewPath
-		vim.b[buf].pi_review_host, vim.b[buf].pi_review_session, vim.b[buf].pi_review_channel = options.owner, captured.session, options.channel
+		vim.b[buf].pi_review_host, vim.b[buf].pi_review_session = options.owner, captured.session
 		resource.bind(buf, page.path)
 		vim.keymap.set("n", "gS", lookup, { buffer = buf, desc = "Look up original save" })
 		vim.keymap.set("n", "gO", function()

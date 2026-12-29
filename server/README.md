@@ -3,7 +3,7 @@
 This package contains the independent service and default Neovim attachment,
 typed single-session operations, paired HTTPS/WSS hosts, owner resource reads/completion,
 workspace review/guarded saves, saved-session archival/deletion and live frontend
-effects. Stable/dev full and server-only packaging includes explicit macOS launchd
+effects. Full and server-only packaging includes explicit macOS launchd
 and Linux user-systemd startup management. Symlink/submodule staging/restoration
 remains unsupported. Cross-host/no-shared-storage, Linux and Node 22 verification
 remain open for the current delivery; macOS delivery does not establish full
@@ -28,9 +28,9 @@ npm run build
 Dependencies are locked. Pi is a development dependency for its exported RPC
 **types**, not an embedded SDK execution engine. Built JavaScript uses Node
 built-ins, the locked `ws` transport dependency and the repository's shared `pi/scripts/managed-process.mjs`; actual execution uses the installed Pi CLI discovered on PATH.
-Both installers build this package in a staged runtime, then prune build-only
-dependencies. `scripts/install.sh [--full|--server-only]` selects stable;
-`scripts/install-dev.sh [--full|--server-only]` selects an immutable dev snapshot.
+The installer builds this package in a staged runtime, then prunes build-only
+dependencies. `scripts/install.sh [--full|--server-only]` installs the latest release;
+add `--nightly` for an immutable snapshot of the current checkout.
 Mode is preserved when omitted. Old runtime trees remain unchanged across updates,
 including same-commit mode changes. Installation never starts/restarts services.
 Installers do not require Pi. Local startup discovers an external `pi` CLI on PATH
@@ -52,7 +52,7 @@ Explicit attach/resume never starts a replacement owner. `--service` remains an
 optional spelling for existing scripts. No failure falls back to editor-owned Pi.
 Source-only use can build manually above. Keep the service profile on private local
 storage. Never delete `owner.lock`, adopt old editor state or auto-replay a mutation.
-The default root is `~/.local/state/pi-console/service/<channel>` on macOS and Linux.
+The default root is `~/.local/state/pi-console/service` on macOS and Linux.
 `XDG_STATE_HOME` does not affect service state. Use explicit `--root` for a different
 profile; no state migration is performed. Frontend organization/drafts have separate
 XDG-aware paths.
@@ -73,14 +73,11 @@ bin/pi-console --resume SERVICE_SESSION_ID
 
 Use `--root /short/private/path` on both service and frontend for an isolated profile;
 Unix socket paths over 100 bytes refuse. Each running profile needs a separate network
-port; use `server start/run/enable --port PORT` (default `8444` for stable, `8443`
-for dev), or `server restart --port PORT` to change it. Stable and dev instances also need distinct ports. Service CLI also accepts `--channel stable|dev`;
-the launcher selects its existing channel. The frontend displays the target channel,
-host/build and controller separately from Pi tool permissions. Another dev checkout
-or stable installation cannot administer the same profile. Explicit compatible
-attachment remains allowed. Legacy `--session PATH` files remain untouched; open
-those explicitly through `pi-stable`/`pi-dev --session PATH`, not a service identity.
-Missing service/build/version/channel errors do not start local Pi as a fallback.
+port; use `server start/run/enable --port PORT` (default `8443`), or `server
+restart --port PORT` to change it. The frontend displays the target host/build
+and controller separately from Pi tool permissions. Another installation cannot administer the same profile. Explicit compatible
+attachment remains allowed.
+Missing service/build/version errors do not start local Pi as a fallback.
 
 Normal `server stop` / `restart` saves/stops idle sessions but refuses active
 work, accepted queues, approvals, startup/transitions or known managed nested work.
@@ -121,8 +118,7 @@ claiming that commands succeeded. Same-boot live/unresolved work outside the
 supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of worker death.
 
 If normal recovery cannot verify that old workers stopped, run
-`pi-console server reconcile --force` (or `pi-console-dev server reconcile --force`
-for dev), then start the server. The command gives managed cleanup its normal
+`pi-console server reconcile --force`, then start the server. The command gives managed cleanup its normal
 chance, then marks any remaining jobs interrupted without prompting. It still
 requires valid ownership and refuses a live server. Escaped workers may still be
 running; saved sessions are not resumed or replayed. This also works for older
@@ -192,13 +188,13 @@ pi-console server restart
 pi-console server disable                 # --force only to interrupt work
 ```
 
-Use the matching `pi-console-dev` commands for dev. `--root` selects a private
+`--root` selects a private
 profile for every command. Enable accepts `--supervisor-dir DIR` for isolated
 LaunchAgent/unit definitions; disable/status discover that directory from the
 private profile registration. A launchd definition outside `~/Library/LaunchAgents`
 is for isolated/manual bootstrap and is not discovered automatically at login.
 Enabling while a detached owner is live writes future-startup registration without
-launching a competing owner. Labels include the channel and profile path hash.
+launching a competing owner. Labels include the profile path hash.
 Exact definitions, loaded-definition paths and installation/checkout ownership
 are checked before management. Changed/unrelated definitions refuse rather than
 being overwritten or unloaded. Management commands serialize through a process-held
@@ -250,7 +246,7 @@ version. Node >=22.19.0 is checked using the saved environment before registrati
 and supervised start/restart; a failed check does not stop a healthy owner. Existing
 registrations are not rewritten automatically. If an old registration pins a missing
 Node executable, restore it or explicitly run `server disable` then `server enable`
-for the same channel/profile with a working Node/PATH. Disable preserves saved
+for the same profile with a working Node/PATH. Disable preserves saved
 history and refuses active work unless forced. Provider and model configuration paths
 supplied at enable are retained. Shell rc files,
 frontend tmux variables, shell-exported API keys, SSH agent sockets and unrelated
@@ -278,10 +274,10 @@ quiescent complete profile before any separately authorized manual removal.
 
 ### Remote attachment
 
-Every service listens for HTTPS/WSS on all IPv4 interfaces (`0.0.0.0`), port `8444`
-for stable or `8443` for dev by default. It uses `openssl` on first start to create
+Every service listens for HTTPS/WSS on all IPv4 interfaces (`0.0.0.0`), port `8443`
+by default. It uses `openssl` on first start to create
 its own certificate and private key (`peer-identity.pem`, mode 0600 in the service
-profile). Never copy that private identity to another host or channel.
+profile). Never copy that private identity to another host.
 Pairing pins the peer's certificate and service ID to a registered endpoint in
 `peer-trust.json` in the same private profile. Same-user Unix IPC administers pairing;
 the temporary `/v1/peer-pair` TLS stream exchanges only pairing messages. Both hosts must
@@ -302,7 +298,7 @@ hostname resolution and firewall access are external.
 
 ```sh
 bin/pi-console server start
-# On the paired machine, using the matching launcher channel:
+# On the paired machine:
 bin/pi-console --remote https://host.example:8443 --resume SESSION_ID
 ```
 
@@ -328,7 +324,7 @@ Service shutdown remains local-only. Neovim attach/reconnect acquires control if
 unclaimed, otherwise stays view-only, and never replays mutations. Remote capacity
 is separate from local IPC; frames, output and subscriptions remain bounded, and a
 dropped subscription destroys its transport even when its writer is backpressured.
-Neovim displays the endpoint, host/channel identity and control role.
+Neovim displays the endpoint, host identity and control role.
 
 Legacy `http://` registry entries retain their host and port but dial HTTPS only.
 Service ID pins are still checked; there is no automatic certificate replacement or
@@ -377,9 +373,9 @@ arguments, confirmations and what completion means.
   submitted as new work until explicit review permits it. Status lookup never replays
   work. A completed prompt receipt means queue acceptance, not a finished turn.
 - `:PiDrafts` explicitly offers frontend-local recovery files for inspection/copy.
-  Files under `${XDG_STATE_HOME:-$HOME/.local/state}/pi-console/frontend/<channel>/service-drafts/`
-  are private recovery, never execution authority. Recovery survives `NVIM_APPNAME`/
-  stable-release changes and remains isolated between stable and dev.
+  Files under `${XDG_STATE_HOME:-$HOME/.local/state}/pi-console/frontend/service-drafts/`
+  are private recovery, never execution authority. Recovery survives
+  updates.
 - Transcript Enter opens existing thinking/skill/tool inspectors, nested retained
   tool output, subagent artifacts and execution-relative Markdown/file links through
   the owner. `:PiTranscript` (also in the history picker) renders managed history,
@@ -387,7 +383,7 @@ arguments, confirmations and what completion means.
   Skill `f` inspects the current discovered owner file; ordinary inspection shows
   recorded skill content. `@` completion uses the execution cwd on the owner.
   `:PiNew` selects an owner, then browses its directories without changing frontend cwd.
-- E1 resource buffers are host/channel/session/context-qualified, non-writing views.
+- E1 resource buffers are host/session/context-qualified, non-writing views.
   Large text uses 64-KiB pages: `n` next, `p` first, `r` reload. Complete rendered
   documents are limited to 4 MiB; larger documents explicitly open as paged text.
   Subagent transcripts load every page of a snapshot taken at open (`r` reload keeps
@@ -397,7 +393,7 @@ arguments, confirmations and what completion means.
   Reads need authentication and a live attachment/context, but no control grant.
   Context/selection changes, disconnect and revocation fence pending reads; reconnect
   does not replay mutations or reacquire control. Only the latest completion query
-  is cached, for two seconds, qualified by host/channel/epoch/session/revision/cwd.
+  is cached, for two seconds, qualified by host/epoch/session/revision/cwd.
 - `:PiWorkspaceReview` / the diff shortcut opens the current owner's workspace review;
   `:PiWorkspaceReviews` selects current/historical task reviews. Workspace tool output
   `d` opens its owner review, pinning historical comparisons to the recorded result.
@@ -572,10 +568,10 @@ unchanged.
 
 The same-user security boundary is the 0700 profile and 0600 Unix socket. This is not
 remote authentication or isolation from other processes running as that user. Each
-connection must handshake `{id,method:"hello",payload:{version:1,channel}}` before other
+connection must handshake `{id,method:"hello",payload:{version:1}}` before other
 requests. Responses are `{type:"response",id,success,result|error}`; updates are
 `{type:"update",update}` with the owner's epoch/session/runtime/sequence. The handshake
-reports capabilities, host/channel, service epoch, resolved application path, running
+reports capabilities, host, service epoch, resolved application path, running
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
@@ -590,7 +586,7 @@ before strictly newer updates. Detach or slow-view eviction revokes that attachm
 not accepted work. UI snapshot replacement is a pure render coalesced after updates.
 `health` returns an empty `sessions` array for compatibility; use the `sessions` method to list sessions.
 
-`sessions.subscribe` takes `{}` and returns `{hostId,channel,serviceEpoch,sessions}`.
+`sessions.subscribe` takes `{}` and returns `{hostId,serviceEpoch,sessions}`.
 The owner pushes the same shape as `{type:"summaries",result}` when it changes.
 Rows include all non-deleted sessions, including stopped, provisional, and archived sessions.
 Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
@@ -626,7 +622,7 @@ by the current service epoch and an explicit boolean `force`; it is not a Pi RPC
 #### Projects
 
 [PROJECTS.md](../docs/PROJECTS.md) describes the design. Choose one hub per connected set of
-hosts. Set `hub: true` in that machine's `hosts.yaml` (`hosts-dev.yaml` for dev), on the built-in
+hosts. Set `hub: true` in that machine's `hosts.yaml`, on the built-in
 local entry without `remote` or `root`. The default service reads its role at startup. Restart
 it after a role change. A separate `--root` profile does not inherit the role. The local entry's
 `enabled` flag controls frontend connections independently of the service role.
@@ -638,7 +634,7 @@ hosts:
 ```
 
 Other hosts list this machine as an ordinary remote. Only the hosts file needs to differ
-between machines. Remove any previous `server.projects` section from `config.yaml` or `config-dev.yaml`.
+between machines.
 
 Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
 live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are
@@ -1005,8 +1001,7 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
   invalidated raw editor callbacks. Returned interaction snapshots are copies.
 - `src/session-catalog.ts` owns serialized SQLite transactions in an explicit
   private profile root, claims one writer, and creates stable Pi JSONL headers
-  before a first prompt. `src/catalog-storage.ts` defines the schema, validates
-  and converts the former service JSON catalog, and guards activation. Neither
+  before a first prompt. `src/catalog-storage.ts` defines the schema and guards activation. Neither
   starts Pi or changes legacy editor-owned state.
 - `src/project-store.ts` reads and writes project files on one host; other hosts than the hub
   only replace their mirror.
@@ -1040,19 +1035,19 @@ This section describes the underlying private B2 component API. B3 candidate sta
 composes it without changing its ownership contract. The revised contract
 intentionally accepts unknown escaped descendants.
 
-- `HostOwner.open()` defaults to `HOME/.local/state/pi-console/service/<channel>`
-  on macOS and Linux. Stable/dev profiles remain distinct. Host `environment` is
+- `HostOwner.open()` defaults to `HOME/.local/state/pi-console/service`
+  on macOS and Linux. Host `environment` is
   optional; it is sanitized of Neovim/tmux/UI and inherited service-role variables,
   preserves provider/settings discovery, and supplies a documented default PATH.
   `binary` and `appRoot` remain explicit absolute host paths.
 - Resolved bundled/installed Pi resource trees and dependencies are fingerprinted;
   `buildId` identifies those resources. Full checks before top-level workers and
   inherited stat/realpath/dependency-resolution checks before nested launches
-  refuse changed dev resources. Bundled same-child workspace/session switches are
+  refuse changed resources. Bundled same-child workspace/session switches are
   checked before reloading. This is restart-required change detection, not an atomic
   source snapshot for direct checkout launches, hot reload, or a pin on arbitrary
-  user/project extensions. F1 dev installs instead ship immutable application/dependency
-  snapshots; rerun the dev installer after edits. Snapshots in the same installation
+  user/project extensions. Nightly installs instead ship immutable application/dependency
+  snapshots; rerun the installer after edits. Snapshots in the same installation
   share service ownership even if the source checkout moves. Direct source launches
   remain specific to their checkout.
 - Main/side/spawn and bundled model-facing Bash use stable-ID detached supervisors and trusted workload anchors.
@@ -1066,7 +1061,7 @@ intentionally accepts unknown escaped descendants.
   their own cleanup/publication. TERM begins after 2s, KILL after 5s; unresolved
   local work is reported after 8s, nested evidence after at most 12s (plus bounded
   process-table work). These are shutdown policies, not generation deadlines.
-- `reconcileService({root, channel, appRoot})` is explicit administration,
+- `reconcileService({root, appRoot})` is explicit administration,
   serialized with other management commands. Linux systemd startup also invokes
   recovery, using the lifetime lease without reacquiring the CLI's management
   lock. Both paths validate installation identities and seal old epochs.
@@ -1115,8 +1110,8 @@ Fresh evidence and remaining platform gaps are in `docs/SERVER-MODE-CONTRACTS.md
 
 ### SQLite storage (B1)
 
-`catalog.sqlite` is the authoritative service ledger. Fresh catalogs use SQLite
-`user_version=2`; existing versions 3 and 4 keep their versions and unused data.
+`catalog.sqlite` is the authoritative service ledger. Its SQLite
+`user_version` is 5; any other version refuses without changes.
 Indexed tables hold profile identity, session metadata/ownership, ordered queue items,
 epoch-wide unique command IDs/fingerprints/outcomes and separate recovery payloads. A nullable command session reference permits future host-scoped receipts;
 B3 host create/resume admission uses that nullable reference without a schema change. Queue-plus-admission and
@@ -1134,23 +1129,16 @@ nonbusy truncating checkpoint. Passive partial checkpoints retain the WAL; they
 are not evidence of lost commits. Filesystem/physical power-loss durability is
 not established by these process probes.
 
-**Conversion/activation:** exclusive `owner.lock` ownership is required first.
-Existing claims and unresolved session ownership are never removed to migrate.
-The bounded schema-1 source and managed Pi headers are validated before conversion.
-An atomic, synchronized, exact-byte `catalog.schema-1.json` source copy is retained.
-Then `catalog.json` becomes a schema-2 activation guard (host/channel, source hash,
-`initializing`/`ready` phase), which schema-1 owners reject. Schema creation/import
-commits atomically; activation becomes ready afterward. An interrupted initializing
-conversion can continue from the validated source/empty database, or recognize its
-already committed import, **only after ownership has been independently reconciled**.
-A ready profile with a missing database refuses; it never falls back to JSON.
-Unknown newer JSON/SQLite schemas refuse before writable database opening.
-The source copy is not a current backup and must never be restored over a running
-profile or copied back as a writable `catalog.json` downgrade.
+**Activation:** exclusive `owner.lock` ownership is required first. `catalog.json` is
+an activation guard with the host ID and an `initializing`/`ready` phase. Schema
+creation commits atomically; activation becomes ready afterward. An interrupted
+initialization can continue from the empty database, **only after ownership has been
+independently reconciled**. A ready profile with a missing database refuses.
+Unknown JSON/SQLite schemas refuse before writable database opening.
 
-Profile/session/workspace directories are 0700; database, WAL/SHM/journal, guard,
-source copy and claim are private owner files (0600 on creation). Existing foreign,
-linked or group/world-accessible storage files refuse. Temporary activation/source
+Profile/session/workspace directories are 0700; database, WAL/SHM/journal, guard
+and claim are private owner files (0600 on creation). Existing foreign,
+linked or group/world-accessible storage files refuse. Temporary activation
 files are private and can remain after a failed write; they are not authoritative.
 For backup, stop all owned sessions, cleanly close the catalog, then copy the whole
 profile to a private destination, preserving session/workspace data. Do not copy a
@@ -1194,10 +1182,10 @@ a new reliable service-stop API.
 
 ### Private owner startup
 
-`HostOwner.open()` takes explicit private root/channel, absolute Pi/application
+`HostOwner.open()` takes explicit private root, absolute Pi/application
 paths and host launch environment. It pins resolved paths and copies the environment;
-default per-channel roots and resource-change refusal are described above. This is
-not itself an atomic dev runtime snapshot; F1 installers supply a staged snapshot.
+the default root and resource-change refusal are described above. This is
+not itself an atomic runtime snapshot; the installer supplies a staged snapshot.
 `resume(id)` returns the same initializing/live handle for concurrent callers.
 Observe startup through `snapshot()` and answer its pending interactions when
 setup needs a choice.
@@ -1228,12 +1216,10 @@ The catalog's exclusive claim is not proof that all worker descendants have died
 It refuses stale claims and unresolved ownership rather than guessing from a
 PID or replaying work. Ownership is claimed before child launch and released only
 after managed terminal evidence is available. User-stop intent is persisted at
-command acceptance, without releasing that ownership fence. SQLite catalog v2
-removes the old lifecycle state column and migrates its recovery information into
-`stopReason`; histories and command receipts are retained.
+command acceptance, without releasing that ownership fence.
 A live catalog cannot be closed. Failed exit persistence or known unresolved managed
 jobs retain ownership and refuse replacement. Explicit reconciliation and default
-per-channel roots follow the best-effort B2 contract above. A failed/ambiguous SQLite commit,
+roots follow the best-effort B2 contract above. A failed/ambiguous SQLite commit,
 checkpoint or initialization write retains the claim and fences further mutations
 rather than overwriting a possibly committed entry. A failed create may
 also leave an unregistered empty history file; nothing is auto-adopted or deleted.
@@ -1416,8 +1402,7 @@ uncertain. Receipt persistence failure fences/stops the owner rather than retryi
 `commands` snapshots include up to 128 recent receipts as data, never instructions;
 large recovery payloads obey the separate snapshot byte budget above.
 
-Receipts use indexed SQLite rows; schema-1 service data is converted without
-changing host/session identity or Pi files. SHA-256 fingerprints identify mutations; answer
+Receipts use indexed SQLite rows. SHA-256 fingerprints identify mutations; answer
 payloads and grant tokens are not retained. Submission/edit receipts additionally
 retain `result.queueItemText` as recoverable accepted text, with `queueItemId` and
 `queueItemRevision`. Pi emits user `message_end` before appending history, so an

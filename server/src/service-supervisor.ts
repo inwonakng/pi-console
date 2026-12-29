@@ -9,27 +9,25 @@ import { promisify } from "node:util";
 import { privateDirectory, privateJson, syncDirectory } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { serviceInstallation, shellQuote } from "./service-paths.js";
-import type { Channel } from "./session-catalog.js";
 
 const exec = promisify(execFile);
-type Startup = { version: 1; platform: "darwin" | "linux"; root: string; channel: Channel; owner: string;
+type Startup = { version: 1; platform: "darwin" | "linux"; root: string; owner: string;
   directory: string; label: string; node: string; application: string; args: string[]; environment: Record<string, string> };
 const configPath = (root: string): string => join(root, "startup.json");
 const xml = (s: string): string => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 // systemd specifiers and environment expansion must remain literal, including in paths.
 const unitValue = (s: string): string => '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%") + '"';
 const unitArg = (s: string): string => unitValue(s.replaceAll("$", "$$"));
-function definition(config: Startup, legacy = false): string {
+function definition(config: Startup): string {
   const argv = ["/usr/bin/env", "-i", ...Object.entries(config.environment).map(([key, value]) => `${key}=${value}`),
     config.node, join(config.application, "server/dist/cli.js"), "run", ...config.args];
   if (config.platform === "linux") {
     // WorkingDirectory is a raw path, not a quoted command argument. The trailing
     // slash preserves literal trailing whitespace/backslashes in the INI value.
     const workingDirectory = homedir().replaceAll("%", "%%") + "/";
-    if (!legacy) argv.push("--systemd");
-    const policy = legacy ? "Restart=no\nKillMode=process\nTimeoutStopSec=infinity"
-      : "Restart=on-failure\nRestartSec=5s\nKillMode=mixed\nTimeoutStopSec=30s";
-    return `[Unit]\nDescription=pi-console ${config.channel} (${config.root.replaceAll("%", "%%")})\n\n[Service]\nType=exec\nExecStart=${argv.map(unitArg).join(" ")}\nWorkingDirectory=${workingDirectory}\n${policy}\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
+    argv.push("--systemd");
+    const policy = "Restart=on-failure\nRestartSec=5s\nKillMode=mixed\nTimeoutStopSec=30s";
+    return `[Unit]\nDescription=pi-console (${config.root.replaceAll("%", "%%")})\n\n[Service]\nType=exec\nExecStart=${argv.map(unitArg).join(" ")}\nWorkingDirectory=${workingDirectory}\n${policy}\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(config.label)}</string>\n<key>ProgramArguments</key><array>${argv.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(homedir())}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n<key>StandardOutPath</key><string>${xml(join(config.root, "service.log"))}</string>\n<key>StandardErrorPath</key><string>${xml(join(config.root, "service.log"))}</string>\n</dict></plist>\n`;
 }
@@ -118,19 +116,17 @@ export async function managementLock(root: string): Promise<() => Promise<void>>
 export class ServiceSupervisor {
   private launchdRuns: number | undefined;
   private constructor(readonly config: Startup) {}
-  static async load(root: string, channel: Channel, appRoot: string, directory?: string): Promise<ServiceSupervisor | undefined> {
+  static async load(root: string, appRoot: string, directory?: string): Promise<ServiceSupervisor | undefined> {
     let value: unknown;
     try { value = await privateJson(configPath(root), 64 * 1024); }
     catch (error) { if (missing(error)) return; throw error; }
-    if (!object(value) || value.version !== 1 || value.root !== root || value.channel !== channel
+    if (!object(value) || value.version !== 1 || value.root !== root
       || !["darwin", "linux"].includes(String(value.platform)) || typeof value.owner !== "string"
       || typeof value.directory !== "string" || typeof value.label !== "string" || typeof value.node !== "string"
       || typeof value.application !== "string" || !Array.isArray(value.args) || !value.args.every((arg) => typeof arg === "string")
       || !object(value.environment) || !Object.values(value.environment).every((v) => typeof v === "string")) throw new Error("Invalid startup registration; leaving it untouched");
-    const { owner, application, versions } = await serviceInstallation(appRoot, channel);
-    // Older dev registrations recorded the checkout as owner, but already launch this installation's current link.
-    const legacyDev = channel === "dev" && versions && value.owner.startsWith("dev:/");
-    if (value.application !== application || (value.owner !== owner && !legacyDev)) {
+    const { owner, application } = await serviceInstallation(appRoot);
+    if (value.application !== application || value.owner !== owner) {
       throw new Error(`Startup is registered for ${value.application}; refusing management from ${application}`);
     }
     if (value.platform !== process.platform || directory && resolve(directory) !== value.directory) throw new Error("Startup registration platform/directory differs; refusing management");
@@ -138,14 +134,14 @@ export class ServiceSupervisor {
     await supervisor.assertDefinition(true);
     return supervisor;
   }
-  static async create(options: { root: string; channel: Channel; appRoot: string; binary: string; directory?: string; path?: string; extraArgs: string[] }): Promise<ServiceSupervisor> {
+  static async create(options: { root: string; appRoot: string; binary: string; directory?: string; path?: string; extraArgs: string[] }): Promise<ServiceSupervisor> {
     if (process.platform !== "darwin" && process.platform !== "linux") throw new Error("Startup supports macOS launchd and Linux user-systemd only");
-    const { owner, application } = await serviceInstallation(options.appRoot, options.channel);
+    const { owner, application } = await serviceInstallation(options.appRoot);
     const directory = resolve(options.directory ?? (process.platform === "darwin" ? join(homedir(), "Library/LaunchAgents") : join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "systemd/user")));
     for (const value of [options.root, directory, application, options.binary, ...options.extraArgs]) {
       if (/[\0\r\n]/.test(value)) throw new Error("Supervisor paths/options must not contain NUL/newline characters");
     }
-    const label = `dev.pi-console.${options.channel}.${createHash("sha256").update(options.root).digest("hex").slice(0, 16)}`;
+    const label = `dev.pi-console.${createHash("sha256").update(options.root).digest("hex").slice(0, 16)}`;
     const environment: Record<string, string> = { HOME: homedir(), PATH: options.path ?? process.env.PATH ?? "/usr/bin:/bin", PI_BINARY: await realpath(options.binary) };
     for (const key of ["USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR"]) if (process.env[key]) environment[key] = process.env[key]!;
     for (const key of ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "ALERTER",
@@ -154,9 +150,9 @@ export class ServiceSupervisor {
       if (process.env[key] !== undefined) environment[key] = process.env[key]!;
     }
     if (Object.values(environment).some((v) => /[\0\r\n]/.test(v))) throw new Error("Service environment must not contain NUL/newline characters");
-    const supervisor = new ServiceSupervisor({ version: 1, platform: process.platform, root: options.root, channel: options.channel,
+    const supervisor = new ServiceSupervisor({ version: 1, platform: process.platform, root: options.root,
       owner, directory, label, node: "node", application,
-      args: ["--channel", options.channel, "--root", options.root, ...options.extraArgs], environment });
+      args: ["--root", options.root, ...options.extraArgs], environment });
     await supervisor.validateRuntime();
     await mkdir(directory, { recursive: true });
     const stat = await lstat(directory);
@@ -184,7 +180,7 @@ export class ServiceSupervisor {
       const stat = await file.stat();
       const text = await file.readFile("utf8");
       if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o022
-        || text !== definition(this.config) && !(this.config.platform === "linux" && text === definition(this.config, true))) {
+        || text !== definition(this.config)) {
         throw new Error(`Supervisor definition was changed or is unowned; refusing: ${path}`);
       }
     } finally { await file.close(); }
@@ -200,7 +196,6 @@ export class ServiceSupervisor {
   }
   /** Use the saved PATH/environment, not the managing shell or a resolved Cellar path. */
   async validateRuntime(): Promise<void> {
-    const launcher = this.config.channel === "dev" ? "pi-console-dev" : "pi-console";
     try {
       const { stdout } = await exec("/usr/bin/env", ["-i", ...Object.entries(this.config.environment).map(([key, value]) => `${key}=${value}`),
         this.config.node, "--version"], { cwd: homedir() });
@@ -209,7 +204,7 @@ export class ServiceSupervisor {
         throw new Error(`Node >=22.19.0 required; found ${stdout.trim() || "no version"}`);
       }
     } catch (cause) {
-      throw new Error(`Startup Node (${this.config.node}) is unavailable or unsupported with the saved PATH (${this.config.environment.PATH}). ${(cause as Error).message}\nRestore Node or explicitly recreate startup registration with ${launcher} server disable followed by server enable (use the same --root ${shellQuote(this.config.root)}). Saved history is preserved; disable refuses active work unless explicitly forced.`, { cause });
+      throw new Error(`Startup Node (${this.config.node}) is unavailable or unsupported with the saved PATH (${this.config.environment.PATH}). ${(cause as Error).message}\nRestore Node or explicitly recreate startup registration with pi-console server disable followed by server enable (use the same --root ${shellQuote(this.config.root)}). Saved history is preserved; disable refuses active work unless explicitly forced.`, { cause });
     }
   }
   private async launchdStatus(): Promise<string | undefined> {
@@ -249,7 +244,7 @@ export class ServiceSupervisor {
       "--property=UMask=0077", `--property=WorkingDirectory=${appRoot}`,
       `--property=StandardOutput=append:${join(config.root, "service.log")}`, "--property=StandardError=inherit",
       "--", "/usr/bin/env", "-i", ...Object.entries(config.environment).map(([key, value]) => `${key}=${value}`),
-      config.node, worker, config.root, config.channel, appRoot], { env: await systemdEnvironment() });
+      config.node, worker, config.root, appRoot], { env: await systemdEnvironment() });
   }
   private async running(): Promise<boolean> {
     if (!await this.loaded()) return false;

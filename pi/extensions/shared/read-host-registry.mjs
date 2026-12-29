@@ -35,17 +35,16 @@ export function peerEndpoint(value) {
 	return url.origin;
 }
 
-function registryPath(channel) {
-	if (channel !== "stable" && channel !== "dev") throw new Error("Invalid frontend channel");
+function registryPath() {
 	const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	if (!isAbsolute(config)) throw new Error("XDG_CONFIG_HOME must be absolute");
-	return join(config, "pi-console", channel === "dev" ? "hosts-dev.yaml" : "hosts.yaml");
+	return join(config, "pi-console", "hosts.yaml");
 }
 
-function pinsPath(channel) {
+function pinsPath() {
 	const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
 	if (!isAbsolute(state)) throw new Error("XDG_STATE_HOME must be absolute");
-	return join(state, "pi-console", "frontend", channel, "host-identities.json");
+	return join(state, "pi-console", "frontend", "host-identities.json");
 }
 const pinKeyFor = (remote, root) => remote === undefined && root === undefined ? "local"
 	: "endpoint:" + digest(JSON.stringify([remote || "", root || ""]));
@@ -65,8 +64,8 @@ function registryDocument(source) {
 	return document;
 }
 
-function hostEntries(channel) {
-	const source = load(registryPath(channel), false);
+function hostEntries() {
+	const source = load(registryPath(), false);
 	let data = { hosts: [] };
 	if (source !== undefined) data = registryDocument(source).toJS();
 	if (!mapping(data) || (data.version !== undefined && data.version !== 1) || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
@@ -83,14 +82,14 @@ function hostEntries(channel) {
 }
 
 /** Server startup needs the local role, not the frontend's saved identity pins. */
-export function localProjectHub(channel) {
-	return hostEntries(channel).local?.hub === true;
+export function localProjectHub() {
+	return hostEntries().local?.hub === true;
 }
 
 /** Read-only counterpart of frontend-store/service-hosts. Reload on every call. */
-export function readHostRegistry(channel, includeLocal = false) {
-	const { hosts, local } = hostEntries(channel);
-	const pinsSource = load(pinsPath(channel), true);
+export function readHostRegistry(includeLocal = false) {
+	const { hosts, local } = hostEntries();
+	const pinsSource = load(pinsPath(), true);
 	const pins = pinsSource === undefined ? {} : JSON.parse(pinsSource);
 	if (!mapping(pins) || Object.entries(pins).some(([key, identity]) => !/^(local|endpoint:[a-f0-9]{64})$/.test(key)
 		|| typeof identity !== "string" || !/^[\w-]{1,128}$/.test(identity))) {
@@ -138,15 +137,15 @@ export function readHostRegistry(channel, includeLocal = false) {
 }
 
 /** Explicit identity replacement only, after the owner has revoked TLS trust. */
-export function clearPeerIdentity(channel, endpoint) {
-	const path = realpathSync(registryPath(channel));
+export function clearPeerIdentity(endpoint) {
+	const path = realpathSync(registryPath());
 	locked(path, (replace) => {
 		const document = registryDocument(readFileSync(path, "utf8"));
 		const entries = document.toJS().hosts;
 		const matches = entries.flatMap((host, index) => host.remote !== undefined && peerEndpoint(host.remote) === endpoint ? [index] : []);
 		if (matches.length !== 1) throw new Error("Expected one registered remote endpoint before resetting its identity");
 		const [index] = matches;
-		const path = pinsPath(channel);
+		const path = pinsPath();
 		if (load(path, true) !== undefined) locked(path, (replace) => {
 			const pins = JSON.parse(load(path, true));
 			if (!mapping(pins)) throw new Error("Invalid saved host identities");

@@ -12,9 +12,9 @@ import { CommandError, type CommandReceipt, type StoredCommand } from "./session
 import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
 import { validEffectiveTitle } from "./session-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
-  readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
+  readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession } from "./catalog-storage.js";
 import { Schedules } from "./schedules.js";
-export type { CatalogSession, Channel } from "./catalog-storage.js";
+export type { CatalogSession } from "./catalog-storage.js";
 
 export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
 
@@ -38,7 +38,7 @@ export class SessionCatalog {
   private checkpointBytes = 0;
   private transactionBytes = 0;
 
-  private constructor(readonly root: string, readonly channel: Channel, readonly hostId: string,
+  private constructor(readonly root: string, readonly hostId: string,
     readonly epoch: string, private readonly db: DatabaseSync, private readonly lock: FileHandle,
     private readonly lifetime: { close(): void }) { this.schedules = new Schedules(db); }
 
@@ -46,8 +46,7 @@ export class SessionCatalog {
 
   get processRegistry(): string { return join(this.root, "processes.sqlite"); }
 
-  static async open(options: { root: string; channel: Channel; appRoot: string; systemdUnit?: string }): Promise<SessionCatalog> {
-    if (options.channel !== "stable" && options.channel !== "dev") throw new Error("Unknown service channel");
+  static async open(options: { root: string; appRoot: string; systemdUnit?: string }): Promise<SessionCatalog> {
     if (!isAbsolute(options.root) || !isAbsolute(options.appRoot)) throw new Error("Service roots must be absolute host paths");
     await privateDirectory(options.root);
     const root = await realpath(options.root);
@@ -55,8 +54,8 @@ export class SessionCatalog {
     const lifetime = ownerLease(root);
     let lock: FileHandle;
     try {
-      const owned = [...new Set([...await catalogOwnerEpochs(root, options.channel), ...unreconciledEpochs(join(root, "processes.sqlite"))])];
-      if (owned.length) throw new Error(`Ownership remains from interrupted service epoch(s): ${owned.join(", ")}. \nRun explicit recovery: ${reconcileCommand(options.channel, root)}\nDo not delete ${lockPath}.`);
+      const owned = [...new Set([...await catalogOwnerEpochs(root), ...unreconciledEpochs(join(root, "processes.sqlite"))])];
+      if (owned.length) throw new Error(`Ownership remains from interrupted service epoch(s): ${owned.join(", ")}. \nRun explicit recovery: ${reconcileCommand(root)}\nDo not delete ${lockPath}.`);
       lock = await open(lockPath, "wx", 0o600);
     }
     catch (error) {
@@ -65,7 +64,7 @@ export class SessionCatalog {
         let owner = "unknown checkout";
         try { const value = await privateJson(lockPath, 16384); if (object(value) && typeof value.appRoot === "string") owner = value.appRoot; }
         catch { /* Unreadable claims still block replacement. */ }
-        throw new Error(`Service owner lock remains: ${lockPath} (${owner}).\nRun explicit recovery: ${reconcileCommand(options.channel, root)}\nDo not delete the lock. No replacement started.`);
+        throw new Error(`Service owner lock remains: ${lockPath} (${owner}).\nRun explicit recovery: ${reconcileCommand(root)}\nDo not delete the lock. No replacement started.`);
       }
       throw error;
     }
@@ -77,11 +76,11 @@ export class SessionCatalog {
       await lock.writeFile(claim);
       await lock.sync();
       await syncDirectory(root);
-      beginEpoch(join(root, "processes.sqlite"), epoch, { claim, owner: (await serviceInstallation(options.appRoot, options.channel)).owner });
+      beginEpoch(join(root, "processes.sqlite"), epoch, { claim, owner: (await serviceInstallation(options.appRoot)).owner });
       await privateDirectory(join(root, "sessions"));
       await privateDirectory(join(root, "workspaces"));
-      const { db, hostId } = await openStorage(root, options.channel, () => { retainClaim = true; });
-      catalog = new SessionCatalog(root, options.channel, hostId, epoch, db, lock, lifetime);
+      const { db, hostId } = await openStorage(root, () => { retainClaim = true; });
+      catalog = new SessionCatalog(root, hostId, epoch, db, lock, lifetime);
       await catalog.recover();
       await catalog.backfillMetadata();
       return catalog;

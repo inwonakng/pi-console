@@ -7,7 +7,7 @@ const command = document.getElementById("pair-command");
 const copyStatus = document.getElementById("pair-copy-status");
 let unlocked = false, reloading = false, checking;
 
-command.textContent = `${page.dataset.piChannel === "dev" ? "pi-console-dev" : "pi-console"} server pair-browser`;
+command.textContent = "pi-console server pair-browser";
 document.getElementById("pair-copy").addEventListener("click", async () => {
   copyStatus.textContent = "";
   try {
@@ -130,6 +130,4 @@ document.addEventListener("visibilitychange", () => {
   if (unlocked && document.hidden) lock();
   else resume();
 });
-// Discard the old persistent copy of session names, working directories and project metadata.
-try { localStorage.removeItem(`pi-console:${page.dataset.piChannel}:project-discovery`); } catch { /* Storage unavailable. */ }
 void initialize();

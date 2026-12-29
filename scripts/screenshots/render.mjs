@@ -98,8 +98,8 @@ async function terminal(browser, [input, output, cols, rows]) {
   await page.close();
 }
 
-async function web(browser, [url, outDir, count, title, app, demo, channel]) {
-  if (!/^https:\/\/127\.0\.0\.1:\d+\/$/.test(url) || !["dev", "stable"].includes(channel)
+async function web(browser, [url, outDir, count, title, app, demo]) {
+  if (!/^https:\/\/127\.0\.0\.1:\d+\/$/.test(url)
     || !existsSync(join(demo, ".pi-console-screenshots"))) throw new Error("Web capture requires the isolated loopback demo service");
   const page = await browser.newPage({
     deviceScaleFactor: 3,
@@ -113,7 +113,7 @@ async function web(browser, [url, outDir, count, title, app, demo, channel]) {
   await display.waitFor({ state: "visible" });
   const code = await display.textContent();
   const { LocalClient } = await import(pathToFileURL(join(app, "server/dist/local-client.js")));
-  const { client, hello } = await LocalClient.open(join(demo, ".local/state/pi-console/service", channel), channel);
+  const { client, hello } = await LocalClient.open(join(demo, ".local/state/pi-console/service"));
   try {
     const origin = new URL(url).origin;
     if (hello.network?.port !== Number(new URL(url).port) || (await client.request("browser.pair.preview", { code })).origin !== origin) {

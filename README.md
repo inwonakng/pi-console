@@ -114,7 +114,7 @@ Install these before starting (both installers check versions and required capab
   (`tree-sitter generate` and `tree-sitter build`; install through a package manager, not npm).
 - On Linux, `bubblewrap` and `socat` for command sandboxing.
 
-Pi >=1.3.0 is required only to start a local server or run `pi-stable`/`pi-dev`.
+Pi >=1.3.0 is required only to start a local server.
 Both install modes include the server components without requiring Pi. Install Pi
 later without reinstalling pi-console. Pairing requires a local server on both
 machines. Server startup discovers `pi` on PATH and fails if it is missing or too old.
@@ -148,10 +148,9 @@ A local launch ensures the independent service and starts a conversation worker 
 the invocation directory while you compose. The server accepts the first message
 even during startup. Closing an unused window stops and deletes its empty session;
 after work is accepted, closing Neovim leaves the conversation running.
-Every service also listens on all IPv4 interfaces, port `8444` for stable or `8443`
-for dev by default.
+Every service also listens on all IPv4 interfaces, port `8443` by default.
 Register each machine on the other using `:PiHosts`, then [pair the hosts](docs/USAGE.md#pair-hosts).
-Connect with `pi-console --remote https://HOST:8444`; `pi-console server status`
+Connect with `pi-console --remote https://HOST:8443`; `pi-console server status`
 reports candidate URLs. Use `server start/restart/enable --port PORT` for another port.
 Only pair hosts you trust to run commands as your user and approve browsers.
 
@@ -161,11 +160,9 @@ serving machine, use `:PiHosts` to [pair a browser or Home Screen app](web/READM
 `pi-console --overview` and `--sidebar` create no conversation. Use `--resume ID`
 to attach to a live conversation or restart a stopped one.
 
-The installer also adds `pi-stable`, which runs Pi's terminal UI directly with the
-same bundled extensions. Your regular `pi` command is unchanged.
+Your regular `pi` command is unchanged.
 
-Run the install command again to update. New frontends/TUIs use the selected
-runtime. A running service, including conversations created after the update,
+Run the install command again to update. New frontends use the selected runtime. A running service, including conversations created after the update,
 keeps its pinned runtime until an explicit guarded restart. The installer builds
 the service/bridge using locked dependencies and never starts or restarts a service.
 For a specific release or a development checkout, see
@@ -179,7 +176,7 @@ pi-console server start
 ```
 
 Server-only mode needs no Neovim, tmux, fzf, Cargo or Tree-sitter tooling. It includes
-the service, bridge and bundled extensions; `pi-stable` remains a direct Pi TUI.
+the service, bridge and bundled extensions.
 Updates without a mode flag preserve the selected mode; use `--full` to switch back.
 A full client can open a service conversation with `pi-console --resume ID`. See
 [service usage](server/README.md) for private profiles and remote setup.

@@ -19,7 +19,7 @@ function M.open(target, event)
 		for finish in pairs(connection.active) do finish() end
 		connection.active = {}
 	end
-	local args = { "node", vim.fs.joinpath(vim.g.pi_console_root, "server/dist/bridge.js"), "--channel", vim.env.PI_CONSOLE_CHANNEL or "stable" }
+	local args = { "node", vim.fs.joinpath(vim.g.pi_console_root, "server/dist/bridge.js") }
 	if target.remote then
 		vim.list_extend(args, { "--remote", target.remote })
 	elseif target.root then vim.list_extend(args, { "--root", target.root }) end

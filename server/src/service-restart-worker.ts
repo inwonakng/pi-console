@@ -20,19 +20,19 @@ if (process.send) {
 } else {
   // A transient systemd service reads the already-durable request, without IPC
   // or a second payload file, and survives cleanup of the main service cgroup.
-  const [root, channel, appRoot] = process.argv.slice(2);
-  if (!root || !isAbsolute(root) || !appRoot || !isAbsolute(appRoot) || !["stable", "dev"].includes(channel ?? "")) {
+  const [root, appRoot] = process.argv.slice(2);
+  if (!root || !isAbsolute(root) || !appRoot || !isAbsolute(appRoot)) {
     throw new Error("Invalid restart coordinator arguments");
   }
   const receipt = await readRestart(root);
   if (!receipt || receipt.status !== "accepted") throw new Error("No accepted restart request");
-  await restart({ options: { root, channel: channel as "stable" | "dev", appRoot, binary: process.env.PI_BINARY ?? "" }, receipt });
+  await restart({ options: { root, appRoot, binary: process.env.PI_BINARY ?? "" }, receipt });
 }
 
 async function restart({ options, receipt }: { options: HostOwnerOptions & { root: string }; receipt: RestartReceipt }): Promise<void> {
   try {
     // Resolve on the target machine, never from a frontend-supplied path.
-    const { application } = await serviceInstallation(options.appRoot, options.channel);
+    const { application } = await serviceInstallation(options.appRoot);
     const appRoot = await realpath(application);
     const selectedBuild = await serviceBuild(appRoot);
     const outcome = await manageService("restart", { ...options, appRoot }, {

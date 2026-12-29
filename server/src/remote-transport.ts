@@ -11,7 +11,6 @@ import { MAX_REQUEST } from "./local-protocol.js";
 import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { webRelay } from "./web-relay.js";
 import type { WebPushNotifications } from "./web-push.js";
-import type { Channel } from "./session-catalog.js";
 import { defaultRoot } from "./service-paths.js";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic } from "./connection-diagnostics.js";
 import { PeerTrust, peerFingerprint } from "./peer-trust.js";
@@ -61,8 +60,7 @@ async function browserPair(request: IncomingMessage, response: ServerResponse, d
   }
 }
 
-export function listenerPort(value?: string | number, channel: Channel = "stable"): number {
-  value ??= channel === "stable" ? 8444 : 8443;
+export function listenerPort(value: string | number = 8443): number {
   if (!/^\d+$/.test(String(value)) || !Number.isInteger(Number(value)) || Number(value) < 1 || Number(value) > 65535) {
     throw new Error("Port must be an integer between 1 and 65535");
   }
@@ -92,9 +90,9 @@ export class RemoteListener {
   constructor(private readonly port: number, trust: PeerTrust, pairing: PeerPairing,
     connection: (stream: Duplex, onDetach: (detach: (error?: Error) => void) => void, connectionId: string,
       diagnostics: ConnectionDiagnostics, access?: PeerAccess) => Promise<void>,
-    web?: { root: string; serviceRoot: string; channel: Channel; hostId: string;
+    web?: { root: string; serviceRoot: string; hostId: string;
       devices: BrowserDevices; push: WebPushNotifications },
-    bash?: { hostId: string; available: () => boolean; run: Parameters<typeof acceptPeerBash>[4] }) {
+    bash?: { hostId: string; available: () => boolean; run: Parameters<typeof acceptPeerBash>[3] }) {
     // Load the fixed asset set at startup; never resolve request paths on disk.
     const assets = new Map<string, { body: Buffer; type: string }>();
     const previewFramePath = "/html-preview-frame.html";
@@ -121,7 +119,6 @@ export class RemoteListener {
         ["/apple-touch-icon.png", "apple-touch-icon.png", "image/png"],
       ]) {
         let body = readFileSync(join(web.root, file));
-        if (path === "/") body = Buffer.from(body.toString("utf8").replace("{{PI_CONSOLE_CHANNEL}}", web.channel));
         // Inline only the shared, trusted CSS. Preview markup cannot fetch any stylesheet.
         if (path === previewFramePath) {
           body = Buffer.from(body.toString("utf8").replace("{{PI_CONSOLE_PREVIEW_CSS}}", () => previewCss.toString("utf8")));
@@ -156,15 +153,15 @@ export class RemoteListener {
           response.writeHead(405, { Allow: "GET", Connection: "close" }); response.end(); return;
         }
         try {
-          const registry = readHostRegistry(web.channel);
-          const local = registry.find(host => !host.remote && resolve(host.root ?? defaultRoot(web.channel)) === resolve(web.serviceRoot));
+          const registry = readHostRegistry();
+          const local = registry.find(host => !host.remote && resolve(host.root ?? defaultRoot()) === resolve(web.serviceRoot));
           const hosts = [{ key: "local", alias: local?.alias ?? "localhost", enabled: true, hostId: web.hostId, stream: "/v1/stream" },
             ...registry.filter((host) => host.remote !== undefined
-              || resolve(host.root ?? defaultRoot(web.channel)) !== resolve(web.serviceRoot))
+              || resolve(host.root ?? defaultRoot()) !== resolve(web.serviceRoot))
               .map(({ key, alias, enabled, hostId }) =>
               ({ key, alias, enabled, hostId, stream: `/v1/hosts/${key}/stream` }))];
           const clientAddress = request.socket.remoteAddress?.replace(/^::ffff:/, "");
-          const body = JSON.stringify({ channel: web.channel, hosts, clientAddress });
+          const body = JSON.stringify({ hosts, clientAddress });
           response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body),
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
           response.end(body);
@@ -230,7 +227,7 @@ export class RemoteListener {
         try { this.bash.handleUpgrade(request, socket, head, ws => {
           request.socket.setTimeout(0);
           this.bashCalls++;
-          acceptPeerBash(ws, trust.channel, bash.hostId, allowed, bash.run, () => { this.bashCalls--; });
+          acceptPeerBash(ws, bash.hostId, allowed, bash.run, () => { this.bashCalls--; });
         }); } catch { socket.destroy(); }
         return;
       }
@@ -239,7 +236,7 @@ export class RemoteListener {
       const browser = web && origin && origin === browserOrigin(request.headers.host) ? web.devices.authorize(request.headers.cookie, origin) : undefined;
       if (web && origin && origin === browserOrigin(request.headers.host) && !browser && (relayKey || request.url === "/v1/stream")) { deny(true); return; }
       if (browser && web && relayKey) {
-        try { target = readHostRegistry(web.channel).find((host) => host.key === relayKey && host.enabled); }
+        try { target = readHostRegistry().find((host) => host.key === relayKey && host.enabled); }
         catch { /* Invalid or inaccessible configuration fails closed. */ }
       }
       if (!(request.url === "/v1/stream" && (peer || browser) || target) || this.peers.size + this.upgrading >= 32) { deny(); return; }
@@ -271,7 +268,7 @@ export class RemoteListener {
         const peer = { detach: (_error?: Error) => undefined as void, diagnostics, deviceId: browser?.id };
         this.peers.set(stream, peer);
         const connected = target && web
-          ? webRelay(stream, target, web.channel, web.serviceRoot, (detach) => { peer.detach = detach; }, diagnostics)
+          ? webRelay(stream, target, web.serviceRoot, (detach) => { peer.detach = detach; }, diagnostics)
           : connection(stream, (detach) => { peer.detach = detach; }, connectionId, diagnostics, access);
         let rejected = false;
         void connected

@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { assertOwnSettings, gitAsync } from "../../pi/extensions/shared/git-sandbox.mjs";
 import { serviceBuild, serviceInstallation } from "./service-paths.js";
-import type { Channel } from "./session-catalog.js";
 
 const exec = promisify(execFile);
 const repository = "https://github.com/inwonakng/pi-console.git";
@@ -14,7 +13,7 @@ const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) =
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try { return (await exec("git", args, { cwd, env })).stdout.trim(); }
-  catch { throw new Error(`git ${args[0]} failed. Check the dev checkout or service access to the upstream.`); }
+  catch { throw new Error(`git ${args[0]} failed. Check the checkout or service access to the upstream.`); }
 }
 
 async function release(root: string) {
@@ -31,16 +30,16 @@ async function release(root: string) {
 }
 
 async function cleanBranch(cwd: string) {
-  if (await git(cwd, "rev-parse", "--show-toplevel") !== cwd) throw new Error("Dev checkout root changed");
+  if (await git(cwd, "rev-parse", "--show-toplevel") !== cwd) throw new Error("Checkout root changed");
   assertOwnSettings(cwd); // the fetch and merge after this run outside the sandbox
   // Status runs the filters that the repository's settings name.
   const { status, stdout } = await gitAsync(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], { root: cwd, may: ["store"] }, { env });
-  if (status !== 0) throw new Error("git status failed. Check the dev checkout.");
+  if (status !== 0) throw new Error("git status failed. Check the checkout.");
   if (stdout.length) {
-    throw new Error("Dev checkout has uncommitted changes. Commit and push or clean it first.");
+    throw new Error("Checkout has uncommitted changes. Commit and push or clean it first.");
   }
   const branch = await git(cwd, "branch", "--show-current");
-  if (!branch) throw new Error("Dev checkout has a detached HEAD");
+  if (!branch) throw new Error("Checkout has a detached HEAD");
   return { branch, head: await git(cwd, "rev-parse", "HEAD") };
 }
 
@@ -49,14 +48,14 @@ async function upstream(cwd: string) {
   const format = "%(upstream:remotename) %(upstream:remoteref) %(upstream)";
   const [remote, source, tracking] = (await git(cwd, "for-each-ref", `--format=${format}`, `refs/heads/${branch}`)).split(" ");
   if (!remote || remote === "." || !source?.startsWith("refs/heads/") || !tracking?.startsWith("refs/remotes/")) {
-    throw new Error("Set a remote upstream for the dev branch first");
+    throw new Error("Set a remote upstream for the branch first");
   }
   // Services don't inherit the user's SSH agent. Fetch public GitHub checkouts over HTTPS.
   const url = (await git(cwd, "remote", "get-url", "--", remote)).replace(/^(git@github\.com:|ssh:\/\/git@github\.com\/)/, "https://github.com/");
-  if (!url.startsWith("https://")) throw new Error("Dev updates need an HTTPS or GitHub upstream");
+  if (!url.startsWith("https://")) throw new Error("Nightly updates need an HTTPS or GitHub upstream");
   await git(cwd, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", url, `+${source}:${tracking}`);
   const commit = await git(cwd, "rev-parse", tracking);
-  if (await git(cwd, "merge-base", head, commit) !== head) throw new Error("Unpushed or diverged dev commits. Resolve and push first.");
+  if (await git(cwd, "merge-base", head, commit) !== head) throw new Error("Unpushed or diverged commits. Resolve and push first.");
   return { branch, head, commit, tag: "" };
 }
 
@@ -68,17 +67,17 @@ async function marker(path: string) {
 }
 
 /** Only this host chooses the source, revision, installation and command paths. */
-export async function planInstall(appRoot: string, channel: Channel) {
-  const { application, versions } = await serviceInstallation(appRoot, channel);
+export async function planInstall(appRoot: string) {
+  const { application, versions } = await serviceInstallation(appRoot);
   if (!versions) throw new Error("Updates require a managed installation");
   const root = dirname(versions), selected = await realpath(application);
   const current = await marker(selected);
-  const dev = channel === "dev";
-  if (current.channel !== channel || !isAbsolute(current.bin) || !sha.test(current.commit)
-    || !["full", "server-only"].includes(current.mode) || (dev ? !isAbsolute(current.checkout) : current.source !== repository)) {
+  const nightly = current.channel === "nightly";
+  if (!["nightly", "stable"].includes(current.channel) || !isAbsolute(current.bin) || !sha.test(current.commit)
+    || !["full", "server-only"].includes(current.mode) || (nightly ? !isAbsolute(current.checkout) : current.source !== repository)) {
     throw new Error("Missing installation metadata. Reinstall manually first.");
   }
-  const checkout = dev ? await upstream(current.checkout) : undefined;
+  const checkout = nightly ? await upstream(current.checkout) : undefined;
   const { commit, tag } = checkout ?? await release(root);
   if (!sha.test(commit)) throw new Error("Invalid upstream commit");
   const running = await marker(appRoot);
@@ -89,13 +88,13 @@ export async function planInstall(appRoot: string, channel: Channel) {
       if (await realpath(application) !== selected) throw new Error("Selected installation changed. Check again.");
       if (checkout) {
         const { branch, head } = await cleanBranch(current.checkout);
-        if (branch !== checkout.branch || head !== checkout.head) throw new Error("Dev checkout changed. Check again.");
+        if (branch !== checkout.branch || head !== checkout.head) throw new Error("Checkout changed. Check again.");
         if (head !== commit) await git(current.checkout, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit);
       }
-      const script = join(selected, "scripts", dev ? "install-dev.sh" : "install.sh");
+      const script = join(selected, "scripts/install.sh");
       try {
-        await exec("bash", dev ? [script] : [script, "--version", tag], { cwd: root, env: { ...env,
-          [dev ? "PI_CONSOLE_DEV_INSTALL_DIR" : "PI_CONSOLE_INSTALL_DIR"]: root, PI_CONSOLE_BIN_DIR: current.bin,
+        await exec("bash", [script, ...(nightly ? ["--nightly"] : ["--version", tag])], { cwd: root, env: { ...env,
+          PI_CONSOLE_INSTALL_DIR: root, PI_CONSOLE_BIN_DIR: current.bin,
           PI_CONSOLE_UPDATE_COMMIT: commit, PI_CONSOLE_UPDATE_CHECKOUT: current.checkout } });
       } catch (error) {
         const log = (error as { stderr?: string }).stderr?.match(/Full installation log: (.+)/)?.[1];
@@ -103,8 +102,8 @@ export async function planInstall(appRoot: string, channel: Channel) {
       }
       const next = await realpath(application);
       const build = await marker(next);
-      if (dirname(next) !== versions || build.channel !== channel || build.mode !== current.mode || build.commit !== commit
-        || build.dirty || !dev && build.ref !== tag) throw new Error("Installed build does not match the target");
+      if (dirname(next) !== versions || build.channel !== current.channel || build.mode !== current.mode || build.commit !== commit
+        || build.dirty || !nightly && build.ref !== tag) throw new Error("Installed build does not match the target");
       return serviceBuild(next);
     },
   };

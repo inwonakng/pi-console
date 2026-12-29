@@ -8,8 +8,6 @@ import { setupProjects, projectMessageLabel, projectName, projectProblems } from
 import { buildHistoryTree, historyText, historyTitle, historyView, isTurn } from "./history-tree.js";
 
 const $ = id => document.getElementById(id);
-const channel = document.documentElement.dataset.piChannel;
-$("channel").textContent = channel;
 const text = (tag, value, className) => {
   const node = document.createElement(tag);
   node.textContent = value ?? "";
@@ -138,7 +136,7 @@ const expandedSubagents = new Set(), expandedProblems = new Set();
 let showArchived = false, openingProject = null;
 // Key of the sessions without a project, in the page and in the saved layout.
 const noProject = "";
-const layoutKey = `pi-console:${channel}:project-layout`;
+const layoutKey = "pi-console:project-layout";
 function readLocal(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
@@ -611,7 +609,7 @@ async function hostCommand(host, operation, payload) {
   return receipt.result.sessionId;
 }
 function sameOwner(host, value) {
-  return value?.hostId === host.hello.hostId && value?.serviceEpoch === host.hello.serviceEpoch && value?.channel === channel;
+  return value?.hostId === host.hello.hostId && value?.serviceEpoch === host.hello.serviceEpoch;
 }
 function setSummaries(host, value) {
   if (!sameOwner(host, value) || !Array.isArray(value.sessions)) {
@@ -658,7 +656,7 @@ function connectHost(host, automatic = false) {
   renderOverview();
   host.connectPromise = (async () => {
     try {
-      const hello = await next.connect(channel, host.stream, host.hostId);
+      const hello = await next.connect(host.stream, host.hostId);
       if (!current()) { next.close(undefined, "host_setup_failed"); return; }
       // Remember identity for this page even when the registry has no saved pin.
       host.hostId = hello.hostId;
@@ -693,7 +691,7 @@ async function connectAll() {
     const response = await browserFetch("/v1/hosts");
     if (!response.ok) throw new Error(`Could not read registered hosts (${response.status}).`);
     const registry = await response.json();
-    if (registry.channel !== channel || !Array.isArray(registry.hosts)) throw new Error("Invalid host registry or channel.");
+    if (!Array.isArray(registry.hosts)) throw new Error("Invalid host registry.");
     controllerLabel = registry.clientAddress ? `webui@${registry.clientAddress}` : "webui";
     const previous = hosts;
     hosts = registry.hosts.map(target => {
@@ -750,7 +748,8 @@ async function updateHosts() {
     await connectAll();
     const enabled = hosts.filter(registered);
     if (!enabled.length) throw new Error("No enabled hosts.");
-    let target;
+    // Stable hosts follow the latest release and nightly hosts their checkout's upstream.
+    const revisions = new Map();
     for (const host of enabled) {
       currentHost = host;
       status.textContent = `Checking ${host.alias}...`;
@@ -759,32 +758,33 @@ async function updateHosts() {
       const client = new ServiceClient(() => {}, connectionDiagnostics(host, "host"));
       const peer = { host, client };
       peers.push(peer);
-      const hello = await client.connect(channel, host.stream, host.hostId);
+      const hello = await client.connect(host.stream, host.hostId);
       if (!hello.capabilities.includes("service.install") || !hello.capabilities.includes("service.restart")) {
         throw new Error("Update and restart this server manually to enable web updates.");
       }
       const { hostId, serviceEpoch } = hello;
       peer.install = action => client.request("service.install", { hostId, serviceEpoch, action, confirmed: action === "install" }, 600000);
       const preview = await peer.install("check");
-      if (!/^[a-f0-9]{40}$/.test(preview.commit) || (channel === "dev" ? preview.tag !== "" : !/^v\d+(\.\d+)+$/.test(preview.tag))) {
+      if (!/^[a-f0-9]{40}$/.test(preview.commit) || (preview.tag !== "" && !/^v\d+(\.\d+)+$/.test(preview.tag))) {
         throw new Error("Invalid update target.");
       }
-      target ??= preview;
-      if (preview.commit !== target.commit || preview.tag !== target.tag) throw new Error("Hosts resolved different revisions. Check their upstreams.");
+      const kind = preview.tag ? "stable" : "nightly";
+      if ((revisions.get(kind) ?? preview.commit) !== preview.commit) throw new Error("Hosts resolved different revisions. Check their upstreams.");
+      revisions.set(kind, preview.commit);
+      peer.version = preview.tag || preview.commit.slice(0, 10);
       peer.current = preview.upToDate === true;
     }
     if (new Set(enabled.map(host => host.hostId)).size !== enabled.length) throw new Error("Duplicate server in Hosts.");
     // Restart the web server last: it carries all the other hosts' connections.
     const targets = peers.filter(peer => !peer.current).sort((a, b) => Number(a.host.key === "local") - Number(b.host.key === "local"));
     if (!targets.length) { status.textContent = "All enabled hosts are up to date."; return; }
-    const version = target.tag || target.commit.slice(0, 10);
-    if (!confirm(`Update and restart ${targets.map(peer => peer.host.alias).join(", ")} to ${version} [${channel}]?\nIdle sessions will be saved and stopped. Active work won't be interrupted.`)) {
+    if (!confirm(`Update and restart ${targets.map(peer => `${peer.host.alias} to ${peer.version}`).join(", ")}?\nIdle sessions will be saved and stopped. Active work won't be interrupted.`)) {
       status.textContent = "Update cancelled.";
       return;
     }
     for (const peer of targets) {
       currentHost = peer.host;
-      status.textContent = `Installing ${version} on ${peer.host.alias}...`;
+      status.textContent = `Installing ${peer.version} on ${peer.host.alias}...`;
       peer.buildId = (await peer.install("install")).buildId;
       if (!peer.buildId || typeof peer.buildId !== "string") throw new Error("Missing installed build ID.");
     }
@@ -800,7 +800,7 @@ async function updateHosts() {
       if (!hostOnline(host) || !sameOwner(host, client.hello)) throw new Error("Host changed before restart. Check again.");
       await restartHost(host, false, buildId);
     }
-    status.textContent = `Updated to ${version}. Save any drafts before reloading the page.`;
+    status.textContent = `Updated ${targets.map(peer => peer.host.alias).join(", ")}. Save any drafts before reloading the page.`;
     notice(status.textContent);
   } catch (error) {
     status.textContent = `${currentHost ? currentHost.alias + ": " : ""}${error.message}`;
@@ -813,7 +813,7 @@ async function updateHosts() {
 async function restartHost(host, force = false, expectedBuild) {
   if (host.restarting || !host.connected) throw new Error("Host unavailable for restart.");
   const connection = host.client, hello = host.hello;
-  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias} [${channel}]?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved sessions stay stopped. Installation and frontend restart are separate.`)) return;
+  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved sessions stay stopped. Installation and frontend restart are separate.`)) return;
   if (!host.connected || host.client !== connection || host.hello.serviceEpoch !== hello.serviceEpoch) throw new Error("Host connection changed; select restart again.");
   const query = { id: requestId(), serviceEpoch: hello.serviceEpoch };
   host.restarting = true;
@@ -3558,7 +3558,7 @@ function createConversation(host, row) {
         client = reconnectingClient = next;
         grant = null;
         attachment = null;
-        const nextHello = await next.connect(channel, target.stream, identity);
+        const nextHello = await next.connect(target.stream, identity);
         if (!current() || next.closed || !attachable()) { next.close(undefined, "session_disposed"); return; }
         if (controlIntent && (controlIntent.hostId !== nextHello.hostId || controlIntent.serviceEpoch !== nextHello.serviceEpoch)) clearControlIntent();
         hello = nextHello;

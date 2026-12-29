@@ -3,7 +3,6 @@ import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/share
 import { LocalClient } from "./local-client.js";
 import { identifier } from "./host-commands.js";
 import { object } from "./pi-records.js";
-import type { Channel } from "./session-catalog.js";
 import type { OriginNotification } from "./host-owner.js";
 
 type Follower = {
@@ -23,7 +22,7 @@ export class RemoteNotifications {
   private timer?: NodeJS.Timeout;
   private registryError?: string;
 
-  constructor(private readonly channel: Channel, private readonly hostId: string,
+  constructor(private readonly hostId: string,
     private readonly onNotification: (event: OriginNotification) => void, private readonly sourceRoot: string) {}
 
   start(): void {
@@ -55,7 +54,7 @@ export class RemoteNotifications {
   private refresh(): void {
     let targets: RegisteredHost[];
     try {
-      targets = readHostRegistry(this.channel).filter((host) => host.enabled && host.remote);
+      targets = readHostRegistry().filter((host) => host.enabled && host.remote);
       this.registryError = undefined;
     } catch (error) {
       // Invalid configuration must revoke existing subscriptions, not leave stale targets active.
@@ -98,7 +97,7 @@ export class RemoteNotifications {
       follower.error = error.message;
     };
     try {
-      const { client, hello } = await LocalClient.openRemote(follower.target.remote!, this.channel, (record) => {
+      const { client, hello } = await LocalClient.openRemote(follower.target.remote!, (record) => {
         if (!this.current(follower) || failed) return;
         if (record.type === "disconnected") { fail(new Error(String(record.message))); return; }
         if (record.type !== "desktop_notification") return;

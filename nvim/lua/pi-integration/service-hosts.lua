@@ -17,7 +17,6 @@ local function same_endpoint(a, b)
 	if a.remote and b.remote then return a.remote == b.remote or peer_endpoint(a.remote) == peer_endpoint(b.remote) end
 	return not a.remote and not b.remote and a.root == b.root
 end
-local channel = vim.env.PI_CONSOLE_CHANNEL or "stable"
 local function notify(message) require("pi-integration.logs").notify(tostring(message), vim.log.levels.WARN, { title = "Pi hosts" }) end
 -- The outcome of something the user just asked for, also shown in the sidebar.
 local function tell(message) require("pi-integration.logs").notify(tostring(message), vim.log.levels.WARN, { title = "Pi hosts", show = true }) end
@@ -350,8 +349,8 @@ local function connect(host)
 		if host.connection ~= connection then return end
 		if record.type == "hello" then
 			local hello = record.result
-			if hello.channel ~= channel or not vim.tbl_contains(hello.capabilities or {}, "sessions.subscribe") then
-				host.error = "Incompatible discovery protocol/channel"; host.retry_at = vim.uv.now() + 30000; stop(host); return
+			if not vim.tbl_contains(hello.capabilities or {}, "sessions.subscribe") then
+				host.error = "Incompatible discovery protocol"; host.retry_at = vim.uv.now() + 30000; stop(host); return
 			end
 			host.pending_identity = hello.hostId
 			local delay = 100
@@ -376,7 +375,7 @@ local function connect(host)
 				if host.connection ~= connection then return end
 				connection.request("sessions.subscribe", {}, function(ok, result)
 					if host.connection ~= connection then return end
-					if ok and result.hostId == host.host_id and result.channel == channel and result.serviceEpoch == hello.serviceEpoch then
+					if ok and result.hostId == host.host_id and result.serviceEpoch == hello.serviceEpoch then
 						cache(host, result)
 						check_version(host)
 						M.maybe_prompt_archive(host.host_id)
@@ -385,7 +384,7 @@ local function connect(host)
 			end
 			accept_hello()
 		elseif record.type == "summaries" then
-			if host.connected and record.result.hostId == host.host_id and record.result.channel == channel
+			if host.connected and record.result.hostId == host.host_id
 				and record.result.serviceEpoch == host.hello.serviceEpoch then cache(host, record.result) end
 		elseif record.type == "disconnected" then
 			require("pi-integration.logs").add(vim.log.levels.WARN, "Discovery disconnected: " .. tostring(record.message),
@@ -701,7 +700,7 @@ local function list_entries(attachments)
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
 					access_mode = live.accessMode, integration_mode = live.integrationMode,
 					notification_status = M.notification_status(identity, row.id),
-					channel = channel, service_epoch = host.hello and host.hello.serviceEpoch,
+					service_epoch = host.hello and host.hello.serviceEpoch,
 					runtime_revision = row.live and row.live.runtimeRevision })
 			end
 		end
@@ -1249,7 +1248,7 @@ function M.new_conversation(project_id)
 			connection.request("sessions", {}, function(ok, result)
 				if not current() or not wanted() then return end
 				if not ok then return tell(result.message) end
-				directories.owner_input({ label = host.alias, key = channel .. "/" .. host.host_id,
+				directories.owner_input({ label = host.alias, key = host.host_id,
 					default = directories.default_cwd(result.sessions, project and project.id),
 					current = current, request = function(query, callback)
 						connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
@@ -1378,7 +1377,7 @@ local function local_peer_connection(callback)
 	connection = transport.open({}, function(record)
 		if record.type == "hello" then callback(connection)
 		elseif record.type == "disconnected" then
-			tell("Start the local " .. channel .. " server before managing pairing: " .. tostring(record.message))
+			tell("Start the local server before managing pairing: " .. tostring(record.message))
 		end
 	end)
 end
@@ -1447,7 +1446,7 @@ local function browser_devices(host)
 end
 local function pairing(target)
 	require("pi-integration.peer-pairing").open({
-		label = host_label(target), remote = target.remote, channel = channel, endpoint = peer_endpoint,
+		label = host_label(target), remote = target.remote, endpoint = peer_endpoint,
 		local_network = function()
 			local host = hosts["local"]
 			return host and host.connected and host.hello.network or nil
@@ -1499,9 +1498,8 @@ local function confirm_target(target, previous)
 		if record.type ~= "hello" then return end
 		connection.close()
 		local hello = record.result
-		if hello.channel ~= channel then notify("Channel mismatch; host was not saved"); return end
 		local changed = previous and previous.host_id ~= hello.hostId
-		vim.ui.select({ "Save confirmed identity", "Cancel" }, { prompt = (changed and "REPLACEMENT service. Old pins remain separate. " or "") .. host_label(target) .. " / " .. hello.channel }, function(choice)
+		vim.ui.select({ "Save confirmed identity", "Cancel" }, { prompt = (changed and "REPLACEMENT service. Old pins remain separate. " or "") .. host_label(target) }, function(choice)
 			if choice ~= "Save confirmed identity" then return end
 			if save_target(target, previous, hello.hostId) then M.refresh() end
 		end)
@@ -1524,7 +1522,7 @@ local function edit(previous)
 					confirm_target(target, previous)
 				else
 					local valid = pcall(peer_endpoint, endpoint)
-					if not valid then notify("Enter an HTTPS origin such as https://hostname:8444"); return end
+					if not valid then notify("Enter an HTTPS origin such as https://hostname:8443"); return end
 					local peer = { remote = endpoint, alias = target.alias }
 					if save_target(peer, previous) then M.refresh(); pairing(peer) end
 				end
@@ -1630,7 +1628,7 @@ restart_server = function(host, force)
 	if host.restart then notify("A restart is pending. Use Last server restart."); return end
 	local identity, epoch, connection = host.host_id, host.hello.serviceEpoch, host.connection
 	local label = force and "Force restart server" or "Restart server"
-	vim.ui.select({ label, "Cancel" }, { prompt = label .. " on " .. host_label(host) .. " [" .. channel .. "]? "
+	vim.ui.select({ label, "Cancel" }, { prompt = label .. " on " .. host_label(host) .. "? "
 		.. (force and "Interrupts owned work." or "The server must be idle.") }, function(choice)
 		if choice ~= label then return end
 		if host.host_id ~= identity or host.connection ~= connection or host.hello.serviceEpoch ~= epoch then notify("Host connection changed; select restart again"); return end
