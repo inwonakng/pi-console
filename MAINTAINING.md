@@ -78,7 +78,7 @@ UBIPI_APP=~/.local/share/ubipi/current scripts/screenshots/screenshots.sh
 ```
 
 Projects, threads, titles and replies come from `scripts/screenshots/scenario.json`.
-The private service is a projects hub, so the build must support projects. One
+The private service is a hub, so the build must support projects. One
 coordinator is asked for a thread on a host that is never online, which shows as
 `Waiting for laptop`.
 A thread's `turn` is `reply`, `working` (stays busy) or `approval` (waits on a

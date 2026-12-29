@@ -89,7 +89,7 @@ function M.open(buf, project, raw, notify)
 			actions[#lines] = action
 			table.insert(highlights, { hl or (action and not value and "Special" or value and "Identifier" or "Title"), #prefix })
 		end
-		if hub then row("Project hub", hub.alias, nil, "Comment") end
+		if hub then row("Hub", hub.alias, nil, "Comment") end
 		row("Name", draft.name, function() input("Project name", draft.name, function(value) draft.name = value; changed() end) end)
 		row("Color", draft.color, function()
 			colors.pick(draft.name, draft.color, function(_, err) notify(err) end, function(value) draft.color = value; changed() end)

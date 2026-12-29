@@ -78,7 +78,7 @@ function hostEntries() {
 		}
 		if (target.hub !== undefined && (typeof target.hub !== "boolean" || target.root !== undefined)) throw new Error("Invalid host hub setting");
 		if (target.hub) {
-			if (hub) throw new Error("Only one host can be the project hub");
+			if (hub) throw new Error("Only one host can be the hub");
 			hub = target;
 		}
 	}

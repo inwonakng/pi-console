@@ -80,7 +80,7 @@ local function normalize(data, for_write)
 		assert(target.host_id == nil or type(target.host_id) == "string" and target.host_id ~= "", prefix .. "invalid legacy host_id")
 		target.key = target_key(target)
 		assert(target.hub == nil or not target.root and type(target.hub) == "boolean", prefix .. "invalid hub setting")
-		assert(not (target.hub and hub), prefix .. "only one host can be the project hub")
+		assert(not (target.hub and hub), prefix .. "only one host can be the hub")
 		hub = hub or target.hub
 		assert(not seen[target.key], prefix .. "duplicate endpoint")
 		seen[target.key] = true
@@ -586,7 +586,7 @@ local function hub_host()
 		if warned_hubs ~= key then
 			warned_hubs = key
 			vim.schedule(function()
-				notify("More than one connected host is a projects hub: " .. table.concat(names, ", ") .. ". Showing the projects of "
+				notify("Multiple hubs connected: " .. table.concat(names, ", ") .. ". Showing the projects of "
 					.. names[1] .. ". Set hub: true on only one local host.")
 			end)
 		end
@@ -647,9 +647,9 @@ end
 -- the hub did not answer. Returns the connection; closing it deliberately drops the callback.
 function M.hub_request(method, payload, callback)
 	local hub = hub_host()
-	if not hub then return callback(false, { message = "No connected host is a projects hub. Choose a local project hub in :UbipiHosts and restart its server." }) end
+	if not hub then return callback(false, { message = "No hub connected. In :UbipiHosts, select the local host, choose Set as hub, then Restart server." }) end
 	if not hub.connected then
-		return callback(false, { message = "The projects hub " .. hub.alias .. " is not connected; projects can't be opened or changed." })
+		return callback(false, { message = "The hub " .. hub.alias .. " is not connected; projects can't be opened or changed." })
 	end
 	hub.connection.request(method, payload, callback)
 	return hub.connection
@@ -816,7 +816,7 @@ end
 -- Opening a project opens its coordinator, which the hub creates or resumes first.
 function M.open_project(id)
 	local project = M.project(id)
-	if not project then return nil, "The projects hub does not know this project" end
+	if not project then return nil, "The hub does not know this project" end
 	if project.error then return nil, "Project " .. id .. " can't be opened: " .. project.error end
 	if project.archived then return nil, "Project " .. project.name .. " is archived; unarchive it first" end
 	local _, _, hub = M.projects()
@@ -1673,7 +1673,7 @@ local function last_restart(host)
 	end)
 end
 local function set_hub(selected, enabled)
-	local label = enabled and "Make project hub" or "Stop being project hub"
+	local label = enabled and "Set as hub" or "Remove hub role"
 	local prompt = enabled and "Run coordinators here and copy project settings and memory to enabled remote hosts? Choose only one hub."
 		or "Stop running coordinators here? Project files stay on this machine."
 	vim.ui.select({ label, "Cancel" }, { prompt = prompt }, function(choice)
@@ -1681,7 +1681,7 @@ local function set_hub(selected, enabled)
 		local entry = not selected.hub and selected.shared or selected
 		if update_entry(entry, function(target) target.hub = enabled or nil; return true end) then
 			M.refresh()
-			tell("Restart the local server to apply the project hub setting.")
+			tell("Restart the local server to apply the hub setting.")
 		end
 	end)
 end
@@ -1693,7 +1693,7 @@ function M.picker(on_attach)
 		else vim.list_extend(actions, { "Edit / confirm identity", "Pair browser", "Manage paired browsers" }) end
 		if host.key == "local" then
 			local hub = host.target.hub or host.target.shared and host.target.shared.hub
-			table.insert(actions, hub and "Stop being project hub" or "Make project hub")
+			table.insert(actions, hub and "Remove hub role" or "Set as hub")
 		end
 		if on_attach then table.insert(actions, 1, "Attach current frontend") end
 		local selected = host.target
@@ -1735,8 +1735,8 @@ function M.picker(on_attach)
 				end
 			elseif action == "Restart server" then restart_server(host, false)
 			elseif action == "Last server restart" then last_restart(host)
-			elseif action == "Make project hub" then set_hub(selected, true)
-			elseif action == "Stop being project hub" then set_hub(selected, false)
+			elseif action == "Set as hub" then set_hub(selected, true)
+			elseif action == "Remove hub role" then set_hub(selected, false)
 			elseif action == "Edit alias" then
 				vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
 					if not alias or vim.trim(alias) == "" or alias:find("%c") then return end

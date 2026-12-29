@@ -38,7 +38,7 @@ function M.move(entry)
 	if not entry then return notify("Select a thread first") end
 	if not entry.thread_id then return notify("Wait for the thread to be created first") end
 	local projects = hosts.projects()
-	if not projects then return notify("No connected host is a projects hub. Choose a local project hub in :UbipiHosts and restart its server.") end
+	if not projects then return notify("No hub connected. In :UbipiHosts, select the local host, choose Set as hub, then Restart server.") end
 	local choices, known = { { name = "No project" } }, hosts.project(entry.project_id) ~= nil
 	for _, project in ipairs(projects) do
 		if not project.archived and not project.error then table.insert(choices, project) end

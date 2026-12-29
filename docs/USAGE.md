@@ -305,7 +305,7 @@ For the browser, see the [web UI](../web/README.md#behavior).
 ### Set up the hub
 
 Choose one machine that is usually on. In `:UbipiHosts` on that machine, select the built-in
-local host, choose **Make project hub**, then **Restart server**. Or edit its
+local host, choose **Set as hub**, then **Restart server**. Or edit its
 [hosts file](#configuration):
 
 ```yaml

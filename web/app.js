@@ -201,8 +201,8 @@ function hubChanged(hostId) {
 async function hubRequest(method, payload, hostId, timeout) {
   const hub = projectHubs()[0], changed = hubChanged(hostId);
   if (changed) throw new Error(changed);
-  if (!hub) throw new Error("No connected host is a projects hub. Set hub: true on one local host in its hosts file and restart that server.");
-  if (!hub.online) throw new Error(`The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
+  if (!hub) throw new Error("No hub connected. Set hub: true on one local host in its hosts file and restart that server.");
+  if (!hub.online) throw new Error(`The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
   return hub.host.client.request(method, payload, timeout);
 }
 // Why no thread can go to this project, by the last known projects.
@@ -944,8 +944,8 @@ function renderHubStatus() {
   const starting = hub && navigator.onLine !== false && hub.host.connecting && !hub.host.recovery.attempt;
   const offline = Boolean(hub && !hub.online && !starting);
   const online = hubs.filter(item => item.online);
-  const message = offline ? `The projects hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
-    : online.length > 1 ? `More than one connected host is a projects hub: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Set hub: true on only one local host.` : "";
+  const message = offline ? `The hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
+    : online.length > 1 ? `Multiple hubs connected: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Set hub: true on only one local host.` : "";
   if ($("hub-status").textContent !== message) $("hub-status").textContent = message;
   return { hub, offline };
 }
@@ -1134,7 +1134,7 @@ function stillHere() {
 async function openProject(id, hubId) {
   const [hub] = projectHubs(), project = findProject(id), changed = hubChanged(hubId);
   if (changed) throw new Error(changed);
-  if (!project) throw new Error("The projects hub does not know this project.");
+  if (!project) throw new Error("The hub does not know this project.");
   if (project.error) throw new Error(`Project ${id} can't be opened: ${project.error}`);
   if (project.archived) throw new Error(`Project ${projectName(project)} is archived; unarchive it first.`);
   const wanted = stillHere(), wasLive = Boolean(coordinatorRow(project)?.live);
@@ -1348,7 +1348,7 @@ function showProjectActions(id) {
       }), !editable));
   } else choices.push(action("New thread here", () => showCreate(), !uniqueHosts().some(hostOnline)));
   $("project-actions-name").textContent = name;
-  $("project-actions-status").textContent = !project ? "" : !online ? `The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
+  $("project-actions-status").textContent = !project ? "" : !online ? `The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
     : project.error ? `Invalid on the hub; repair its files there: ${project.error}`
     : [`ID ${id}`, project.archived ? "archived" : "", ...(project.repos || []).map(repo => repo.remote)].filter(Boolean).join(" · ");
   $("project-actions-buttons").replaceChildren(...choices);
@@ -1734,7 +1734,7 @@ function threadProjectIssue(host, row) {
   return row.role === "coordinator" ? "A project's coordinator can't be moved to another project."
     : row.check ? "A check stays in its project."
     : !supports(host, "projects") ? `${host.alias} does not support projects. Update it first.`
-    : !projectHubs().length ? "No connected host is a projects hub. Set hub: true on one local host in its hosts file and restart that server." : "";
+    : !projectHubs().length ? "No hub connected. Set hub: true on one local host in its hosts file and restart that server." : "";
 }
 async function organizeThread(host, id, change) {
   if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this thread.");

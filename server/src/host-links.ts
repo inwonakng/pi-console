@@ -146,7 +146,7 @@ export class HostLinks {
       };
       assertOnce();
       link.refused = !capabilities.includes("projects") ? "This host does not support projects; update ubipi there and restart it"
-        : capabilities.includes("projects.hub") ? "This host is a project hub itself; only one host can be the hub" : undefined;
+        : capabilities.includes("projects.hub") ? "This host is already the hub. Only one host can be the hub." : undefined;
       if (link.refused) throw new Error(link.refused);
       const request = async (method: string, payload: unknown): Promise<unknown> => {
         if (!current()) throw new Error("The host is not connected");
