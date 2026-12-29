@@ -6,20 +6,6 @@ import { parseDocument } from "yaml";
 
 const mapping = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
-function load(path, privateState) {
-	const inspect = privateState ? lstatSync : statSync;
-	let file;
-	try {
-		if (!privateState) path = realpathSync(path); // Config symlinks are allowed; check the actual authority file.
-		file = inspect(path);
-	} catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
-	const directory = inspect(dirname(path));
-	const ownedMode = (stat) => stat.uid === process.getuid?.() && !(stat.mode & (privateState ? 0o077 : 0o022));
-	if (!file.isFile() || !directory.isDirectory() || !ownedMode(file) || !ownedMode(directory)) {
-		throw new Error("Frontend store has invalid ownership or permissions: " + path);
-	}
-	return readFileSync(path, "utf8");
-}
 
 /** Legacy HTTP entries keep their host and port, but are only ever dialed using TLS. */
 export function peerEndpoint(value) {
@@ -46,6 +32,18 @@ function pinsPath() {
 	if (!isAbsolute(state)) throw new Error("XDG_STATE_HOME must be absolute");
 	return join(state, "ubipi", "frontend", "host-identities.json");
 }
+
+function readPinsFile(path) {
+	const file = lstatSync(path, { throwIfNoEntry: false });
+	if (!file) return undefined;
+	const directory = lstatSync(dirname(path));
+	const isPrivate = (stat) => stat.uid === process.getuid?.() && !(stat.mode & 0o077);
+	if (!file.isFile() || !directory.isDirectory() || !isPrivate(file) || !isPrivate(directory)) {
+		throw new Error("Saved host identities have invalid ownership or permissions: " + path);
+	}
+	return readFileSync(path, "utf8");
+}
+
 const pinKeyFor = (remote, root) => remote === undefined && root === undefined ? "local"
 	: "endpoint:" + digest(JSON.stringify([remote || "", root || ""]));
 function peerPinKeys(endpoint, spelling) {
@@ -67,8 +65,10 @@ function registryDocument(source) {
 }
 
 function hostEntries() {
-	const source = load(registryPath(), false);
-	const hosts = source === undefined ? [] : registryDocument(source).hosts;
+	const path = registryPath();
+	const file = statSync(path, { throwIfNoEntry: false });
+	if (file && !file.isFile()) throw new Error("Expected a regular hosts file: " + path);
+	const hosts = file ? registryDocument(readFileSync(path, "utf8")).hosts : [];
 	let local, hub;
 	for (const target of hosts) {
 		if (!mapping(target)) throw new Error("Invalid host entry");
@@ -94,7 +94,7 @@ export function localProjectHub(localOrigins = []) {
 /** Read-only counterpart of frontend-store/service-hosts. Reload on every call. */
 export function readHostRegistry(includeLocal = false, localOrigins = []) {
 	const { hosts, local } = hostEntries();
-	const pinsSource = load(pinsPath(), true);
+	const pinsSource = readPinsFile(pinsPath());
 	const pins = pinsSource === undefined ? {} : JSON.parse(pinsSource);
 	if (!mapping(pins) || Object.entries(pins).some(([key, identity]) => !/^(local|endpoint:[a-f0-9]{64})$/.test(key)
 		|| typeof identity !== "string" || !/^[\w-]{1,128}$/.test(identity))) {
@@ -157,8 +157,8 @@ export function clearPeerIdentity(endpoint) {
 		if (matches.length !== 1) throw new Error("Expected one registered remote endpoint before resetting its identity");
 		const [index] = matches;
 		const path = pinsPath();
-		if (load(path, true) !== undefined) locked(path, (replace) => {
-			const pins = JSON.parse(load(path, true));
+		if (readPinsFile(path) !== undefined) locked(path, (replace) => {
+			const pins = JSON.parse(readPinsFile(path));
 			if (!mapping(pins)) throw new Error("Invalid saved host identities");
 			let changed = false;
 			for (const key of peerPinKeys(endpoint, entries[index].remote)) {
