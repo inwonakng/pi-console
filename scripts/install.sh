@@ -8,7 +8,7 @@ bin_dir=${UBIPI_BIN_DIR:-"$HOME/.local/bin"}
 install_root=${install_root%/}
 bin_dir=${bin_dir%/}
 requested_version=
-nightly=no
+channel=stable
 requested_mode=
 install_progress() {
     local percent=$1 label=$2 bar= i=0
@@ -31,13 +31,14 @@ install_finish() {
     else
         rm -f -- "$install_log"
         exec 1>&4 2>&3
-        local success= bold= reset= hash=
+        local success= bold= reset= hash= prefix=
         if [ -t 1 ] && [ "${TERM:-}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
             success=$'\033[32m' bold=$'\033[1m' reset=$'\033[0m'
         fi
         hash=${install_snapshot%%-*}
+        if [ "$channel" = dev ]; then prefix='dev '; fi
         printf '%sInstallation successful.%s\n' "$success" "$reset"
-        printf '  Snapshot: %s%s%s%s\n' "$bold" "$hash" "$reset" "${install_snapshot#"$hash"}"
+        printf '  Snapshot: %s%s%s%s\n' "$prefix$bold" "$hash" "$reset" "${install_snapshot#"$hash"}"
     fi
     exit "$status"
 }
@@ -65,8 +66,8 @@ install_complete() {
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: install.sh [--full | --server-only] [--version VERSION | --nightly]' >&2
-    printf '%s\n' 'Installs the latest published GitHub Release, or with --nightly this checkout and its local changes.' >&2
+    printf '%s\n' 'Usage: install.sh [--full | --server-only] [--version VERSION | --dev]' >&2
+    printf '%s\n' 'Installs the latest published GitHub Release, or with --dev this checkout and its local changes.' >&2
     exit "${1:-2}"
 }
 while [ "$#" -gt 0 ]; do
@@ -75,7 +76,7 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$requested_version" ] || usage
             requested_version=$2
             shift 2 ;;
-        --nightly) nightly=yes; shift ;;
+        --dev) channel=dev; shift ;;
         --full|--server-only)
             [ -z "$requested_mode" ] || fail 'Use only one installation mode flag.'
             if [ "$1" = --full ]; then requested_mode=full; else requested_mode=server-only; fi
@@ -84,12 +85,12 @@ while [ "$#" -gt 0 ]; do
         *) usage ;;
     esac
 done
-[ "$nightly" = no ] || [ -z "$requested_version" ] || fail 'Use either --version or --nightly.'
+[ "$channel" = stable ] || [ -z "$requested_version" ] || fail 'Use either --version or --dev.'
 checkout=
-if [ "$nightly" = yes ]; then
+if [ "$channel" = dev ]; then
     checkout=${UBIPI_UPDATE_CHECKOUT-}
     if [ -z "$checkout" ]; then
-        [ -n "${BASH_SOURCE[0]:-}" ] || fail 'Run --nightly from a checkout: scripts/install.sh --nightly'
+        [ -n "${BASH_SOURCE[0]:-}" ] || fail 'Run --dev from a checkout: scripts/install.sh --dev'
         checkout=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
     fi
     [ "$(git -C "$checkout" rev-parse --show-toplevel)" = "$checkout" ] || fail "Not a ubipi checkout: $checkout"
@@ -217,7 +218,7 @@ if [ -e "$path" ] || [ -L "$path" ]; then
 fi
 
 dirty=0
-if [ "$nightly" = yes ]; then
+if [ "$channel" = dev ]; then
     install_ref=checkout
     commit=$(git -C "$checkout" rev-parse HEAD)
     valid_commit "$commit" || fail 'Invalid checkout commit.'
@@ -268,8 +269,6 @@ if [ "$mode" = full ]; then
     fi
 fi
 rm -rf -- "$source_dir/.git"
-channel=stable
-if [ "$nightly" = yes ]; then channel=nightly; fi
 printf 'channel=%s\nref=%s\ncommit=%s\ndirty=%s\nsource=%s\ncheckout=%s\nmode=%s\nbin_dir=%s\n' \
     "$channel" "$install_ref" "$commit" "$dirty" "$repository" "$checkout" "$mode" "$bin_dir" >"$source_dir/.ubipi-install"
 # Every activation gets a fresh immutable directory, including same-commit mode changes.

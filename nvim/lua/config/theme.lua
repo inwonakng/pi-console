@@ -47,7 +47,7 @@ require("catppuccin").setup({
 			UbipiInputSidebarAsk = { fg = colors.peach, bg = M.ui_bg },
 			UbipiInputSidebarReadonly = { fg = colors.red, bg = M.ui_bg },
 			UbipiInputSidebarUnknown = { fg = colors.overlay0, bg = M.ui_bg },
-			UbipiBuildNightly = { fg = colors.yellow, bg = M.ui_bg, bold = true },
+			UbipiBuildDev = { fg = colors.yellow, bg = M.ui_bg, bold = true },
 			UbipiBuildStable = { fg = colors.subtext1, bg = M.ui_bg },
 			UbipiUsageStats = { fg = colors.subtext1 },
 			UbipiStatusSeparator = { fg = colors.text },
@@ -161,7 +161,7 @@ require("catppuccin").setup({
 			DiffText = { fg = colors.text, bg = "#3a3214", bold = true },
 		}
 		-- Status bar variants drop the background so they take the bar's own.
-		for _, group in ipairs({ "UbipiBuildNightly", "UbipiBuildStable", "UbipiSubagent", "UbipiOverviewStatusLine", "UbipiOverviewKey" }) do
+		for _, group in ipairs({ "UbipiBuildDev", "UbipiBuildStable", "UbipiSubagent", "UbipiOverviewStatusLine", "UbipiOverviewKey" }) do
 			highlights[group .. "Bar"] = vim.tbl_extend("force", highlights[group], { bg = "NONE" })
 		end
 		return highlights

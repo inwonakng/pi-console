@@ -748,7 +748,7 @@ async function updateHosts() {
     await connectAll();
     const enabled = hosts.filter(registered);
     if (!enabled.length) throw new Error("No enabled hosts.");
-    // Stable hosts follow the latest release and nightly hosts their checkout's upstream.
+    // Stable hosts follow the latest release and dev hosts their checkout's upstream.
     const revisions = new Map();
     for (const host of enabled) {
       currentHost = host;
@@ -768,7 +768,7 @@ async function updateHosts() {
       if (!/^[a-f0-9]{40}$/.test(preview.commit) || (preview.tag !== "" && !/^v\d+(\.\d+)+$/.test(preview.tag))) {
         throw new Error("Invalid update target.");
       }
-      const kind = preview.tag ? "stable" : "nightly";
+      const kind = preview.tag ? "stable" : "dev";
       if ((revisions.get(kind) ?? preview.commit) !== preview.commit) throw new Error("Hosts resolved different revisions. Check their upstreams.");
       revisions.set(kind, preview.commit);
       peer.version = preview.tag || preview.commit.slice(0, 10);

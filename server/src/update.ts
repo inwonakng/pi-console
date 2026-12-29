@@ -112,7 +112,7 @@ async function update() {
     const connected = enabled.filter(host => peers.has(host));
     if (!connected.length) { progress("No connected hosts to update."); return; }
     if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== connected.length) throw new Error("Duplicate server in :UbipiHosts");
-    // Stable hosts follow the latest release and nightly hosts their checkout's upstream.
+    // Stable hosts follow the latest release and dev hosts their checkout's upstream.
     const [releases, commits] = [true, false].map(stable => new Set([...revisions.values()].filter(({ tag }) => !!tag === stable).map(({ commit }) => commit)));
     if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
     const targets = connected.filter(host => !current.has(host));

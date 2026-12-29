@@ -1,6 +1,6 @@
 -- Load the bundled frontend configuration except for its service bootstrap.
 package.loaded["config.ubipi"] = true
-if vim.env.UBIPI_CHANNEL == "nightly" then vim.env.UBIPI_BUILD_COMMIT = "demo" end
+if vim.env.UBIPI_CHANNEL == "dev" then vim.env.UBIPI_BUILD_COMMIT = "demo" end
 dofile(vim.env.UBIPI_APP_ROOT .. "/nvim/init.lua")
 
 local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))

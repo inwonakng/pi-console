@@ -8,12 +8,12 @@ For installation and everyday use, see the [README](README.md) and
 From your checkout, run:
 
 ```sh
-scripts/install.sh --nightly
+scripts/install.sh --dev
 ubipi
 ```
 
 This installs an immutable snapshot of the checkout, including uncommitted edits,
-as a **nightly** build. There is one installation: a nightly replaces a **stable**
+as a **dev** build. There is one installation: a dev build replaces a **stable**
 release and the other way around. Both use the same command, settings, service and
 history. Use `--server-only` for a headless host and `--full` to switch back;
 omitting a mode flag preserves the selected mode (initially full).
@@ -22,7 +22,7 @@ Rerun the installer after source or dependency changes, then run `:UbipiRestart`
 in open frontends and `ubipi server restart`. Existing processes keep their
 original snapshot until then.
 
-A nightly works on your real threads. For a risky change, such as one to the
+A dev build works on your real threads. For a risky change, such as one to the
 database format, start the installed build on a separate profile:
 
 ```sh
@@ -32,7 +32,7 @@ ubipi --root /tmp/ubipi-test
 
 A build refuses a database format it does not know, so returning to an older build
 after such a change needs a new profile. Bump `PROTOCOL` in
-`server/src/local-protocol.ts` for incompatible changes between hosts, since nightly
+`server/src/local-protocol.ts` for incompatible changes between hosts, since dev
 and stable hosts can connect to each other.
 
 `scripts/uninstall.sh` disables startup, stops the service and removes the installed
@@ -70,7 +70,7 @@ The script checks Chromium and the font before starting, and ignores `PI_*` and
 through the demo service's private socket. Only this loopback Chromium fixture
 accepts the demo server's self-signed certificate.
 
-Run it against an installed release so the frontend shows no `NIGHTLY` badge, or
+Run it against an installed release so the frontend shows no `dev` badge, or
 against a built checkout (the default):
 
 ```sh
@@ -130,13 +130,13 @@ bash scripts/install.sh
 bash scripts/install.sh --version v2026.10.05.1
 ```
 
-If a nightly breaks, install a release; it replaces the nightly. Installing needs
+If a dev build breaks, reinstall a release. Installation requires
 network access, and a first frontend launch may also download plugins or parsers.
 The default installer requires a published release and never falls back to `main`.
 
 Use `:UbipiRestart` in an open frontend to use the selected build. Check the
 running build with `:UbipiVersion`, or the selected build with
-`ubipi --version`. The UI labels nightly builds with `NIGHTLY`; a star marks a
+`ubipi --version`. The UI shows `dev` and the short commit hash. A star marks a
 checkout that was dirty when it was installed.
 
 ### Installation paths and shared data
@@ -163,7 +163,7 @@ and check that its `chrome-headless-shell` archives cover the platforms in
 runtime needs them.
 
 Builds share one set of Neovim plugin data, state and cache under the
-`ubipi-nvim` app name, separate from your normal Neovim configuration. Nightly
+`ubipi-nvim` app name, separate from your normal Neovim configuration. Dev
 builds use a local `nvim-extras` checkout when present; stable builds use the locked
 plugin.
 

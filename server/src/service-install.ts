@@ -52,7 +52,7 @@ async function upstream(cwd: string) {
   }
   // Services don't inherit the user's SSH agent. Fetch public GitHub checkouts over HTTPS.
   const url = (await git(cwd, "remote", "get-url", "--", remote)).replace(/^(git@github\.com:|ssh:\/\/git@github\.com\/)/, "https://github.com/");
-  if (!url.startsWith("https://")) throw new Error("Nightly updates need an HTTPS or GitHub upstream");
+  if (!url.startsWith("https://")) throw new Error("Dev updates need an HTTPS or GitHub upstream");
   await git(cwd, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", url, `+${source}:${tracking}`);
   const commit = await git(cwd, "rev-parse", tracking);
   if (await git(cwd, "merge-base", head, commit) !== head) throw new Error("Unpushed or diverged commits. Resolve and push first.");
@@ -62,7 +62,9 @@ async function upstream(cwd: string) {
 async function marker(path: string) {
   const data = await readFile(join(path, ".ubipi-install"), "utf8");
   const field = (name: string) => data.match(new RegExp(`^${name}=(.+)$`, "m"))?.[1] ?? "";
-  return { channel: field("channel"), commit: field("commit"), mode: field("mode"), bin: field("bin_dir"),
+  // Updates run the previously installed script, which may still write the old name.
+  const channel = field("channel");
+  return { channel: channel === "nightly" ? "dev" : channel, commit: field("commit"), mode: field("mode"), bin: field("bin_dir"),
     checkout: field("checkout"), source: field("source"), dirty: field("dirty") === "1", ref: field("ref") };
 }
 
@@ -72,12 +74,12 @@ export async function planInstall(appRoot: string) {
   if (!versions) throw new Error("Updates require a managed installation");
   const root = dirname(versions), selected = await realpath(application);
   const current = await marker(selected);
-  const nightly = current.channel === "nightly";
-  if (!["nightly", "stable"].includes(current.channel) || !isAbsolute(current.bin) || !sha.test(current.commit)
-    || !["full", "server-only"].includes(current.mode) || (nightly ? !isAbsolute(current.checkout) : current.source !== repository)) {
+  const dev = current.channel === "dev";
+  if (!["dev", "stable"].includes(current.channel) || !isAbsolute(current.bin) || !sha.test(current.commit)
+    || !["full", "server-only"].includes(current.mode) || (dev ? !isAbsolute(current.checkout) : current.source !== repository)) {
     throw new Error("Missing installation metadata. Reinstall manually first.");
   }
-  const checkout = nightly ? await upstream(current.checkout) : undefined;
+  const checkout = dev ? await upstream(current.checkout) : undefined;
   const { commit, tag } = checkout ?? await release(root);
   if (!sha.test(commit)) throw new Error("Invalid upstream commit");
   const running = await marker(appRoot);
@@ -93,7 +95,7 @@ export async function planInstall(appRoot: string) {
       }
       const script = join(selected, "scripts/install.sh");
       try {
-        await exec("bash", [script, ...(nightly ? ["--nightly"] : ["--version", tag])], { cwd: root, env: { ...env,
+        await exec("bash", [script, ...(dev ? ["--dev"] : ["--version", tag])], { cwd: root, env: { ...env,
           UBIPI_INSTALL_DIR: root, UBIPI_BIN_DIR: current.bin,
           UBIPI_UPDATE_COMMIT: commit, UBIPI_UPDATE_CHECKOUT: current.checkout } });
       } catch (error) {
@@ -103,7 +105,7 @@ export async function planInstall(appRoot: string) {
       const next = await realpath(application);
       const build = await marker(next);
       if (dirname(next) !== versions || build.channel !== current.channel || build.mode !== current.mode || build.commit !== commit
-        || build.dirty || !nightly && build.ref !== tag) throw new Error("Installed build does not match the target");
+        || build.dirty || !dev && build.ref !== tag) throw new Error("Installed build does not match the target");
       return serviceBuild(next);
     },
   };
