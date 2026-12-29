@@ -173,6 +173,24 @@ export class HostOwner {
   readonly projectThreads: ProjectThreadHost;
   private readonly branches: ProjectThreadBranches;
   private hub?: ProjectHub;
+  private transferring = false;
+  get hubData() { return { catalog: this.catalog, projects: this.projects, database: this.projectDatabase }; }
+
+  freezeHub(): void {
+    if (!this.hub || this.transferring || this.hostAdmitting || this.catalog.listSummaries().some(row => row.role &&
+      (this.lookup(row.id) || this.catalog.get(row.id).acceptedQueue?.length))) {
+      throw new Error("Stop the coordinators and drain their queues before transferring the hub");
+    }
+    this.transferring = true;
+    this.hub.close();
+  }
+
+  finishTransfer(committed: boolean): void {
+    this.hub = undefined;
+    if (committed) this.projects.disableHub();
+    else this.startHub();
+    this.transferring = false;
+  }
 
   private constructor(private readonly catalog: ThreadCatalog, private readonly options: HostOwnerOptions & { environment: NodeJS.ProcessEnv }, private readonly resources: HostResources,
     private readonly projects: ProjectStore, private readonly projectDatabase: ProjectDatabase) {
@@ -233,7 +251,7 @@ export class HostOwner {
 
   /** Owner-local display projection only; never subscribes to subagents or other hosts. */
   summaries(): HostSummaries {
-    const records = this.catalog.listSummaries();
+    const records = this.catalog.listSummaries().filter(row => !row.role || this.projectHub);
     const projects = this.projects.hub ? this.projects.summaries().map((project) => {
       const coordinator = records.find((record) => record.role === "coordinator" && record.projectId === project.id);
       return { ...project, ...(coordinator ? { coordinatorThreadId: coordinator.id } : {}), ...this.hub?.projectFields(project.id) };
@@ -269,6 +287,7 @@ export class HostOwner {
   }
 
   async editProject(input: Record<string, unknown>, admission: () => void): Promise<Project> {
+    if (this.transferring) throw new Error("Hub transfer in progress");
     const edit = projectEdit(input);
     this.assertOpen();
     const project = await this.projects.edit(edit, () => { this.assertOpen(); admission(); });
@@ -280,14 +299,20 @@ export class HostOwner {
   private readonly waking = new Set<string>();
 
   // The shared registry can identify the hub only after our TLS listener is live.
-  async openProjects(hub: boolean): Promise<void> {
-    if (hub) {
-      await this.projects.enableHub();
-      this.hub = new ProjectHub(new HubStore(this.projectDatabase), this.projects, this.catalog, { hostId: this.hostId, projectThreads: this.projectThreads,
+  private startHub(): void {
+    this.hub = new ProjectHub(new HubStore(this.projectDatabase), this.projects, this.catalog, { hostId: this.hostId, projectThreads: this.projectThreads,
         lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries() });
-    }
+    this.hub.open();
+  }
+
+  async promote(): Promise<void> {
+    await this.projects.enableHub();
+    this.startHub();
+  }
+
+  async openProjects(hub: boolean): Promise<void> {
     this.projectThreads.open();
-    this.hub?.open();
+    if (hub) await this.promote();
     this.scheduleTimer ??= setInterval(() => {
       if (this.draining || this.closing) return;
       for (const id of this.catalog.schedules.due()) {
@@ -322,7 +347,7 @@ export class HostOwner {
   closeHub(): void { this.hub?.close(); }
 
   private requireHub(): ProjectHub {
-    if (!this.hub) throw new CommandError("unsupported_command", "Threads are managed on the hub");
+    if (!this.hub || this.transferring) throw new CommandError("unsupported_command", "Threads are managed on the hub");
     this.assertOpen();
     return this.hub;
   }
@@ -478,7 +503,7 @@ export class HostOwner {
   /** Lookup and creation share the host admission lane, so concurrent callers get one thread. */
   openCoordinator(projectId: unknown, admission: () => void): Promise<{ threadId: string }> {
     if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
-    if (!this.projects.hub) throw new CommandError("unsupported_command", "Coordinators run on the hub");
+    if (!this.projects.hub || this.transferring) throw new CommandError("unsupported_command", "Coordinators run on the hub");
     this.assertOpen();
     this.assertAdmission();
     this.hostAdmitting++;
@@ -767,6 +792,7 @@ export class HostOwner {
     this.catalog.assertExecutionAllowed();
     if (this.savedMutations.has(id)) throw new CommandError("thread_busy", "Saved-thread operation in progress; resume explicitly after inspecting its outcome");
     const record = this.catalog.get(id);
+    if (record.role && (!this.projectHub || this.transferring)) throw new Error("Coordinators run on the active hub");
     if (record.archived || record.deleted) throw new CommandError("thread_unavailable", "Explicitly unarchive before resuming; deleted threads cannot resume");
     const previous = this.threads.get(id);
     if (record.parentThreadId && !assignment) {

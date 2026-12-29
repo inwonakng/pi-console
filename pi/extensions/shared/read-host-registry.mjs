@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { parseDocument } from "yaml";
+import { parseDocument, stringify } from "yaml";
+export const registryYaml = hosts => stringify(hosts);
 
 const mapping = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -21,7 +22,7 @@ export function peerEndpoint(value) {
 	return url.origin;
 }
 
-function registryPath() {
+export function registryPath() {
 	const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	if (!isAbsolute(config)) throw new Error("XDG_CONFIG_HOME must be absolute");
 	return join(config, "ubipi", "hosts.yaml");
@@ -55,7 +56,7 @@ function peerPinKeys(endpoint, spelling) {
 		.map((remote) => pinKeyFor(remote));
 }
 
-function registryDocument(source) {
+export function registryDocument(source) {
 	const document = parseDocument(source);
 	const problem = document.errors[0] ?? document.warnings[0];
 	if (problem) throw problem;

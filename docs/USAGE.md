@@ -305,24 +305,33 @@ For the browser, see the [web UI](../web/README.md#behavior).
 ### Set up the hub
 
 Choose one machine that is usually on. In `:UbipiHosts` on that machine, select the built-in
-local host, choose **Set as hub**, then **Restart server**. Or edit its
-[hosts file](#configuration):
+local host and choose **Create a hub**, then enter the HTTPS address the other machines use to
+reach it. A machine that was already a hub shows **Share existing hub** instead.
 
-```yaml
-- alias: desktop
-  hub: true
-- alias: laptop
-  remote: https://laptop:8443
-```
+On each other machine, [pair](#pair-hosts) with the hub, select it in `:UbipiHosts` and choose
+**Join hub**. The hub's host list must already contain that machine. Joining replaces the
+local `hosts.yaml` and keeps the old one next to it as `hosts.yaml.before-sync-*`. In the browser,
+use **Settings > Hosts > Set up hub**.
 
-Set `hub: true` on the entry without `remote` or `root`. If one exists, edit it rather than
-adding another. Restart with `ubipi server restart`.
-Remove any old `server.projects` section from the general settings file.
+From then on the hub owns `hosts.yaml` and every member keeps an identical copy. Add, rename,
+disable or remove hosts from any frontend. Changes need the hub online; hosts that are
+offline catch up later. Don't edit the file by hand: syncing stops until the original is restored.
+Pairing and identity pins stay on each machine, so pair every machine with every other one.
 
-On other machines, register the hub as a remote host and [pair](#pair-hosts). They discover
-its role when they connect. Aliases can differ. Keep each machine's hosts file local;
-the general settings file can be shared. The hub sends project settings, instructions
-and memory to its connected execution hosts.
+Members also keep a copy of projects, memory and coordinator histories. Worker
+threads and repositories are not copied. Choose **Pause replicas** to stop copying coordinator
+histories and pending hub work to a host. Project settings and memory still go to hosts that run threads.
+
+### Move or recover the hub
+
+Stop the coordinators, then select another host and choose **Set as hub**. Both machines must be
+online, and the new hub must be paired with every enabled host. Worker threads stay where they are.
+The transfer is refused if the new hub has projects of its own.
+
+If the hub is lost, choose **Recover hub** on the local host of a machine with a copy. Changes the old hub
+had not synced are missing there. The other members follow the new hub. If the old
+one returns, it saves its project files and coordinator histories in `hub-backup-*` in its service
+directory, then steps down. Recover on only one machine.
 
 ### Create a project
 
@@ -544,9 +553,10 @@ time, detach and reattach existing tmux clients. Graphics need the
 
 ## Configuration
 
-Machine-specific hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/ubipi/hosts.yaml`.
-Add hosts directly in the file
-or use `:UbipiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
+Hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/ubipi/hosts.yaml`. Before you
+[set up a hub](#set-up-the-hub), each machine has its own file. Add hosts in it
+or use `:UbipiHosts`. Changes are picked up automatically. Afterwards the hub manages the
+file, and entries can only use `remote`:
 
 ```yaml
 - alias: workstation

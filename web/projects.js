@@ -288,7 +288,15 @@ export function setupProjects({ request, toast, hosts, directories, storage }) {
           results.append(row);
           row.textContent = alias + ": Measuring…";
           Promise.resolve(storage(id, edit.id)).then(value => {
-            row.textContent = alias + ": " + (value ? (value.bytes / 1048576).toFixed(1) + " MiB" : "Offline");
+            if (!value) { row.textContent = alias + ": Offline"; return; }
+            const size = bytes => bytes < 1024 ? bytes + " B" : bytes < 1048576 ? (bytes / 1024).toFixed(1) + " KiB" : (bytes / 1048576).toFixed(1) + " MiB";
+            row.textContent = alias;
+            if (value.replication) {
+              row.append(": " + value.replication, document.createElement("br"),
+                "Settings and instructions " + size(value.settings) + " · Memory " + size(value.memory) + " · Coordinator history " + size(value.history),
+                document.createElement("br"), "Project data " + size(value.settings + value.memory + value.history) + " · ");
+            }
+            row.append("Managed repositories " + size(value.bytes));
           }, () => { row.textContent = alias + ": Unavailable"; });
         }
       };

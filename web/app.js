@@ -201,7 +201,7 @@ function hubChanged(hostId) {
 async function hubRequest(method, payload, hostId, timeout) {
   const hub = projectHubs()[0], changed = hubChanged(hostId);
   if (changed) throw new Error(changed);
-  if (!hub) throw new Error("No hub connected. Set hub: true on one local host in its hosts file and restart that server.");
+  if (!hub) throw new Error("No hub connected. Set one up in Settings > Hosts.");
   if (!hub.online) throw new Error(`The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
   return hub.host.client.request(method, payload, timeout);
 }
@@ -619,6 +619,15 @@ function setSummaries(host, value) {
     return false;
   }
   host.threads = value.threads;
+  if (supports(host, "hub.registry")) {
+    host.hello.capabilities = host.hello.capabilities.filter(c => c !== "projects.hub");
+    if (Array.isArray(value.projects)) host.hello.capabilities.push("projects.hub");
+    if (host.key === "local" && value.registryGeneration !== undefined) {
+      if (host.generation !== undefined && host.generation !== value.registryGeneration) setTimeout(() => perform(connectAll), 1000);
+      host.generation = value.registryGeneration;
+      $("manage-hub").textContent = host.generation ? "Manage hub and hosts" : "Set up hub";
+    }
+  }
   host.projects = supports(host, "projects.hub") ? projectRows(value.projects) : undefined;
   cacheSummaries(host);
   for (const threadView of threadViews.values()) {
@@ -683,6 +692,64 @@ function connectHost(host, automatic = false) {
   })();
   return host.connectPromise;
 }
+async function manageHub() {
+  const local = hosts.find(h => h.key === "local" && hostOnline(h));
+  if (!local) throw new Error("Connect to the local server first.");
+  const panel = $("hub-settings"), status = await local.client.request("hub.status", {});
+  const registry = status.registry, hub = registry?.members.find(m => m.hub);
+  panel.replaceChildren();
+  panel.hidden = false;
+  $("manage-hub").setAttribute("aria-expanded", "true");
+  const change = async (action, remote, question, alias) => {
+    if (!remote || !confirm(question)) return;
+    await local.client.request("hub.change", { action, remote, alias, confirmed: true, revision: status.revision, activation: status.activation }, 130000);
+    toast(action === "transfer" ? "Transfer committed. Keep both hosts online until the destination takes over." : "Hosts updated.");
+    await manageHub();
+  };
+  const add = (parent, label, fn) => parent.append(button(label, () => perform(fn), false, "button quiet"));
+  const enter = action => {
+    const remote = prompt(action === "create" ? "This machine's reachable HTTPS address" : "Host HTTPS address", "https://");
+    if (!remote) return;
+    const alias = prompt("Host alias");
+    if (alias) return change(action, remote, action === "create" ? "Create the shared registry here? Back up hosts.yaml and share its host list with paired members." : "Add " + alias + " to the shared registry?", alias);
+  };
+  if (!registry) {
+    panel.append(text("p", "Set up the hub first. To join, register both endpoints and pair the machines in :UbipiHosts.", "muted"));
+    add(panel, status.active ? "Share existing hub" : "Create a hub", () => enter("create"));
+    if (!status.active) for (const host of status.candidates.filter(m => m.remote)) {
+      add(panel, "Join " + (host.alias || host.remote), () => change("join", host.remote, "Back up local hosts.yaml and replace it with the registry from " + host.remote + "?"));
+    }
+    return;
+  }
+  panel.append(text("p", "Hub: " + hub.alias + " · Revision " + registry.generation, "muted"));
+  if (status.issue) panel.append(text("p", status.issue, "host-error"));
+  for (const m of registry.members) {
+    const row = text("div", "", "host-state"), actions = text("div", "", "host-actions");
+    row.append(text("strong", m.alias + " · " + m.remote, "host-name"), actions);
+    const offer = (label, action, question) => add(actions, label, () => change(action, m.remote, question));
+    add(actions, "Rename", () => {
+      const alias = prompt("Host alias", m.alias);
+      if (alias && alias !== m.alias) return change("rename", m.remote, "Rename this host on all machines?", alias);
+    });
+    if (!m.hub) {
+      if (m.enabled !== false && m.replicate !== false) {
+        offer("Set as hub", "transfer", "Transfer projects, memory and coordinator histories from " + hub.alias + " to " + m.alias + "? Stop coordinators first. Worker threads stay on their hosts.");
+        if (status.activation && m.remote === status.self && status.issue) offer("Recover hub", "recover", "Recover from this replica? Changes the old hub had not synced are lost here. If the old hub returns, it backs up its project data and steps down.");
+      }
+      offer(m.replicate === false ? "Enable replicas" : "Pause replicas", "replicate", "Change coordinator backup replication for " + m.alias + "? Existing copies stay on disk.");
+      offer(m.enabled === false ? "Enable" : "Disable", "enable", "Change connectivity for " + m.alias + " across the registry?");
+      offer("Remove", "remove", "Remove " + m.alias + " from the shared registry? Local files will remain.");
+    }
+    panel.append(row);
+  }
+  add(panel, "Add host", () => enter("add"));
+}
+$("manage-hub").onclick = () => {
+  if ($("hub-settings").hidden) return perform(manageHub);
+  $("hub-settings").hidden = true;
+  $("manage-hub").setAttribute("aria-expanded", "false");
+};
+
 async function connectAll() {
   if (connecting) return;
   connecting = true;
@@ -945,7 +1012,7 @@ function renderHubStatus() {
   const offline = Boolean(hub && !hub.online && !starting);
   const online = hubs.filter(item => item.online);
   const message = offline ? `The hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
-    : online.length > 1 ? `Multiple hubs connected: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Set hub: true on only one local host.` : "";
+    : online.length > 1 ? `Multiple hubs connected: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Stop one of them.` : "";
   if ($("hub-status").textContent !== message) $("hub-status").textContent = message;
   return { hub, offline };
 }
@@ -1734,7 +1801,7 @@ function threadProjectIssue(host, row) {
   return row.role === "coordinator" ? "A project's coordinator can't be moved to another project."
     : row.check ? "A check stays in its project."
     : !supports(host, "projects") ? `${host.alias} does not support projects. Update it first.`
-    : !projectHubs().length ? "No hub connected. Set hub: true on one local host in its hosts file and restart that server." : "";
+    : !projectHubs().length ? "No hub connected. Set one up in Settings > Hosts." : "";
 }
 async function organizeThread(host, id, change) {
   if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this thread.");

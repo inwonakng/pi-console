@@ -121,6 +121,8 @@ export class ProjectStore {
     this.repositories = new ProjectRepositories(join(serviceRoot, "repositories"));
   }
 
+  disableHub(): void { this.isHub = false; this.scannedAt = -Infinity; this.cache.clear(); }
+
   enableHub(): Promise<void> {
     this.isHub = true;
     return this.refresh();

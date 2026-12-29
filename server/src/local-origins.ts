@@ -3,7 +3,7 @@ import { peerEndpoint, readHostRegistry } from "../../pi/extensions/shared/read-
 import { peerFingerprint } from "./peer-trust.js";
 
 // Discovery never sends a client certificate or application data and never grants trust.
-async function matches(remote: string, fingerprint: string): Promise<boolean> {
+export async function matches(remote: string, fingerprint: string): Promise<boolean> {
   const url = new URL(peerEndpoint(remote));
   const socket = connect({ host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port || 443),
     minVersion: "TLSv1.3", rejectUnauthorized: false });

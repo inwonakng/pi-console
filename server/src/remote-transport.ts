@@ -20,7 +20,7 @@ import { BrowserDevices, browserOrigin } from "./browser-devices.js";
 import { object } from "./pi-records.js";
 import { acceptPeerBash, PEER_BASH_FRAME, PEER_BASH_PATH } from "./peer-bash.js";
 
-export type PeerAccess = () => boolean;
+export type PeerAccess = (() => boolean) & { endpoint: string };
 
 function browserReply(response: ServerResponse, status: number, value: object = {}, cookie?: string): void {
   const body = JSON.stringify(value);
@@ -218,7 +218,7 @@ export class RemoteListener {
         return;
       }
       const peer = fingerprint ? trust.incoming(fingerprint) : undefined;
-      const access: PeerAccess | undefined = peer ? () => trust.allows(peer) : undefined;
+      const access: PeerAccess | undefined = peer ? Object.assign(() => trust.allows(peer), { endpoint: peer.endpoint }) : undefined;
       if (request.url === PEER_BASH_PATH) {
         const allowed = () => {
           try { return !tls.destroyed && bash?.available() === true && access?.() === true && peerFingerprint(tls) === fingerprint; }

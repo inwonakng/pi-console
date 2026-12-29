@@ -112,7 +112,7 @@ function M.open(buf, project, raw, notify)
 		end
 		row("+ Add remote URL", nil, function() input("Git remote URL", "", add) end)
 		row("+ Read origin from local checkout", nil, function() detect_remote(add, current, notify) end)
-		row("Measure managed repository storage", nil, function()
+		row("Measure project storage", nil, function()
 			storage = {}
 			local results = storage
 			for _, host in ipairs(hosts.identified()) do
@@ -121,14 +121,27 @@ function M.open(buf, project, raw, notify)
 				if host.connected then
 					host.connection.request("project.storage", { projectId = project.projectId, serviceEpoch = host.hello.serviceEpoch }, function(ok, result)
 						if results ~= storage or not current() then return end
-						entry.size = ok and ("%.1f MiB"):format(result.bytes / 1048576) or "Unavailable"
+						local function size(bytes)
+							if bytes < 1024 then return bytes .. " B" end
+							if bytes < 1048576 then return ("%.1f KiB"):format(bytes / 1024) end
+							return ("%.1f MiB"):format(bytes / 1048576)
+						end
+						entry.size = ok and (result.replication or "Repositories: " .. size(result.bytes)) or "Unavailable"
+						if ok and result.replication then
+							entry.details = { { "Settings and instructions", size(result.settings) }, { "Memory", size(result.memory) },
+								{ "Coordinator history", size(result.history) }, { "Project data", size(result.settings + result.memory + result.history) },
+								{ "Managed repositories", size(result.bytes) } }
+						end
 						render()
 					end)
 				end
 			end
 			render()
 		end)
-		for _, entry in ipairs(storage) do row(entry.name, entry.size, nil, "Comment") end
+		for _, entry in ipairs(storage) do
+			row(entry.name, entry.size, nil, "Comment")
+			for _, detail in ipairs(entry.details or {}) do row("  " .. detail[1], detail[2], nil, "Comment") end
+		end
 		row("Edit as YAML", nil, raw)
 		local modified = vim.bo[buf].modified
 		vim.bo[buf].modifiable = true

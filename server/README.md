@@ -622,18 +622,17 @@ by the current service epoch and an explicit boolean `force`; it is not a Pi RPC
 #### Projects
 
 [PROJECTS.md](../docs/PROJECTS.md) describes the design. Choose one hub per connected set of
-hosts. Set `hub: true` in that machine's `hosts.yaml`, on the built-in
-local entry without `remote` or `root`. The default service reads its role at startup. Restart
-it after a role change. A separate `--root` profile does not inherit the role. The local entry's
-`enabled` flag controls frontend connections independently of the service role.
+hosts. `hub-sync.ts` manages the role through `hub.change` on the default service; a separate
+`--root` profile does not take part. The first line of a shared `hosts.yaml` holds the group,
+revision, transfer snapshot and a digest of the list. An edit must quote the current file's digest.
 
-```yaml
-- alias: desktop
-  hub: true
-```
-
-Other hosts list this machine as an ordinary remote. Only the hosts file needs to differ
-between machines.
+Members poll the hub every 12 seconds for the registry and a snapshot, stored in 512 KiB blocks
+under `<service root>/hub-replica/`. Only missing blocks are fetched. A transfer stops the hub,
+verifies the destination's snapshot, then commits the new registry on the old hub. The
+destination activates when it reads that commit. A recovery raises the revision by 1000, so it
+outranks edits the replica never saw. Members that lose their hub, and hubs once a minute, look for a
+paired hub of the same group with a newer revision and follow it. A file with `hub: true` on
+the local entry and no header still starts a standalone hub.
 
 Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
 live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are

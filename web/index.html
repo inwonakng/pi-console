@@ -263,6 +263,8 @@
       <section class="app-setting" aria-labelledby="hosts-title">
         <h3 id="hosts-title">Hosts <span id="connection-state" role="status">Disconnected</span></h3>
         <div id="hosts" aria-label="Registered hosts"></div>
+        <button class="button quiet" id="manage-hub" type="button" aria-expanded="false" aria-controls="hub-settings">Manage hub and hosts</button>
+        <div id="hub-settings" hidden></div>
         <form id="connection-form" class="connection-form"><button id="connect" class="button quiet" type="submit">Connect</button><button id="update-hosts" class="button" type="button" disabled>Update &amp; Restart</button></form>
         <div id="update-status" class="host-message" role="status"></div>
       </section>
@@ -330,7 +332,7 @@
           <button class="button" type="button" id="project-add-repo">Add remote URL</button>
           <button class="button" type="button" id="project-add-local">Read origin from checkout</button>
           <p class="muted">Project threads use private checkouts. Only the Git remote is saved.</p>
-          <button class="button quiet" type="button" id="project-measure">Measure managed repository storage</button>
+          <button class="button quiet" type="button" id="project-measure">Measure project storage</button>
           <div id="project-storage" role="status"></div>
         </div>
         <textarea id="project-yaml" rows="16" autocapitalize="off" spellcheck="false" hidden></textarea>

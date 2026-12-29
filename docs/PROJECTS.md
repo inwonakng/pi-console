@@ -11,9 +11,9 @@ Project            shared context: repos (0+), instructions, tool settings, memo
     └── Subagents  existing workers, unchanged; no deeper nesting
 ```
 
-- **Hub:** the one host that owns project definitions, memory and coordinators. Set with
-  `hub: true` on the built-in local entry in that machine's `hosts.yaml`.
-  Restart its server to apply the role. Other machines discover the hub on connection.
+- **Hub:** the one host that owns project definitions, memory and coordinators. It also
+  owns the shared `hosts.yaml`. Members pull that file and a copy of the hub's state, so the
+  hub can be moved, or recovered on a member. See [setup](USAGE.md#set-up-the-hub).
 - **Thread:** where work and conversation happen. The user can open and steer any thread.
   Threads are started by the user or by the coordinator (`origin: user | coordinator`).
 - **Coordinator:** has only thread and memory tools. It has no bash, edit, web or spawn, no

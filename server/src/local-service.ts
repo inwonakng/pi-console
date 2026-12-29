@@ -22,6 +22,7 @@ import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
 import { defaultRoot, endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { HubSync } from "./hub-sync.js";
 import { ServiceRestart } from "./service-restart.js";
 import { planInstall } from "./service-install.js";
 import { RexHost } from "./rex-host.js";
@@ -62,6 +63,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const webSettings = settings.server?.webui;
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
+  let hubSync: HubSync | undefined;
   let stopDiscovery: (() => void) | undefined;
   const owner = await HostOwner.open({ ...options, remoteBash: true });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
@@ -216,7 +218,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       return writer.send(value, options).then(() => completed).catch((error: Error) => { disconnect(error, "output_error"); throw error; });
     };
     const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]>; localOrigins?: readonly string[] } => {
-      return { ...owner.summaries(), ...(!isRemote && { desktopNotifications: desktop.preferences(), localOrigins }) };
+      return { ...owner.summaries(), ...(!access && hubSync && { registryGeneration: hubSync.generation }), ...(!isRemote && { desktopNotifications: desktop.preferences(), localOrigins }) };
     };
     async function pumpSummaries(feed: NonNullable<typeof summaryFeed>, initial?: HostSummaries): Promise<void> {
       if (summaryFeed !== feed) return;
@@ -360,6 +362,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             result = { hostId: owner.hostId, serviceEpoch: owner.serviceEpoch };
             break;
           }
+          case "hub.status":
+          case "hub.change":
+          case "hub.snapshot":
+          case "hub.chunk":
+          case "hub.ready":
+            if (!hubSync) throw new Error("Manage hosts on the default service");
+            result = await hubSync.request(record.method, p, access?.endpoint, remoteAdmission);
+            break;
           case "host.options":
             exact(p, ["serviceEpoch", "cwd", "refresh"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh model options");
@@ -397,7 +407,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             const checkout = record.method === "project.checkout";
             exact(p, checkout ? ["serviceEpoch", "projectId", "repo"] : ["serviceEpoch", "projectId"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; try again");
-            result = checkout ? await owner.checkoutProject(p.projectId, p.repo) : await owner.projectStorage(p.projectId);
+            result = checkout ? await owner.checkoutProject(p.projectId, p.repo) : { ...await owner.projectStorage(p.projectId), ...await hubSync?.storage(p.projectId) };
             break;
           }
           case "project.read": {
@@ -416,7 +426,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, ["projectId"]);
             result = await owner.openCoordinator(p.projectId, remoteAdmission);
             break;
-          case "project.mirror": result = await owner.projectThreads.mirror(p, remoteAdmission); break;
+          case "project.mirror": hubSync?.assertMirror(access?.endpoint); result = await owner.projectThreads.mirror(p, remoteAdmission); break;
           case "project.thread.start": result = await owner.projectThreads.start(p, remoteAdmission); break;
           case "project.thread.message": result = owner.projectThreads.message(p); break;
           case "project.thread.cancel": owner.cancelThreadStart(p); result = {}; break;
@@ -666,6 +676,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     serviceDiagnostic("finish");
     stopDiscovery?.();
     remoteNotifications.stop();
+    hubSync?.close();
     owner.closeHub();
     webPush?.close();
     owner.notifications.off("notification", deliverNotification);
@@ -703,6 +714,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     await remote.listen();
     if (options.root === defaultRoot()) stopDiscovery = await discoverLocalOrigins(owner.hostId, trust.identity.fingerprint);
     await owner.openProjects(options.root === defaultRoot() && localProjectHub(localOrigins));
+    if (options.root === defaultRoot()) {
+      hubSync = new HubSync(owner, trust.identity.fingerprint);
+      await hubSync.open();
+    }
     remoteNotifications.start();
     console.log(JSON.stringify({ network: listenerAddresses(port) }));
     serviceDiagnostic("ready");

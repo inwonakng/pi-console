@@ -95,7 +95,12 @@ end
 local function config()
 	return normalize(store.load("hosts", initial, "config"))
 end
+local function shared_registry()
+	local path = store.path("hosts", "config")
+	return vim.fn.filereadable(path) == 1 and (vim.fn.readfile(path, "", 1)[1] or ""):match("^# ubipi ")
+end
 local function update(callback)
+	if shared_registry() then notify("Manage shared hosts through the hub"); return end
 	local ok, err = store.update("hosts", initial, function(data)
 		normalize(data, true)
 		-- Retain legacy pins before removing their fields from the YAML.
@@ -180,6 +185,18 @@ local function cache(host, result)
 	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
 	host.desktop_notifications = desktop
 	host.rows, host.cache_dirty = result.threads, true
+	if M.supports(host, "hub.registry") then
+		local capabilities = vim.tbl_filter(function(c) return c ~= "projects.hub" end, host.hello.capabilities)
+		if result.projects then table.insert(capabilities, "projects.hub") end
+		host.hello.capabilities = capabilities
+		if host.key == "local" and result.registryGeneration ~= host.generation then
+			if result.registryGeneration == 0 then
+				vim.schedule(function() tell("Set up a hub in :UbipiHosts: create one on this machine or join a paired host.") end)
+			end
+			host.generation = result.registryGeneration
+			vim.schedule(M.refresh)
+		end
+	end
 	host.projects = M.supports(host, "projects.hub") and by_name(result.projects or {}) or nil
 	host.projects_from = host.connection
 	for _, row in ipairs(host.rows) do
@@ -587,7 +604,7 @@ local function hub_host()
 			warned_hubs = key
 			vim.schedule(function()
 				notify("Multiple hubs connected: " .. table.concat(names, ", ") .. ". Showing the projects of "
-					.. names[1] .. ". Set hub: true on only one local host.")
+					.. names[1] .. ". Stop one of them.")
 			end)
 		end
 	end
@@ -647,7 +664,7 @@ end
 -- the hub did not answer. Returns the connection; closing it deliberately drops the callback.
 function M.hub_request(method, payload, callback)
 	local hub = hub_host()
-	if not hub then return callback(false, { message = "No hub connected. In :UbipiHosts, select the local host, choose Set as hub, then Restart server." }) end
+	if not hub then return callback(false, { message = "No hub connected. In :UbipiHosts, select the local host and choose Create a hub, or a paired host and choose Join hub." }) end
 	if not hub.connected then
 		return callback(false, { message = "The hub " .. hub.alias .. " is not connected; projects can't be opened or changed." })
 	end
@@ -1527,6 +1544,26 @@ local function confirm_target(target, previous)
 		end)
 	end)
 end
+local function registry_change(action, remote, alias, prompt, done)
+	local host = hosts["local"]
+	if not host or not host.connected then return notify("Connect to the local server first") end
+	local connection = host.connection
+	connection.request("hub.status", {}, function(ok, status)
+		if not ok then return notify(status.message) end
+		if action == "recover" and not status.activation then return notify("No complete replica available") end
+		local payload = { action = action, remote = remote or status.self, alias = alias, confirmed = true,
+			revision = status.revision, activation = status.activation }
+		vim.ui.select({ "Confirm", "Cancel" }, { prompt = prompt }, function(choice)
+			if choice ~= "Confirm" then return end
+			connection.request("hub.change", payload, function(saved, reply)
+				if not saved then return notify(reply.message) end
+				M.refresh()
+				if done then done() end
+				tell(action == "transfer" and "Transfer committed. Keep both hosts online until the destination takes over." or "Hosts updated.")
+			end)
+		end)
+	end)
+end
 local function edit(previous)
 	local target = previous and vim.deepcopy(previous) or {}
 	if previous and previous.key == "local" then return confirm_target(target, previous) end
@@ -1546,7 +1583,9 @@ local function edit(previous)
 					local valid = pcall(peer_endpoint, endpoint)
 					if not valid then notify("Enter an HTTPS origin such as https://hostname:8443"); return end
 					local peer = { remote = endpoint, alias = target.alias }
-					if save_target(peer, previous) then M.refresh(); pairing(peer) end
+					if shared_registry() then
+						registry_change("add", endpoint, peer.alias, "Add " .. peer.alias .. " to the shared registry?")
+					elseif save_target(peer, previous) then M.refresh(); pairing(peer) end
 				end
 			end)
 		end)
@@ -1672,17 +1711,12 @@ local function last_restart(host)
 		notify(restart_message(host, receipt))
 	end)
 end
-local function set_hub(selected, enabled)
-	local label = enabled and "Set as hub" or "Remove hub role"
-	local prompt = enabled and "Run coordinators here and copy project settings and memory to enabled remote hosts? Choose only one hub."
-		or "Stop running coordinators here? Project files stay on this machine."
-	vim.ui.select({ label, "Cancel" }, { prompt = prompt }, function(choice)
-		if choice ~= label then return end
-		local entry = not selected.hub and selected.shared or selected
-		if update_entry(entry, function(target) target.hub = enabled or nil; return true end) then
-			M.refresh()
-			tell("Restart the local server to apply the hub setting.")
-		end
+local function setup_hub(host)
+	vim.ui.input({ prompt = "This machine's reachable HTTPS address: ", default = host.target.shared and host.target.shared.remote or "https://" }, function(remote)
+		if not remote then return end
+		vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
+			if alias then registry_change("create", remote, alias, "Back up hosts.yaml and share this host list with paired machines?") end
+		end)
 	end)
 end
 function M.picker(on_attach)
@@ -1691,14 +1725,33 @@ function M.picker(on_attach)
 		if host.remote then
 			vim.list_extend(actions, { "Pair host", "Pair browser", "Revoke pairing", "Reset peer identity" })
 		else vim.list_extend(actions, { "Edit / confirm identity", "Pair browser", "Manage paired browsers" }) end
-		if host.key == "local" then
-			local hub = host.target.hub or host.target.shared and host.target.shared.hub
-			table.insert(actions, hub and "Remove hub role" or "Set as hub")
-		end
+		local shared = shared_registry()
+		local target = host.target.shared or host.target
+		if shared then
+			if not target.hub then
+				if target.enabled ~= false and target.replicate ~= false then
+					table.insert(actions, "Set as hub")
+					if host.key == "local" then table.insert(actions, "Recover hub") end
+				end
+				table.insert(actions, target.replicate == false and "Enable replicas" or "Pause replicas")
+			end
+		elseif host.key == "local" then table.insert(actions, M.supports(host, "projects.hub") and "Share existing hub" or "Create a hub")
+		elseif host.remote then table.insert(actions, "Join hub") end
 		if on_attach then table.insert(actions, 1, "Attach current frontend") end
 		local selected = host.target
 		vim.ui.select(actions, { prompt = host.alias }, function(action)
-			if action == "Attach current frontend" then
+			if not action then return end
+			if action == "Create a hub" or action == "Share existing hub" then return setup_hub(host)
+			elseif action == "Join hub" then return registry_change("join", target.remote, nil, "Back up hosts.yaml and replace it with the registry from " .. host.alias .. "?")
+			elseif action == "Set as hub" then return registry_change("transfer", target.remote, nil, "Transfer projects, memory and coordinator histories to " .. host.alias .. "? Stop coordinators first. Workers stay on their hosts.")
+			elseif action == "Recover hub" then return registry_change("recover", target.remote, nil, "Recover from this replica? Changes the old hub had not synced are lost here. If the old hub returns, it backs up its project data and steps down.")
+			elseif action == "Enable replicas" or action == "Pause replicas" then return registry_change("replicate", target.remote, nil, action .. " on " .. host.alias .. "? Existing copies stay on disk.")
+			elseif shared and action == "Forget" then return registry_change("remove", target.remote, nil, "Remove " .. host.alias .. " from all hosts? Local files remain.")
+			elseif shared and (action == "Connect/retry" or action == "Disconnect") then
+				if action == "Connect/retry" and target.enabled ~= false then stop(host); host.retry_at, host.attempts = nil, 0; return M.refresh() end
+				if action == "Disconnect" and target.enabled == false then return end
+				return registry_change("enable", target.remote, nil, action .. " for " .. host.alias .. " on all hosts?")
+			elseif action == "Attach current frontend" then
 				with_connected_host(host, on_attach)
 			elseif action == "Connect/retry" then
 				if selected.implicit and selected.shared or update_entry(selected, function(entry)
@@ -1735,11 +1788,10 @@ function M.picker(on_attach)
 				end
 			elseif action == "Restart server" then restart_server(host, false)
 			elseif action == "Last server restart" then last_restart(host)
-			elseif action == "Set as hub" then set_hub(selected, true)
-			elseif action == "Remove hub role" then set_hub(selected, false)
 			elseif action == "Edit alias" then
 				vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
 					if not alias or vim.trim(alias) == "" or alias:find("%c") then return end
+					if shared then return registry_change("rename", target.remote, vim.trim(alias), "Rename " .. host.alias .. " on all hosts?") end
 					local target = selected.implicit and selected.shared or selected
 					if update_entry(target, function(entry) entry.alias = vim.trim(alias); return true end) then M.refresh() end
 				end)

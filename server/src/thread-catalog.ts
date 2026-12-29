@@ -12,7 +12,7 @@ import { CommandError, type CommandReceipt, type StoredCommand } from "./thread-
 import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
 import { validEffectiveTitle } from "./thread-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThread, openStorage, privateDirectory, privateJson,
-  readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
+  readManagedMetadata, readProjectMessages, readReportPosition, replacePrivateFile, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
 import { Schedules } from "./schedules.js";
 export type { CatalogThread } from "./catalog-storage.js";
 
@@ -317,6 +317,25 @@ export class ThreadCatalog {
         if (host) this.insertHost(host.fingerprint, { ...host.receipt, status: "completed", result: { threadId: id } });
         return thread;
       });
+    });
+  }
+
+  async restoreCoordinator(projectId: string, id: string, cwd: string, history: string): Promise<void> {
+    await this.serial(async () => {
+      const old = this.findMetadata(id);
+      if (old && (old.role !== "coordinator" || old.projectId !== projectId || old.deleted || old.ownerEpoch || this.queue(id).length)) {
+        throw new Error("Conflicting coordinator on destination");
+      }
+      const end = history.indexOf("\n"), header = JSON.parse(history.slice(0, end));
+      if (end < 0 || header.type !== "session" || header.version !== 3 || header.id !== id || !history.endsWith("\n")) throw new Error("Invalid coordinator session");
+      const text = JSON.stringify({ ...header, cwd }) + history.slice(end);
+      await this.storageCapacity(Buffer.byteLength(text), false);
+      const path = join(this.root, "sessions", id + ".jsonl");
+      if (!old && await lstat(path).then(() => true, error => { if (error.code !== "ENOENT") throw error; return false; })) {
+        throw new Error("Unregistered coordinator history on destination");
+      }
+      await replacePrivateFile(path, text);
+      if (!old) await this.transaction(() => insertThread(this.db, { id, piSessionId: id, projectId, role: "coordinator", name: "Coordinator", cwd, createdAt: header.timestamp }));
     });
   }
 
