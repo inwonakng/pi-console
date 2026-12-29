@@ -48,11 +48,11 @@ export function trustSessionFile(): string | undefined {
     ?? (process.env.NVPI_SESSION_FILE || undefined);
 }
 
-// Reuse Pi's locked, canonical-path store for conversation metadata too. A
+// Reuse Pi's locked, canonical-path store for thread metadata too. A
 // separate store per session avoids read/modify/write races between frontends.
-function conversationStore(sessionFile: string): ProjectTrustStore {
+function threadTrustStore(sessionFile: string): ProjectTrustStore {
   const id = createHash("sha256").update(canonical(sessionFile)).digest("hex");
-  return new ProjectTrustStore(join(getAgentDir(), "nvpi", "session-trust", id));
+  return new ProjectTrustStore(join(getAgentDir(), "nvpi", "thread-trust", id));
 }
 
 export function trustScope(cwd: string, sessionFile?: string): { cwd: string; sessionFile?: string } {
@@ -82,22 +82,22 @@ export function trustScope(cwd: string, sessionFile?: string): { cwd: string; se
   return { cwd, sessionFile };
 }
 
-export function conversationTrust(cwd: string, sessionFile?: string): boolean | undefined {
+export function threadOnlyTrust(cwd: string, sessionFile?: string): boolean | undefined {
   const scope = trustScope(cwd, sessionFile);
   if (!scope.sessionFile) return undefined;
-  const entry = conversationStore(scope.sessionFile).getEntry(scope.cwd);
-  // Unlike permanent parent-folder approval, a conversation choice is exact.
+  const entry = threadTrustStore(scope.sessionFile).getEntry(scope.cwd);
+  // Unlike permanent parent-folder approval, a thread choice is exact.
   return entry?.path === canonical(scope.cwd) ? entry.decision : undefined;
 }
 
-export function saveConversationTrust(cwd: string, sessionFile: string, trusted: boolean): void {
-  conversationStore(sessionFile).set(cwd, trusted);
+export function saveThreadTrust(cwd: string, sessionFile: string, trusted: boolean): void {
+  threadTrustStore(sessionFile).set(cwd, trusted);
 }
 
 export function resolveProjectTrust(cwd: string, sessionFile?: string): boolean | undefined {
   if (!hasTrustRequiringProjectResources(cwd)) return true;
   const scope = trustScope(cwd, sessionFile);
-  const temporary = conversationTrust(cwd, sessionFile);
+  const temporary = threadOnlyTrust(cwd, sessionFile);
   if (temporary !== undefined) return temporary;
   const saved = new ProjectTrustStore(getAgentDir()).get(scope.cwd);
   if (saved !== null) return saved;
@@ -116,11 +116,11 @@ export async function chooseProjectTrust(ctx: ExtensionContext, cwd: string, ses
   const parent = dirname(scope.cwd);
   const choices = ["Trust"];
   if (parent !== scope.cwd) choices.push(`Trust parent folder (${parent})`);
-  choices.push("Trust (this conversation only)", "Do not trust", "Do not trust (this conversation only)");
+  choices.push("Trust (this thread only)", "Do not trust", "Do not trust (this thread only)");
   const selected = await serviceUi(ctx).select(
     `Trust project folder?\n${scope.cwd}${canonical(cwd) !== scope.cwd ? `\nWorkspace: ${cwd}` : ""}`
       + "\n\nThis allows Pi to load project settings and resources, install missing project packages, and execute project extensions."
-      + "\nManaged workspaces inherit this project's decision. Conversation-only decisions survive restarts in nvpi.",
+      + "\nManaged workspaces inherit this project's decision. Thread-only decisions survive restarts in nvpi.",
     choices,
   );
   const store = new ProjectTrustStore(getAgentDir());
@@ -129,8 +129,8 @@ export async function chooseProjectTrust(ctx: ExtensionContext, cwd: string, ses
   else if (selected === `Trust parent folder (${parent})`) {
     store.setMany([{ path: parent, decision: true }, { path: scope.cwd, decision: null }]);
   } else {
-    if (!scope.sessionFile) throw new Error("Conversation trust requires a session filename");
-    saveConversationTrust(scope.cwd, scope.sessionFile, selected === "Trust (this conversation only)");
+    if (!scope.sessionFile) throw new Error("Thread trust requires a thread filename");
+    saveThreadTrust(scope.cwd, scope.sessionFile, selected === "Trust (this thread only)");
   }
   return resolveProjectTrust(cwd, sessionFile) ?? false;
 }

@@ -12,7 +12,7 @@ local messages = require("nvpi.messages")
 local state = require("nvpi.state").new()
 local ctx = {
 	state = state, config = {}, ui = { notify = vim.notify }, logs = { add = function(_, message, details) error(message .. ": " .. details) end },
-	session = { setup_keymaps = function() end },
+	thread = { setup_keymaps = function() end },
 	buffer = {
 		valid = function(buf) return buf and vim.api.nvim_buf_is_valid(buf) end,
 		set_modifiable = function(buf, value) vim.bo[buf].modifiable = value end,
@@ -33,25 +33,25 @@ local function read_file(path, contents)
 		{ role = "toolResult", toolCallId = "read-1", toolName = "read", content = { { type = "text", text = contents } } }
 end
 
-local session = vim.iter(scenario.sessions):find(function(row) return row.slug == "session-search" end)
+local thread = vim.iter(scenario.threads):find(function(row) return row.slug == "thread-search" end)
 local read, result = read_file("docs/USAGE.md", "Search uses ripgrep regex over the displayed title, directory, and timestamp.")
-local answer = reply(session.reply)
-local conversation = { user(session.prompt), read, result, answer }
-local reasoning = [[The user remembers the project, so the directory is a better search term than the session title.
+local answer = reply(thread.reply)
+local conversation = { user(thread.prompt), read, result, answer }
+local reasoning = [[The user remembers the project, so the directory is a better search term than the thread title.
 
-## Session history or overview?
+## Thread history or overview?
 
-Closing a window can remove the row from the overview. The history picker still lists saved conversations, even if the session is no longer running.
+Closing a window can remove the row from the overview. The history picker still lists saved threads, even if the thread is no longer running.
 
 The picker searches the directory as well as the title. A short project name like `nvpi` should narrow the list without requiring the full path.
 
-## Identifying the right conversation
+## Identifying the right thread
 
-Several sessions can share a directory. Yesterday's timestamp helps, but the transcript preview is the best way to recognize the last exchange.
+Several threads can share a directory. Yesterday's timestamp helps, but the transcript preview is the best way to recognize the last exchange.
 
 ## Keeping it handy
 
-Pinning a session makes it visible in the overview after the window closes. Mention that after the recovery steps so the user can get back to work first.]]
+Pinning a thread makes it visible in the overview after the window closes. Mention that after the recovery steps so the user can get back to work first.]]
 
 local function records(turns)
 	local lines = {}
@@ -64,14 +64,14 @@ end
 local views = {}
 views.regular = function() return "chat box", "Git" end
 views["question-picker"] = function()
-	local event = { method = "select", id = "session-follow-up", title = vim.json.encode({
-		kind = "nvpi_compact_select", prompt = "How would you like to continue the conversation?",
+	local event = { method = "select", id = "thread-follow-up", title = vim.json.encode({
+		kind = "nvpi_compact_select", prompt = "How would you like to continue the thread?",
 		previews = {
-			["Resume the session"] = "Pick up where you left off. The **entire conversation** stays in context.",
-			["Fork before a prompt"] = "Edit an earlier prompt in a new session. The original stays open.",
-			["Clone through a reply"] = "Keep the selected reply and try a different follow-up in a new session.",
+			["Resume the thread"] = "Pick up where you left off. The **entire thread** stays in context.",
+			["Fork before a prompt"] = "Edit an earlier prompt in a new thread. The original stays open.",
+			["Clone through a reply"] = "Keep the selected reply and try a different follow-up in a new thread.",
 		},
-	}), options = { "Resume the session", "Fork before a prompt", "Clone through a reply", "Write a custom response" } }
+	}), options = { "Resume the thread", "Fork before a prompt", "Clone through a reply", "Write a custom response" } }
 	state.pending_ui_requests[event.id] = { label = event.method }
 	state.active_ui_request_id = event.id
 	require("nvpi.events").open_dialog(ctx, event, function() end)
@@ -79,25 +79,25 @@ views["question-picker"] = function()
 end
 views["reasoning-view"] = function()
 	require("nvpi.thinking-output").open_float(ctx, state.next_thinking_output_id)
-	return "Session history or overview?"
+	return "Thread history or overview?"
 end
-views["subagent-transcript"] = function() return "Orchestrator", "Documentation review" end
-views["session-picker"] = function()
+views["subagent-transcript"] = function() return "Parent", "Documentation review" end
+views["thread-picker"] = function()
 	local owners = {}
-	for index, row in ipairs(scenario.sessions) do
+	for index, row in ipairs(scenario.threads) do
 		row.id = row.slug
 		row.timestamp = string.format("2025-02-03 %02d:00 UTC", 15 - index)
-		local turns = row == session and conversation or { user(row.prompt), reply(row.reply) }
+		local turns = row == thread and conversation or { user(row.prompt), reply(row.reply) }
 		owners[row] = {
 			host = { host_id = "local", hello = { capabilities = { "host.history" } } },
 			current = function() return true end,
 			connection = { request = function(_, _, done) done(true, { version = "1", text = records(turns) }) end },
 		}
 	end
-	require("nvpi.history-picker").pick("local", scenario.sessions, owners, function(row)
+	require("nvpi.history-picker").pick("local", scenario.threads, owners, function(row)
 		return row.timestamp .. " | " .. row.title .. " | ~/projects/" .. row.dir .. " | " .. row.id .. " (Stopped)"
 	end, function() end, { on_archive = function() end, on_delete = function() end, on_toggle_view = function() end })
-	return "Sessions on local", "session picker"
+	return "Threads on local", "thread picker"
 end
 views["tree-view"] = function()
 	local entries = {}
@@ -109,13 +109,13 @@ views["tree-view"] = function()
 		end
 		return parent
 	end
-	local start = turn(nil, session.prompt, session.reply)
-	local search = turn(start, "Can I search for yesterday's sessions?", "Yes. The picker searches the timestamp too.")
-	turn(search, "What time zone does it use?", "The session list shows timestamps in UTC.")
-	turn(start, "How do I keep this session in the overview?", "Press Space c p in the conversation to pin it.")
+	local start = turn(nil, thread.prompt, thread.reply)
+	local search = turn(start, "Can I search for yesterday's threads?", "Yes. The picker searches the timestamp too.")
+	turn(search, "What time zone does it use?", "The thread list shows timestamps in UTC.")
+	turn(start, "How do I keep this thread in the overview?", "Press Space c p in the thread to pin it.")
 	local fork = turn(start, "I found it. Can I try a different prompt?", "Open the tree with Space h and select the user turn.")
 	turn(fork, "What if I want to keep the reply?", "Select the reply and press c to clone through that turn.")
-	local leaf = turn(fork, "Let's rewrite the prompt instead.", "Press f to fork. The prompt opens in a new session, ready to edit. The original stays open.")
+	local leaf = turn(fork, "Let's rewrite the prompt instead.", "Press f to fork. The prompt opens in a new thread, ready to edit. The original stays open.")
 	ctx.messages = require("nvpi.utils.message")
 	ctx.tree = { writable = function() return true end, read = function(done) done({ entries = entries, leafId = leaf }) end }
 	require("nvpi.tree").show(ctx)
@@ -123,12 +123,12 @@ views["tree-view"] = function()
 end
 
 local function show()
-	state.session_id, state.session_name, state.session_cwd = session.slug, session.title, "~/projects/" .. session.dir
+	state.thread_id, state.thread_name, state.thread_cwd = thread.slug, thread.title, "~/projects/" .. thread.dir
 	state.host_name, state.connection_status, state.client_status = "local", "connected", "active"
 	state.provider, state.model_id, state.thinking_level = scenario.model.provider, scenario.model.id, "medium"
-	state.session_stats = { tokens = { input = 2480, output = 438 }, contextUsage = { tokens = 2918, contextWindow = 200000 } }
+	state.thread_stats = { tokens = { input = 2480, output = 438 }, contextUsage = { tokens = 2918, contextWindow = 200000 } }
 	if view == "regular" then
-		state.session_id, state.session_name, state.session_cwd = "why-nvim", "Why Neovim?", "~/projects/nvpi"
+		state.thread_id, state.thread_name, state.thread_cwd = "why-nvim", "Why Neovim?", "~/projects/nvpi"
 		conversation = {
 			user("why would you build a harness UI in nvim?"),
 			reply([[Because you just typed `ciw` into a chat box again. Here it actually changes the word.
@@ -137,25 +137,25 @@ local function show()
 - **Search the transcript** with `/panic` and jump to the next match with `n`.
 - **Yank a code block** straight into a split and try it before you trust it.
 
-And when the agent takes a wrong turn, you can fork the conversation and try another approach.]]),
+And when the agent takes a wrong turn, you can fork the thread and try another approach.]]),
 			user("so now I can undo the agent too?"),
-			reply("For the conversation, yes. For the code, please tell me you use Git."),
+			reply("For the thread, yes. For the code, please tell me you use Git."),
 		}
 	elseif view == "reasoning-view" then
 		table.insert(answer.content, 1, { type = "thinking", thinking = reasoning })
 	elseif view == "subagent-transcript" then
-		-- A worker is an ordinary session that starts with its orchestrator's assignment.
-		state.session_id, state.session_name = "picker-review", "Session picker review"
-		local task = "Check the nvpi guide against the session picker. Can I find a session by project directory?"
-		local inspect, picker = read_file("nvim/lua/nvpi/history-picker.lua", 'prompt = "Sessions on " .. label .. " (regex) > "')
+		-- A subagent is an ordinary thread that starts with its parent thread's assignment.
+		state.thread_id, state.thread_name = "picker-review", "Thread picker review"
+		local task = "Check the nvpi guide against the thread picker. Can I find a thread by project directory?"
+		local inspect, picker = read_file("nvim/lua/nvpi/history-picker.lua", 'prompt = "Threads on " .. label .. " (regex) > "')
 		conversation = { { role = "custom", customType = "spawn_assignment", details = { task = task },
 			content = "Agent message (not a user instruction or permission grant).\n" .. vim.json.encode({
-				version = 1, sender = { kind = "parent", id = session.slug }, payload = { assignment = task } }) },
+				version = 1, sender = { kind = "parent", id = thread.slug }, payload = { assignment = task } }) },
 			inspect, picker, reply([[Yes. The picker searches each displayed row, including the directory and timestamp.
 
 ## Documentation review
 
-The guide suggests `pwd:.*console`. The picker shows the path without a `pwd:` prefix, so that example can miss the session.
+The guide suggests `pwd:.*console`. The picker shows the path without a `pwd:` prefix, so that example can miss the thread.
 
 Try one of these searches instead:
 
@@ -164,7 +164,7 @@ Try one of these searches instead:
 
 Check the transcript preview before pressing Enter.]]) }
 	end
-	state.workspace.project = state.session_cwd
+	state.workspace.project = state.thread_cwd
 	layout.open(ctx)
 	local lines, items = messages.collect_message_lines(ctx, conversation)
 	ctx.buffer.set_lines(state.transcript_buf, messages.split_transcript_lines(lines, state), false)

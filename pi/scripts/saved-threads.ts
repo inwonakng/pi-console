@@ -1,4 +1,4 @@
-// Fixed owner-only helper. No conversation, provider calls, or host editor UI.
+// Fixed owner-only helper. No thread, provider calls, or host editor UI.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { constants, accessSync, lstatSync, openSync, closeSync, fstatSync, unlinkSync } from "node:fs";
@@ -40,58 +40,58 @@ function preview(path: string, snapshot = { all: listWorkspaces(), command: tras
 }
 export default function savedSessions(pi: ExtensionAPI) {
   if (process.env.NVPI_SERVICE !== "1") return;
-  pi.registerCommand("nvpi-saved-session", {
-    description: "Saved session preview and confirmed deletion",
+  pi.registerCommand("nvpi-saved-thread", {
+    description: "Saved thread preview and confirmed deletion",
     handler: async (args, ctx) => {
       let mutated = false;
       try {
         const input: unknown = JSON.parse(args);
-        if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid saved-session request");
+        if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid saved-thread request");
         const p = input as Record<string, unknown>;
-        // Session paths are derived from the catalog by the owner, never forwarded from a frontend.
-        const directory = process.env.NVPI_SAVED_SESSION_DIR;
+        // Thread paths are derived from the catalog by the owner, never forwarded from a frontend.
+        const directory = process.env.NVPI_SAVED_THREAD_DIR;
         if (p.action === "cleanup") {
-          if (!directory || typeof p.cutoff !== "number" || !Array.isArray(p.protectedSessions) || !Array.isArray(p.protectedCwds)
-            || ![...p.protectedSessions, ...p.protectedCwds].every(path => typeof path === "string" && path.startsWith("/"))
-            || Object.keys(p).some(key => !["action", "cutoff", "protectedSessions", "protectedCwds"].includes(key))) throw new Error("Invalid workspace cleanup request");
-          const result = await cleanupWorkspaces(p.cutoff, p.protectedSessions, p.protectedCwds);
-          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, ...result }));
+          if (!directory || typeof p.cutoff !== "number" || !Array.isArray(p.protectedThreads) || !Array.isArray(p.protectedCwds)
+            || ![...p.protectedThreads, ...p.protectedCwds].every(path => typeof path === "string" && path.startsWith("/"))
+            || Object.keys(p).some(key => !["action", "cutoff", "protectedThreads", "protectedCwds"].includes(key))) throw new Error("Invalid workspace cleanup request");
+          const result = await cleanupWorkspaces(p.cutoff, p.protectedThreads, p.protectedCwds);
+          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, ...result }));
           return;
         }
         if (p.action === "previews") {
-          if (!directory || !Array.isArray(p.sessionIds) || p.sessionIds.length < 1 || p.sessionIds.length > 128
-            || !p.sessionIds.every(id => typeof id === "string" && /^[\w-]{1,128}$/.test(id))
-            || new Set(p.sessionIds).size !== p.sessionIds.length
-            || Object.keys(p).some(key => !["action", "sessionIds"].includes(key))) throw new Error("Invalid saved-session preview batch");
+          if (!directory || !Array.isArray(p.threadIds) || p.threadIds.length < 1 || p.threadIds.length > 128
+            || !p.threadIds.every(id => typeof id === "string" && /^[\w-]{1,128}$/.test(id))
+            || new Set(p.threadIds).size !== p.threadIds.length
+            || Object.keys(p).some(key => !["action", "threadIds"].includes(key))) throw new Error("Invalid saved-thread preview batch");
           const snapshot = { all: listWorkspaces(), command: trashCommand() };
-          const sessions = p.sessionIds.map(sessionId => {
+          const threads = p.threadIds.map(threadId => {
             try {
-              const { command: _command, fileVersion: _fileVersion, sideVersion: _sideVersion, ...data } = preview(join(resolve(directory), sessionId + ".jsonl"), snapshot);
-              return { sessionId, result: { success: true, ...data } };
+              const { command: _command, fileVersion: _fileVersion, sideVersion: _sideVersion, ...data } = preview(join(resolve(directory), threadId + ".jsonl"), snapshot);
+              return { threadId, result: { success: true, ...data } };
             } catch (error) {
-              return { sessionId, result: { success: false, mutated: false, error: error instanceof Error ? error.message : String(error) } };
+              return { threadId, result: { success: false, mutated: false, error: error instanceof Error ? error.message : String(error) } };
             }
           });
-          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, sessions }));
+          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, threads }));
           return;
         }
-        if (!directory || typeof p.sessionId !== "string" || !/^[\w-]{1,128}$/.test(p.sessionId)
+        if (!directory || typeof p.threadId !== "string" || !/^[\w-]{1,128}$/.test(p.threadId)
           || typeof p.action !== "string" || !["preview", "delete", "discard"].includes(p.action)
-          || Object.keys(p).some(key => !["action", "sessionId", "expectedVersion", "mode", "confirmed"].includes(key))) throw new Error("Invalid saved-session request");
-        const path = join(resolve(directory), p.sessionId + ".jsonl");
+          || Object.keys(p).some(key => !["action", "threadId", "expectedVersion", "mode", "confirmed"].includes(key))) throw new Error("Invalid saved-thread request");
+        const path = join(resolve(directory), p.threadId + ".jsonl");
         const current = preview(path);
         if (p.action === "preview") {
           const { command: _command, fileVersion: _fileVersion, sideVersion: _sideVersion, ...data } = current;
-          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, ...data }));
+          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, ...data }));
           return;
         }
         const deleting = p.action === "delete";
-        if (deleting && (p.confirmed !== true || p.mode !== current.mode) || p.expectedVersion !== current.version) throw new Error("Saved session or linked workspaces changed while confirming; select it again.");
+        if (deleting && (p.confirmed !== true || p.mode !== current.mode) || p.expectedVersion !== current.version) throw new Error("Saved thread or linked workspaces changed while confirming; select it again.");
         // Recovery patches remain in the workspace store, including after partial cleanup.
         // Copied/ignored files have the same explicit loss warning as the legacy picker.
         const records = linked(path);
         mutated = records.length > 0;
-        if (stamp(path) !== current.fileVersion) throw new Error("Session file changed during workspace preparation; kept.");
+        if (stamp(path) !== current.fileVersion) throw new Error("Thread file changed during workspace preparation; kept.");
         const ids = records.map(record => record.id).sort();
         if (JSON.stringify(linked(path).map(record => record.id).sort()) !== JSON.stringify(ids)) throw new Error("Linked workspaces changed during preparation; session file kept.");
         for (const record of records) {
@@ -99,34 +99,34 @@ export default function savedSessions(pi: ExtensionAPI) {
           if (removed.lifecycle === "cleanup_failed") throw new Error(`Could not remove ${record.label}; session file kept. Earlier cleanup may have succeeded. ${removed.integrationReason ?? ""}`);
         }
         if (!deleting) {
-          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true }));
+          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true }));
           return;
         }
-        if (linked(path).length || stamp(path) !== current.fileVersion || sideStamp(path) !== current.sideVersion) throw new Error("Session/side conversation/workspaces changed during cleanup; session file kept.");
+        if (linked(path).length || stamp(path) !== current.fileVersion || sideStamp(path) !== current.sideVersion) throw new Error("Thread/side chat/workspaces changed during cleanup; session file kept.");
         // No await between the final inode check and filesystem mutation.
         const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         let sideFile: number | undefined;
         try {
           const info = fstatSync(file, { bigint: true });
-          if ([info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].join(":") !== current.fileVersion) throw new Error("Session file replaced; kept.");
+          if ([info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].join(":") !== current.fileVersion) throw new Error("Thread file replaced; kept.");
           const paths = [path];
           if (current.sideVersion !== undefined) {
             sideFile = openSync(`${path}.side.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
             const side = fstatSync(sideFile, { bigint: true });
-            if ([side.dev, side.ino, side.mode, side.size, side.mtimeNs, side.ctimeNs].join(":") !== current.sideVersion) throw new Error("Side conversation replaced; kept.");
+            if ([side.dev, side.ino, side.mode, side.size, side.mtimeNs, side.ctimeNs].join(":") !== current.sideVersion) throw new Error("Side chat replaced; kept.");
             paths.unshift(`${path}.side.json`);
           }
           mutated = true;
           if (current.command) execFileSync(current.command[0], [...current.command.slice(1), ...paths], { stdio: "pipe", timeout: 10000 });
           else for (const target of paths) unlinkSync(target);
           for (const target of paths) {
-            try { lstatSync(target); throw new Error("Trash command left session data in place"); }
+            try { lstatSync(target); throw new Error("Trash command left thread data in place"); }
             catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
           }
         } finally { if (sideFile !== undefined) closeSync(sideFile); closeSync(file); }
-        ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, deleted: true, mode: current.mode }));
+        ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, deleted: true, mode: current.mode }));
       } catch (error) {
-        ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: false, mutated, error: error instanceof Error ? error.message : String(error) }));
+        ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: false, mutated, error: error instanceof Error ? error.message : String(error) }));
       }
     },
   });

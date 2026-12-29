@@ -219,7 +219,7 @@ function M.select(ctx, id, items, opts, on_choice)
 	refresh(picker)
 end
 
--- Confirmations for user-started commands do not block the conversation, so
+-- Confirmations for user-started commands do not block the thread, so
 -- they use a regular float instead of taking over the input pane.
 function M.float_select(ctx, id, items, opts, on_choice)
 	if not M.can_open(id) then on_choice(nil); return end

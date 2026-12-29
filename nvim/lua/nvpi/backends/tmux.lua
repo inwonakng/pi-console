@@ -186,14 +186,14 @@ local function launch_window(args, env, entry, callback)
 	local cwd = vim.fn.getcwd()
 	command_async({ "display-message", "-p", "-t", M.pane, "#{session_id}" }, function(session, session_err)
 		if not session then callback(nil, session_err); return end
-		local name = "New Session"
+		local name = "New Thread"
 		command_async({ "new-window", "-d", "-P", "-F", "#{pane_id}\t#{pane_pid}", "-t", session .. ":", "-n", name, "-c", cwd, shell_command }, function(target, err)
 			if not target then callback(nil, err); return end
 			local pane, pid = target:match("^(%%%d+)\t(%d+)$")
-			if not pane then callback(nil, "Could not identify the new conversation pane"); return end
+			if not pane then callback(nil, "Could not identify the new thread pane"); return end
 			-- Reserve before focusing; readers prefer a published editor over a launcher.
 			entry.cwd = cwd
-			local reserved, reserve_err = M.registry:reserve(pane, tonumber(pid), "conversation", entry)
+			local reserved, reserve_err = M.registry:reserve(pane, tonumber(pid), "thread", entry)
 			if not reserved then
 				require("nvpi.logs").notify("Window opened, but could not reserve the pane: " .. tostring(reserve_err), vim.log.levels.WARN)
 			end
@@ -233,7 +233,7 @@ local function refresh_window(run, reconcile)
 end
 
 function M.refresh_presentation(reconcile)
-	-- A single worker sees the newest registry data, not a queue of snapshots.
+	-- A single process sees the newest registry data, not a queue of snapshots.
 	if presentation then
 		pending_refresh = reconcile or pending_refresh or false
 		return
@@ -243,7 +243,7 @@ function M.refresh_presentation(reconcile)
 	presentation = update
 	update.thread = coroutine.create(function()
 		local refreshed = refresh_window(function(args, raw)
-			-- Shutdown drains the worker before restoring window formats.
+			-- Shutdown drains the process before restoring window formats.
 			if presentation ~= update then return command(args, raw) end
 			return command_result(coroutine.yield(args), raw)
 		end, reconcile)

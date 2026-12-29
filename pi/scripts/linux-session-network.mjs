@@ -22,7 +22,7 @@ export class LinuxSessionNetwork {
   }
 
   static async start(httpSocketPath, socksSocketPath, env = process.env) {
-    if (!httpSocketPath || !socksSocketPath) throw new Error("Linux session network requires initialized proxy bridges");
+    if (!httpSocketPath || !socksSocketPath) throw new Error("Linux thread network requires initialized proxy bridges");
     let registryRoot;
     env = { ...env };
     if (!env.NVPI_PROCESS_REGISTRY || !env.NVPI_OWNER_EPOCH) {
@@ -53,26 +53,26 @@ export class LinuxSessionNetwork {
     let timer;
     const ready = new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("close", () => reject(new Error(`Linux session network stopped before startup: ${stderr.trim()}`)));
+      child.once("close", () => reject(new Error(`Linux thread network stopped before startup: ${stderr.trim()}`)));
       child.stdout.on("data", data => {
         output += data;
-        if (output.length > 4096) return reject(new Error("Invalid Linux session network startup response"));
+        if (output.length > 4096) return reject(new Error("Invalid Linux thread network startup response"));
         if (!output.includes("\n")) return;
         try { resolve(JSON.parse(output.split("\n")[0])); }
         catch (error) { reject(error); }
       });
-      timer = setTimeout(() => reject(new Error(`Linux session network startup timed out: ${stderr.trim()}`)), 10000);
+      timer = setTimeout(() => reject(new Error(`Linux thread network startup timed out: ${stderr.trim()}`)), 10000);
     });
     try {
       const [, message] = await Promise.all([managedStarted(child), ready]);
       if (!Number.isSafeInteger(message.pid) || message.pid <= 0 || message.uid !== process.getuid()) {
-        throw new Error("Invalid Linux session network owner");
+        throw new Error("Invalid Linux thread network owner");
       }
       // Pin namespace handles rather than relying on a PID that could be reused.
       // nsenter opens these host-side paths before the command's private /proc.
       for (const kind of ["user", "net"]) network.fds.push(openSync(`/proc/${message.pid}/ns/${kind}`, "r"));
       if (readlinkSync(`/proc/${process.pid}/fd/${network.fds[1]}`) === readlinkSync("/proc/self/ns/net")) {
-        throw new Error("Linux session network did not isolate the host network");
+        throw new Error("Linux thread network did not isolate the host network");
       }
       network.namespace = {
         user: `/proc/${process.pid}/fd/${network.fds[0]}`,
@@ -84,13 +84,13 @@ export class LinuxSessionNetwork {
       try { await network.close(); }
       catch (cleanupError) { throw Object.assign(cleanupError, { network }); }
       const detail = [error.message, stderr.trim()].filter(Boolean).join("\n");
-      throw new Error(`Cannot initialize session-local Linux networking (requires unshare, nsenter and ip): ${detail}`, { cause: error });
+      throw new Error(`Cannot initialize thread-local Linux networking (requires unshare, nsenter and ip): ${detail}`, { cause: error });
     } finally { clearTimeout(timer); }
   }
 
   assertAlive() {
     if (this.ended || this.closing || this.child.exitCode !== null || this.child.signalCode !== null) {
-      throw new Error("Session-local Linux networking stopped; restart the session. No command was started.");
+      throw new Error("Thread-local Linux networking stopped; restart the thread. No command was started.");
     }
   }
 
@@ -106,10 +106,10 @@ export class LinuxSessionNetwork {
     let deadline;
     try {
       await Promise.race([this.done, new Promise((_, reject) => {
-        deadline = setTimeout(() => reject(new Error("Linux session network cleanup remains unresolved")), 10000);
+        deadline = setTimeout(() => reject(new Error("Linux thread network cleanup remains unresolved")), 10000);
       })]);
       const result = managedResult(this.child);
-      if (!result || result.managedUnresolved) throw new Error("Linux session network cleanup remains unresolved");
+      if (!result || result.managedUnresolved) throw new Error("Linux thread network cleanup remains unresolved");
       for (const fd of this.fds.splice(0)) closeSync(fd);
       if (this.registryRoot) rmSync(this.registryRoot, { recursive: true, force: true });
     } finally { clearTimeout(stop); clearTimeout(deadline); }

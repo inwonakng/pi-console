@@ -35,13 +35,13 @@ export async function loadSnapshotHistory(result, read) {
 
 export function snapshotQuery(snapshot, hello) {
   return snapshot?.conversationRevisions && hello?.capabilities.includes("snapshot.sections")
-    ? { known: { sessionId: snapshot.sessionId, serviceEpoch: snapshot.serviceEpoch, runtimeRevision: snapshot.runtimeRevision,
+    ? { known: { threadId: snapshot.threadId, serviceEpoch: snapshot.serviceEpoch, runtimeRevision: snapshot.runtimeRevision,
       conversationRevisions: snapshot.conversationRevisions,
       ...(hello.capabilities.includes("snapshot.historyDelta") ? { historyDelta: true } : {}) } } : {};
 }
 export function mergeSnapshot(previous, value) {
   if (value.conversation) return value;
-  if (!previous || previous.sessionId !== value.sessionId || previous.serviceEpoch !== value.serviceEpoch
+  if (!previous || previous.threadId !== value.threadId || previous.serviceEpoch !== value.serviceEpoch
     || previous.runtimeRevision !== value.runtimeRevision || !value.conversationSections || !value.conversationRevisions) {
     throw new Error("Snapshot sections require a matching baseline");
   }

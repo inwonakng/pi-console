@@ -9,7 +9,7 @@ import { privateJson, syncDirectory } from "./catalog-storage.js";
 import { identifier } from "./host-commands.js";
 import type { HostOwnerOptions } from "./host-owner.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 export type RestartReceipt = {
   id: string; serviceEpoch: string; hostId: string; force: boolean;
@@ -75,8 +75,8 @@ export class ServiceRestart {
       if (previous.force !== payload.force) throw new CommandError("invalid_command", "Restart ID was already used with another force value");
       return previous;
     }
-    if (this.pending) throw new CommandError("session_busy", "A server restart is already pending; inspect its outcome");
-    if (this.receipts.size >= 128) throw new CommandError("session_busy", "Restart request limit reached; use the local CLI");
+    if (this.pending) throw new CommandError("thread_busy", "A server restart is already pending; inspect its outcome");
+    if (this.receipts.size >= 128) throw new CommandError("thread_busy", "Restart request limit reached; use the local CLI");
     // Set before the first asynchronous write/spawn so concurrent requests cannot race.
     this.pending = payload.id;
     const receipt: RestartReceipt = { id: payload.id, serviceEpoch: this.epoch, hostId: this.hostId,
@@ -85,7 +85,7 @@ export class ServiceRestart {
     try {
       const latest = await readRestart(this.options.root);
       if (latest?.status === "accepted") {
-        throw new CommandError("session_busy", "Previous restart outcome is unresolved; inspect service-restart.json and the service log before retrying");
+        throw new CommandError("thread_busy", "Previous restart outcome is unresolved; inspect service-restart.json and the service log before retrying");
       }
       admission();
       await writeRestart(this.options.root, receipt);
@@ -96,12 +96,12 @@ export class ServiceRestart {
         if (this.options.systemdUnit) {
           const supervisor = await ServiceSupervisor.load(this.options.root, this.options.appRoot);
           if (!supervisor) throw new Error("Systemd startup registration is missing");
-          await supervisor.startRestartWorker(fileURLToPath(new URL("./service-restart-worker.js", import.meta.url)), this.options.appRoot);
+          await supervisor.startRestartProcess(fileURLToPath(new URL("./service-restart-process.js", import.meta.url)), this.options.appRoot);
           return receipt;
         }
         // Homebrew upgrades can remove the running server's process.execPath.
         // Resolve Node on the service PATH and wait for that runtime to validate itself.
-        const child = fork(new URL("./service-restart-worker.js", import.meta.url), [], {
+        const child = fork(new URL("./service-restart-process.js", import.meta.url), [], {
           execPath: "node", detached: true, cwd: this.options.appRoot, stdio: ["ignore", log.fd, log.fd, "ipc"],
           env: { ...process.env, ...this.options.environment }, execArgv: [] });
         child.once("exit", () => { if (this.pending === receipt.id) this.pending = undefined; });

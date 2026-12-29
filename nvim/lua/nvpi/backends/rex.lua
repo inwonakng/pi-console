@@ -304,7 +304,7 @@ local function launch_window(args, env, entry, callback)
 				local pid = process and type(process.child) == "table" and process.child.pid
 				local reserved, reserve_err
 				if pid then
-					reserved, reserve_err = M.registry:reserve(id, pid, "conversation", entry)
+					reserved, reserve_err = M.registry:reserve(id, pid, "thread", entry)
 				end
 				if not reserved then
 					require("nvpi.logs").notify("Window opened, but could not reserve the block: "
@@ -423,15 +423,15 @@ function M.refresh_presentation(_, snapshot)
 	local state = snapshot.role == "overview" and (snapshot.overview_busy and "working" or "idle")
 		or states[snapshot.status] or "idle"
 	local status = "state=" .. state .. (state == "blocked" and ":kind=" .. (snapshot.waiting_kind or "question") or "")
-	local message = snapshot.role == "conversation" and report_text(snapshot.status_message)
+	local message = snapshot.role == "thread" and report_text(snapshot.status_message)
 	if message then status = status .. ":msg=" .. message end
 	if status ~= last_status then
 		osc("7501", status .. ":app=nvpi")
 		last_status = status
 	end
-	if snapshot.role ~= "conversation" then return end
+	if snapshot.role ~= "thread" then return end
 	local title = vim.trim((snapshot.slug or snapshot.title or ""):gsub("%c", " "))
-	if title == "" then title = "New Session" end
+	if title == "" then title = "New Thread" end
 	-- Rex labels cannot animate, so the glyph is static; Rex draws its own working dots.
 	title = icons.static_icon(icons.tab_status(snapshot.status, snapshot.waiting_kind)) .. " " .. vim.fn.strcharpart(title, 0, 128)
 	-- Heartbeats recheck ownership even with the same label, without polling on every publish.

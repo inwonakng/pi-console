@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import webpush, { type PushSubscription, type VapidKeys } from "web-push";
 import { privateJson, replacePrivateJson } from "./catalog-storage.js";
-import { notificationSessionKey, validNotificationSessionKey } from "./desktop-notifications.js";
+import { notificationThreadKey, validNotificationThreadKey } from "./desktop-notifications.js";
 import { identifier } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import type { OriginNotification } from "./host-owner.js";
@@ -11,7 +11,7 @@ import type { BrowserDevices } from "./browser-devices.js";
 
 const MAX_SUBSCRIPTIONS = 32;
 const STORAGE_LIMIT = 256 * 1024;
-type Device = { browserId: string; subscription: PushSubscription; sessions: string[] };
+type Device = { browserId: string; subscription: PushSubscription; threads: string[] };
 
 function pushEndpoint(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 4096) return false;
@@ -67,9 +67,9 @@ export class WebPushNotifications {
     if (!signer.getPublicKey().equals(Buffer.from(stored.publicKey, "base64url"))) throw new Error("Invalid Web Push signing keys");
     const result = new WebPushNotifications(root, hostId, { publicKey: stored.publicKey, privateKey: stored.privateKey }, browsers);
     if (stored.version === 2) for (const value of stored.devices) {
-      if (!object(value) || !identifier(value.browserId) || !Array.isArray(value.sessions)
-        || !value.sessions.every(validNotificationSessionKey)) throw new Error("Invalid Web Push device or sessions");
-      const device = { browserId: value.browserId, subscription: subscription(value.subscription), sessions: value.sessions };
+      if (!object(value) || !identifier(value.browserId) || !Array.isArray(value.threads)
+        || !value.threads.every(validNotificationThreadKey)) throw new Error("Invalid Web Push device or threads");
+      const device = { browserId: value.browserId, subscription: subscription(value.subscription), threads: value.threads };
       if (result.devices.has(device.subscription.endpoint)) throw new Error("Duplicate Web Push device");
       if (browsers.active(device.browserId)) result.devices.set(device.subscription.endpoint, device);
     }
@@ -79,9 +79,9 @@ export class WebPushNotifications {
   }
 
   get publicKey(): string { return this.keys.publicKey; }
-  private status(endpoint: string, browserId: string): { enabled: boolean; sessions: string[] } {
+  private status(endpoint: string, browserId: string): { enabled: boolean; threads: string[] } {
     const device = this.devices.get(endpoint);
-    return device?.browserId === browserId ? { enabled: true, sessions: device.sessions } : { enabled: false, sessions: [] };
+    return device?.browserId === browserId ? { enabled: true, threads: device.threads } : { enabled: false, threads: [] };
   }
 
   private async subscribe(value: unknown, browserId: string): Promise<string> {
@@ -90,17 +90,17 @@ export class WebPushNotifications {
       const previous = devices.get(push.endpoint);
       if (previous && previous.browserId !== browserId) throw new Error("Subscription belongs to another device");
       if (!previous && devices.size >= MAX_SUBSCRIPTIONS) throw new Error("Web Push device limit reached");
-      devices.set(push.endpoint, { browserId, subscription: push, sessions: previous?.sessions ?? [] });
+      devices.set(push.endpoint, { browserId, subscription: push, threads: previous?.threads ?? [] });
     }, browserId);
     return push.endpoint;
   }
-  private async setSession(endpoint: string, browserId: string, session: string, enabled: boolean): Promise<void> {
+  private async setThread(endpoint: string, browserId: string, thread: string, enabled: boolean): Promise<void> {
     await this.change(devices => {
       const device = devices.get(endpoint);
       if (device?.browserId !== browserId) return;
-      if (device.sessions.includes(session) === enabled) return;
-      const sessions = enabled ? [...device.sessions, session] : device.sessions.filter(key => key !== session);
-      devices.set(endpoint, { ...device, sessions });
+      if (device.threads.includes(thread) === enabled) return;
+      const threads = enabled ? [...device.threads, thread] : device.threads.filter(key => key !== thread);
+      devices.set(endpoint, { ...device, threads });
     }, browserId);
   }
   private async unsubscribe(endpoint: string, browserId: string): Promise<void> {
@@ -123,7 +123,7 @@ export class WebPushNotifications {
     if (request.url === "/v1/push" && request.method === "GET") { reply(200, { publicKey: this.publicKey }); return; }
     if (!(request.url === "/v1/push/status" && request.method === "POST")
       && !(request.url === "/v1/push/subscription" && ["POST", "DELETE"].includes(request.method ?? ""))
-      && !(request.url === "/v1/push/session" && request.method === "PUT")) {
+      && !(request.url === "/v1/push/thread" && request.method === "PUT")) {
       reply(405, { error: "Unsupported push settings method." }); return;
     }
     if (request.headers["content-type"]?.split(";", 1)[0].trim() !== "application/json") {
@@ -147,8 +147,8 @@ export class WebPushNotifications {
       if (!object(value)) throw new Error("Invalid push settings");
       if (request.method === "POST" && request.url === "/v1/push/subscription") subscription(value.subscription);
       else if (!pushEndpoint(value.endpoint)) throw new Error("Invalid push endpoint");
-      if (request.url === "/v1/push/session" && (!identifier(value.hostId) || !identifier(value.sessionId) || typeof value.enabled !== "boolean")) {
-        throw new Error("Invalid push session preference");
+      if (request.url === "/v1/push/thread" && (!identifier(value.hostId) || !identifier(value.threadId) || typeof value.enabled !== "boolean")) {
+        throw new Error("Invalid push thread preference");
       }
     } catch { reply(400, { error: "Invalid push settings request." }); return; }
     try {
@@ -156,8 +156,8 @@ export class WebPushNotifications {
       const endpoint = data.endpoint as string;
       const stillAuthorized = () => this.browsers.active(browserId);
       if (!stillAuthorized()) { reply(401, {}); return; }
-      if (request.url === "/v1/push/session") {
-        await this.setSession(endpoint, browserId, notificationSessionKey(data.hostId as string, data.sessionId as string), data.enabled as boolean);
+      if (request.url === "/v1/push/thread") {
+        await this.setThread(endpoint, browserId, notificationThreadKey(data.hostId as string, data.threadId as string), data.enabled as boolean);
       } else if (request.url === "/v1/push/subscription") {
         if (request.method === "POST") {
           const registered = await this.subscribe(data.subscription, browserId);
@@ -181,16 +181,16 @@ export class WebPushNotifications {
     if (this.seen.has(id)) return;
     this.seen.add(id);
     if (this.seen.size > 2048) this.seen.delete(this.seen.values().next().value!);
-    const session = notificationSessionKey(event.hostId, event.sessionId);
+    const thread = notificationThreadKey(event.hostId, event.threadId);
     // Snapshot opt-ins now so subscribing can't deliver earlier queued events.
-    const recipients = [...this.devices.values()].filter(device => this.browsers.active(device.browserId) && device.sessions.includes(session));
+    const recipients = [...this.devices.values()].filter(device => this.browsers.active(device.browserId) && device.threads.includes(thread));
     if (!recipients.length) return;
     if (this.pending >= 64) { report("delivery_queue_full"); return; }
     // Keep the encrypted record below push services' 4 KiB payload limit,
-    // including JSON escaping and multibyte session titles/directories.
+    // including JSON escaping and multibyte thread titles/directories.
     let body = event.body.slice(0, 8192);
     const payload = () => JSON.stringify({ title: event.title, body,
-      tag: `${event.hostId}:${event.id}`, path: `/#sessions/${event.hostId}/${event.sessionId}` });
+      tag: `${event.hostId}:${event.id}`, path: `/#threads/${event.hostId}/${event.threadId}` });
     while (Buffer.byteLength(payload()) > 3000) body = body.slice(0, Math.floor(body.length / 2));
     const message = payload();
     this.pending++;
@@ -198,7 +198,7 @@ export class WebPushNotifications {
       if (this.stopped) return;
       await Promise.all(recipients.map(async device => {
         const current = this.devices.get(device.subscription.endpoint);
-        if (this.stopped || !this.browsers.active(device.browserId) || current?.subscription !== device.subscription || !current.sessions.includes(session)) return;
+        if (this.stopped || !this.browsers.active(device.browserId) || current?.subscription !== device.subscription || !current.threads.includes(thread)) return;
         try {
           await webpush.sendNotification(device.subscription, message, { TTL: 3600, urgency: "high", timeout: 10000,
             vapidDetails: { ...this.keys, subject: "https://github.com/inwonakng/nvpi" } });

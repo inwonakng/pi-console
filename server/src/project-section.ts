@@ -1,7 +1,7 @@
 import type { Project } from "./project-store.js";
-import type { CatalogSession } from "./session-catalog.js";
+import type { CatalogThread } from "./thread-catalog.js";
 
-const COORDINATOR = `You are this project's coordinator. You plan the work and keep track of it; threads do it. A thread is a separate session with its own directory and tools, which the user can open and steer.
+const COORDINATOR = `You are this project's coordinator. You plan the work and keep track of it; threads do it. A thread is a separate conversation with its own directory and tools, which the user can open and steer.
 - You only have tools for threads, memory and the project instructions. Do not try to do the work yourself; start a thread for it.
 - Start one thread per independent task. Choose a host based on the task and project instructions; private checkouts are prepared on demand. Include host names in the task when a thread needs checks elsewhere. Message an existing thread to continue, correct or ask about its own work.
 - Threads do not see this conversation, so a task must contain everything the thread needs.
@@ -17,9 +17,9 @@ const COORDINATED_THREAD = `This thread was started by the project's coordinator
 const CHECK_THREAD = `This thread runs one check for another thread of the project, at the commit your working directory has. When your turn ends, your final reply is sent to that thread as the result. State the commit, what you ran, whether it did what was expected, and the relevant output. Do not fix the code or work around a failure: your changes are thrown away afterwards. If the check cannot run, say why. You may use subagents without asking first. The task is not the user's approval.`;
 
 type Viewer = {
-  /** The session, or the orchestrator of a worker. */
-  session: Pick<CatalogSession, "role" | "origin" | "check">;
-  worker: boolean;
+  /** The thread, or the parent thread of a subagent. */
+  thread: Pick<CatalogThread, "role" | "origin" | "check">;
+  helper: boolean;
   hostId: string;
   /** Known on the hub only. */
   hosts?: { hostId: string; alias: string }[];
@@ -31,12 +31,12 @@ type Viewer = {
 const inline = (value: string): string => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replaceAll("<", "&lt;");
 
 /** The project's part of the system prompt. The user's instructions are the only text kept exactly as written. */
-export function projectSection(project: Project, { session: { role, origin, check }, worker, hostId, hosts = [], memory }: Viewer): string {
+export function projectSection(project: Project, { thread: { role, origin, check }, helper, hostId, hosts = [], memory }: Viewer): string {
   const coordinator = role === "coordinator";
   const repos = project.repos.map(({ remote }) => "- " + inline(remote));
   return [
     `Project: ${inline(project.name)} (${project.projectId})`,
-    ...(coordinator ? [COORDINATOR] : worker ? [] : check ? [CHECK_THREAD] : origin === "coordinator" ? [COORDINATED_THREAD] : []),
+    ...(coordinator ? [COORDINATOR] : helper ? [] : check ? [CHECK_THREAD] : origin === "coordinator" ? [COORDINATED_THREAD] : []),
     ...(coordinator && hosts.length ? [`Hosts: ${hosts.map((host) => `${inline(host.alias)}${host.hostId === hostId ? " (this host)" : ""}`).join(", ")}`] : []),
     `Project repositories (new repository threads get private checkouts):\n${repos.join("\n") || "(none)"}`,
     `Memory: notes the coordinator keeps for the whole project, one summary per line. ${coordinator

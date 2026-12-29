@@ -287,7 +287,7 @@ function M.toggle(ctx, activity)
 	return true
 end
 
--- Session-picker previews are static text, not interactive transcripts.
+-- Thread-picker previews are static text, not interactive transcripts.
 function M.preview_lines(lines, items)
 	local hidden = {}
 	for _, item in ipairs(items) do

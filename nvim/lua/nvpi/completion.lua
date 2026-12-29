@@ -58,7 +58,7 @@ function source:execute(_, item, callback, default_implementation)
 	if require("nvpi").command_context_current(item.data.nvpi_command_context) then
 		default_implementation()
 	else
-		require("nvpi.logs").notify("Session context changed; complete the command again.", vim.log.levels.WARN)
+		require("nvpi.logs").notify("Thread context changed; complete the command again.", vim.log.levels.WARN)
 	end
 	callback()
 end

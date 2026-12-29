@@ -131,7 +131,7 @@ export class RemoteListener {
       maxHeaderSize: 8192, requestTimeout: 10000, headersTimeout: 10000, connectionsCheckingInterval: 1000 }, (request, response) => {
       const path = request.url?.split("?", 1)[0] ?? "";
       const browserPath = ["/v1/browser/start", "/v1/browser/claim", "/v1/browser/status"].includes(request.url ?? "");
-      const pushPath = ["/v1/push", "/v1/push/status", "/v1/push/subscription", "/v1/push/session"].includes(request.url ?? "");
+      const pushPath = ["/v1/push", "/v1/push/status", "/v1/push/subscription", "/v1/push/thread"].includes(request.url ?? "");
       const registryPath = request.url === "/v1/hosts";
       const failed = () => { if (!response.headersSent) browserReply(response, 503); else response.end(); };
       if (browserPath || pushPath || registryPath) {

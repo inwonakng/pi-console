@@ -154,8 +154,8 @@ export async function manageService(action: ManagementAction, options: HostOwner
       else await startSupervised(() => supervisor!.enable(true));
     } else if (action === "stop" || action === "restart" || action === "disable") {
       if (existing) {
-        progress?.(force ? "Requesting forced shutdown: interrupting owned work and saving session state"
-          : "Requesting shutdown: checking for active work, stopping idle sessions and saving state");
+        progress?.(force ? "Requesting forced shutdown: interrupting owned work and saving thread state"
+          : "Requesting shutdown: checking for active work, stopping idle threads and saving state");
         try { await existing.client.request("service.stop", { serviceEpoch: existing.hello.serviceEpoch, force }); }
         catch (error) {
           existing.client.close();
@@ -164,11 +164,11 @@ export async function manageService(action: ManagementAction, options: HostOwner
           const view = await connect(true).catch(() => undefined);
           view?.client.close();
           if (view && view.hello.serviceEpoch === existing.hello.serviceEpoch && !view.hello.stopping) {
-            if (force || (error as NodeJS.ErrnoException).code !== "session_busy") throw error;
+            if (force || (error as NodeJS.ErrnoException).code !== "thread_busy") throw error;
             throw Object.assign(new Error(`${(error as Error).message}\nThe server is still running. To interrupt that work, run: ${serverCommand(root, `${action} --force`)}`),
-              { code: "session_busy" });
+              { code: "thread_busy" });
           }
-          stopFailure = `cleanup of its sessions failed: ${(error as Error).message}`;
+          stopFailure = `cleanup of its threads failed: ${(error as Error).message}`;
         }
         finally { existing.client.close(); }
         progress?.("Waiting for the old server endpoint to close");

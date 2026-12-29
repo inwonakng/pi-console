@@ -2,7 +2,7 @@ local M = {}
 
 function M.open(side, actions)
 	local entries, chats = {}, {}
-	for _, chat in ipairs(side.conversations or {}) do
+	for _, chat in ipairs(side.chats or {}) do
 		chats[chat.id] = chat
 		local label = (chat.id == side.id and "● " or "  ") .. chat.title
 			.. (chat.running and " (running)" or "") .. " · " .. (chat.lastUsedAt or ""):sub(1, 16):gsub("T", " ")

@@ -74,11 +74,11 @@ function bindDiagnostics(panel) {
 }
 bindDiagnostics($("overview-diagnostics"));
 const notifications = setupNotifications($("notification-toggle"), $("notification-status"));
-notifications.onSessionsChange(() => renderOverview());
-const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled session";
-const sessionKey = (hostId, sessionId) => `${hostId}/${sessionId}`;
-const sessionRoute = (host, row) => `#sessions/${host.hostId}/${row.id}`;
-let hosts = [], conversations = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
+notifications.onThreadsChange(() => renderOverview());
+const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled thread";
+const threadKey = (hostId, threadId) => `${hostId}/${threadId}`;
+const threadRoute = (host, row) => `#threads/${host.hostId}/${row.id}`;
+let hosts = [], threadViews = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
 let updating = false;
 let controllerLabel = "webui";
 let pageLeaving = false, recoveryTimer, recoveryCheck = false;
@@ -120,7 +120,7 @@ function recoverConnections() {
         } else if (check && !host.connecting) {
           await connection.probe();
           if (!canRecover() || !registered(host) || host.client !== connection || connection.closed) return;
-          const summaries = await connection.request("sessions.subscribe");
+          const summaries = await connection.request("threads.subscribe");
           if (host.client === connection && registered(host) && !connection.closed) setSummaries(host, summaries);
         }
       } catch {
@@ -129,12 +129,12 @@ function recoverConnections() {
     })().finally(() => { host.recovering = null; });
   }
   // Each host and attachment progresses without waiting for another host's handshake.
-  for (const conversation of conversations.values()) void conversation.recover(check);
+  for (const threadView of threadViews.values()) void threadView.recover(check);
   scheduleRecovery(recoveryCheck);
 }
 const expandedSubagents = new Set(), expandedProblems = new Set();
 let showArchived = false, openingProject = null;
-// Key of the sessions without a project, in the page and in the saved layout.
+// Key of the threads without a project, in the page and in the saved layout.
 const noProject = "";
 const layoutKey = "nvpi:project-layout";
 function readLocal(key) {
@@ -149,11 +149,11 @@ const hexColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/.test(val
 // Order and collapse state of this browser, by project ID.
 const projectLayout = {
   projects: strings(savedLayout?.projects),
-  sessions: new Map(Object.entries(savedLayout?.sessions || {}).map(([id, order]) => [id, strings(order)])),
+  threads: new Map(Object.entries(savedLayout?.threads || {}).map(([id, order]) => [id, strings(order)])),
   collapsed: new Set(strings(savedLayout?.collapsed)),
 };
 function saveProjectLayout() {
-  writeLocal(layoutKey, { projects: projectLayout.projects, sessions: Object.fromEntries(projectLayout.sessions), collapsed: [...projectLayout.collapsed] });
+  writeLocal(layoutKey, { projects: projectLayout.projects, threads: Object.fromEntries(projectLayout.threads), collapsed: [...projectLayout.collapsed] });
 }
 // In the default order of projects, the same as in Neovim.
 const projectRows = value => (Array.isArray(value) ? value.filter(item => typeof item?.id === "string" && item.id) : []).sort((a, b) => {
@@ -164,7 +164,7 @@ const projectRows = value => (Array.isArray(value) ? value.filter(item => typeof
 const cachedHosts = new Map();
 function cacheSummaries(host) {
   const entry = { hostId: host.hostId, key: host.key, alias: host.alias, projects: host.projects,
-    sessions: host.sessions.filter(row => row.pinned && !row.archived && row.role !== "coordinator")
+    threads: host.threads.filter(row => row.pinned && !row.archived && row.role !== "coordinator")
       .map(({ id, name, cwd, createdAt, projectId, pinned, branches }) => ({ id, name, cwd, createdAt, projectId, pinned, branches }))
       .sort((a, b) => a.id.localeCompare(b.id)) };
   if (JSON.stringify(entry) === JSON.stringify(cachedHosts.get(host.hostId))) return;
@@ -183,7 +183,7 @@ function overviewHosts() {
   return [...visible.values()];
 }
 const lastKnown = host => hostOnline(host) ? host : cachedHost(host);
-const overviewRows = host => lastKnown(host)?.sessions ?? [];
+const overviewRows = host => lastKnown(host)?.threads ?? [];
 const supports = (host, capability) => host.hello?.capabilities.includes(capability) === true;
 // The hosts that own projects, best first: a connected one, then by host ID like in Neovim. Offline, the cached copy still names it.
 function projectHubs() {
@@ -205,13 +205,13 @@ async function hubRequest(method, payload, hostId, timeout) {
   if (!hub.online) throw new Error(`The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
   return hub.host.client.request(method, payload, timeout);
 }
-// Why no session can go to this project, by the last known projects.
+// Why no thread can go to this project, by the last known projects.
 function projectProblem(id) {
   const project = findProject(id);
   return !project ? `Project ${id} no longer exists` : project.error ? `Project ${id} is invalid on the hub`
     : project.archived ? `Project ${projectName(project)} is archived` : "";
 }
-// The project if new sessions can start in it, else the reason. Without current rows from the hub it is kept.
+// The project if new threads can start in it, else the reason. Without current rows from the hub it is kept.
 function startableProject(id) {
   const problem = id && projectHubs()[0]?.online ? projectProblem(id) : "";
   return problem ? { problem } : { id };
@@ -226,7 +226,7 @@ async function listAction(run) {
     await perform(async () => {
       await run();
       const [hub] = projectHubs(), connection = hub?.online && hub.host.client;
-      const summaries = connection && await connection.request("sessions.subscribe").catch(() => null);
+      const summaries = connection && await connection.request("threads.subscribe").catch(() => null);
       if (summaries && hub.host.client === connection && !connection.closed) setSummaries(hub.host, summaries);
     });
   } finally { setTimeout(() => { listBusy = false; }, 500); }
@@ -250,69 +250,69 @@ const projects = setupProjects({ request: hubRequest, toast,
     return host.client.request("host.directories", { serviceEpoch: host.hello.serviceEpoch, ...query });
   },
 });
-const keyOf = (host, row) => sessionKey(host.hostId || cachedHost(host)?.hostId, row.id);
-const findSessionEntry = key => [...$("session-list").querySelectorAll(".session-entry")].find(entry => entry.dataset.key === key);
-let sessionDrag, revealedSession, sessionActionsTarget, projectActionsTarget;
-const quickNotifications = notifications.bindSession($("session-actions-notifications"), $("session-actions-notification-status"), () => {
-  const { host, id } = sessionActionsTarget || {};
+const keyOf = (host, row) => threadKey(host.hostId || cachedHost(host)?.hostId, row.id);
+const findThreadEntry = key => [...$("thread-list").querySelectorAll(".thread-entry")].find(entry => entry.dataset.key === key);
+let threadDrag, revealedThread, threadActionsTarget, projectActionsTarget;
+const quickNotifications = notifications.bindThread($("thread-actions-notifications"), $("thread-actions-notification-status"), () => {
+  const { host, id } = threadActionsTarget || {};
   const hostId = host && (host.hostId || cachedHost(host)?.hostId);
-  return hostId ? { hostId, sessionId: id } : null;
+  return hostId ? { hostId, threadId: id } : null;
 });
 const pendingStops = new Map();
-function canStopSession(host, row) {
-  return !pageLeaving && hostOnline(host) && host.hello.capabilities.includes("session.manage")
+function canStopThread(host, row) {
+  return !pageLeaving && hostOnline(host) && host.hello.capabilities.includes("thread.manage")
     && !!row?.live && row.live.status !== "Stopping";
 }
-function canRequestSessionStop(host, row) {
-  return canStopSession(host, row) && !pendingStops.has(sessionKey(host.hello.hostId, row.id));
+function canRequestThreadStop(host, row) {
+  return canStopThread(host, row) && !pendingStops.has(threadKey(host.hello.hostId, row.id));
 }
-function renderSessionActions() {
-  if (!$("session-actions-dialog").open || !sessionActionsTarget) return;
+function renderThreadActions() {
+  if (!$("thread-actions-dialog").open || !threadActionsTarget) return;
   quickNotifications.render();
-  const { host, id } = sessionActionsTarget;
+  const { host, id } = threadActionsTarget;
   const row = overviewRows(host).find(row => row.id === id);
-  const issue = sessionOrganizationIssue(host, row), projectIssue = issue || sessionProjectIssue(host, row);
-  $("session-actions-name").textContent = row ? sessionName(row) : "Session unavailable";
-  $("session-actions-directory").textContent = sessionLocation(host, row?.live?.project || row?.cwd);
-  $("session-actions-current-project").textContent = row ? projectLabel(row.projectId) : "";
-  $("session-actions-status").textContent = issue;
-  const selected = $("session-actions-project").value, unusable = projectIssue ? "" : moveProblem(row, selected, sessionActionsTarget.hubId);
-  $("session-actions-project-status").textContent = issue ? "" : projectIssue || unusable;
-  $("session-actions-extra").replaceChildren(...(row ? [...branchLabels(row).map(label => `Branch ${label}`),
+  const issue = threadOrganizationIssue(host, row), projectIssue = issue || threadProjectIssue(host, row);
+  $("thread-actions-name").textContent = row ? sessionName(row) : "Thread unavailable";
+  $("thread-actions-directory").textContent = threadLocation(host, row?.live?.project || row?.cwd);
+  $("thread-actions-current-project").textContent = row ? projectLabel(row.projectId) : "";
+  $("thread-actions-status").textContent = issue;
+  const selected = $("thread-actions-project").value, unusable = projectIssue ? "" : moveProblem(row, selected, threadActionsTarget.hubId);
+  $("thread-actions-project-status").textContent = issue ? "" : projectIssue || unusable;
+  $("thread-actions-extra").replaceChildren(...(row ? [...branchLabels(row).map(label => `Branch ${label}`),
     ...waitingChecks(row).map(({ project, start }) => `${start.name}: waiting ${waitsFor(project, start)}`)] : []).map(line => text("p", line, "muted")));
-  $("session-actions-create").disabled = !hostOnline(host) || !row;
-  $("session-actions-stop").disabled = !canRequestSessionStop(host, row);
-  $("session-actions-pin").textContent = row?.pinned ? "Unpin session" : "Pin session";
-  $("session-actions-pin").disabled = Boolean(issue);
-  $("session-actions-project").disabled = Boolean(projectIssue);
-  $("session-actions-move").disabled = Boolean(projectIssue || unusable);
-  fillProjectOptions($("session-actions-project"), selected, row?.projectId);
+  $("thread-actions-create").disabled = !hostOnline(host) || !row;
+  $("thread-actions-stop").disabled = !canRequestThreadStop(host, row);
+  $("thread-actions-pin").textContent = row?.pinned ? "Unpin thread" : "Pin thread";
+  $("thread-actions-pin").disabled = Boolean(issue);
+  $("thread-actions-project").disabled = Boolean(projectIssue);
+  $("thread-actions-move").disabled = Boolean(projectIssue || unusable);
+  fillProjectOptions($("thread-actions-project"), selected, row?.projectId);
 }
-function showSessionActions(host, row) {
-  sessionActionsTarget = { host, id: row.id, key: keyOf(host, row), hubId: projectHubs()[0]?.hostId };
-  $("session-actions-dialog").querySelector(".move-to-project").open = false;
-  $("session-actions-dialog").showModal();
+function showThreadActions(host, row) {
+  threadActionsTarget = { host, id: row.id, key: keyOf(host, row), hubId: projectHubs()[0]?.hostId };
+  $("thread-actions-dialog").querySelector(".move-to-project").open = false;
+  $("thread-actions-dialog").showModal();
   void notifications.refresh();
-  fillProjectOptions($("session-actions-project"), row.projectId, row.projectId);
-  renderSessionActions();
+  fillProjectOptions($("thread-actions-project"), row.projectId, row.projectId);
+  renderThreadActions();
 }
-function prepareSessionStop(host, row, pending = {}) {
-  const key = sessionKey(host.hello.hostId, row.id);
+function prepareThreadStop(host, row, pending = {}) {
+  const key = threadKey(host.hello.hostId, row.id);
   const connection = host.client;
-  const envelope = { version: 1, id: requestId(), sessionId: row.id, serviceEpoch: host.hello.serviceEpoch,
-    runtimeRevision: row.live.runtimeRevision, operation: "session.kill", payload: { confirmed: true } };
+  const envelope = { version: 1, id: requestId(), threadId: row.id, serviceEpoch: host.hello.serviceEpoch,
+    runtimeRevision: row.live.runtimeRevision, operation: "thread.kill", payload: { confirmed: true } };
   pendingStops.set(key, pending);
   return async () => {
     if (pendingStops.get(key) !== pending) return;
     try {
-      if (!canStopSession(host, row) || host.client !== connection || host.hello.serviceEpoch !== envelope.serviceEpoch) {
+      if (!canStopThread(host, row) || host.client !== connection || host.hello.serviceEpoch !== envelope.serviceEpoch) {
         throw new Error("Host connection changed. Stop cancelled.");
       }
-      const receipt = receiptResult(await connection.request("session.manage", envelope));
-      await terminalReceipt(connection, "session.manage.status", {
-        serviceEpoch: envelope.serviceEpoch, commandId: envelope.id, sessionId: row.id,
+      const receipt = receiptResult(await connection.request("thread.manage", envelope));
+      await terminalReceipt(connection, "thread.manage.status", {
+        serviceEpoch: envelope.serviceEpoch, commandId: envelope.id, threadId: row.id,
       }, receipt);
-      const summaries = await connection.request("sessions.subscribe");
+      const summaries = await connection.request("threads.subscribe");
       if (registered(host) && host.client === connection) setSummaries(host, summaries);
     } catch (error) {
       if (pendingStops.get(key) === pending) notice(`Could not confirm stop for "${sessionName(row)}": ${error.message}`);
@@ -325,9 +325,9 @@ function prepareSessionStop(host, row, pending = {}) {
     }
   };
 }
-function queueSessionStop(host, row) {
-  if (!canRequestSessionStop(host, row)) return;
-  const key = sessionKey(host.hello.hostId, row.id);
+function queueThreadStop(host, row) {
+  if (!canRequestThreadStop(host, row)) return;
+  const key = threadKey(host.hello.hostId, row.id);
   const message = text("div", "", "stop-notice");
   const status = text("span", `Stop in 5 seconds: "${sessionName(row)}". Active work will stop; history is kept.`, "stop-message");
   status.setAttribute("role", "status");
@@ -338,15 +338,15 @@ function queueSessionStop(host, row) {
     pendingStops.delete(key);
     message.remove();
     renderOverview();
-    (findSessionEntry(key)?.querySelector(".session-row") || $("overview"))
+    (findThreadEntry(key)?.querySelector(".thread-row") || $("overview"))
       .focus({ preventScroll: true });
     $("reorder-status").textContent = `Stop cancelled for ${sessionName(row)}.`;
   });
   undo.setAttribute("aria-label", `Undo stop for ${sessionName(row)}`);
   message.append(status, undo);
   $("stop-notices").append(message);
-  const stop = prepareSessionStop(host, row, pending);
-  revealedSession = null;
+  const stop = prepareThreadStop(host, row, pending);
+  revealedThread = null;
   pending.timer = setTimeout(() => {
     pending.timer = null;
     undo.remove();
@@ -364,12 +364,12 @@ function moveItem(order, key, target, after) {
   next.splice(index + Number(after), 0, key);
   return next;
 }
-function sessionOrderFor(projectId, keys) { return ordered(projectLayout.sessions.get(projectId), keys); }
-function saveSessionOrder(projectId, order) {
-  projectLayout.sessions.set(projectId, order);
+function threadOrderFor(projectId, keys) { return ordered(projectLayout.threads.get(projectId), keys); }
+function saveThreadOrder(projectId, order) {
+  projectLayout.threads.set(projectId, order);
   saveProjectLayout();
 }
-function bindSessionReorder(link, key, name, projectId, keys, canStop) {
+function bindThreadReorder(link, key, name, projectId, keys, canStop) {
   link.setAttribute("aria-describedby", "reorder-help");
   link.title = `Drag to reorder within this project (press and hold on touch). Arrow keys: up/down to reorder.${canStop ? " Swipe left or press Left Arrow for Stop." : ""}`;
   link.addEventListener("keydown", event => {
@@ -379,30 +379,30 @@ function bindSessionReorder(link, key, name, projectId, keys, canStop) {
     const visible = [...link.closest(".project-threads").children].map(node => node.dataset.key);
     const adjacent = visible[visible.indexOf(key) + (after ? 1 : -1)];
     if (!adjacent) return;
-    saveSessionOrder(projectId, moveItem(sessionOrderFor(projectId, keys), key, adjacent, after));
+    saveThreadOrder(projectId, moveItem(threadOrderFor(projectId, keys), key, adjacent, after));
     renderOverview();
-    findSessionEntry(key)?.querySelector(".session-row").focus();
+    findThreadEntry(key)?.querySelector(".thread-row").focus();
     $("reorder-status").textContent = `${name} moved ${after ? "down" : "up"}.`;
   });
 }
-function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
-  const list = $("session-list"), swipe = heading.parentElement;
+function bindThreadDrag(heading, key, projectId, keys, stop, onStop) {
+  const list = $("thread-list"), swipe = heading.parentElement;
   const revealWidth = 88;
   let holdTimer;
   const reveal = open => {
     if (open) {
-      for (const entry of list.querySelectorAll(".session-swipe.open")) {
+      for (const entry of list.querySelectorAll(".thread-swipe.open")) {
         if (entry !== swipe) {
           entry.classList.remove("open");
           entry.style.removeProperty("--swipe-x");
         }
       }
     }
-    revealedSession = open ? key : revealedSession === key ? null : revealedSession;
+    revealedThread = open ? key : revealedThread === key ? null : revealedThread;
     swipe.classList.toggle("open", open);
     swipe.style.setProperty("--swipe-x", `${open ? -revealWidth : 0}px`);
   };
-  reveal(!stop.disabled && revealedSession === key);
+  reveal(!stop.disabled && revealedThread === key);
   stop.addEventListener("focus", () => reveal(true));
   heading.addEventListener("keydown", event => {
     if (stop.disabled || event.target.closest("button") || !["ArrowLeft", "ArrowRight", "Escape"].includes(event.key)) return;
@@ -417,24 +417,24 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     reveal(false);
   });
   heading.addEventListener("click", event => {
-    if (event.target.closest("button") || revealedSession !== key) return;
+    if (event.target.closest("button") || revealedThread !== key) return;
     event.preventDefault();
     event.stopPropagation();
     reveal(false);
   }, true);
   const start = (point, touch) => {
-    sessionDrag = { key, entry: heading.closest(".session-entry"), pointerId: point.pointerId,
-      startX: point.clientX, startY: point.clientY, touch, active: false, order: sessionOrderFor(projectId, keys), moved: false,
-      revealed: revealedSession === key, swiping: false, offset: revealedSession === key ? revealWidth : 0 };
+    threadDrag = { key, entry: heading.closest(".thread-entry"), pointerId: point.pointerId,
+      startX: point.clientX, startY: point.clientY, touch, active: false, order: threadOrderFor(projectId, keys), moved: false,
+      revealed: revealedThread === key, swiping: false, offset: revealedThread === key ? revealWidth : 0 };
     window.addEventListener("blur", cancel);
   };
   const lift = () => {
-    const drag = sessionDrag;
+    const drag = threadDrag;
     reveal(false);
     const rect = drag.entry.getBoundingClientRect();
     // Keep the real entry in the list as the drop gap and touch-event target.
     drag.preview = drag.entry.cloneNode(true);
-    drag.preview.classList.add("session-drag-preview");
+    drag.preview.classList.add("thread-drag-preview");
     drag.preview.setAttribute("aria-hidden", "true");
     drag.preview.inert = true;
     Object.assign(drag.preview.style, { left: `${rect.left + 8}px`, top: `${rect.top}px`, width: `${rect.width - 16}px` });
@@ -445,7 +445,7 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     }
   };
   const move = point => {
-    const drag = sessionDrag;
+    const drag = threadDrag;
     const dx = point.clientX - drag.startX, dy = point.clientY - drag.startY;
     const distance = Math.hypot(dx, dy);
     if (!drag.active && !drag.swiping && distance > 8) {
@@ -476,7 +476,7 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     const overview = $("overview"), bounds = overview.getBoundingClientRect();
     if (point.clientY < bounds.top + 60) overview.scrollTop -= 16;
     else if (point.clientY > bounds.bottom - 60) overview.scrollTop += 16;
-    const over = document.elementFromPoint(point.clientX, point.clientY)?.closest(".session-entry");
+    const over = document.elementFromPoint(point.clientX, point.clientY)?.closest(".thread-entry");
     if (!over || over === drag.entry || over.parentElement !== drag.entry.parentElement) return;
     const rect = over.getBoundingClientRect(), after = point.clientY > rect.top + rect.height / 2;
     drag.order = moveItem(drag.order, key, over.dataset.key, after);
@@ -484,9 +484,9 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     if (before !== drag.entry) over.parentElement.insertBefore(drag.entry, before);
   };
   const finish = (cancelled = false) => {
-    const drag = sessionDrag;
+    const drag = threadDrag;
     if (!drag) return;
-    sessionDrag = null;
+    threadDrag = null;
     clearTimeout(holdTimer);
     window.removeEventListener("blur", cancel);
     document.removeEventListener("pointermove", pointerMove);
@@ -497,7 +497,7 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     document.removeEventListener("touchend", touchFinish);
     document.removeEventListener("touchcancel", touchFinish);
     if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
-    if (!cancelled && drag.moved && !drag.swiping) saveSessionOrder(projectId, drag.order);
+    if (!cancelled && drag.moved && !drag.swiping) saveThreadOrder(projectId, drag.order);
     swipe.classList.remove("swiping", "stop-ready");
     stop.textContent = "Stop";
     if (drag.swiping) reveal(cancelled ? drag.revealed : drag.offset >= revealWidth / 2);
@@ -510,22 +510,22 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     setTimeout(() => list.removeEventListener("click", suppressClick, true), 0);
     if (drag.swiping && drag.commit && !cancelled) onStop();
     renderOverview();
-    if (!pendingStops.get(key)?.message) findSessionEntry(key)?.querySelector(".session-row").focus({ preventScroll: true });
+    if (!pendingStops.get(key)?.message) findThreadEntry(key)?.querySelector(".thread-row").focus({ preventScroll: true });
   };
   const cancel = () => finish(true);
-  const pointerMove = event => { if (event.pointerId === sessionDrag?.pointerId) move(event); };
-  const pointerFinish = event => { if (event.pointerId === sessionDrag?.pointerId) finish(event.type !== "pointerup"); };
+  const pointerMove = event => { if (event.pointerId === threadDrag?.pointerId) move(event); };
+  const pointerFinish = event => { if (event.pointerId === threadDrag?.pointerId) finish(event.type !== "pointerup"); };
   const touchMove = event => {
     if (event.touches.length !== 1) { finish(true); return; }
     move(event.touches[0]);
-    if (sessionDrag?.active || sessionDrag?.swiping) event.preventDefault();
+    if (threadDrag?.active || threadDrag?.swiping) event.preventDefault();
   };
   const touchFinish = event => {
-    if (sessionDrag?.active || sessionDrag?.swiping) event.preventDefault();
+    if (threadDrag?.active || threadDrag?.swiping) event.preventDefault();
     finish(event.type === "touchcancel" || event.touches.length > 0);
   };
   heading.addEventListener("pointerdown", event => {
-    if (event.target.closest("button") || event.pointerType === "touch" || event.button !== 0 || sessionDrag) return;
+    if (event.target.closest("button") || event.pointerType === "touch" || event.button !== 0 || threadDrag) return;
     start(event, false);
     document.addEventListener("pointermove", pointerMove);
     document.addEventListener("pointerup", pointerFinish);
@@ -533,22 +533,22 @@ function bindSessionDrag(heading, key, projectId, keys, stop, onStop) {
     list.addEventListener("lostpointercapture", pointerFinish);
   });
   heading.addEventListener("touchstart", event => {
-    if (event.target.closest("button") || sessionDrag || event.touches.length !== 1) return;
+    if (event.target.closest("button") || threadDrag || event.touches.length !== 1) return;
     start(event.touches[0], true);
     // Keep native scrolling until a stationary press activates reordering.
     holdTimer = setTimeout(() => {
-      sessionDrag.active = true;
+      threadDrag.active = true;
       lift();
     }, 400);
     document.addEventListener("touchmove", touchMove, { passive: false });
     document.addEventListener("touchend", touchFinish, { passive: false });
     document.addEventListener("touchcancel", touchFinish, { passive: false });
   }, { passive: true });
-  heading.addEventListener("contextmenu", event => { if (sessionDrag?.touch) event.preventDefault(); });
+  heading.addEventListener("contextmenu", event => { if (threadDrag?.touch) event.preventDefault(); });
 }
-// Disconnecting a session keeps unsent text available in this page.
+// Disconnecting a thread keeps unsent text available in this page.
 const stoppedPromptDrafts = new Map();
-function sessionStatus(host, row, activity = row.live) {
+function threadStatus(host, row, activity = row.live) {
   if (!host.connected || navigator.onLine === false) return "Unknown";
   if (!row.live) return "Stopped";
   return activity?.status || "Unknown";
@@ -565,7 +565,7 @@ function contextUsageText({ stats, partialAssistant }) {
   const context = stats?.contextUsage;
   if (!context) return "";
   // Current response usage includes cached input. Fall back to the last
-  // session estimate until the provider reports input for this response.
+  // thread estimate until the provider reports input for this response.
   const usage = partialAssistant?.message.usage;
   const input = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
   const tokens = input > 0 ? input + (usage.output ?? 0) : context.tokens;
@@ -606,23 +606,23 @@ async function hostCommand(host, operation, payload) {
   const connection = host.client;
   let receipt = receiptResult(await connection.request("host.command", envelope));
   receipt = await terminalReceipt(connection, "host.status", { serviceEpoch: envelope.serviceEpoch, commandId: envelope.id }, receipt);
-  return receipt.result.sessionId;
+  return receipt.result.threadId;
 }
 function sameOwner(host, value) {
   return value?.hostId === host.hello.hostId && value?.serviceEpoch === host.hello.serviceEpoch;
 }
 function setSummaries(host, value) {
-  if (!sameOwner(host, value) || !Array.isArray(value.sessions)) {
+  if (!sameOwner(host, value) || !Array.isArray(value.threads)) {
     host.recovery.blocked = true;
     host.client.recoveryBlocked = true;
     host.client.close("Host identity changed. Review its registration and refresh hosts explicitly.", "host_identity_changed");
     return false;
   }
-  host.sessions = value.sessions;
+  host.threads = value.threads;
   host.projects = supports(host, "projects.hub") ? projectRows(value.projects) : undefined;
   cacheSummaries(host);
-  for (const conversation of conversations.values()) {
-    if (conversation.identity === host.hello.hostId && (!conversation.host.connected || !hosts.includes(conversation.host))) conversation.rebind(host);
+  for (const threadView of threadViews.values()) {
+    if (threadView.identity === host.hello.hostId && (!threadView.host.connected || !hosts.includes(threadView.host))) threadView.rebind(host);
   }
   renderOverview();
   if ($("history-dialog").open) renderHistory();
@@ -661,7 +661,7 @@ function connectHost(host, automatic = false) {
       // Remember identity for this page even when the registry has no saved pin.
       host.hostId = hello.hostId;
       host.hello = hello;
-      const summaries = await next.request("sessions.subscribe");
+      const summaries = await next.request("threads.subscribe");
       if (!current()) { next.close(undefined, "host_setup_failed"); return; }
       host.connected = true;
       if (!setSummaries(host, summaries)) return;
@@ -677,7 +677,7 @@ function connectHost(host, automatic = false) {
       if (host.attempt === attempt) host.connecting = false;
       host.connectPromise = null;
       renderOverview();
-      // Attach this host's sessions as soon as it is back.
+      // Attach this host's threads as soon as it is back.
       scheduleRecovery(false, host.connected ? 100 : 1000);
     }
   })();
@@ -702,7 +702,7 @@ async function connectAll() {
         existing.enabled = target.enabled;
         return existing;
       }
-      return { ...target, sessions: [], connected: false, connecting: false, recovery: recoveryState() };
+      return { ...target, threads: [], connected: false, connecting: false, recovery: recoveryState() };
     });
     for (const host of previous) {
       if (!hosts.includes(host) || host.enabled === false) {
@@ -711,7 +711,7 @@ async function connectAll() {
         host.connected = false;
         host.recovery.blocked = true;
         host.client?.close("Host registration removed, disabled or changed.", "host_registration_changed");
-        for (const conversation of conversations.values()) if (conversation.host === host) conversation.disconnect();
+        for (const threadView of threadViews.values()) if (threadView.host === host) threadView.disconnect();
       }
     }
     for (const [id, saved] of cachedHosts) {
@@ -722,7 +722,7 @@ async function connectAll() {
       if (!registered(host)) return;
       if (host.connected) {
         const connection = host.client;
-        const value = await connection.request("sessions.subscribe");
+        const value = await connection.request("threads.subscribe");
         if (registered(host) && host.client === connection && !connection.closed) setSummaries(host, value);
       } else await connectHost(host);
     }));
@@ -778,7 +778,7 @@ async function updateHosts() {
     // Restart the web server last: it carries all the other hosts' connections.
     const targets = peers.filter(peer => !peer.current).sort((a, b) => Number(a.host.key === "local") - Number(b.host.key === "local"));
     if (!targets.length) { status.textContent = "All enabled hosts are up to date."; return; }
-    if (!confirm(`Update and restart ${targets.map(peer => `${peer.host.alias} to ${peer.version}`).join(", ")}?\nIdle sessions will be saved and stopped. Active work won't be interrupted.`)) {
+    if (!confirm(`Update and restart ${targets.map(peer => `${peer.host.alias} to ${peer.version}`).join(", ")}?\nIdle threads will be saved and stopped. Active work won't be interrupted.`)) {
       status.textContent = "Update cancelled.";
       return;
     }
@@ -813,7 +813,7 @@ async function updateHosts() {
 async function restartHost(host, force = false, expectedBuild) {
   if (host.restarting || !host.connected) throw new Error("Host unavailable for restart.");
   const connection = host.client, hello = host.hello;
-  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved sessions stay stopped. Installation and frontend restart are separate.`)) return;
+  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved threads stay stopped. Installation and frontend restart are separate.`)) return;
   if (!host.connected || host.client !== connection || host.hello.serviceEpoch !== hello.serviceEpoch) throw new Error("Host connection changed; select restart again.");
   const query = { id: requestId(), serviceEpoch: hello.serviceEpoch };
   host.restarting = true;
@@ -841,7 +841,7 @@ async function restartHost(host, force = false, expectedBuild) {
       host.restartMessage = restartMessage(receipt);
       if (receipt.status === "failed") {
         if (expectedBuild) throw new Error(host.restartMessage);
-        forceOffered = !force && receipt.error?.code === "session_busy" && host.hello.serviceEpoch === hello.serviceEpoch;
+        forceOffered = !force && receipt.error?.code === "thread_busy" && host.hello.serviceEpoch === hello.serviceEpoch;
         return;
       }
       if (receipt.status === "completed" && receipt.result?.serviceEpoch === host.hello.serviceEpoch
@@ -849,7 +849,7 @@ async function restartHost(host, force = false, expectedBuild) {
         if (expectedBuild && (receipt.result.buildId !== expectedBuild || host.hello.serviceEpoch === hello.serviceEpoch)) {
           throw new Error("Running server does not match the installed build.");
         }
-        host.restartMessage += " Saved sessions stay stopped until explicitly resumed.";
+        host.restartMessage += " Saved threads stay stopped until explicitly resumed.";
         if (expectedBuild) return;
         await connectAll();
         notice(`${host.alias}: ${host.restartMessage}`);
@@ -864,7 +864,7 @@ async function restartHost(host, force = false, expectedBuild) {
   } finally {
     host.restarting = false;
     renderOverview();
-    if (forceOffered && confirm(`${host.alias}: ${host.restartMessage}\nForce restart and interrupt owned work? History/workspaces are kept; sessions stay stopped.`)) {
+    if (forceOffered && confirm(`${host.alias}: ${host.restartMessage}\nForce restart and interrupt owned work? History/workspaces are kept; threads stay stopped.`)) {
       await restartHost(host, true);
     }
   }
@@ -899,14 +899,14 @@ function renderHostOptions() {
     if (id === "create-host" || choices.some(option => option.value === nextValue)) select.value = nextValue;
   }
 }
-const matchesSession = (host, row, query, project = "") => `${sessionName(row)} ${row.cwd} ${host.alias} ${project}`.toLowerCase().includes(query);
+const matchesThread = (host, row, query, project = "") => `${sessionName(row)} ${row.cwd} ${host.alias} ${project}`.toLowerCase().includes(query);
 const projectLabel = id => { const project = findProject(id); return project ? projectName(project) : "No project"; };
-// Malformed projects have no color; sessions without a project are gray.
+// Malformed projects have no color; threads without a project are gray.
 function setProjectColor(element, id) {
   const project = findProject(id), color = project ? project.color : "var(--no-project)";
   if (!project || hexColor(color)) element.style.setProperty("--project-color", color); else element.style.removeProperty("--project-color");
 }
-// Sessions can move to and start in active projects. The selected and the current one stay listed when they
+// Threads can move to and start in active projects. The selected and the current one stay listed when they
 // become unusable, so a select never falls back to another project.
 function fillProjectOptions(select, value, current) {
   const usable = (projectHubs()[0]?.projects ?? []).filter(project => !project.archived && !project.error);
@@ -927,7 +927,7 @@ function overviewSections() {
   const byProject = new Map([...ordered(projectLayout.projects, known.keys()).filter(id => known.has(id)), noProject].map(id => [id, []]));
   for (const host of overviewHosts()) {
     for (const row of overviewRows(host)) {
-      if (row.parentSessionId || row.archived || row.role === "coordinator" || !(row.live || row.pinned)) continue;
+      if (row.parentThreadId || row.archived || row.role === "coordinator" || !(row.live || row.pinned)) continue;
       (byProject.get(row.projectId) || byProject.get(noProject)).push({ host, row, key: keyOf(host, row) });
     }
   }
@@ -935,7 +935,7 @@ function overviewSections() {
     // Keep first-time rows stable even when the host sorts summaries by activity.
     entries.sort((a, b) => (a.row.createdAt ?? "").localeCompare(b.row.createdAt ?? "") || a.key.localeCompare(b.key));
     const byKey = new Map(entries.map(entry => [entry.key, entry]));
-    return { id, project: known.get(id), entries: sessionOrderFor(id, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
+    return { id, project: known.get(id), entries: threadOrderFor(id, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
   }).filter(({ project, entries }) => !project?.archived || entries.some(({ host, row }) => hostOnline(host) && row.live));
 }
 function renderHubStatus() {
@@ -950,7 +950,7 @@ function renderHubStatus() {
   return { hub, offline };
 }
 const waitsFor = (project, start) => project.archived ? "until the project is unarchived" : `for ${start.hostAlias}`;
-// Rows below a project that are not sessions: problems, and thread starts no host has accepted.
+// Rows below a project that are not threads: problems, and thread starts no host has accepted.
 function renderProjectNotes(project, starts, hub) {
   const problems = projectProblems(project), nodes = [];
   if (problems.length) {
@@ -970,7 +970,7 @@ function renderProjectNotes(project, starts, hub) {
       text("span", start.error ? `Failed on ${start.hostAlias}: ${start.error}` : `Waiting ${waitsFor(project, start)}`, `project-note-state${start.error ? "" : " muted"}`));
     const cancel = button(start.error ? "Dismiss" : "Cancel", () => listAction(async () => {
       if (!start.error && !confirm(`Cancel "${start.name}", which is waiting ${waitsFor(project, start)}?`)) return;
-      await hubRequest("thread.cancel", { projectId: project.id, threadId: start.threadId }, hub.hostId);
+      await hubRequest("project.thread.cancel", { projectId: project.id, threadId: start.threadId }, hub.hostId);
     }), !hub?.online, "button");
     cancel.setAttribute("aria-label", `${start.error ? "Dismiss failed start" : "Cancel start"} ${start.name}`);
     cancel.dataset.focus = `start:${start.threadId}`;
@@ -1012,10 +1012,10 @@ function renderOverview() {
   $("connect").textContent = hosts.length ? "Refresh hosts" : "Connect";
   $("connect").disabled = connecting || updating;
   $("update-hosts").disabled = updating || connecting || !connected || hosts.some(host => host.restarting);
-  $("new-session").disabled = !connected;
+  $("new-thread").disabled = !connected;
   const { hub, offline } = renderHubStatus();
   $("new-project").disabled = !hub?.online;
-  renderSessionActions();
+  renderThreadActions();
   $("hosts").replaceChildren(...visible.map(host => {
     const node = text("div", "", "host-state");
     const state = host.enabled === false ? "Disabled" : navigator.onLine === false ? "Offline"
@@ -1037,10 +1037,10 @@ function renderOverview() {
     if (host.error) node.append(text("p", host.error, "host-error"));
     return node;
   }));
-  if (sessionDrag) return;
-  const focus = document.activeElement, entry = focus.closest("#session-list .session-entry");
-  const rowControl = ["session-row", "session-stop", "session-menu"].find(name => focus.classList.contains(name));
-  const focusKey = focus.closest("#session-list [data-focus]")?.dataset.focus;
+  if (threadDrag) return;
+  const focus = document.activeElement, entry = focus.closest("#thread-list .thread-entry");
+  const rowControl = ["thread-row", "thread-stop", "thread-menu"].find(name => focus.classList.contains(name));
+  const focusKey = focus.closest("#thread-list [data-focus]")?.dataset.focus;
   const query = $("search").value.toLowerCase(), filter = $("host-filter").value;
   const filterHost = filter && lastKnown(hosts.find(host => host.key === filter) || {})?.hostId;
   const matches = (...values) => values.join(" ").toLowerCase().includes(query);
@@ -1048,16 +1048,16 @@ function renderOverview() {
   const sections = overviewSections().map((section, index) => {
     const { id, project, entries } = section, name = project ? projectName(project) : "No project";
     const matching = entries.filter(({ host, row, key }) => (!filter || host.key === filter)
-      && matchesSession(host, row, query, name) && !pendingStops.get(key)?.message);
+      && matchesThread(host, row, query, name) && !pendingStops.get(key)?.message);
     const starts = (project?.starts || []).filter(start => (!filter || start.hostId === filterHost) && matches(start.name, start.hostAlias, name));
     if (!matching.length && !starts.length && !matches(name, id)) return null;
     count += matching.length;
     return renderSection(section, index, matching, starts, hub, offline);
   }).filter(Boolean);
-  $("session-list").replaceChildren(...sections);
-  if (!count) $("session-list").append(text("p", "No matching live or pinned sessions. Start a session or open History to resume one.", "empty"));
-  $("session-list").append(...renderArchivedProjects(query, hub));
-  if (entry && rowControl) findSessionEntry(entry.dataset.key)?.querySelector(`.${rowControl}`).focus({ preventScroll: true });
+  $("thread-list").replaceChildren(...sections);
+  if (!count) $("thread-list").append(text("p", "No matching live or pinned threads. Start a thread or open History to resume one.", "empty"));
+  $("thread-list").append(...renderArchivedProjects(query, hub));
+  if (entry && rowControl) findThreadEntry(entry.dataset.key)?.querySelector(`.${rowControl}`).focus({ preventScroll: true });
   if (focusKey) findProjectControl(focusKey)?.focus({ preventScroll: true });
 }
 // A project's name opens its coordinator; the arrow beside it collapses the section.
@@ -1091,7 +1091,7 @@ function renderSection({ id, project, entries }, index, matching, starts, hub, o
     if (openingProject === id) setStatus(status, "Opening…");
     else if (offline) setStatus(status, "Offline");
     else if (project.archived) setStatus(status, "Archived");
-    else if (coordinator?.live) setStatus(status, sessionStatus(hub.host, coordinator), coordinator.live);
+    else if (coordinator?.live) setStatus(status, threadStatus(hub.host, coordinator), coordinator.live);
     if (status.textContent) label.push(status);
     open.setAttribute("aria-label", [`Open project ${name}`, `${matching.length} ${matching.length === 1 ? "thread" : "threads"}`,
       body.hidden && hidden ? `${hidden} not started or with problems` : "", status.textContent && `coordinator: ${status.textContent}`].filter(Boolean).join(", "));
@@ -1115,15 +1115,15 @@ function renderSection({ id, project, entries }, index, matching, starts, hub, o
       notes.append(...renderProjectNotes(project, starts, hub));
       body.append(notes);
     }
-    threads.append(...matching.map(entry => renderSessionEntry(entry, id, keys)));
+    threads.append(...matching.map(entry => renderThreadEntry(entry, id, keys)));
     body.append(threads);
   }
   node.append(header, body);
   return node;
 }
-const findProjectControl = key => [...$("session-list").querySelectorAll("[data-focus]")].find(node => node.dataset.focus === key);
-const coordinatorRow = (project, hub = projectHubs()[0]) => hub?.online && project.coordinatorSessionId
-  ? hub.host.sessions.find(row => row.id === project.coordinatorSessionId) : undefined;
+const findProjectControl = key => [...$("thread-list").querySelectorAll("[data-focus]")].find(node => node.dataset.focus === key);
+const coordinatorRow = (project, hub = projectHubs()[0]) => hub?.online && project.coordinatorThreadId
+  ? hub.host.threads.find(row => row.id === project.coordinatorThreadId) : undefined;
 // Late replies must not open anything once the user went somewhere else.
 let navigations = 0;
 function stillHere() {
@@ -1141,26 +1141,26 @@ async function openProject(id, hubId) {
   openingProject = id;
   renderOverview();
   try {
-    const { sessionId } = await hubRequest("project.coordinator", { projectId: id }, hubId, 120000);
+    const { threadId } = await hubRequest("project.coordinator", { projectId: id }, hubId, 120000);
     const { host, hostId } = hub, connection = host.client;
     // The hub's summaries can still show the coordinator as absent or stopped.
     for (let attempt = 0; ; attempt++) {
-      const summaries = await connection.request("sessions.subscribe");
+      const summaries = await connection.request("threads.subscribe");
       if (host.client !== connection || !setSummaries(host, summaries)) throw new Error("Host connection changed.");
-      if (host.sessions.some(row => row.id === sessionId && row.live)) break;
+      if (host.threads.some(row => row.id === threadId && row.live)) break;
       if (attempt === 10) throw new Error(`The coordinator of ${projectName(project)} stopped again. Open the project once more.`);
       await sleep(300);
     }
     if (!wanted()) return;
-    const old = conversations.get(sessionKey(hostId, sessionId));
+    const old = threadViews.get(threadKey(hostId, threadId));
     if (old && !old.connected()) await old.reconnect();
     if (!wanted()) return;
-    navigate(sessionRoute(host, { id: sessionId }));
-    const conversation = conversations.get(sessionKey(hostId, sessionId));
-    if (wasLive || !conversation) return;
-    // Like a new session: this tap started it, so it can be written to at once.
-    await conversation.reconnect();
-    if (conversation.connected()) await conversation.acquireInitialControl();
+    navigate(threadRoute(host, { id: threadId }));
+    const threadView = threadViews.get(threadKey(hostId, threadId));
+    if (wasLive || !threadView) return;
+    // Like a new thread: this tap started it, so it can be written to at once.
+    await threadView.reconnect();
+    if (threadView.connected()) await threadView.acquireInitialControl();
   } catch (error) {
     if (wanted()) throw error;
     toast(`Project ${projectName(project)}: ${error.message}`);
@@ -1173,12 +1173,12 @@ function updateBookmark(icon, pinned) {
   icon.dataset.pinned = String(Boolean(pinned));
   icon.querySelector("title").textContent = pinned ? "Pinned" : "Unpinned";
 }
-function sessionBookmark(pinned) {
+function threadBookmark(pinned) {
   const icon = $("bookmark-icon").content.firstElementChild.cloneNode(true);
   updateBookmark(icon, pinned);
   return icon;
 }
-function sessionBell(enabled) {
+function threadBell(enabled) {
   const icon = $("bell-icon").content.firstElementChild.cloneNode(true);
   icon.dataset.enabled = String(enabled);
   icon.querySelector("title").textContent = enabled ? "Notifications on" : "Notifications off";
@@ -1191,12 +1191,12 @@ function updateProjectLabel(label, row) {
   label.dataset.hub = projectHubs()[0]?.hostId ?? "";
   setProjectColor(label, row.projectId);
 }
-function sessionLocation(host, directory) {
+function threadLocation(host, directory) {
   return [host.alias, directory].filter(Boolean).join(" · ");
 }
-function sessionMetadata(row, location) {
-  const meta = text("div", "", "session-meta");
-  meta.append(sessionBookmark(row.pinned), text("span", location, "row-directory"));
+function threadMetadata(row, location) {
+  const meta = text("div", "", "thread-meta");
+  meta.append(threadBookmark(row.pinned), text("span", location, "row-directory"));
   return meta;
 }
 const branchLabels = row => (row.branches || []).map(({ repo, ref, merged, deleted }) =>
@@ -1204,47 +1204,47 @@ const branchLabels = row => (row.branches || []).map(({ repo, ref, merged, delet
 // Checks this thread asked for that no host has accepted yet.
 const waitingChecks = row => (projectHubs()[0]?.projects ?? []).flatMap(project => (project.starts || [])
   .filter(start => start.check && !start.error && start.requestedBy === row.id).map(start => ({ project, start })));
-function renderSessionEntry({ host, row, key }, projectId, keys) {
+function renderThreadEntry({ host, row, key }, projectId, keys) {
   const online = hostOnline(host);
-  const link = text("a", "", "session-row");
-  if (online) link.href = `${sessionRoute(host, row)}${conversations.get(key)?.historyOpen() ? "/history" : ""}`;
+  const link = text("a", "", "thread-row");
+  if (online) link.href = `${threadRoute(host, row)}${threadViews.get(key)?.historyOpen() ? "/history" : ""}`;
   else { link.tabIndex = 0; link.setAttribute("role", "link"); link.setAttribute("aria-disabled", "true"); }
   link.dataset.key = key;
   link.draggable = false;
   link.addEventListener("click", event => {
     event.preventDefault();
-    if (!hostOnline(host)) { notice(`Reconnect ${host.alias} before opening this session.`); return; }
-    if (row.live) navigate(link.hash); else void perform(() => openHistorySession(host, row));
+    if (!hostOnline(host)) { notice(`Reconnect ${host.alias} before opening this thread.`); return; }
+    if (row.live) navigate(link.hash); else void perform(() => openHistoryThread(host, row));
   });
   const heading = text("div", "", "row-heading");
   const status = text("span", "", "status");
-  setStatus(status, online ? sessionStatus(host, row) : "Offline", row.live);
+  setStatus(status, online ? threadStatus(host, row) : "Offline", row.live);
   heading.append(text("span", sessionName(row), "row-title"), status);
   // Bookmark beside the title, notification bell beneath it beside the directory.
   const hostId = host.hostId || cachedHost(host)?.hostId;
-  link.append(sessionBookmark(row.pinned), heading, sessionBell(notifications.enabledFor({ hostId, sessionId: row.id })),
-    text("span", sessionLocation(host, row.live?.project || row.cwd), "row-directory"));
+  link.append(threadBookmark(row.pinned), heading, threadBell(notifications.enabledFor({ hostId, threadId: row.id })),
+    text("span", threadLocation(host, row.live?.project || row.cwd), "row-directory"));
   const branches = branchLabels(row);
   const extra = [waitingChecks(row).length ? "check waiting" : "",
     branches.length ? `${branches.length === 1 ? "branch" : `${branches.length} branches`}: ${branches.join(", ")}` : ""].filter(Boolean).join(" · ");
-  if (extra) link.append(text("span", extra, "session-extra"));
-  const entry = text("div", "", "session-entry");
+  if (extra) link.append(text("span", extra, "thread-extra"));
+  const entry = text("div", "", "thread-entry");
   entry.dataset.key = key;
-  const headingRow = text("div", "", "session-entry-heading");
-  const canStop = canRequestSessionStop(host, row);
-  bindSessionReorder(link, key, sessionName(row), projectId, keys, canStop);
-  const actions = button("", () => showSessionActions(host, row), false, "button icon-button session-menu");
+  const headingRow = text("div", "", "thread-entry-heading");
+  const canStop = canRequestThreadStop(host, row);
+  bindThreadReorder(link, key, sessionName(row), projectId, keys, canStop);
+  const actions = button("", () => showThreadActions(host, row), false, "button icon-button thread-menu");
   actions.append($("menu-icon").content.cloneNode(true));
   actions.setAttribute("aria-label", `Actions for ${sessionName(row)}`);
   actions.setAttribute("aria-haspopup", "dialog");
-  actions.setAttribute("aria-controls", "session-actions-dialog");
+  actions.setAttribute("aria-controls", "thread-actions-dialog");
   headingRow.append(link, actions);
-  const swipe = text("div", "", "session-swipe");
-  const stop = button("Stop", () => queueSessionStop(host, row), !canStop, "session-stop");
+  const swipe = text("div", "", "thread-swipe");
+  const stop = button("Stop", () => queueThreadStop(host, row), !canStop, "thread-stop");
   stop.setAttribute("aria-label", `Stop ${sessionName(row)}; history is kept`);
   swipe.append(stop, headingRow);
   entry.append(swipe);
-  bindSessionDrag(headingRow, key, projectId, keys, stop, () => queueSessionStop(host, row));
+  bindThreadDrag(headingRow, key, projectId, keys, stop, () => queueThreadStop(host, row));
   const runs = online ? teamMembers(host, row.id) : [];
   if (!runs.length) return entry;
   const details = text("details", "", "subagent-runs");
@@ -1252,37 +1252,37 @@ function renderSessionEntry({ host, row, key }, projectId, keys) {
   details.addEventListener("toggle", () => {
     if (details.open) expandedSubagents.add(key); else expandedSubagents.delete(key);
   });
-  details.append(text("summary", runs.length + (runs.length === 1 ? " worker" : " workers")));
+  details.append(text("summary", runs.length + (runs.length === 1 ? " subagent" : " subagents")));
   for (const run of runs) {
-    const link = text("a", workerLabel(run) + " · " + (run.execution || run.status), "team-link");
-    link.href = sessionRoute(host, { id: run.runId });
+    const link = text("a", subagentLabel(run) + " · " + (run.execution || run.status), "team-link");
+    link.href = threadRoute(host, { id: run.runId });
     details.append(link);
   }
   const board = text("a", "Team board", "team-link");
-  board.href = sessionRoute(host, row) + "/team";
+  board.href = threadRoute(host, row) + "/team";
   details.append(board);
   entry.append(details);
   return entry;
 }
-async function openHistorySession(host, row) {
-  if (!hostOnline(host)) throw new Error(`Reconnect ${host.alias} before opening this session.`);
+async function openHistoryThread(host, row) {
+  if (!hostOnline(host)) throw new Error(`Reconnect ${host.alias} before opening this thread.`);
   if (host.busy) return;
-  row = host.sessions.find(item => item.id === row.id);
-  if (!row || row.archived) throw new Error("Session unavailable.");
+  row = host.threads.find(item => item.id === row.id);
+  if (!row || row.archived) throw new Error("Thread unavailable.");
   host.busy = true;
   if ($("history-dialog").open) renderHistory();
   try {
     if (!row.live) {
       if (!confirm(`Resume "${sessionName(row)}" on ${host.alias}?`)) return;
       const connection = host.client;
-      await hostCommand(host, "host.resume", { sessionId: row.id });
-      const summaries = await connection.request("sessions.subscribe");
+      await hostCommand(host, "host.resume", { threadId: row.id });
+      const summaries = await connection.request("threads.subscribe");
       if (!hostOnline(host) || host.client !== connection || !setSummaries(host, summaries)) throw new Error("Host connection changed.");
     }
     $("history-dialog").close();
-    const old = conversations.get(sessionKey(host.hostId, row.id));
+    const old = threadViews.get(threadKey(host.hostId, row.id));
     if (old && !old.connected()) await old.reconnect();
-    navigate(sessionRoute(host, row));
+    navigate(threadRoute(host, row));
   } finally {
     host.busy = false;
     if ($("history-dialog").open) renderHistory();
@@ -1291,13 +1291,13 @@ async function openHistorySession(host, row) {
 function renderHistory() {
   const query = $("history-search").value.toLowerCase(), filter = $("history-host").value;
   const sources = filter ? hosts.filter(host => host.key === filter) : uniqueHosts();
-  const entries = sources.flatMap(host => host.sessions.filter(row => !row.parentSessionId && row.role !== "coordinator" && matchesSession(host, row, query, row.projectId && projectLabel(row.projectId))).map(row => ({ host, row })));
+  const entries = sources.flatMap(host => host.threads.filter(row => !row.parentThreadId && row.role !== "coordinator" && matchesThread(host, row, query, row.projectId && projectLabel(row.projectId))).map(row => ({ host, row })));
   $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
-    const location = [findProject(row.projectId) ? projectLabel(row.projectId) : "", sessionLocation(host, row.cwd), sessionStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
-    description.append(text("div", sessionName(row)), sessionMetadata(row, location));
-    const open = button(row.live ? "Open" : "Resume", () => perform(() => openHistorySession(host, row)),
+    const location = [findProject(row.projectId) ? projectLabel(row.projectId) : "", threadLocation(host, row.cwd), threadStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
+    description.append(text("div", sessionName(row)), threadMetadata(row, location));
+    const open = button(row.live ? "Open" : "Resume", () => perform(() => openHistoryThread(host, row)),
       !hostOnline(host) || host.busy || Boolean(row.archived));
     node.append(description, open);
     return node;
@@ -1309,8 +1309,8 @@ function showHistory() {
   $("history-dialog").showModal();
 }
 async function organizeHost(host, change) {
-  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing sessions.");
-  if (!host.hello.capabilities.includes("host.organize")) throw new Error("Session organization is not supported.");
+  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing threads.");
+  if (!host.hello.capabilities.includes("host.organize")) throw new Error("Thread organization is not supported.");
   await host.client.request("host.organize", { serviceEpoch: host.hello.serviceEpoch, ...change });
 }
 function moveProject(id, delta) {
@@ -1346,7 +1346,7 @@ function showProjectActions(id) {
         if (!project.archived && !confirm(`Archive project ${name}? Its threads keep running and its reports wait. Unarchive it from the end of the list.`)) return;
         await projects.change(id, { action: "archive", archived: !project.archived }, hub.hostId);
       }), !editable));
-  } else choices.push(action("New session here", () => showCreate(), !uniqueHosts().some(hostOnline)));
+  } else choices.push(action("New thread here", () => showCreate(), !uniqueHosts().some(hostOnline)));
   $("project-actions-name").textContent = name;
   $("project-actions-status").textContent = !project ? "" : !online ? `The projects hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
     : project.error ? `Invalid on the hub; repair its files there: ${project.error}`
@@ -1355,26 +1355,26 @@ function showProjectActions(id) {
   dialog.showModal();
 }
 function createHost() { return hosts.find(host => host.key === $("create-host").value); }
-function newestSession(rows) {
+function newestThread(rows) {
   let newest;
   for (const row of rows) {
-    // Workers can run in temporary task worktrees, and a coordinator has no checkout.
-    if (row.parentSessionId || row.archived || row.role === "coordinator") continue;
+    // Subagents can run in temporary task worktrees, and a coordinator has no checkout.
+    if (row.parentThreadId || row.archived || row.role === "coordinator") continue;
     const createdAt = row.createdAt ?? "", previous = newest?.createdAt ?? "";
     if (!newest || createdAt > previous || createdAt === previous && row.id < newest.id) newest = row;
   }
   return newest;
 }
 function defaultDirectory(rows, projectId) {
-  return (newestSession(rows.filter(row => (row.projectId ?? noProject) === projectId)) ?? newestSession(rows))?.cwd ?? "";
+  return (newestThread(rows.filter(row => (row.projectId ?? noProject) === projectId)) ?? newestThread(rows))?.cwd ?? "";
 }
 // The host of the project's newest thread, else the hub.
 function defaultHost(projectId) {
   const online = uniqueHosts().filter(hostOnline), project = findProject(projectId);
   if (!project) return online[0];
   const usable = online.filter(host => supports(host, "projects"));
-  const newest = newestSession(usable.flatMap(host => host.sessions).filter(row => row.projectId === projectId));
-  return usable.find(host => newest && host.sessions.includes(newest))
+  const newest = newestThread(usable.flatMap(host => host.threads).filter(row => row.projectId === projectId));
+  return usable.find(host => newest && host.threads.includes(newest))
     || usable.find(host => host === projectHubs()[0]?.host) || usable[0] || online[0];
 }
 // `createOpening` tells one opening of the dialog from the next, so a late reply finds only its own.
@@ -1382,9 +1382,9 @@ let createNote = "", createHub, createOpening = 0, submittedOpening;
 const placeOther = "other", placeHome = "home", placeRepo = "repo:";
 function showCreate({ host = null, directory = "", projectId = noProject } = {}) {
   const { id = noProject, problem } = startableProject(projectId);
-  // Only a session started from an existing one goes on without its project.
+  // Only a thread started from an existing one goes on without its project.
   if (problem && !host) throw new Error(`${problem}.`);
-  createNote = problem ? `${problem}; the session starts without a project.` : "";
+  createNote = problem ? `${problem}; the thread starts without a project.` : "";
   renderHostOptions();
   host ||= defaultHost(id);
   if (!host || !hostOnline(host)) { notice("Connect to an execution host first."); return; }
@@ -1394,7 +1394,7 @@ function showCreate({ host = null, directory = "", projectId = noProject } = {})
   createOpening++;
   directoryEdited = false;
   $("create-status").textContent = "";
-  $("cwd").value = directory || defaultDirectory(host.sessions, id);
+  $("cwd").value = directory || defaultDirectory(host.threads, id);
   $("cwd").setCustomValidity("");
   renderCreateProject(directory);
   $("create-dialog").showModal();
@@ -1413,8 +1413,8 @@ function renderCreateProject(directory) {
     : unsupported ? `${host.alias} does not support projects. Update it, or choose another host.`
     : id ? hubChanged(createHub) || (problem ? `${problem}. Choose another one.` : "") : createNote;
   if ($("create-project-status").textContent !== status) $("create-project-status").textContent = status;
-  $("create-title").textContent = id ? "New thread" : "New session";
-  $("create-submit").textContent = id ? "Start thread" : "Create session";
+  $("create-title").textContent = id ? "New thread" : "New thread";
+  $("create-submit").textContent = id ? "Start thread" : "Create thread";
   $("create-submit").disabled = submittedOpening === createOpening || Boolean(status && status !== createNote);
   const places = host && project ? projectPlaces(project) : [], select = $("create-place");
   // Keep a chosen place that the project no longer lists, instead of moving on to another one.
@@ -1434,7 +1434,7 @@ function renderCreateProject(directory) {
   $("cwd-field").hidden = $("cwd").disabled = !other;
 }
 function refreshCreateDirectory() {
-  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.sessions ?? [], $("create-project").value);
+  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.threads ?? [], $("create-project").value);
   $("cwd").setCustomValidity("");
   renderCreateProject("");
   refreshDirectories();
@@ -1486,8 +1486,8 @@ function refreshDirectories() {
   if (!host || !hostOnline(host)) { directoryStatus("Connect to this host while online for suggestions."); return; }
   const value = $("cwd").value.trim();
   if (!value) {
-    // Host summaries are already ordered by most recent session activity.
-    const paths = [...new Set(host.sessions.map(row => row.cwd))].slice(0, 10);
+    // Host summaries are already ordered by most recent thread activity.
+    const paths = [...new Set(host.threads.map(row => row.cwd))].slice(0, 10);
     renderDirectories(paths);
     directoryStatus(paths.length ? "Recent directories" : "Type an absolute path or ~/ to browse directories.");
     return;
@@ -1521,9 +1521,9 @@ function refreshDirectories() {
   }, 150);
 }
 function renderScreens() {
-  for (const [key, conversation] of conversations) {
-    conversation.setScreen(key === activeKey, activeScreen);
-    conversation.syncRow(conversation.host.sessions.find(row => row.id === conversation.id));
+  for (const [key, threadView] of threadViews) {
+    threadView.setScreen(key === activeKey, activeScreen);
+    threadView.syncRow(threadView.host.threads.find(row => row.id === threadView.id));
   }
   $("overview").hidden = Boolean(activeKey);
 }
@@ -1538,51 +1538,51 @@ function backTo(hash) {
   else navigate(hash, true);
 }
 function route() {
-  const match = /^#sessions\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history|team))?$/.exec(location.hash);
+  const match = /^#threads\/([\w-]{1,128})\/([\w-]{1,128})(?:\/(options|history|team))?$/.exec(location.hash);
   const previousKey = activeKey, previousScreen = activeScreen;
   if (!match) {
     // Keep old single-host bookmarks usable, without implicitly resuming history.
-    const legacy = /^#sessions\/([\w-]{1,128})$/.exec(location.hash);
+    const legacy = /^#threads\/([\w-]{1,128})$/.exec(location.hash);
     const local = hosts.find(host => host.key === "local" && host.connected);
-    if (legacy && local) { navigate(sessionRoute(local, { id: legacy[1] }), true); return; }
+    if (legacy && local) { navigate(threadRoute(local, { id: legacy[1] }), true); return; }
     activeKey = null; activeScreen = "overview";
     renderScreens();
     if (previousKey) {
       navigations++;
-      ([...$("session-list").querySelectorAll("a")].find(link => link.dataset.key === previousKey) || $("overview")).focus({ preventScroll: true });
+      ([...$("thread-list").querySelectorAll("a")].find(link => link.dataset.key === previousKey) || $("overview")).focus({ preventScroll: true });
     }
     return;
   }
-  const key = sessionKey(match[1], match[2]);
-  let conversation = conversations.get(key);
-  if (!conversation) {
+  const key = threadKey(match[1], match[2]);
+  let threadView = threadViews.get(key);
+  if (!threadView) {
     const host = hosts.find(host => host.connected && host.hello.hostId === match[1]);
-    const row = host?.sessions.find(row => row.id === match[2]);
-    if (!host || !row?.live && !row?.parentSessionId) {
+    const row = host?.threads.find(row => row.id === match[2]);
+    if (!host || !row?.live && !row?.parentThreadId) {
       activeKey = null; activeScreen = "overview"; renderScreens();
       if (!connecting) notice(!host ? "This host is unavailable. Reconnect it from Overview."
         : row?.role === "coordinator" ? "This project's coordinator is stopped. Open the project to start it."
-        : "This session is stopped or unavailable. Open History to resume it explicitly.");
+        : "This thread is stopped or unavailable. Open History to resume it explicitly.");
       return;
     }
-    conversation = createConversation(host, row);
-    conversations.set(key, conversation);
-    $("panels").append(conversation.element);
-    void conversation.reconnect();
+    threadView = createThreadView(host, row);
+    threadViews.set(key, threadView);
+    $("panels").append(threadView.element);
+    void threadView.reconnect();
   }
   activeKey = key;
   activeScreen = match[3] || "conversation";
   if (previousKey !== key) navigations++;
   renderScreens();
-  if (previousKey !== key || previousScreen !== activeScreen) conversation.show();
+  if (previousKey !== key || previousScreen !== activeScreen) threadView.show();
   renderOverview();
 }
-function detachConversation(key) {
-  const conversation = conversations.get(key);
-  if (!conversation) return;
-  if (conversation.draft()) stoppedPromptDrafts.set(key, conversation.draft());
-  conversation.dispose();
-  conversation.element.remove(); conversations.delete(key);
+function detachThreadView(key) {
+  const threadView = threadViews.get(key);
+  if (!threadView) return;
+  if (threadView.draft()) stoppedPromptDrafts.set(key, threadView.draft());
+  threadView.dispose();
+  threadView.element.remove(); threadViews.delete(key);
   if (activeKey === key) navigate("", true);
   renderScreens(); renderOverview();
 }
@@ -1628,7 +1628,7 @@ function toggleViewportDiagnostics() {
   document.body.append(panel);
   const update = () => {
     const viewport = window.visualViewport;
-    const prompt = document.querySelector('.conversation:not([hidden]) .chat-screen:not([hidden]) [data-id="prompt"]');
+    const prompt = document.querySelector('.thread:not([hidden]) .chat-screen:not([hidden]) [data-id="prompt"]');
     const bounds = node => {
       if (!node) return "-";
       const rect = node.getBoundingClientRect();
@@ -1640,7 +1640,7 @@ function toggleViewportDiagnostics() {
     }
     const mode = navigator.standalone || matchMedia("(display-mode: standalone)").matches ? "home-screen" : "browser";
     const shell = getComputedStyle(document.body);
-    // Read geometry only: never include prompt text, session data or host details.
+    // Read geometry only: never include prompt text, thread data or host details.
     panel.textContent = [
       `Layout diagnostics v1 (${mode})`,
       `visual top/height: ${viewport ? `${Math.round(viewport.offsetTop)} / ${Math.round(viewport.height)}` : "unavailable"}`,
@@ -1671,7 +1671,7 @@ $("settings-close").addEventListener("click", () => $("settings-dialog").close()
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", event => {
   const data = event.data;
   if (data?.type === "nvpi-notification" && typeof data.path === "string"
-    && /^\/#sessions\/[\w-]{1,128}\/[\w-]{1,128}$/.test(data.path)) {
+    && /^\/#threads\/[\w-]{1,128}\/[\w-]{1,128}$/.test(data.path)) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     navigate(data.path.slice(1));
     scheduleRecovery(true);
@@ -1679,7 +1679,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
 });
 $("connection-form").addEventListener("submit", event => { event.preventDefault(); perform(connectAll); });
 $("update-hosts").addEventListener("click", () => perform(updateHosts));
-$("new-session").addEventListener("click", () => perform(() => showCreate()));
+$("new-thread").addEventListener("click", () => perform(() => showCreate()));
 $("new-project").addEventListener("click", () => perform(() => projects.showCreate(projectHubs()[0]?.hostId)));
 // Every floating panel is a modal <dialog>, and any of them closes on a tap outside it. A tap on the
 // backdrop targets the dialog itself, as does a tap in its padding, so compare against its bounds.
@@ -1705,78 +1705,78 @@ $("project-actions-dialog").addEventListener("close", () => {
   // A chosen action may have opened the next dialog, or left the overview.
   if (!activeKey && !document.querySelector("dialog[open]")) (findProjectControl(`menu:${id}`) || $("overview")).focus({ preventScroll: true });
 });
-$("session-actions-close").addEventListener("click", () => $("session-actions-dialog").close());
-$("session-actions-dialog").addEventListener("close", () => {
-  if (!sessionActionsTarget) return;
-  const { key } = sessionActionsTarget;
-  sessionActionsTarget = null;
+$("thread-actions-close").addEventListener("click", () => $("thread-actions-dialog").close());
+$("thread-actions-dialog").addEventListener("close", () => {
+  if (!threadActionsTarget) return;
+  const { key } = threadActionsTarget;
+  threadActionsTarget = null;
   if (!$("create-dialog").open) {
-    (findSessionEntry(key)?.querySelector(".session-menu") || $("overview"))
+    (findThreadEntry(key)?.querySelector(".thread-menu") || $("overview"))
       .focus({ preventScroll: true });
   }
 });
-$("session-actions-create").addEventListener("click", () => {
-  if (!sessionActionsTarget) return;
-  const { host, id } = sessionActionsTarget;
-  const row = host.sessions.find(row => row.id === id);
+$("thread-actions-create").addEventListener("click", () => {
+  if (!threadActionsTarget) return;
+  const { host, id } = threadActionsTarget;
+  const row = host.threads.find(row => row.id === id);
   if (!row || !hostOnline(host)) return;
-  $("session-actions-dialog").close();
+  $("thread-actions-dialog").close();
   void perform(() => showCreate({ host, directory: row.live?.project || row.cwd, projectId: row.projectId }));
 });
-function sessionOrganizationIssue(host, row) {
-  return !hostOnline(host) ? "Host offline. Reconnect before changing this session."
-    : !row || row.archived ? "Session unavailable."
-    : row.parentSessionId ? "Workers follow their orchestrator."
-    : !host.hello.capabilities.includes("host.organize") ? "This host does not support session organization." : "";
+function threadOrganizationIssue(host, row) {
+  return !hostOnline(host) ? "Host offline. Reconnect before changing this thread."
+    : !row || row.archived ? "Thread unavailable."
+    : row.parentThreadId ? "Subagents follow their parent thread."
+    : !host.hello.capabilities.includes("host.organize") ? "This host does not support thread organization." : "";
 }
-// Why this session can't move to another project. Hosts without the capability never get the request.
-function sessionProjectIssue(host, row) {
+// Why this thread can't move to another project. Hosts without the capability never get the request.
+function threadProjectIssue(host, row) {
   return row.role === "coordinator" ? "A project's coordinator can't be moved to another project."
     : row.check ? "A check stays in its project."
     : !supports(host, "projects") ? `${host.alias} does not support projects. Update it first.`
     : !projectHubs().length ? "No connected host is a projects hub. Set hub: true on one local host in its hosts file and restart that server." : "";
 }
-async function organizeSession(host, id, change) {
-  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this session.");
-  const row = host.sessions.find(row => row.id === id && !row.archived);
-  if (!row) throw new Error("Session unavailable.");
+async function organizeThread(host, id, change) {
+  if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this thread.");
+  const row = host.threads.find(row => row.id === id && !row.archived);
+  if (!row) throw new Error("Thread unavailable.");
   await change(host, row);
 }
-// Why the chosen destination can't take the session. Only the hub itself would refuse it.
+// Why the chosen destination can't take the thread. Only the hub itself would refuse it.
 function moveProblem(row, projectId, hubId) {
   if (!projectId || projectId === row.projectId) return "";
   const problem = projectProblem(projectId);
   return hubChanged(hubId) || problem && `${problem}. Choose another one.`;
 }
-async function moveSession(host, row, projectId, hubId) {
-  const issue = sessionProjectIssue(host, row) || moveProblem(row, projectId, hubId);
+async function moveThread(host, row, projectId, hubId) {
+  const issue = threadProjectIssue(host, row) || moveProblem(row, projectId, hubId);
   if (issue) throw new Error(issue);
-  if ((projectId || null) !== (row.projectId ?? null)) await organizeHost(host, { action: "project", sessionId: row.id, projectId: projectId || null });
+  if ((projectId || null) !== (row.projectId ?? null)) await organizeHost(host, { action: "project", threadId: row.id, projectId: projectId || null });
 }
-function changeSessionOrganization(change) {
-  if (!sessionActionsTarget) return;
-  const { host, id } = sessionActionsTarget;
-  $("session-actions-dialog").close();
-  void perform(() => organizeSession(host, id, change));
+function changeThreadOrganization(change) {
+  if (!threadActionsTarget) return;
+  const { host, id } = threadActionsTarget;
+  $("thread-actions-dialog").close();
+  void perform(() => organizeThread(host, id, change));
 }
-$("session-actions-pin").addEventListener("click", () => changeSessionOrganization((host, row) =>
-  organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
-$("session-actions-move").addEventListener("click", () => {
-  const selected = $("session-actions-project").value, hubId = sessionActionsTarget?.hubId;
-  changeSessionOrganization((host, row) => moveSession(host, row, selected, hubId));
+$("thread-actions-pin").addEventListener("click", () => changeThreadOrganization((host, row) =>
+  organizeHost(host, { action: "pin", threadId: row.id, pinned: !row.pinned })));
+$("thread-actions-move").addEventListener("click", () => {
+  const selected = $("thread-actions-project").value, hubId = threadActionsTarget?.hubId;
+  changeThreadOrganization((host, row) => moveThread(host, row, selected, hubId));
 });
-$("session-actions-project").addEventListener("change", () => {
-  if (sessionActionsTarget) sessionActionsTarget.hubId = projectHubs()[0]?.hostId;
-  renderSessionActions();
+$("thread-actions-project").addEventListener("change", () => {
+  if (threadActionsTarget) threadActionsTarget.hubId = projectHubs()[0]?.hostId;
+  renderThreadActions();
 });
-$("session-actions-stop").addEventListener("click", () => {
-  if (!sessionActionsTarget) return;
-  const { host, id } = sessionActionsTarget;
-  const row = host.sessions.find(row => row.id === id);
-  if (!canRequestSessionStop(host, row)
+$("thread-actions-stop").addEventListener("click", () => {
+  if (!threadActionsTarget) return;
+  const { host, id } = threadActionsTarget;
+  const row = host.threads.find(row => row.id === id);
+  if (!canRequestThreadStop(host, row)
     || !confirm(`Stop "${sessionName(row)}" on ${host.alias}? Active work will be interrupted; history is preserved.`)) return;
-  const stop = prepareSessionStop(host, row);
-  $("session-actions-dialog").close();
+  const stop = prepareThreadStop(host, row);
+  $("thread-actions-dialog").close();
   notice();
   renderOverview();
   void stop();
@@ -1809,21 +1809,21 @@ $("create-form").addEventListener("submit", event => {
       const path = place === placeHome ? (await directories({ projectId })).path
         : place.startsWith(placeRepo) ? (await connection.request("project.checkout", { projectId, serviceEpoch: epoch, repo: place.slice(placeRepo.length) }, 130000)).path
         : cwd.startsWith("~") ? (await directories({ path: cwd })).path : cwd;
-      if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the session again.");
+      if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the thread again.");
       const id = await hostCommand(host, "host.create", { cwd: path, ...(projectId && { projectId }) });
-      setSummaries(host, await host.client.request("sessions.subscribe"));
+      setSummaries(host, await host.client.request("threads.subscribe"));
       // The user may have closed the dialog, or opened it again for something else.
-      if (!current()) { toast(`The new session on ${host.alias} was started. It is in Overview.`); return; }
+      if (!current()) { toast(`The new thread on ${host.alias} was started. It is in Overview.`); return; }
       $("create-dialog").close();
-      navigate(sessionRoute(host, { id }));
-      const conversation = conversations.get(sessionKey(host.hello.hostId, id));
-      if (conversation) {
-        await conversation.reconnect();
-        if (conversation.connected()) await conversation.acquireInitialControl();
+      navigate(threadRoute(host, { id }));
+      const threadView = threadViews.get(threadKey(host.hello.hostId, id));
+      if (threadView) {
+        await threadView.reconnect();
+        if (threadView.connected()) await threadView.acquireInitialControl();
       }
     } catch (error) {
       if (current()) $("create-status").textContent = error.message;
-      else toast(`New session: ${error.message}`);
+      else toast(`New thread: ${error.message}`);
     } finally {
       if (submittedOpening === opening) submittedOpening = undefined;
       if (createOpening === opening) renderCreateProject();
@@ -1859,7 +1859,7 @@ $("close-history").addEventListener("click", () => $("history-dialog").close());
 $("history-search").addEventListener("input", renderHistory);
 $("history-host").addEventListener("change", renderHistory);
 function refreshViewedStatus() {
-  conversations.get(activeKey)?.viewed();
+  threadViews.get(activeKey)?.viewed();
   renderOverview(); renderScreens();
 }
 function returnToPage() {
@@ -1889,9 +1889,9 @@ window.addEventListener("pagehide", event => {
     host.connected = false;
     host.client?.close(undefined, "pagehide");
   }
-  for (const conversation of conversations.values()) {
-    if (event.persisted) conversation.disconnect("Page suspended.", "pagehide");
-    else conversation.dispose("pagehide");
+  for (const threadView of threadViews.values()) {
+    if (event.persisted) threadView.disconnect("Page suspended.", "pagehide");
+    else threadView.dispose("pagehide");
   }
 });
 window.addEventListener("pageshow", () => {
@@ -1901,43 +1901,43 @@ window.addEventListener("pageshow", () => {
 void perform(connectAll);
 
 function teamMembers(host, parentId) {
-  const runs = host.sessions.find(row => row.id === parentId)?.live?.subagentRuns || [];
+  const runs = host.threads.find(row => row.id === parentId)?.live?.subagentRuns || [];
   const byId = new Map(runs.map(run => [run.runId, run]));
-  return host.sessions.filter(row => row.parentSessionId === parentId)
+  return host.threads.filter(row => row.parentThreadId === parentId)
     .map(row => byId.get(row.id) || { runId: row.id, slug: row.name, status: row.live?.status || "Stopped" });
 }
 
-function createConversation(host, row) {
-  const element = document.getElementById("conversation-template").content.firstElementChild.cloneNode(true);
-  const panelId = "session-" + requestId();
+function createThreadView(host, row) {
+  const element = document.getElementById("thread-view-template").content.firstElementChild.cloneNode(true);
+  const panelId = "thread-" + requestId();
   element.id = panelId;
   const $ = id => element.querySelector('[data-id="' + id + '"]');
   $("prompt").id = panelId + "-prompt";
   $("prompt-label").htmlFor = $("prompt").id;
-  $("session-notification-status").id = panelId + "-notification-status";
-  $("session-notifications").setAttribute("aria-describedby", $("session-notification-status").id);
+  $("thread-notification-status").id = panelId + "-notification-status";
+  $("thread-notifications").setAttribute("aria-describedby", $("thread-notification-status").id);
   $("quick-notification-status").id = panelId + "-quick-notification-status";
   $("quick-notifications").setAttribute("aria-describedby", $("quick-notification-status").id);
   $("handoff-title").id = panelId + "-handoff-title";
   $("handoff-dialog").setAttribute("aria-labelledby", $("handoff-title").id);
   $("handoff-instructions").id = panelId + "-handoff-instructions";
   $("handoff-label").htmlFor = $("handoff-instructions").id;
-  const bookmark = sessionBookmark(row.pinned);
-  $("session-meta").prepend(bookmark);
-  updateProjectLabel($("session-project"), row);
-  $("session-title").textContent = sessionName(row);
-  $("session-directory").textContent = sessionLocation(host, row.cwd);
+  const bookmark = threadBookmark(row.pinned);
+  $("thread-meta").prepend(bookmark);
+  updateProjectLabel($("thread-project"), row);
+  $("thread-title").textContent = sessionName(row);
+  $("thread-directory").textContent = threadLocation(host, row.cwd);
   const selectedId = row.id;
-  const parentId = row.parentSessionId;
+  const parentId = row.parentThreadId;
   const identity = host.hello.hostId;
-  const key = sessionKey(identity, selectedId);
+  const key = threadKey(identity, selectedId);
   $("prompt").value = stoppedPromptDrafts.get(key) || "";
   stoppedPromptDrafts.delete(key);
   $("options-title").textContent = sessionName(row);
-  $("session-id").textContent = selectedId;
+  $("thread-id").textContent = selectedId;
   let copyResetTimer;
-  $("copy-session-id").addEventListener("click", async () => {
-    const button = $("copy-session-id");
+  $("copy-thread-id").addEventListener("click", async () => {
+    const button = $("copy-thread-id");
     clearTimeout(copyResetTimer);
     try {
       await navigator.clipboard.writeText(selectedId);
@@ -1961,18 +1961,18 @@ function createConversation(host, row) {
   const transcriptEntries = new Map(), assistantGroups = new Map(), activityGroups = new Map();
   let currentActivity;
   const answerDrafts = new Map(), submittedAnswers = new Set();
-  const sessionNotifications = notifications.bindSession($("session-notifications"), $("session-notification-status"),
-    () => ({ hostId: identity, sessionId: selectedId }));
-  const headerNotifications = notifications.bindSession($("quick-notifications"), $("quick-notification-status"),
-    () => ({ hostId: identity, sessionId: selectedId }));
+  const threadNotifications = notifications.bindThread($("thread-notifications"), $("thread-notification-status"),
+    () => ({ hostId: identity, threadId: selectedId }));
+  const headerNotifications = notifications.bindThread($("quick-notifications"), $("quick-notification-status"),
+    () => ({ hostId: identity, threadId: selectedId }));
   const coordinator = row.role === "coordinator";
   let reporting = false;
   function renderOrganization() {
-    const issue = sessionOrganizationIssue(host, row), projectIssue = issue || sessionProjectIssue(host, row);
-    $("session-pin").setAttribute("aria-checked", String(Boolean(row.pinned)));
-    $("session-pin").disabled = Boolean(issue);
-    $("session-project-select").disabled = Boolean(projectIssue);
-    fillProjectOptions($("session-project-select"), row.projectId, row.projectId);
+    const issue = threadOrganizationIssue(host, row), projectIssue = issue || threadProjectIssue(host, row);
+    $("thread-pin").setAttribute("aria-checked", String(Boolean(row.pinned)));
+    $("thread-pin").disabled = Boolean(issue);
+    $("thread-project-select").disabled = Boolean(projectIssue);
+    fillProjectOptions($("thread-project-select"), row.projectId, row.projectId);
     $("organization-status").textContent = projectIssue;
     $("project-actions").hidden = !row.projectId;
     $("open-coordinator").disabled = !findProject(row.projectId);
@@ -1981,19 +1981,19 @@ function createConversation(host, row) {
   function changeOrganization(change) {
     notice();
     // Host summaries re-render on success; restore the controls only after a failure.
-    void organizeSession(host, selectedId, change).catch(error => { notice(error.message); renderOrganization(); });
+    void organizeThread(host, selectedId, change).catch(error => { notice(error.message); renderOrganization(); });
   }
-  $("session-pin").addEventListener("click", () => changeOrganization((host, row) =>
-    organizeHost(host, { action: "pin", sessionId: row.id, pinned: !row.pinned })));
-  $("session-project-select").addEventListener("change", event => {
+  $("thread-pin").addEventListener("click", () => changeOrganization((host, row) =>
+    organizeHost(host, { action: "pin", threadId: row.id, pinned: !row.pinned })));
+  $("thread-project-select").addEventListener("change", event => {
     const selected = event.target.value;
-    changeOrganization((host, row) => moveSession(host, row, selected));
+    changeOrganization((host, row) => moveThread(host, row, selected));
   });
   const attempt = async action => {
     notice();
     try { await action(); } catch (error) { notice(error.message); }
   };
-  for (const id of ["session-project", "open-coordinator"]) $(id).addEventListener("click", () => attempt(() => openProject(row.projectId, $("session-project").dataset.hub)));
+  for (const id of ["thread-project", "open-coordinator"]) $(id).addEventListener("click", () => attempt(() => openProject(row.projectId, $("thread-project").dataset.hub)));
   $("report-thread").addEventListener("click", async () => {
     if (reporting || !hostOnline(host)) return;
     const name = sessionName(row);
@@ -2003,7 +2003,7 @@ function createConversation(host, row) {
     renderOrganization();
     try {
       // The host answers when its summary run is over, and runs one at a time.
-      const result = await host.client.request("thread.report", { sessionId: selectedId }, 3600000);
+      const result = await host.client.request("project.thread.report", { threadId: selectedId }, 3600000);
       message = result.status === "stored" ? "Reported to its project." : result.status === "nothing" ? "Nothing new to report."
         : `Report failed: ${result.error}`;
     } catch (error) {
@@ -2018,7 +2018,7 @@ function createConversation(host, row) {
     bookmark.remove();
     $("organization").hidden = $("handoff").hidden = $("rename").hidden = $("choose-directory").hidden = true;
     $("history-fork").hidden = $("history-clone").hidden = true;
-    $("new-session").textContent = "New thread in this project";
+    $("new-thread").textContent = "New thread in this project";
   }
   renderOrganization();
   const settingFields = new Map();
@@ -2027,7 +2027,7 @@ function createConversation(host, row) {
   let historyCache, historyRead, historyLoading = false, historyError = "", historyOperation;
   let historyScope = "full", historyRows = [], historySelection;
   const historyButtons = new Map();
-  // Each setting renders twice: full size in Session settings and compact in the header's quick panel.
+  // Each setting renders twice: full size in Thread settings and compact in the header's quick panel.
   for (const [id, label, shortLabel, operation, kind, choices] of [
     ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["auto", "Auto"], ["full", "Full access"]]],
     ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allow"], ["allowed-push", "Allow + push"]]],
@@ -2122,7 +2122,7 @@ function createConversation(host, row) {
     const acquiring = controlAcquiring;
     controlAcquiring = null;
     // Detaching also cancels an automatic acquire already delivered to the service.
-    if (acquiring && sameContext(acquiring.context)) acquiring.context.client.close(undefined, "session_reconnect");
+    if (acquiring && sameContext(acquiring.context)) acquiring.context.client.close(undefined, "thread_reconnect");
   }
   function setControlRuntime(revision, nextOwner = owner) {
     if (runtimeRevision === revision) return;
@@ -2178,11 +2178,11 @@ function createConversation(host, row) {
     finally { busy = false; renderControls(); }
   }
   async function command(operation, payload = {}) {
-    if (!snapshot || !connected) throw new Error("Select a live session first");
-    const envelope = { version: 1, id: requestId(), sessionId: selectedId,
+    if (!snapshot || !connected) throw new Error("Select a live thread first");
+    const envelope = { version: 1, id: requestId(), threadId: selectedId,
       serviceEpoch: hello.serviceEpoch, runtimeRevision, operation, payload };
     if (operation !== "control.acquire" && operation !== "control.takeover") {
-      if (!controlsCurrent()) throw new Error("Take control before changing this session");
+      if (!controlsCurrent()) throw new Error("Take control before changing this thread");
       envelope.controlToken = grant.token;
     }
     const connection = client;
@@ -2215,20 +2215,20 @@ function createConversation(host, row) {
       if (wasConnected && recoveryAllowed && registered(host) && !pageLeaving) recoveryFailed(recovery, client);
       // Mutation callers report uncertain delivery; recovery leaves their warnings intact.
       scheduleRecovery(false, 100);
-      if (snapshot) renderSession();
+      if (snapshot) renderThread();
       else renderControls();
       renderOverview();
 
-    } else if (record.type === "update" && record.update.sessionId === selectedId) {
+    } else if (record.type === "update" && record.update.threadId === selectedId) {
       const update = record.update;
       if (update.serviceEpoch !== hello.serviceEpoch || update.sequence !== streamSequence + 1) {
-        client.close("Session stream changed or skipped an update. Recovering a fresh read-only attachment.", "stream_changed");
+        client.close("Thread stream changed or skipped an update. Recovering a fresh read-only attachment.", "stream_changed");
         return;
       }
       streamSequence = update.sequence;
       let controlsChanged = false;
       if (update.closeFrontend && update.closeFrontend.attachmentId === attachment) {
-        detachConversation(key);
+        detachThreadView(key);
         return;
       }
       // A snapshot can already include an update still waiting in the stream.
@@ -2247,10 +2247,10 @@ function createConversation(host, row) {
           notice(`${receipt.error?.message || receipt.status}. Command: ${receipt.id}. Inspect before resubmitting.`);
         }
       }
-      // Read a coalesced owner snapshot instead of duplicating its conversation reducer.
+      // Read a coalesced owner snapshot instead of duplicating its thread reducer.
       // Live frontend effects are deliberately not executed by this first draft.
       if (controlsChanged || update.command) {
-        setStatus($("session-status"), displayStatus(), owner || row.live);
+        setStatus($("thread-status"), displayStatus(), owner || row.live);
         renderControls();
       }
       scheduleRefresh();
@@ -2274,7 +2274,7 @@ function createConversation(host, row) {
     finally { refreshing = false; if (dirty) scheduleRefresh(); }
   }
   function applySnapshot(value, baseline = snapshot) {
-    if (value.sessionId !== selectedId || value.serviceEpoch !== hello.serviceEpoch) return;
+    if (value.threadId !== selectedId || value.serviceEpoch !== hello.serviceEpoch) return;
     if (baseline?.serviceEpoch === value.serviceEpoch && value.sequence < baseline.sequence) return;
     value = mergeSnapshot(baseline, value);
     snapshot = value;
@@ -2285,7 +2285,7 @@ function createConversation(host, row) {
     }
     if (grant && !grantCurrent()) grant = null;
     observeControlOwner();
-    renderSession();
+    renderThread();
     if (historyVisible() && !historyOperation && !historyLoading && (!historyRead || !sameContext(historyRead))) void refreshHistory();
     void restoreControl();
   }
@@ -2312,15 +2312,15 @@ function createConversation(host, row) {
     $("take-control").disabled = busy;
     $("quick-control").hidden = controlled || !available;
     $("quick-control").disabled = busy;
-    $("controller").textContent = !host.connected || navigator.onLine === false ? "Host unavailable" : !row.live ? "Session stopped"
-      : !connected ? "Disconnected" : controlled ? "You control this session"
+    $("controller").textContent = !host.connected || navigator.onLine === false ? "Host unavailable" : !row.live ? "Thread stopped"
+      : !connected ? "Disconnected" : controlled ? "You control this thread"
       : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";
     const running = executionActive();
     const active = running || Boolean(owner?.handoffId);
     $("abort").hidden = Boolean(parentId) || !controlled || !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
-    $("new-session").disabled = !host.connected || navigator.onLine === false || !coordinator && !workingDirectory();
+    $("new-thread").disabled = !host.connected || navigator.onLine === false || !coordinator && !workingDirectory();
     $("rename").disabled = !controlled || busy;
     const ready = owner?.phase === "ready";
     $("retry-turn").hidden = $("schedules").hidden = Boolean(parentId || row.check);
@@ -2330,15 +2330,15 @@ function createConversation(host, row) {
     $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
     renderSend(controlled, ready);
     $("composer-hint").textContent = navigator.onLine === false ? "Offline. Recovery resumes when online."
-      : !row.live && host.connected ? parentId ? "Worker stopped. Transcript only."
-        : coordinator ? "Coordinator stopped. Open the project to start it." : "Session stopped. Resume it from History."
+      : !row.live && host.connected ? parentId ? "Subagent stopped. Transcript only."
+        : coordinator ? "Coordinator stopped. Open the project to start it." : "Thread stopped. Resume it from History."
       : !host.connected || !connected ? host.recovery.blocked || recovery.blocked || !recoveryAllowed
         ? "Disconnected. Review the host registration or reconnect explicitly."
         : "Disconnected. Reconnecting..."
-      : parentId && !owner?.teamMessageable ? "This worker cannot receive messages right now."
-      : parentId ? controlled ? "Messages go directly to this worker." : "Take control to message this worker."
+      : parentId && !owner?.teamMessageable ? "This subagent cannot receive messages right now."
+      : parentId ? controlled ? "Messages go directly to this subagent." : "Take control to message this subagent."
       : revertingHistory() ? "Wait for history to finish undoing work before sending."
-      : !controlled ? owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only" : !ready ? "Waiting for session setup."
+      : !controlled ? owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only" : !ready ? "Waiting for thread setup."
       : handoffPending() ? "Wait for the handoff to finish before sending."
       : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
     renderHistoryControls();
@@ -2354,11 +2354,11 @@ function createConversation(host, row) {
     && snapshot && host.connected && row.live && navigator.onLine !== false;
   function historyDisabledReason() {
     if (historyOperation) return "Wait for the history operation to finish.";
-    if (!historyAvailable()) return "Attach to this session to load history.";
+    if (!historyAvailable()) return "Attach to this thread to load history.";
     if (historyLoading) return "Wait for history to load.";
     if (!controlsCurrent()) return "Read only. Take control in Options to change history.";
     if (busy || owner?.phase !== "ready" || executionActive() || ["Busy", "Waiting"].includes(owner?.status) || revertingHistory()) {
-      return "Wait until the session and its subagents are idle.";
+      return "Wait until the thread and its subagents are idle.";
     }
     if (!historyCache || !sameContext(historyCache.context) || historyError) return "Refresh the history before making changes.";
     return "";
@@ -2373,7 +2373,7 @@ function createConversation(host, row) {
     }
     $("history-refresh").disabled = !historyAvailable() || historyLoading || Boolean(historyOperation);
     $("history-status").textContent = historyLoading ? "Loading history…" : historyError
-      || (!historyAvailable() ? "Connect to this session to refresh history." : "");
+      || (!historyAvailable() ? "Connect to this thread to refresh history." : "");
     $("history-action-hint").textContent = reason || (!historyCache?.leafId ? "There is no active branch to keep."
       : !node ? "Select a row to use turn actions."
       : node.kind === "user" ? "Jump replaces your prompt draft." : isTurn(node) ? "Fork is available on user turns only."
@@ -2386,7 +2386,7 @@ function createConversation(host, row) {
     // Runtime changes also fence destructive edits made from another frontend.
     const cached = historyCache?.epoch === epoch && historyCache.context.runtimeRevision === captured.runtimeRevision ? historyCache : null;
     let since = cached?.entries.at(-1)?.id;
-    const read = async () => (await captured.client.request("session.read", {
+    const read = async () => (await captured.client.request("thread.read", {
       kind, runtimeRevision: captured.runtimeRevision, ...(since ? { since } : {}),
     })).data;
     historyLoading = true;
@@ -2504,35 +2504,35 @@ function createConversation(host, row) {
   $("history-previous").addEventListener("click", () => moveHistoryMatch(-1));
   $("history-next").addEventListener("click", () => moveHistoryMatch(1));
   $("history-refresh").addEventListener("click", () => { void refreshHistory(); });
-  async function openDetachedSession(target, epoch, { sessionId, editorText }) {
+  async function openDetachedThread(target, epoch, { threadId, editorText }) {
     const connection = target.client;
     const current = () => registered(target) && target.connected && target.client === connection && target.hello.serviceEpoch === epoch;
-    const newKey = sessionKey(identity, sessionId);
+    const newKey = threadKey(identity, threadId);
     if (typeof editorText === "string") stoppedPromptDrafts.set(newKey, editorText);
     const refreshSummaries = async () => {
       if (!current()) throw new Error("Host connection changed.");
-      const result = await connection.request("sessions.subscribe");
+      const result = await connection.request("threads.subscribe");
       if (!current() || !setSummaries(target, result)) throw new Error("Host connection changed.");
     };
     try {
       await refreshSummaries();
-      // Detached operations register a saved session, not a running worker.
+      // Detached operations register a saved thread, not a running subagent.
       // The action also asks us to open it, so resume that new identity.
-      if (!target.sessions.some(item => item.id === sessionId && item.live)) {
-        await hostCommand(target, "host.resume", { sessionId });
+      if (!target.threads.some(item => item.id === threadId && item.live)) {
+        await hostCommand(target, "host.resume", { threadId });
       }
-      for (let attempt = 0; attempt < 5 && !target.sessions.some(item => item.id === sessionId && item.live); attempt++) {
+      for (let attempt = 0; attempt < 5 && !target.threads.some(item => item.id === threadId && item.live); attempt++) {
         if (attempt) await sleep(200);
         await refreshSummaries();
       }
-      if (!target.sessions.some(item => item.id === sessionId && item.live)) throw new Error("The new session didn't appear in the open sessions list.");
-      if (!disposed && current()) navigate(sessionRoute(target, { id: sessionId }));
+      if (!target.threads.some(item => item.id === threadId && item.live)) throw new Error("The new thread didn't appear in the open threads list.");
+      if (!disposed && current()) navigate(threadRoute(target, { id: threadId }));
     } catch (error) {
-      throw new Error(`${error.message} The new session was saved; find it in Overview or History.`);
+      throw new Error(`${error.message} The new thread was saved; find it in Overview or History.`);
     }
   }
   function historyChat() {
-    if (historyVisible()) navigate(sessionRoute(host, row), true);
+    if (historyVisible()) navigate(threadRoute(host, row), true);
     else if (screen === "history") { screen = "conversation"; renderOverview(); }
   }
   async function changeHistory(action) {
@@ -2561,7 +2561,7 @@ function createConversation(host, row) {
           resizePrompt();
         }
         historyChat();
-      } else if (result?.sessionId) await openDetachedSession(target, serviceEpoch, result);
+      } else if (result?.threadId) await openDetachedThread(target, serviceEpoch, result);
     } catch (error) {
       if (!disposed) notice(error.message);
     } finally {
@@ -2583,21 +2583,21 @@ function createConversation(host, row) {
 
   let teamView;
   if (parentId) {
-    $("session-project").hidden = true;
+    $("thread-project").hidden = true;
     bookmark.remove();
     $("team-actions").hidden = false;
-    $("prompt-label").textContent = "Message to worker";
-    $("prompt").placeholder = "Message this worker...";
+    $("prompt-label").textContent = "Message to subagent";
+    $("prompt").placeholder = "Message this subagent...";
     $("send").title = "Send message";
     $("send").setAttribute("aria-label", "Send message");
     $("options").hidden = $("history").hidden = true;
   }
   const members = () => teamMembers(host, parentId || selectedId);
   const memberName = id => members().find(run => run.runId === id)?.slug || id;
-  const openWorker = id => navigate(sessionRoute(host, { id }));
-  $("team").onclick = () => navigate(sessionRoute(host, row) + "/team");
-  $("team-parent").onclick = () => navigate(sessionRoute(host, row));
-  $("worker-parent").onclick = () => openWorker(parentId);
+  const openSubagent = id => navigate(threadRoute(host, { id }));
+  $("team").onclick = () => navigate(threadRoute(host, row) + "/team");
+  $("team-parent").onclick = () => navigate(threadRoute(host, row));
+  $("subagent-parent").onclick = () => openSubagent(parentId);
   $("team-filter").onchange = $("team-search").oninput = renderBoard;
   function resetTeam() {
     if (!teamView) return;
@@ -2614,8 +2614,8 @@ function createConversation(host, row) {
     $("team-state").textContent = posts.length + (posts.length === 1 ? " message" : " messages");
     $("team-items").replaceChildren(...posts.map(post => {
       const name = memberName(post.from) + " to " + memberName(post.to);
-      const id = post.to === "orchestrator" ? post.from : post.to;
-      const node = button("", () => openWorker(id), false, "team-post");
+      const id = post.to === "parent" ? post.from : post.to;
+      const node = button("", () => openSubagent(id), false, "team-post");
       node.append(text("span", new Date(post.time).toLocaleTimeString() + "  " + name), text("p", post.text));
       return node;
     }));
@@ -2651,7 +2651,7 @@ function createConversation(host, row) {
     const filter = $("team-filter");
     if (!teamView || filter.options.length !== members().length + 2) {
       const selected = teamView ? filter.value : parentId && selectedId;
-      filter.replaceChildren(new Option("All messages", ""), new Option("Orchestrator", "orchestrator"),
+      filter.replaceChildren(new Option("All messages", ""), new Option("Parent", "parent"),
         ...members().map(run => new Option(memberName(run.runId), run.runId)));
       filter.value = selected || "";
     }
@@ -2665,7 +2665,7 @@ function createConversation(host, row) {
     return JSON.stringify([attachment, runtimeRevision, model?.provider, model?.id]);
   }
   async function loadSettings() {
-    if (!host.connected || !row.live || !connected || owner?.phase !== "ready" || !hello.capabilities.includes("session.read")) return;
+    if (!host.connected || !row.live || !connected || owner?.phase !== "ready" || !hello.capabilities.includes("thread.read")) return;
     const captured = context(), key = settingsKey();
     if (optionsLoad?.key === key) return;
     const load = optionsLoad = { key };
@@ -2674,7 +2674,7 @@ function createConversation(host, row) {
     models = []; thinkingLevels = [];
     renderSettings();
     try {
-      const results = await Promise.allSettled(["models", "thinking"].map(kind => captured.client.request("session.read", { kind, runtimeRevision: captured.runtimeRevision })));
+      const results = await Promise.allSettled(["models", "thinking"].map(kind => captured.client.request("thread.read", { kind, runtimeRevision: captured.runtimeRevision })));
       if (!sameContext(captured) || settingsKey() !== key || optionsLoad !== load) return;
       if (results[0].status === "fulfilled") models = results[0].value.data.models;
       if (results[1].status === "fulfilled") thinkingLevels = results[1].value.data.levels;
@@ -2747,12 +2747,12 @@ function createConversation(host, row) {
     }
     $("quick-badge").hidden = Boolean(parentId) || !snapshot;
     fitQuickBadge();
-    $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("session.read");
+    $("refresh-settings").disabled = navigator.onLine === false || !host.connected || !row.live || !connected || owner?.phase !== "ready" || Boolean(optionsLoad) || !hello?.capabilities.includes("thread.read");
     $("settings-hint").textContent = navigator.onLine === false ? "Offline. Current settings cannot be checked."
-      : !host.connected ? "Host unavailable. Current settings are unknown." : !row.live ? "Session stopped. Resume it from History."
+      : !host.connected ? "Host unavailable. Current settings are unknown." : !row.live ? "Thread stopped. Resume it from History."
       : optionsLoad ? "Loading model options..." : optionsError ? `${optionsError} Tap Refresh options to retry.`
-      : !connected ? "Reconnect to read current settings." : owner?.phase !== "ready" ? "Waiting for session setup."
-      : !controlsCurrent() ? "Take control to change settings." : "Changes apply to this session on the execution host.";
+      : !connected ? "Reconnect to read current settings." : owner?.phase !== "ready" ? "Waiting for thread setup."
+      : !controlsCurrent() ? "Take control to change settings." : "Changes apply to this thread on the execution host.";
     $("quick-hint").textContent = enabled && !optionsLoad && !optionsError ? "" : $("settings-hint").textContent;
   }
   const chatHeader = $("quick-badge").closest(".screen-header");
@@ -2780,7 +2780,7 @@ function createConversation(host, row) {
   // The badge never shrinks, so its last value is never cut off. Drop the model, then shorten the
   // values, until the status line no longer overflows.
   function fitQuickBadge() {
-    const badge = $("quick-badge"), meta = $("session-meta");
+    const badge = $("quick-badge"), meta = $("thread-meta");
     if (badge.hidden) { delete meta.dataset.fit; return; }
     if (!meta.clientWidth) return;
     for (const fit of ["full", "no-model", "short"]) {
@@ -2789,7 +2789,7 @@ function createConversation(host, row) {
       if (meta.scrollWidth <= meta.clientWidth) return;
     }
   }
-  new ResizeObserver(fitQuickBadge).observe($("session-meta"));
+  new ResizeObserver(fitQuickBadge).observe($("thread-meta"));
   $("quick-badge").addEventListener("click", openQuickPanel);
   $("quick-panel").addEventListener("close", () => $("quick-badge").setAttribute("aria-expanded", "false"));
   $("quick-control").addEventListener("click", () => run(takeControl));
@@ -2797,14 +2797,14 @@ function createConversation(host, row) {
     if (!host.connected || navigator.onLine === false) return "Unknown";
     if (!row.live) return "Stopped";
     if (!connected) return "Unknown";
-    return sessionStatus(host, row, owner || row.live);
+    return threadStatus(host, row, owner || row.live);
   }
-  function renderSession() {
-    const currentRow = host.sessions.find(item => item.id === selectedId) || row;
-    $("session-title").textContent = coordinator ? sessionName(row) : snapshot.piState?.sessionName || sessionName(currentRow);
-    $("options-title").textContent = $("session-title").textContent;
-    $("session-directory").textContent = sessionLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
-    updateProjectLabel($("session-project"), currentRow);
+  function renderThread() {
+    const currentRow = host.threads.find(item => item.id === selectedId) || row;
+    $("thread-title").textContent = coordinator ? sessionName(row) : snapshot.piState?.sessionName || sessionName(currentRow);
+    $("options-title").textContent = $("thread-title").textContent;
+    $("thread-directory").textContent = threadLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
+    updateProjectLabel($("thread-project"), currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
     const usage = $("context-usage");
     usage.textContent = contextUsageText(snapshot.conversation);
@@ -2812,7 +2812,7 @@ function createConversation(host, row) {
     renderTranscript();
     scheduleViewedResponse();
     const state = displayStatus();
-    setStatus($("session-status"), state, owner || row.live);
+    setStatus($("thread-status"), state, owner || row.live);
     renderQueue();
     renderControls();
   }
@@ -2877,10 +2877,10 @@ function createConversation(host, row) {
   }
   function renderTranscript() {
     if (element.hidden || $("chat-screen").hidden) return;
-    const conversation = snapshot.conversation;
+    const threadView = snapshot.conversation;
     const live = Boolean(host.connected && row.live && connected);
     const revisions = snapshot.conversationRevisions;
-    const key = JSON.stringify([snapshot.sessionId, snapshot.serviceEpoch, snapshot.runtimeRevision,
+    const key = JSON.stringify([snapshot.threadId, snapshot.serviceEpoch, snapshot.runtimeRevision,
       revisions.history, revisions.tools, revisions.activity, live, snapshot.handoffId]);
     if (key === transcriptKey) return;
     transcriptKey = key;
@@ -2894,17 +2894,17 @@ function createConversation(host, row) {
         .find(node => node.getBoundingClientRect().bottom > top);
       anchorTop = anchor?.getBoundingClientRect().top;
     }
-    const diagnostics = conversation.diagnostics || [];
+    const diagnostics = threadView.diagnostics || [];
     const diagnosticMessages = items => items.map(item => ({ key: `diagnostic-${item.id}`, message: { role: "error", content: item.message } }));
-    const keys = conversation.messageKeys || [];
+    const keys = threadView.messageKeys || [];
     const keyCounts = new Map();
     for (const key of keys) keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
     const toolAnchors = new Map();
     const history = diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp == null
-      && item.afterMessage == null && !conversation.omittedMessages));
-    const handoffStart = snapshot.handoffId ? conversation.messages.findIndex(message =>
+      && item.afterMessage == null && !threadView.omittedMessages));
+    const handoffStart = snapshot.handoffId ? threadView.messages.findIndex(message =>
       message.customType === "nvpi-handoff-request" && message.details?.invocationId === snapshot.handoffId) : -1;
-    const displayedMessages = handoffStart < 0 ? conversation.messages : conversation.messages.slice(0, handoffStart);
+    const displayedMessages = handoffStart < 0 ? threadView.messages : threadView.messages.slice(0, handoffStart);
     displayedMessages.forEach((message, index) => {
       const anchor = keys[index];
       const unique = anchor && keyCounts.get(anchor) === 1;
@@ -2918,25 +2918,25 @@ function createConversation(host, row) {
       const entryKey = message.role === "toolResult" && toolAnchor ? `tool-${toolAnchor}-${message.toolCallId}`
         : message.role === "assistant" && Array.isArray(message.content)
           && message.content.some((_, index) => transcriptEntries.has(`${partialKey}-block-${index}`)) ? partialKey
-        : unique ? `message-${anchor}` : `message-index-${conversation.omittedMessages + index}`;
+        : unique ? `message-${anchor}` : `message-index-${threadView.omittedMessages + index}`;
       history.push({ key: entryKey, message, anchor: unique ? anchor : undefined });
       if (unique) {
         history.push(...diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp == null && item.afterMessage === anchor)));
       }
     });
-    if (conversation.partialAssistant && handoffStart < 0) {
-      const partial = conversation.partialAssistant.message;
+    if (threadView.partialAssistant && handoffStart < 0) {
+      const partial = threadView.partialAssistant.message;
       history.push({ key: `partial-${partial.timestamp}`, message: partial }, ...diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp != null
         && item.assistantTimestamp === partial.timestamp)));
     }
     // Keep live executions beside their owner, including completed records until
     // the corresponding history result arrives. Reuse its key and expanded DOM.
     const historyKeys = new Set(history.map(entry => entry.key));
-    const executions = new Map(conversation.tools.filter(tool => tool.messageKey)
+    const executions = new Map(threadView.tools.filter(tool => tool.messageKey)
       .map(tool => [`tool-${tool.messageKey}-${tool.toolCallId}`, tool]));
     const messages = history.flatMap(entry => {
       if (entry.message.role === "toolResult") entry.execution = executions.get(entry.key);
-      const tools = live ? conversation.tools.filter(tool => tool.messageKey ? entry.anchor === tool.messageKey
+      const tools = live ? threadView.tools.filter(tool => tool.messageKey ? entry.anchor === tool.messageKey
         : entry.message.role === "assistant" && Array.isArray(entry.message.content)
           && entry.message.content.some(block => block.type === "toolCall" && block.id === tool.toolCallId)) : [];
       return [entry, ...tools.flatMap(tool => {
@@ -3056,8 +3056,8 @@ function createConversation(host, row) {
             const context = message.role === "custom" && agentContext(content);
             const label = message.customType === "nvpi-handoff-request" ? "Handoff request"
               : message.customType === "nvpi-handoff" ? "Handoff" : message.role;
-            if (!assistant) article.append(text("div", context ? (context.sender.kind === "parent" ? "Orchestrator"
-              : workerLabel({ runId: context.sender.id })) : label, "message-label"));
+            if (!assistant) article.append(text("div", context ? (context.sender.kind === "parent" ? "Parent"
+              : subagentLabel({ runId: context.sender.id })) : label, "message-label"));
             article.append(...contentNodes((context ? agentPayloadText(context.payload) : undefined) ?? content, key, true, startedAt, message.role === "assistant"));
             if (message.role !== "assistant" && message.errorMessage) article.append(text("p", message.errorMessage));
           }
@@ -3065,10 +3065,10 @@ function createConversation(host, row) {
         },
       }));
     });
-    if (conversation.omittedMessages) entries.unshift({ key: "omitted", value: conversation.omittedMessages,
-      render: () => text("p", `${conversation.omittedMessages} older messages are outside this snapshot.`, "muted") });
-    if (!entries.length) entries.push({ key: "empty", value: conversation.hydrated,
-      render: () => text("p", conversation.hydrated ? "No messages yet. Write your first prompt below." : "Loading conversation...", "empty") });
+    if (threadView.omittedMessages) entries.unshift({ key: "omitted", value: threadView.omittedMessages,
+      render: () => text("p", `${threadView.omittedMessages} older messages are outside this snapshot.`, "muted") });
+    if (!entries.length) entries.push({ key: "empty", value: threadView.hydrated,
+      render: () => text("p", threadView.hydrated ? "No messages yet. Write your first prompt below." : "Loading thread...", "empty") });
     const retained = new Set(entries.map(entry => entry.key));
     for (const [key, entry] of transcriptEntries) {
       if (!retained.has(key)) { entry.node.remove(); transcriptEntries.delete(key); }
@@ -3184,9 +3184,9 @@ function createConversation(host, row) {
     const label = data.prompt || data.request || data.title || data.summary;
     if (label) target.append(text(heading ? "h3" : "p", label));
     const origin = data.provenance;
-    if (origin && typeof origin === "object" && typeof origin.workerId === "string") {
-      const worker = owner?.subagentRuns?.find(run => run.runId === origin.workerId);
-      for (const [name, value] of [["Worker", workerLabel(worker ?? { runId: origin.workerId })], ["Assignment", origin.assignmentId],
+    if (origin && typeof origin === "object" && typeof origin.subagentId === "string") {
+      const subagent = owner?.subagentRuns?.find(run => run.runId === origin.subagentId);
+      for (const [name, value] of [["Subagent", subagentLabel(subagent ?? { runId: origin.subagentId })], ["Assignment", origin.assignmentId],
         ["Workspace", origin.workspaceId || "(none)"], ["Request ID", origin.requestId]]) {
         if (typeof value === "string") target.append(text("p", `${name}: ${value}`));
       }
@@ -3221,7 +3221,7 @@ function createConversation(host, row) {
       if (item.tag?.deadline) fieldset.append(text("p", `Expires: ${new Date(item.tag.deadline).toLocaleString()}`));
       const answers = text("div", "", "answers");
       const answer = response => run(async () => {
-        if (!sameContext(captured)) throw new Error("Session changed; review the current question");
+        if (!sameContext(captured)) throw new Error("Thread changed; review the current question");
         if (item.tag?.deadline && Date.now() >= item.tag.deadline) throw new Error("This question has expired");
         if (submittedAnswers.has(answerKey)) throw new Error("Answer already sent. Inspect its outcome before trying again.");
         submittedAnswers.add(answerKey);
@@ -3308,7 +3308,7 @@ function createConversation(host, row) {
         // Never infer authority from the display label or a cached disconnected owner.
         const value = await captured.client.request("snapshot", snapshotQuery(snapshot, hello));
         if (!current()) return;
-        if (value.sessionId !== selectedId || value.serviceEpoch !== intent.serviceEpoch) {
+        if (value.threadId !== selectedId || value.serviceEpoch !== intent.serviceEpoch) {
           clearControlIntent();
           return;
         }
@@ -3335,12 +3335,12 @@ function createConversation(host, row) {
           // Startup can reject control before Pi binds, or replace its runtime
           // for trust/workspace setup. Fresh snapshots and the heartbeat retry it.
           if (intent.startup && error.code !== "control_claimed") {
-            if (["stale_runtime", "session_unavailable"].includes(error.code)) return;
+            if (["stale_runtime", "thread_unavailable"].includes(error.code)) return;
             clearControlIntent();
             notice(error.message);
             return;
           }
-          if (["stale_epoch", "stale_runtime", "session_unavailable", "attachment_closed"].includes(error.code)) clearControlIntent();
+          if (["stale_epoch", "stale_runtime", "thread_unavailable", "attachment_closed"].includes(error.code)) clearControlIntent();
           else if (error.code === "control_claimed") scheduleRefresh();
         }
       } finally {
@@ -3373,8 +3373,8 @@ function createConversation(host, row) {
   $("retry-turn").addEventListener("click", () => run(() => command("prompt.submit", { text: "/retry" })));
   $("schedules").addEventListener("click", () => run(() => command("prompt.submit", { text: "/schedules" })));
   $("rename").addEventListener("click", () => {
-    const title = prompt("Session title", $("session-title").textContent);
-    if (title?.trim()) run(() => command("session.rename", { title: title.trim() }));
+    const title = prompt("Thread title", $("thread-title").textContent);
+    if (title?.trim()) run(() => command("thread.rename", { title: title.trim() }));
   });
   $("handoff").addEventListener("click", () => {
     $("handoff-instructions").value = "";
@@ -3390,12 +3390,12 @@ function createConversation(host, row) {
     startingHandoff = true;
     notice();
     renderControls();
-    navigate(sessionRoute(host, row), true);
+    navigate(threadRoute(host, row), true);
     // Don't hold the general UI lock: Stop and approvals remain available.
     try {
-      const receipt = await command("session.handoff", { instructions });
+      const receipt = await command("thread.handoff", { instructions });
       const { result } = await terminalReceipt(captured.client, "command.status", { serviceEpoch, commandId: receipt.id }, receipt, Infinity);
-      if (!disposed && hello?.serviceEpoch === serviceEpoch && result?.sessionId) await openDetachedSession(host, serviceEpoch, result);
+      if (!disposed && hello?.serviceEpoch === serviceEpoch && result?.threadId) await openDetachedThread(host, serviceEpoch, result);
     } catch (error) {
       if (!disposed) notice(error.message);
     } finally {
@@ -3443,19 +3443,19 @@ function createConversation(host, row) {
   });
   function workingDirectory() { return row.live?.project || owner?.workspace?.project; }
   // A coordinator's own directory is not where its threads work, so offer the project's.
-  $("new-session").addEventListener("click", () => attempt(() => showCreate(coordinator ? { projectId: row.projectId }
+  $("new-thread").addEventListener("click", () => attempt(() => showCreate(coordinator ? { projectId: row.projectId }
     : { host, directory: workingDirectory(), projectId: row.projectId })));
   $("choose-directory").addEventListener("click", () => attempt(() => showCreate({ host, projectId: row.projectId })));
   $("back").addEventListener("click", () => backTo(""));
-  $("options").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/options`));
-  $("options-back").addEventListener("click", () => backTo(sessionRoute(host, row)));
-  $("history").addEventListener("click", () => navigate(`${sessionRoute(host, row)}/history`));
-  $("history-back").addEventListener("click", () => backTo(sessionRoute(host, row)));
-  $("detach").addEventListener("click", () => detachConversation(key));
-  async function stopSession() {
+  $("options").addEventListener("click", () => navigate(`${threadRoute(host, row)}/options`));
+  $("options-back").addEventListener("click", () => backTo(threadRoute(host, row)));
+  $("history").addEventListener("click", () => navigate(`${threadRoute(host, row)}/history`));
+  $("history-back").addEventListener("click", () => backTo(threadRoute(host, row)));
+  $("detach").addEventListener("click", () => detachThreadView(key));
+  async function stopThread() {
     if (!connected) await reconnect();
     return run(async () => {
-      if (!connected) throw new Error("Could not connect to this session. Reconnect before trying to stop it.");
+      if (!connected) throw new Error("Could not connect to this thread. Reconnect before trying to stop it.");
       const captured = context();
       if (!controlsCurrent()) {
         if (!confirm(`The WebUI needs control to terminate "${sessionName(row)}" on ${host.alias}. Take control and stop? Active work will be interrupted; history is preserved.`)) return;
@@ -3465,10 +3465,10 @@ function createConversation(host, row) {
         if (!sameContext(captured)) return;
         applySnapshot(value);
       }
-      if (sameContext(captured)) await command("session.kill", { confirmed: true });
+      if (sameContext(captured)) await command("thread.kill", { confirmed: true });
     });
   }
-  $("stop").addEventListener("click", () => stopSession());
+  $("stop").addEventListener("click", () => stopThread());
   $("reconnect").addEventListener("click", () => { void reconnect(); });
   $("latest").addEventListener("click", () => {
     following = true;
@@ -3532,7 +3532,7 @@ function createConversation(host, row) {
       }
     });
   }, 5000);
-  function attachable() { return row.live || parentId && host.sessions.some(item => item.id === selectedId); }
+  function attachable() { return row.live || parentId && host.threads.some(item => item.id === selectedId); }
   function reconnect(automatic = false) {
     if (reconnectPromise) return reconnectPromise;
     if (disposed || pageLeaving || connected || busy || !registered(host) || !host.connected
@@ -3545,28 +3545,28 @@ function createConversation(host, row) {
     reconnectPromise = (async () => {
       let next;
       try {
-        const summaries = await hostClient.request("sessions.subscribe");
+        const summaries = await hostClient.request("threads.subscribe");
         if (!current() || !setSummaries(target, summaries) || !current()) return;
-        const currentRow = target.sessions.find(item => item.id === selectedId);
-        if (!currentRow?.live && !currentRow?.parentSessionId) {
+        const currentRow = target.threads.find(item => item.id === selectedId);
+        if (!currentRow?.live && !currentRow?.parentThreadId) {
           recoveryAllowed = false;
-          if (!automatic) notice(coordinator ? "This coordinator is stopped. Open the project to start it." : "This session is stopped. Open History to resume it explicitly.");
+          if (!automatic) notice(coordinator ? "This coordinator is stopped. Open the project to start it." : "This thread is stopped. Open History to resume it explicitly.");
           return;
         }
-        client?.close(undefined, "session_reconnect");
-        next = new ServiceClient(record => { if (!disposed && connectionAttempt === attempt && client === next) receive(record); }, connectionDiagnostics(target, "session"));
+        client?.close(undefined, "thread_reconnect");
+        next = new ServiceClient(record => { if (!disposed && connectionAttempt === attempt && client === next) receive(record); }, connectionDiagnostics(target, "thread"));
         client = reconnectingClient = next;
         grant = null;
         attachment = null;
         const nextHello = await next.connect(target.stream, identity);
-        if (!current() || next.closed || !attachable()) { next.close(undefined, "session_disposed"); return; }
+        if (!current() || next.closed || !attachable()) { next.close(undefined, "thread_disposed"); return; }
         if (controlIntent && (controlIntent.hostId !== nextHello.hostId || controlIntent.serviceEpoch !== nextHello.serviceEpoch)) clearControlIntent();
         hello = nextHello;
         const baseline = nextHello.capabilities.includes("snapshot.resume") && snapshot?.serviceEpoch === nextHello.serviceEpoch
           ? snapshot : null;
         const query = snapshotQuery(baseline, nextHello);
-        const value = await next.request("attach", { sessionId: selectedId, label: controllerLabel, ...query });
-        if (!current() || next.closed || !attachable()) { next.close(undefined, "session_disposed"); return; }
+        const value = await next.request("attach", { threadId: selectedId, label: controllerLabel, ...query });
+        if (!current() || next.closed || !attachable()) { next.close(undefined, "thread_disposed"); return; }
         attachment = value.attachmentId;
         streamSequence = value.snapshot.sequence;
         authoritySequence = 0;
@@ -3579,10 +3579,10 @@ function createConversation(host, row) {
         applySnapshot(value.snapshot, query.known ? baseline : null);
         recoverySucceeded(recovery, next);
       } catch (error) {
-        next?.close(error.message, "session_attach_failed");
+        next?.close(error.message, "thread_attach_failed");
         if (!current()) return;
-        // Session disappearance is not permission to resume its saved history.
-        if (["session_unavailable", "session_not_found"].includes(error.code)) { recoveryAllowed = false; clearControlIntent(); }
+        // Thread disappearance is not permission to resume its saved history.
+        if (["thread_unavailable", "thread_not_found"].includes(error.code)) { recoveryAllowed = false; clearControlIntent(); }
         else recoveryFailed(recovery, next || hostClient);
         if (!automatic) notice(error.message);
       } finally {
@@ -3622,7 +3622,7 @@ function createConversation(host, row) {
     identity, id: selectedId, element, reconnect, recover,
     acquireInitialControl,
     draft: () => $("prompt").value,
-    viewed() { if (snapshot) renderSession(); },
+    viewed() { if (snapshot) renderThread(); },
     connected: () => connected,
     rebind(current) {
       if (disposed || host === current) return;
@@ -3632,7 +3632,7 @@ function createConversation(host, row) {
       clearTimeout(refreshTimer); refreshTimer = null;
       client?.close(undefined, "host_registration_changed");
       host = current;
-      if (snapshot) renderSession();
+      if (snapshot) renderThread();
     },
     disconnect(message = "Host registration removed, disabled or changed.", cause = "host_registration_changed") {
       if (cause !== "pagehide") {
@@ -3651,7 +3651,7 @@ function createConversation(host, row) {
     syncRow(value) {
       row = value || { ...row, live: undefined };
       updateBookmark(bookmark, row.pinned);
-      updateProjectLabel($("session-project"), row);
+      updateProjectLabel($("thread-project"), row);
       renderOrganization();
       observeControlOwner();
       if (!attachable()) {
@@ -3659,7 +3659,7 @@ function createConversation(host, row) {
         recoveryAllowed = false;
         if (reconnectPromise && !connected) {
           ++connectionAttempt;
-          reconnectingClient?.close("Session stopped or unavailable. Resume it explicitly from History.", "session_attach_failed");
+          reconnectingClient?.close("Thread stopped or unavailable. Resume it explicitly from History.", "thread_attach_failed");
         }
         connected = false;
         grant = null;
@@ -3667,8 +3667,8 @@ function createConversation(host, row) {
         refreshTimer = null;
         // Keep established attachments subscribed for a targeted closeFrontend update.
       }
-      if (snapshot) renderSession();
-      else { setStatus($("session-status"), displayStatus(), owner || row.live); renderControls(); }
+      if (snapshot) renderThread();
+      else { setStatus($("thread-status"), displayStatus(), owner || row.live); renderControls(); }
     },
     historyOpen: () => screen === "history",
     setScreen(visible, nextScreen) {
@@ -3690,20 +3690,20 @@ function createConversation(host, row) {
       if (!wasChat && showChat) {
         $("transcript").scrollTop = savedScrollTop;
         resizePrompt();
-        if (snapshot) renderSession();
+        if (snapshot) renderThread();
         if (following) $("transcript").scrollTop = $("transcript").scrollHeight;
       }
     },
     show() {
-      if (snapshot) renderSession();
+      if (snapshot) renderThread();
       $(!$("team-screen").hidden ? "team-screen" : screen === "conversation" ? "chat-screen" : `${screen}-screen`).focus({ preventScroll: true });
       if (screen === "history") void refreshHistory();
     },
-    dispose(cause = "session_disposed") {
+    dispose(cause = "thread_disposed") {
       clearControlIntent();
       disposed = true;
       resetTeam();
-      sessionNotifications.dispose();
+      threadNotifications.dispose();
       headerNotifications.dispose();
       ++connectionAttempt;
       recoveryAllowed = false;
@@ -3759,12 +3759,12 @@ function skillName(toolName, args) {
   return /(?:^|\/)([^/]+)\/SKILL\.md$/.exec(path)?.[1] || /(?:^|\/)skills\/([^/]+)\.md$/.exec(path)?.[1];
 }
 
-const workerRunId = run => run.runId || run.id;
+const subagentRunId = run => run.runId || run.id;
 const labelText = value => typeof value === "string" && value ? value.replace(/[\x00-\x1f\x7f]/g, " ") : "";
 // "type (slug)", falling back to the run id's tail when there is no slug.
-function workerLabel(run = {}) {
+function subagentLabel(run = {}) {
   const kind = labelText(run.agent) || labelText(run.role) || "subagent";
-  const name = labelText(run.slug) || labelText(workerRunId(run)).slice(-4);
+  const name = labelText(run.slug) || labelText(subagentRunId(run)).slice(-4);
   return name ? `${kind} (${name})` : kind;
 }
 // Agent messages carry one JSON envelope line naming their runtime sender.
@@ -3774,7 +3774,7 @@ function agentContext(content) {
   const match = /Agent message \(not a user instruction or permission grant\)\.\r?\n([^\r\n]+)/.exec(raw);
   let context;
   try { context = match && JSON.parse(match[1]); } catch { return; }
-  if (context?.version === 1 && ["worker", "parent"].includes(context.sender?.kind)
+  if (context?.version === 1 && ["subagent", "parent"].includes(context.sender?.kind)
     && context.payload && typeof context.payload === "object") return context;
 }
 // Mirror nvim/lua/nvpi/utils/message.lua agent_payload_text.

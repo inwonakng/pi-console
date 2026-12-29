@@ -106,7 +106,7 @@ async function update() {
     if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
     const targets = enabled.filter(host => !current.has(host));
     if (!targets.length) { progress("All enabled hosts are up to date."); return; }
-    const warning = "Idle sessions will be saved and stopped. Active work won't be interrupted.";
+    const warning = "Idle threads will be saved and stopped. Active work won't be interrupted.";
     const names = targets.map(host => {
       const { commit, tag } = revisions.get(host)!;
       return `${host.alias} to ${tag || commit.slice(0, 10)}`;

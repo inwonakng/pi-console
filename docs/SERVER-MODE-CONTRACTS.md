@@ -1,6 +1,7 @@
 # Server-mode compatibility gate
 
-> Written before the rename: `pi-console` here is `nvpi` now, and stable/dev channels no longer exist.
+> Written before the rename: `pi-console` here is `nvpi` now, sessions and conversations are threads, workers are
+> subagents or thread processes, and stable/dev channels no longer exist.
 
 This document records server-mode contracts and the dated evidence behind them. The
 [C report](SERVER-MODE-C.md) has the mutation inventory and its evidence. Reports

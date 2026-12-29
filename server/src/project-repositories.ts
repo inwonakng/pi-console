@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assertOwnSettings, gitAsync, gitDirectories, HOOKS_OFF, removeWorktreeAsync } from "../../pi/extensions/shared/git-sandbox.mjs";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 const exec = promisify(execFile);
 const unavailable = (message: string) => new CommandError("resource_unavailable", message);
@@ -28,7 +28,7 @@ async function ensure(path: string): Promise<void> {
 }
 
 /** One private object store per project and remote. Only task worktrees are edited.
- * Serialize preparation per clone, independently of the host's session admission queue. */
+ * Serialize preparation per clone, independently of the host's thread admission queue. */
 export class ProjectRepositories {
   private readonly preparing = new Map<string, Promise<string>>();
   constructor(private readonly root: string) {}

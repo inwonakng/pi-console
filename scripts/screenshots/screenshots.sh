@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Regenerate README screenshots from a scripted, isolated demo environment.
 #
-# Pass a conversation view name or `all` for service-free fixtures.
+# Pass a thread view name or `all` for service-free fixtures.
 # With no arguments, start a private service, a scripted model endpoint and separate
 # tmux servers under a throwaway HOME, drive real frontends through tmux, then
 # render the screens and the web UI with Playwright. Your own service,
-# sessions, settings and tmux are not touched. See MAINTAINING.md.
+# threads, settings and tmux are not touched. See MAINTAINING.md.
 set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -25,7 +25,7 @@ marker=.nvpi-screenshots
     exit 1
 }
 if [ "$#" -gt 0 ]; then
-    views=(regular question-picker subagent-transcript session-picker tree-view reasoning-view)
+    views=(regular question-picker subagent-transcript thread-picker tree-view reasoning-view)
     if [ "$#" -eq 1 ] && [ "$1" = all ]; then set -- "${views[@]}"; fi
     for view in "$@"; do
         valid=no
@@ -103,8 +103,8 @@ export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$real_home/.cache}
 export HOME=$demo XDG_CONFIG_HOME=$demo/.config XDG_STATE_HOME=$demo/.local/state
 export COLORTERM=truecolor TERM=xterm-256color
 # Running from inside nvpi exports PI_* and NVPI_* variables. The service CLI
-# reads PI_PROVIDER/PI_MODEL as the worker model, which does not exist in the
-# demo and makes every session fail, so drop them all.
+# reads PI_PROVIDER/PI_MODEL as the agent model, which does not exist in the
+# demo and makes every thread fail, so drop them all.
 unset TMUX TMUX_PANE NVIM $(compgen -e | grep -E '^(NV)?PI_' || true)
 
 launcher=(bash "$app/bin/nvpi")
@@ -142,7 +142,7 @@ show_pane() {
 }
 # Neovim installs the frontend's plugins on first launch after asking for
 # confirmation. Do not answer for the user; they live in the real data dir.
-conversation_ready() {
+thread_ready() {
     if pane_has "$1" "These plugins will be installed"; then
         printf 'This nvpi build has not installed its Neovim plugins yet. Launch it once\n(%s), accept the plugin installation, quit, then rerun this script.\n' \
             "$app/bin/nvpi" >&2
@@ -150,7 +150,7 @@ conversation_ready() {
     fi
     pane_has "$1" "Send a message to begin."
 }
-# The frontend refuses a submit while the session is still starting and keeps
+# The frontend refuses a submit while the thread is still starting and keeps
 # the text in the input; an empty input makes C-s a no-op, so retrying is safe.
 # Hidden windows do not redraw, so ask the service whether the prompt arrived.
 accepted() { [ "$("${launcher[@]}" server status --json | scenario accepted)" -ge "$1" ]; }
@@ -159,14 +159,14 @@ submit() {
     for attempt in 1 2 3 4 5 6; do
         demo_tmux send-keys -t "$1" C-s
         if wait_for "the prompt in $2" 5 accepted "$3" 2>/dev/null; then return; fi
-        log "Session in $2 did not accept the prompt yet; submitting again"
+        log "Thread in $2 did not accept the prompt yet; submitting again"
     done
     printf 'The prompt in %s was never accepted.\n' "$2" >&2
     show_pane "$1"
     exit 1
 }
 screen_has() { shot_tmux capture-pane -p | grep -qF -- "$1"; }
-titled_sessions() { [ "$("${launcher[@]}" server status --json | scenario titled)" -ge "$1" ]; }
+titled_threads() { [ "$("${launcher[@]}" server status --json | scenario titled)" -ge "$1" ]; }
 capture() {
     shot_tmux capture-pane -p -e -N > "$work/$1.ansi"
     render terminal "$work/$1.ansi" "$out/$1.png" "$cols" "$rows"
@@ -198,7 +198,7 @@ const { model } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")
 console.log(JSON.stringify({ defaultProvider: model.provider, defaultModel: model.id, defaultThinkingLevel: "medium" }));
 ' "$here/scenario.json" > "$demo/.pi/agent/settings.json"
 # No default /tmp write grant: the demo lives in /tmp, and file writes should
-# ask for approval so a session shows as Waiting.
+# ask for approval so a thread shows as Waiting.
 cat > "$XDG_CONFIG_HOME/nvpi/config.yaml" <<'EOF'
 server:
   webui:
@@ -231,17 +231,17 @@ main_pane=$(demo_tmux display-message -p -t main '#{pane_id}')
 
 count=0
 while IFS=$'\t' read -r dir prompt; do
-    log "Starting conversation in $dir"
+    log "Starting thread in $dir"
     if [ "$count" -eq 0 ]; then
-        pane=$(demo_tmux new-session -d -P -F '#{pane_id}' -s "$agents" -x "$cols" -y "$rows" -n 'New Session' \
+        pane=$(demo_tmux new-session -d -P -F '#{pane_id}' -s "$agents" -x "$cols" -y "$rows" -n 'New Thread' \
             -c "$demo/projects/$dir" "${launcher[@]}" --new)
     else
-        pane=$(demo_tmux new-window -d -P -F '#{pane_id}' -t "=$agents:" -n 'New Session' \
+        pane=$(demo_tmux new-window -d -P -F '#{pane_id}' -t "=$agents:" -n 'New Thread' \
             -c "$demo/projects/$dir" "${launcher[@]}" --new)
     fi
     # Same tab metadata as tmux/scripts/open-agents-window.sh.
-    demo_tmux set-option -wo -t "$pane" @nvpi_tab "{\"pane\":\"$pane\",\"name\":\"New Session\"}"
-    wait_for "the new conversation in $dir" 60 conversation_ready "$pane" || { show_pane "$pane"; exit 1; }
+    demo_tmux set-option -wo -t "$pane" @nvpi_tab "{\"pane\":\"$pane\",\"name\":\"New Thread\"}"
+    wait_for "the new thread in $dir" 60 thread_ready "$pane" || { show_pane "$pane"; exit 1; }
     demo_tmux send-keys -t "$pane" i
     demo_tmux send-keys -t "$pane" -l -- "$prompt"
     demo_tmux send-keys -t "$pane" Escape
@@ -249,8 +249,8 @@ while IFS=$'\t' read -r dir prompt; do
     submit "$pane" "$dir" "$count"
 done < <(scenario prompts)
 
-log "Waiting for $count conversations to get titles"
-wait_for "conversation titles" 120 titled_sessions "$count" || {
+log "Waiting for $count threads to get titles"
+wait_for "thread titles" 120 titled_threads "$count" || {
     "${launcher[@]}" server status --json | scenario diagnose >&2
     printf 'Model requests received: %s. Service log: %s\n' "$(grep -c . "$demo/fake-model.log" || true)" \
         "$XDG_STATE_HOME/nvpi/service/service.log" >&2
@@ -272,13 +272,13 @@ mkdir -p "$work" "$out"
 
 log "Capturing the overview"
 demo_tmux run-shell -b "bash '$app/tmux/scripts/open-agents-overview.sh' '$main_pane' '$client'"
-wait_for "the overview" 30 screen_has "nvpi sessions"
+wait_for "the overview" 30 screen_has "nvpi threads"
 sleep 2
 capture overview
 
 HOME=$real_home NVPI_APP="$app" bash "$here/screenshots.sh" regular
 
 log "Pairing the demo browser and capturing the WebUI"
-IFS=$'\t' read -r _ title < <(scenario conversation)
+IFS=$'\t' read -r _ title < <(scenario thread)
 render web "https://127.0.0.1:$service_port/" "$out" "$count" "$title" "$app" "$demo"
-log "Wrote overview.png, regular.png, webui-overview.png and webui-conversation.png to $out"
+log "Wrote overview.png, regular.png, webui-overview.png and webui-thread.png to $out"

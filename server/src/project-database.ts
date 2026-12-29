@@ -3,14 +3,14 @@ import { chmod, lstat, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 const VERSION = 4;
 
 export const fingerprint = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const changed = (result: { changes: number | bigint }): boolean => Number(result.changes) > 0;
 
-/** projects.sqlite. Separate from the session catalog, whose storage errors stop every session:
+/** projects.sqlite. Separate from the thread catalog, whose storage errors stop every thread:
  * a failure here only refuses the project operation. */
 export class ProjectDatabase {
   private constructor(private readonly db: DatabaseSync | undefined, private readonly problem?: string) {}

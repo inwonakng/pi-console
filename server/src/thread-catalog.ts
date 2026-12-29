@@ -8,25 +8,25 @@ import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { object } from "./pi-records.js";
 import { assertManagedLaunchAllowed, beginEpoch, ownerLease, sealEpoch, inspectEpoch, unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { reconcileCommand, serviceInstallation } from "./service-paths.js";
-import { CommandError, type CommandReceipt, type StoredCommand } from "./session-commands.js";
-import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
-import { validEffectiveTitle } from "./session-rename.js";
-import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
-  readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession } from "./catalog-storage.js";
+import { CommandError, type CommandReceipt, type StoredCommand } from "./thread-commands.js";
+import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
+import { validEffectiveTitle } from "./thread-rename.js";
+import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThread, openStorage, privateDirectory, privateJson,
+  readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
 import { Schedules } from "./schedules.js";
-export type { CatalogSession } from "./catalog-storage.js";
+export type { CatalogThread } from "./catalog-storage.js";
 
-export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
+export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
 const ORDINARY_HEADROOM = 64 * MiB;
 const CONTROL_HEADROOM = 16 * MiB;
 const essential = new Set<CommandReceipt["operation"]>(["control.acquire", "control.takeover", "control.release",
-  "interaction.respond", "interaction.cancel", "turn.abort", "side.abort", "spawn.stop", "bash.stop", "bash.cancel-wait", "session.kill", "queue.remove", "queue.release"]);
+  "interaction.respond", "interaction.cancel", "turn.abort", "side.abort", "spawn.stop", "bash.stop", "bash.cancel-wait", "thread.kill", "queue.remove", "queue.release"]);
 
 /** One private profile owner. History stays indexed on disk, never in a ledger cache. */
-export class SessionCatalog {
+export class ThreadCatalog {
   private writing: Promise<void> = Promise.resolve();
   private closing?: Promise<void>;
   private released = false;
@@ -46,7 +46,7 @@ export class SessionCatalog {
 
   get processRegistry(): string { return join(this.root, "processes.sqlite"); }
 
-  static async open(options: { root: string; appRoot: string; systemdUnit?: string }): Promise<SessionCatalog> {
+  static async open(options: { root: string; appRoot: string; systemdUnit?: string }): Promise<ThreadCatalog> {
     if (!isAbsolute(options.root) || !isAbsolute(options.appRoot)) throw new Error("Service roots must be absolute host paths");
     await privateDirectory(options.root);
     const root = await realpath(options.root);
@@ -70,7 +70,7 @@ export class SessionCatalog {
     }
     const epoch = randomUUID();
     let retainClaim = false;
-    let catalog: SessionCatalog | undefined;
+    let catalog: ThreadCatalog | undefined;
     try {
       const claim = JSON.stringify({ schemaVersion: 3, epoch, appRoot: await realpath(options.appRoot), systemdUnit: options.systemdUnit }) + "\n";
       await lock.writeFile(claim);
@@ -80,7 +80,7 @@ export class SessionCatalog {
       await privateDirectory(join(root, "sessions"));
       await privateDirectory(join(root, "workspaces"));
       const { db, hostId } = await openStorage(root, () => { retainClaim = true; });
-      catalog = new SessionCatalog(root, hostId, epoch, db, lock, lifetime);
+      catalog = new ThreadCatalog(root, hostId, epoch, db, lock, lifetime);
       await catalog.recover();
       await catalog.backfillMetadata();
       return catalog;
@@ -112,61 +112,61 @@ export class SessionCatalog {
     if (this.closing || this.released) throw new Error("Service catalog is closing or closed");
   }
 
-  /** Resource refusal fences new workers/helpers, never RPCs to existing workers. */
+  /** Resource refusal fences new processes/helpers, never RPCs to existing processes. */
   assertLaunchAllowed(): void {
     this.assertExecutionAllowed();
     assertManagedLaunchAllowed(this.processRegistry, this.epoch);
   }
 
-  list(): CatalogSession[] { return this.listSessions(true); }
+  list(): CatalogThread[] { return this.listThreads(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listSessions(false).map(({ id, parentSessionId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }) =>
-      ({ id, parentSessionId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }));
+    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }) =>
+      ({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }));
   }
 
-  private listSessions(loadQueue: boolean): CatalogSession[] {
-    return this.read(() => this.db.prepare("SELECT metadata FROM sessions ORDER BY rowid DESC").all()
+  private listThreads(loadQueue: boolean): CatalogThread[] {
+    return this.read(() => this.db.prepare("SELECT metadata FROM threads ORDER BY rowid DESC").all()
       .map((row) => {
-        const session = JSON.parse(String(row.metadata)) as CatalogSession;
-        return loadQueue ? this.withQueue(session) : session;
-      }).filter(session => !session.deleted && !this.handoffs.has(session.id))
+        const thread = JSON.parse(String(row.metadata)) as CatalogThread;
+        return loadQueue ? this.withQueue(thread) : thread;
+      }).filter(thread => !thread.deleted && !this.handoffs.has(thread.id))
       .sort((left, right) => Date.parse(right.lastActivityAt ?? right.createdAt) - Date.parse(left.lastActivityAt ?? left.createdAt)));
   }
 
-  get(id: string): CatalogSession {
+  get(id: string): CatalogThread {
     return this.withQueue(this.getMetadata(id));
   }
 
-  getMetadata(id: string): Omit<CatalogSession, "acceptedQueue"> {
-    if (this.handoffs.has(id)) throw new CommandError("session_busy", "Workspace handoff in progress");
-    const session = this.findMetadata(id);
-    if (!session) throw new Error("Unknown service session");
-    return session;
+  getMetadata(id: string): Omit<CatalogThread, "acceptedQueue"> {
+    if (this.handoffs.has(id)) throw new CommandError("thread_busy", "Workspace handoff in progress");
+    const thread = this.findMetadata(id);
+    if (!thread) throw new Error("Unknown service thread");
+    return thread;
   }
 
-  private findMetadata(id: string): Omit<CatalogSession, "acceptedQueue"> | undefined {
+  private findMetadata(id: string): Omit<CatalogThread, "acceptedQueue"> | undefined {
     return this.read(() => {
-      const row = this.db.prepare("SELECT metadata FROM sessions WHERE id=?").get(id);
-      return row ? JSON.parse(String(row.metadata)) as Omit<CatalogSession, "acceptedQueue"> : undefined;
+      const row = this.db.prepare("SELECT metadata FROM threads WHERE id=?").get(id);
+      return row ? JSON.parse(String(row.metadata)) as Omit<CatalogThread, "acceptedQueue"> : undefined;
     });
   }
 
   /** Undefined for an ID this host never registered. */
-  find(id: string): CatalogSession | undefined { return this.findMetadata(id); }
+  find(id: string): CatalogThread | undefined { return this.findMetadata(id); }
 
   projectMessages(id: string, recover?: readonly string[]): ReturnType<typeof readProjectMessages> { return readProjectMessages(this.root, this.getMetadata(id), recover); }
 
-  reportPosition(session: CatalogSession): ReturnType<typeof readReportPosition> { return readReportPosition(this.root, session); }
+  reportPosition(thread: CatalogThread): ReturnType<typeof readReportPosition> { return readReportPosition(this.root, thread); }
 
-  private withQueue(session: CatalogSession): CatalogSession {
-    session.acceptedQueue = this.queue(session.id);
-    return session;
+  private withQueue(thread: CatalogThread): CatalogThread {
+    thread.acceptedQueue = this.queue(thread.id);
+    return thread;
   }
 
   sessionFile(id: string): string {
     return this.read(() => {
-      if (!this.db.prepare("SELECT 1 FROM sessions WHERE id=?").get(id)) throw new Error("Unknown service session");
+      if (!this.db.prepare("SELECT 1 FROM threads WHERE id=?").get(id)) throw new Error("Unknown service thread");
       return join(this.root, "sessions", `${id}.jsonl`);
     });
   }
@@ -178,10 +178,10 @@ export class SessionCatalog {
     });
   }
 
-  /** Host receipts use the existing nullable session FK. Allocation and receipt
+  /** Host receipts use the existing nullable thread FK. Allocation and receipt
    * publication commit together; a lost create ack cannot allocate twice. */
   private insertHost(fingerprint: string, receipt: HostReceipt): void {
-    this.db.prepare("INSERT INTO commands(epoch,id,session_id,fingerprint,status,operation,reserved_bytes,receipt) VALUES(?,?,NULL,?,?,?,?,?)")
+    this.db.prepare("INSERT INTO commands(epoch,id,thread_id,fingerprint,status,operation,reserved_bytes,receipt) VALUES(?,?,NULL,?,?,?,?,?)")
       .run(receipt.serviceEpoch, receipt.id, fingerprint, receipt.status, receipt.operation, 4096, JSON.stringify(receipt));
     this.transactionBytes += 4096;
   }
@@ -193,16 +193,16 @@ export class SessionCatalog {
     });
   }
 
-  async finishHost(receipt: HostReceipt, saved?: { sessionId: string; archived?: boolean; deleted?: true }): Promise<void> {
+  async finishHost(receipt: HostReceipt, saved?: { threadId: string; archived?: boolean; deleted?: true }): Promise<void> {
     await this.change(() => {
       if (saved) {
-        const session = this.get(saved.sessionId);
-        if (session.ownerEpoch) throw new Error("Saved session became owned before completion");
-        if (saved.archived !== undefined) session.archived = saved.archived;
-        if (saved.deleted) session.deleted = true;
-        if (saved.archived || saved.deleted) this.schedules.pauseSession(session.id, saved.deleted);
-        session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
-        this.updateSession(session);
+        const thread = this.get(saved.threadId);
+        if (thread.ownerEpoch) throw new Error("Saved thread became owned before completion");
+        if (saved.archived !== undefined) thread.archived = saved.archived;
+        if (saved.deleted) thread.deleted = true;
+        if (saved.archived || saved.deleted) this.schedules.pauseThread(thread.id, saved.deleted);
+        thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
+        this.updateThread(thread);
       }
       const changed = this.db.prepare("UPDATE commands SET status=?, receipt=? WHERE epoch=? AND id=? AND status='accepted'")
         .run(receipt.status, JSON.stringify(receipt), receipt.serviceEpoch, receipt.id);
@@ -214,63 +214,63 @@ export class SessionCatalog {
   async organize(command: HostOrganization, admission: () => void, assertIdle: () => void): Promise<void> {
     await this.serial(async () => {
       await this.storageCapacity(4096, false);
-      const session = this.findMetadata(command.sessionId);
-      if (!session || session.deleted) throw new CommandError("session_unavailable", "Unknown or deleted service session");
-      if (session.parentSessionId) throw new CommandError("invalid_command", "Workers belong to their orchestrator");
-      const projectId = command.action === "project" ? command.projectId ?? undefined : session.projectId;
-      const moving = session.projectId !== projectId;
+      const thread = this.findMetadata(command.threadId);
+      if (!thread || thread.deleted) throw new CommandError("thread_unavailable", "Unknown or deleted service thread");
+      if (thread.parentThreadId) throw new CommandError("invalid_command", "Subagents belong to their parent thread");
+      const projectId = command.action === "project" ? command.projectId ?? undefined : thread.projectId;
+      const moving = thread.projectId !== projectId;
       if (moving) {
-        if (session.role) throw new CommandError("invalid_command", "A coordinator belongs to its project");
-        if (session.check) throw new CommandError("invalid_command", "A check belongs to the project of the thread that asked for it");
+        if (thread.role) throw new CommandError("invalid_command", "A coordinator belongs to its project");
+        if (thread.check) throw new CommandError("invalid_command", "A check belongs to the project of the thread that asked for it");
         assertIdle();
       }
       const joining = moving && projectId !== undefined;
-      const history = joining ? this.sessionFile(session.id) : undefined;
+      const history = joining ? this.sessionFile(thread.id) : undefined;
       const fileStats = () => statSync(history!, { bigint: true, throwIfNoEntry: false });
       const before = history ? fileStats() : undefined;
-      if (history && !before) throw new CommandError("session_unavailable", "The session's history file is missing");
-      const baseline = history ? await this.reportPosition(session) : undefined;
+      if (history && !before) throw new CommandError("thread_unavailable", "The thread's history file is missing");
+      const baseline = history ? await this.reportPosition(thread) : undefined;
       this.transaction(() => {
         admission();
         if (moving) {
           assertIdle();
-          this.schedules.pauseSession(session.id, false, "Project changed");
+          this.schedules.pauseThread(thread.id, false, "Project changed");
           if (before) {
             const now = fileStats();
             if (!now || now.ino !== before.ino || now.dev !== before.dev || now.size !== before.size || now.mtimeNs !== before.mtimeNs) {
-              throw new CommandError("session_busy", "Session history changed while preparing the move; retry when idle");
+              throw new CommandError("thread_busy", "Thread history changed while preparing the move; retry when idle");
             }
           }
-          if (!projectId) { delete session.projectId; delete session.membershipId; delete session.origin; delete session.projectBaseline; }
-          else Object.assign(session, { projectId, membershipId: randomUUID(), origin: "user", projectBaseline: baseline });
+          if (!projectId) { delete thread.projectId; delete thread.membershipId; delete thread.origin; delete thread.projectBaseline; }
+          else Object.assign(thread, { projectId, membershipId: randomUUID(), origin: "user", projectBaseline: baseline });
         } else if (command.action === "pin") {
-          if ((session.pinned === true) === command.pinned) return;
-          if (command.pinned) session.pinned = true;
-          else delete session.pinned;
+          if ((thread.pinned === true) === command.pinned) return;
+          if (command.pinned) thread.pinned = true;
+          else delete thread.pinned;
         } else return;
-        this.updateSession(session);
+        this.updateThread(thread);
       });
     });
   }
 
   /** The threads of all projects on this host, without archived ones. */
-  projectThreads(): CatalogSession[] {
-    return this.listSessions(false).filter(({ projectId, role, parentSessionId, archived }) => projectId && !role && !parentSessionId && !archived);
+  projectThreads(): CatalogThread[] {
+    return this.listThreads(false).filter(({ projectId, role, parentThreadId, archived }) => projectId && !role && !parentThreadId && !archived);
   }
 
   /** A project's coordinator, including a stopped or archived one. */
-  coordinator(projectId: string): CatalogSession | undefined {
-    return this.listSessions(false).find((session) => session.role === "coordinator" && session.projectId === projectId);
+  coordinator(projectId: string): CatalogThread | undefined {
+    return this.listThreads(false).find((thread) => thread.role === "coordinator" && thread.projectId === projectId);
   }
 
   /** Its result is stored and its worktree is gone, so nobody has to confirm this. */
   async archiveCheck(id: string): Promise<void> {
     await this.change(() => {
-      const session = this.get(id);
-      if (!session.check || session.ownerEpoch) throw new Error("Only a stopped check is archived without a request");
-      session.archived = true;
-      session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
-      this.updateSession(session);
+      const thread = this.get(id);
+      if (!thread.check || thread.ownerEpoch) throw new Error("Only a stopped check is archived without a request");
+      thread.archived = true;
+      thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
+      this.updateThread(thread);
     });
   }
 
@@ -278,34 +278,34 @@ export class SessionCatalog {
   async unarchiveCoordinator(id: string, admission: () => void): Promise<void> {
     await this.change(() => {
       admission();
-      const session = this.get(id);
-      if (session.role !== "coordinator") throw new Error("Only a coordinator is unarchived on open");
-      session.archived = false;
-      session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
-      this.updateSession(session);
+      const thread = this.get(id);
+      if (thread.role !== "coordinator") throw new Error("Only a coordinator is unarchived on open");
+      thread.archived = false;
+      thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
+      this.updateThread(thread);
     });
   }
 
   async create(cwd: string, host?: { fingerprint: string; receipt: HostReceipt; provisional?: true }, admission?: () => void,
-    fields?: Pick<CatalogSession, "parentSessionId" | "name" | "projectId" | "role" | "origin" | "check"> & { id?: string }): Promise<CatalogSession> {
-    if (!isAbsolute(cwd)) throw new Error("Session cwd must be an absolute host directory");
+    fields?: Pick<CatalogThread, "parentThreadId" | "name" | "projectId" | "role" | "origin" | "check"> & { id?: string }): Promise<CatalogThread> {
+    if (!isAbsolute(cwd)) throw new Error("Thread cwd must be an absolute host directory");
     return this.serial(async () => {
       await this.storageCapacity(4096, false);
       const directory = await realpath(cwd);
-      if (!(await lstat(directory)).isDirectory()) throw new Error("Session cwd must be a host directory");
+      if (!(await lstat(directory)).isDirectory()) throw new Error("Thread cwd must be a host directory");
       const id = fields?.id ?? randomUUID();
-      if (fields?.id && this.findMetadata(id)) throw new Error("Worker session already registered");
-      const session: CatalogSession = { ...fields, id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
+      if (fields?.id && this.findMetadata(id)) throw new Error("Subagent thread already registered");
+      const thread: CatalogThread = { ...fields, id, piSessionId: id, cwd: directory, createdAt: new Date().toISOString(),
         ...(host?.provisional ? { provisional: true } : {}) };
       const path = join(this.root, "sessions", `${id}.jsonl`);
       // A thread start is retried with its ID, and an interrupted attempt can leave its header behind.
       if (fields?.origin === "coordinator") await rm(path, { force: true });
       const file = await open(path, "wx", 0o600);
       try {
-        await file.writeFile(JSON.stringify({ type: "session", version: 3, id, timestamp: session.createdAt, cwd: directory }) + "\n");
-        // Pi reads a session's name from its history. Workers are named by their orchestrator instead.
-        if (session.name && !session.parentSessionId) {
-          await file.writeFile(JSON.stringify({ type: "session_info", id: randomUUID().slice(0, 8), parentId: null, timestamp: session.createdAt, name: session.name }) + "\n");
+        await file.writeFile(JSON.stringify({ type: "session", version: 3, id, timestamp: thread.createdAt, cwd: directory }) + "\n");
+        // Pi reads a thread's name from its history. Subagents are named by their parent thread instead.
+        if (thread.name && !thread.parentThreadId) {
+          await file.writeFile(JSON.stringify({ type: "session_info", id: randomUUID().slice(0, 8), parentId: null, timestamp: thread.createdAt, name: thread.name }) + "\n");
         }
         await file.sync();
       } finally { await file.close(); }
@@ -313,22 +313,22 @@ export class SessionCatalog {
       // Failed registration can leave an unregistered empty file; never adopt/delete it.
       return this.transaction(() => {
         admission?.();
-        insertSession(this.db, session);
-        if (host) this.insertHost(host.fingerprint, { ...host.receipt, status: "completed", result: { sessionId: id } });
-        return session;
+        insertThread(this.db, thread);
+        if (host) this.insertHost(host.fingerprint, { ...host.receipt, status: "completed", result: { threadId: id } });
+        return thread;
       });
     });
   }
 
-  /** Called only after the unused worker and all its managed work have stopped. */
+  /** Called only after the unused process and all its managed work have stopped. */
   async discardUnused(id: string): Promise<void> {
     await this.change(() => {
-      const session = this.get(id);
-      if (!session.provisional || session.ownerEpoch || this.queue(id).length) throw new Error("Unused-session cleanup lost its fence");
-      session.deleted = true;
-      this.updateSession(session);
+      const thread = this.get(id);
+      if (!thread.provisional || thread.ownerEpoch || this.queue(id).length) throw new Error("Unused-thread cleanup lost its fence");
+      thread.deleted = true;
+      this.updateThread(thread);
     });
-    // Current side state has the same lifetime as its parent session.
+    // Current side state has the same lifetime as its parent thread.
     try { await unlink(`${this.sessionFile(id)}.side.json`); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     await unlink(this.sessionFile(id));
@@ -341,87 +341,87 @@ export class SessionCatalog {
 
   async claimOwnership(id: string): Promise<void> {
     await this.change(() => {
-      const session = this.get(id);
-      if (session.ownerEpoch !== undefined || session.archived || session.deleted) throw new Error("Session is owned, archived, or deleted");
-      session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
-      delete session.stopReason;
-      session.ownerEpoch = this.epoch;
-      this.updateSession(session);
+      const thread = this.get(id);
+      if (thread.ownerEpoch !== undefined || thread.archived || thread.deleted) throw new Error("Thread is owned, archived, or deleted");
+      thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
+      delete thread.stopReason;
+      thread.ownerEpoch = this.epoch;
+      this.updateThread(thread);
     });
   }
 
-  async recordFailure(id: string, failure: NonNullable<CatalogSession["lastFailure"]>): Promise<void> {
+  async recordFailure(id: string, failure: NonNullable<CatalogThread["lastFailure"]>): Promise<void> {
     await this.change(() => {
-      const session = this.get(id);
-      if (session.ownerEpoch !== undefined && session.ownerEpoch !== this.epoch) throw new Error("Session ownership changed before recording its failure");
-      session.lastFailure = structuredClone(failure);
-      this.updateSession(session);
+      const thread = this.get(id);
+      if (thread.ownerEpoch !== undefined && thread.ownerEpoch !== this.epoch) throw new Error("Thread ownership changed before recording its failure");
+      thread.lastFailure = structuredClone(failure);
+      this.updateThread(thread);
     });
   }
 
-  async releaseOwnership(id: string, reason?: CatalogSession["stopReason"], failure?: CatalogSession["lastFailure"]): Promise<void> {
+  async releaseOwnership(id: string, reason?: CatalogThread["stopReason"], failure?: CatalogThread["lastFailure"]): Promise<void> {
     await this.change(() => {
-      const session = this.get(id);
-      if (session.ownerEpoch !== this.epoch) throw new Error("Session ownership changed before recording its exit");
-      if (session.stopReason !== "user") session.stopReason = reason;
-      if (failure) session.lastFailure = structuredClone(failure);
-      delete session.ownerEpoch;
-      this.updateSession(session);
+      const thread = this.get(id);
+      if (thread.ownerEpoch !== this.epoch) throw new Error("Thread ownership changed before recording its exit");
+      if (thread.stopReason !== "user") thread.stopReason = reason;
+      if (failure) thread.lastFailure = structuredClone(failure);
+      delete thread.ownerEpoch;
+      this.updateThread(thread);
     });
   }
 
   async updateTitle(id: string, name: string | undefined): Promise<void> {
     name = name?.trim() || undefined;
     await this.serial(() => {
-      const session = this.get(id);
-      if (session.parentSessionId || session.name === name || session.deleted) return;
+      const thread = this.get(id);
+      if (thread.parentThreadId || thread.name === name || thread.deleted) return;
       this.transaction(() => {
-        session.name = name;
-        this.updateSession(session);
+        thread.name = name;
+        this.updateThread(thread);
       });
     });
   }
 
   async updateActivity(id: string, timestamp = new Date().toISOString()): Promise<void> {
     await this.serial(() => {
-      const session = this.get(id);
-      if (session.deleted || Date.parse(timestamp) <= Date.parse(session.lastActivityAt ?? session.createdAt)) return;
+      const thread = this.get(id);
+      if (thread.deleted || Date.parse(timestamp) <= Date.parse(thread.lastActivityAt ?? thread.createdAt)) return;
       this.transaction(() => {
-        session.lastActivityAt = timestamp;
-        this.updateSession(session);
+        thread.lastActivityAt = timestamp;
+        this.updateThread(thread);
       });
     });
   }
 
   private async backfillMetadata(): Promise<void> {
-    for (const session of this.listSessions(false)) {
-      // Never read a file still claimed by an unresolved worker.
-      if (session.ownerEpoch !== undefined) continue;
+    for (const thread of this.listThreads(false)) {
+      // Never read a file still claimed by an unresolved process.
+      if (thread.ownerEpoch !== undefined) continue;
       let metadata: Awaited<ReturnType<typeof readManagedMetadata>>;
-      try { metadata = await readManagedMetadata(this.root, session); }
+      try { metadata = await readManagedMetadata(this.root, thread); }
       catch (error) {
-        console.warn(`Could not refresh metadata for session ${session.id}:`, error);
-        continue; // An unreadable history must not hide other saved sessions.
+        console.warn(`Could not refresh metadata for thread ${thread.id}:`, error);
+        continue; // An unreadable history must not hide other saved threads.
       }
       await this.serial(() => {
-        const current = this.getMetadata(session.id);
+        const current = this.getMetadata(thread.id);
         if (current.deleted || current.ownerEpoch !== undefined) return;
-        const titleChanged = !current.parentSessionId && current.name !== metadata.name;
+        const titleChanged = !current.parentThreadId && current.name !== metadata.name;
         const activityChanged = !(Date.parse(metadata.lastActivityAt) <= Date.parse(current.lastActivityAt ?? current.createdAt));
         if (!titleChanged && !activityChanged) return;
         this.transaction(() => {
           if (titleChanged) current.name = metadata.name;
           if (activityChanged) current.lastActivityAt = metadata.lastActivityAt;
-          this.updateSession(current);
+          this.updateThread(current);
         });
       });
     }
   }
 
-  private updateSession(session: CatalogSession): void {
-    const { acceptedQueue: _, ...metadata } = session;
-    this.db.prepare("UPDATE sessions SET owner_epoch=?, metadata=? WHERE id=?")
-      .run(session.ownerEpoch ?? null, JSON.stringify(metadata), session.id);
+  private updateThread(thread: CatalogThread): void {
+    const { acceptedQueue: _, ...metadata } = thread;
+    this.db.prepare("UPDATE threads SET owner_epoch=?, metadata=? WHERE id=?")
+      .run(thread.ownerEpoch ?? null, JSON.stringify(metadata), thread.id);
   }
 
   private receipts(where: string, parameters: SQLInputValue[]): StoredCommand[] {
@@ -434,14 +434,14 @@ export class SessionCatalog {
     }));
   }
 
-  recentCommands(sessionId: string): CommandReceipt[] {
+  recentCommands(threadId: string): CommandReceipt[] {
     return this.read(() => {
       let remaining = 2 * MiB;
       // Size the blobs on disk before hydrating; a count limit alone permits
       // 128 large abort outcomes to overwhelm every snapshot and its viewers.
       const rows = this.db.prepare(`SELECT c.seq, c.receipt, length(CAST(r.payload AS BLOB)) AS bytes
-        FROM (SELECT seq, receipt FROM commands WHERE session_id=? ORDER BY seq DESC LIMIT 128) c
-        LEFT JOIN recovery r ON r.command_seq=c.seq ORDER BY c.seq DESC`).all(sessionId);
+        FROM (SELECT seq, receipt FROM commands WHERE thread_id=? ORDER BY seq DESC LIMIT 128) c
+        LEFT JOIN recovery r ON r.command_seq=c.seq ORDER BY c.seq DESC`).all(threadId);
       return rows.map((row) => {
         const receipt = JSON.parse(String(row.receipt)) as CommandReceipt;
         if (row.bytes !== null) {
@@ -463,24 +463,24 @@ export class SessionCatalog {
     return this.receipts("SELECT seq, fingerprint, receipt FROM commands WHERE epoch=? AND id=?", [epoch, id])[0];
   }
 
-  queue(sessionId: string): AcceptedQueueItem[] {
-    return this.read(() => this.db.prepare("SELECT item FROM queue WHERE session_id=? ORDER BY position").all(sessionId)
+  queue(threadId: string): AcceptedQueueItem[] {
+    return this.read(() => this.db.prepare("SELECT item FROM queue WHERE thread_id=? ORDER BY position").all(threadId)
       .map((row) => JSON.parse(String(row.item)) as AcceptedQueueItem));
   }
 
-  private setQueue(sessionId: string, items: AcceptedQueueItem[]): void {
-    this.get(sessionId);
+  private setQueue(threadId: string, items: AcceptedQueueItem[]): void {
+    this.get(threadId);
     if (!items.every(validQueueItem) || new Set(items.map((item) => item.id)).size !== items.length) throw new Error("Invalid accepted queue update");
-    this.db.prepare("DELETE FROM queue WHERE session_id=?").run(sessionId);
-    insertQueue(this.db, sessionId, items);
+    this.db.prepare("DELETE FROM queue WHERE thread_id=?").run(threadId);
+    insertQueue(this.db, threadId, items);
     const total = this.db.prepare("SELECT count(*) AS n, coalesce(sum(charge),0) AS bytes FROM queue").get()!;
     if (Number(total.n) > 128 || Number(total.bytes) > 8 * MiB) throw new CommandError("queue_limit", "Accepted queue capacity reached (128 items / 8 MiB per profile)");
     this.transactionBytes += Number(total.bytes);
   }
 
-  async replaceQueue(sessionId: string, items: AcceptedQueueItem[]): Promise<void> {
+  async replaceQueue(threadId: string, items: AcceptedQueueItem[]): Promise<void> {
     const copy = structuredClone(items);
-    await this.change(() => this.setQueue(sessionId, copy));
+    await this.change(() => this.setQueue(threadId, copy));
   }
 
   async reserveCommand(command: StoredCommand, queue?: AcceptedQueueItem[], admission?: () => void): Promise<CommandReceipt> {
@@ -493,24 +493,24 @@ export class SessionCatalog {
       await this.storageCapacity(commandBytes(copy), essential.has(copy.receipt.operation));
       return this.transaction(() => {
         admission?.();
-        if (items) this.setQueue(copy.receipt.sessionId, items);
-        // Configuration, startup dialogs and worker lifecycle actions are not conversation work.
+        if (items) this.setQueue(copy.receipt.threadId, items);
+        // Configuration, startup dialogs and process lifecycle actions are not thread work.
         // Once any work is accepted, even removed/failed queue items must never
-        // make a session eligible for automatic deletion again.
+        // make a thread eligible for automatic deletion again.
         if (!copy.receipt.operation.startsWith("control.") && !["access.set", "integration.set", "notifications.set",
-          "model.set", "thinking.set", "interaction.respond", "interaction.cancel", "session.kill", "session.restart", "turn.abort"].includes(copy.receipt.operation)) {
-          const session = this.get(copy.receipt.sessionId);
-          if (session.provisional) { delete session.provisional; this.updateSession(session); }
+          "model.set", "thinking.set", "interaction.respond", "interaction.cancel", "thread.kill", "thread.restart", "turn.abort"].includes(copy.receipt.operation)) {
+          const thread = this.get(copy.receipt.threadId);
+          if (thread.provisional) { delete thread.provisional; this.updateThread(thread); }
         }
-        if (copy.receipt.operation === "session.kill") {
-          const session = this.get(copy.receipt.sessionId);
-          if (session.ownerEpoch !== this.epoch || session.stopReason === "user") throw new CommandError("session_unavailable", "Session is no longer live");
+        if (copy.receipt.operation === "thread.kill") {
+          const thread = this.get(copy.receipt.threadId);
+          if (thread.ownerEpoch !== this.epoch || thread.stopReason === "user") throw new CommandError("thread_unavailable", "Thread is no longer live");
           // Persist intent atomically with acceptance, retaining the ownership
-          // fence until worker cleanup (or explicit reconciliation) completes.
-          session.stopReason = "user";
-          this.schedules.pauseSession(session.id);
-          session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
-          this.updateSession(session);
+          // fence until process cleanup (or explicit reconciliation) completes.
+          thread.stopReason = "user";
+          this.schedules.pauseThread(thread.id);
+          thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
+          this.updateThread(thread);
         }
         insertCommand(this.db, copy);
         this.transactionBytes += commandBytes(copy);
@@ -519,14 +519,14 @@ export class SessionCatalog {
     });
   }
 
-  /** Register a detached session with its command receipt, leaving the source handle untouched. */
-  async detachedSessionRecord(file: string, cwd: string): Promise<CatalogSession> {
+  /** Register a detached thread with its command receipt, leaving the source handle untouched. */
+  async detachedThreadRecord(file: string, cwd: string): Promise<CatalogThread> {
     const directory = join(this.root, "sessions");
     const id = basename(file, ".jsonl");
-    if (dirname(file) !== directory || file !== join(directory, `${id}.jsonl`) || !/^[0-9a-f-]{36}$/.test(id)) throw new Error("Detached session is not a service-managed file");
-    const record: CatalogSession = { id, piSessionId: id, cwd, createdAt: new Date().toISOString() };
+    if (dirname(file) !== directory || file !== join(directory, `${id}.jsonl`) || !/^[0-9a-f-]{36}$/.test(id)) throw new Error("Detached thread is not a service-managed file");
+    const record: CatalogThread = { id, piSessionId: id, cwd, createdAt: new Date().toISOString() };
     const header = await validateManagedFile(this.root, record);
-    if (header.cwd !== cwd) throw new Error("Detached session cwd does not match its header");
+    if (header.cwd !== cwd) throw new Error("Detached thread cwd does not match its header");
     Object.assign(record, await readManagedMetadata(this.root, record));
     const handle = await open(file, "r+");
     try { await handle.sync(); } finally { await handle.close(); }
@@ -536,36 +536,36 @@ export class SessionCatalog {
 
   // Do not expose an open/delete race between durable registration and the
   // workspace's owner change. On interruption the registered file remains
-  // discoverable, irrespective of which session still owns the worktree.
+  // discoverable, irrespective of which thread still owns the worktree.
   private readonly handoffs = new Set<string>();
-  async withHandoffDestination(record: CatalogSession, finish: () => Promise<void>): Promise<void> {
+  async withHandoffDestination(record: CatalogThread, finish: () => Promise<void>): Promise<void> {
     this.handoffs.add(record.id);
     try {
-      await this.change(() => insertSession(this.db, record));
+      await this.change(() => insertThread(this.db, record));
       await finish();
     } finally { this.handoffs.delete(record.id); }
   }
 
-  async updateCommand(receipt: CommandReceipt, detached?: CatalogSession): Promise<void> {
+  async updateCommand(receipt: CommandReceipt, detached?: CatalogThread): Promise<void> {
     const next = structuredClone(receipt);
     await this.change(() => {
       const command = this.commandRecord(next.serviceEpoch, next.id);
       if (!command || command.receipt.status !== "accepted") throw new Error("Command receipt is not pending");
       const updated = { fingerprint: command.fingerprint, receipt: next };
-      if (next.sessionId !== command.receipt.sessionId || next.operation !== command.receipt.operation
+      if (next.threadId !== command.receipt.threadId || next.operation !== command.receipt.operation
         || next.runtimeRevision !== command.receipt.runtimeRevision || next.authority !== command.receipt.authority) throw new Error("Command outcome identity changed");
       if (commandBytes(updated) > commandBytes(command) || Buffer.byteLength(JSON.stringify(updated)) > commandBytes(command)) {
         throw new Error("Command outcome exceeds its reserved storage budget");
       }
-      if ((next.operation === "session.rename" || next.operation === "title.generate") && next.status === "completed") {
-        const session = this.get(next.sessionId);
+      if ((next.operation === "thread.rename" || next.operation === "title.generate") && next.status === "completed") {
+        const thread = this.get(next.threadId);
         if (!validEffectiveTitle(next.result?.title)) throw new Error("Invalid completed rename");
-        session.name = next.result.title;
-        this.updateSession(session);
+        thread.name = next.result.title;
+        this.updateThread(thread);
       }
       if (detached) {
-        if (!["session.handoff", "history.clone", "history.fork"].includes(next.operation) || next.status !== "completed" || next.result?.sessionId !== detached.id) throw new Error("Invalid detached session registration outcome");
-        insertSession(this.db, detached);
+        if (!["thread.handoff", "history.clone", "history.fork"].includes(next.operation) || next.status !== "completed" || next.result?.threadId !== detached.id) throw new Error("Invalid detached thread registration outcome");
+        insertThread(this.db, detached);
       }
       this.transactionBytes += commandBytes(updated);
       const { metadata, recovery } = splitReceipt(next);
@@ -593,15 +593,15 @@ export class SessionCatalog {
       // are separate and unchanged. Old envelopes never regain admission authority.
       this.db.prepare(`UPDATE commands SET status='uncertain', receipt=json_set(receipt, '$.status','uncertain',
         '$.error',json_object('code','owner_interrupted','message','Service stopped before the command outcome was recorded; outcome unknown')) WHERE status='accepted'`).run();
-      const sessions = this.db.prepare("SELECT DISTINCT session_id FROM queue").all();
-      for (const row of sessions) {
-        const items = this.queue(String(row.session_id));
+      const threads = this.db.prepare("SELECT DISTINCT thread_id FROM queue").all();
+      for (const row of threads) {
+        const items = this.queue(String(row.thread_id));
         for (const item of items) if (item.status !== "failed") {
           item.status = "failed";
           item.revision++;
           item.error = { code: "owner_interrupted", message: "Service stopped before queue delivery completed; review before explicitly editing/resubmitting" };
         }
-        this.setQueue(String(row.session_id), items);
+        this.setQueue(String(row.thread_id), items);
       }
     });
   }
@@ -616,7 +616,7 @@ export class SessionCatalog {
         this.lifetime.close();
         throw this.failure;
       }
-      if (this.db.prepare("SELECT 1 FROM sessions WHERE owner_epoch IS NOT NULL LIMIT 1").get()) throw new Error("Stop owned sessions before releasing the service catalog");
+      if (this.db.prepare("SELECT 1 FROM threads WHERE owner_epoch IS NOT NULL LIMIT 1").get()) throw new Error("Stop owned threads before releasing the service catalog");
       const jobs = inspectEpoch(this.processRegistry, this.epoch);
       if (jobs.some((job) => !["done", "cancelled", "interrupted"].includes(job.status))) throw new Error("Known managed processes remain unresolved; retain ownership");
       sealEpoch(this.processRegistry, this.epoch);

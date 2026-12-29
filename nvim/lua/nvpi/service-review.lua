@@ -144,7 +144,7 @@ function M.open(options, workspace_id, pinned)
 			if operation ~= "restore" then return false end
 			for _, candidate in ipairs(vim.api.nvim_list_bufs()) do
 				if vim.bo[candidate].modified and vim.b[candidate].nvpi_review_path == path
-					and vim.b[candidate].nvpi_review_host == options.owner and vim.b[candidate].nvpi_review_session == captured.session then
+					and vim.b[candidate].nvpi_review_host == options.owner and vim.b[candidate].nvpi_review_thread == captured.thread then
 					options.notify("A local review buffer has unsaved edits for this file; preserve/close it before restoring the workspace file."); return true
 				end
 			end
@@ -212,7 +212,7 @@ function M.open(options, workspace_id, pinned)
 			vim.bo[buf].endofline, vim.bo[buf].fixendofline, vim.bo[buf].modified = eol, false, false
 			if not editable then vim.bo[buf].buftype, vim.bo[buf].modifiable, vim.bo[buf].readonly = "nofile", false, true end
 			vim.b[buf].nvpi_review_path = path -- display metadata only
-			vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_session = options.owner, captured.session
+			vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_thread = options.owner, captured.thread
 			local messages = {}
 			if present(page.unsupported) then table.insert(messages, page.unsupported) end
 			if present(page.actionUnsupported) then table.insert(messages, page.actionUnsupported) end
@@ -337,7 +337,7 @@ function M.open(options, workspace_id, pinned)
 		require("nvpi.list-cursor").attach(buf, "NvpiReviewSelected")
 		vim.keymap.set("n", "<CR>", function() local path = entries[vim.api.nvim_win_get_cursor(0)[1]]; if path then show_file(review, path) end end, { buffer = buf, desc = "Open workspace review file" })
 		vim.keymap.set("n", "q", function() vim.cmd("tabclose") end, { buffer = buf, desc = "Close workspace review" })
-		vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_session = options.owner, captured.session
+		vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_thread = options.owner, captured.thread
 		if not review.historical then
 			vim.keymap.set("n", "S", function() mutate(buf, review.stageId, "stage") end, { buffer = buf, desc = "Stage all reviewed workspace files" })
 			vim.keymap.set("n", "U", function() mutate(buf, review.unstageId, "unstage") end, { buffer = buf, desc = "Reset entire workspace index to HEAD" })

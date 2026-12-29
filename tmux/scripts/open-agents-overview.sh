@@ -24,7 +24,7 @@ socket=$(tmux display-message -p -t "$pane_id" '#{socket_path}')
 registry() {
     nvim --headless -u NONE -i NONE -l "$script_dir/registry.lua" "$@"
 }
-# Match the two-cell icon area used by conversation tab names.
+# Match the two-cell icon area used by thread tab names.
 overview_name='󰕮 '
 
 # Serialize discovery and creation, but never hold the lock while attached.

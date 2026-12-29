@@ -47,5 +47,5 @@ export function projectWriteBlock(target: string): string | undefined {
   const root = projectsRoot();
   const entry = root && pathInside(root, target) ? relative(root, target).split(sep)[1] : undefined;
   if (entry === "memory") return "Project memory is written only by the project's coordinator. Put what should be remembered in your reply instead.";
-  if (entry === "coordinator") return "The coordinator's directory is closed to sessions, because files there could change its instructions. Only the user writes there.";
+  if (entry === "coordinator") return "The coordinator's directory is closed to threads, because files there could change its instructions. Only the user writes there.";
 }

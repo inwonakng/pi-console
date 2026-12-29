@@ -1470,7 +1470,7 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     const commits = await unpushedCommits(root, remote, base, heads, signal);
     if (commits.some(({ oid }) => !approved.has(oid))) return { status: "unpushed", remote, ref, commits };
     const next = commitThreadBranch(root, branch, base, tree, `Work in progress: ${thread.name.replace(/\s+/g, " ").trim() || "unnamed thread"}\n\nNvpi-Workspace: ${id}\n`
-      + (record.sourceSessionFile ? `Nvpi-Session: ${basename(record.sourceSessionFile, ".jsonl")}\n` : ""));
+      + (record.sourceSessionFile ? `Nvpi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : ""));
     checkCancellation(signal);
     // Saved first, so that a push whose reply is lost is recognized by the next call.
     updateRef(root, snapshotRef(id, "thread-branch"), next.commit);
@@ -1566,10 +1566,10 @@ export async function abandonBranch({ records }: PublishedBranch): Promise<Branc
 
 function assertCommitSettled(record: WorkspaceRecord): void {
   if (record.integrationCommit?.undo?.status === "prepared") {
-    throw new Error("Resume the recorded undo with action=undo before discarding its workspace or deleting its session.");
+    throw new Error("Resume the recorded undo with action=undo before discarding its workspace or deleting its thread.");
   }
   if (record.integrationCommit?.status === "prepared") {
-    throw new Error("Recover the recorded integration commit before discarding its workspace or deleting its session. Destination files or the branch may already have changed; discard is not commit undo.");
+    throw new Error("Recover the recorded integration commit before discarding its workspace or deleting its thread. Destination files or the branch may already have changed; discard is not commit undo.");
   }
 }
 
@@ -1765,7 +1765,7 @@ export async function removeWorkspace(id: string, finalLifecycle: "integrated" |
         // finalized worktree may have acquired new edits after failed cleanup.
         const current = captureWorktreeSnapshot(record, "deletion-check-" + randomUUID());
         try {
-          if (current.tree !== record.resultTree) throw new Error(`Finalized workspace ${record.label} has newer changes; preserve them before deleting its session.`);
+          if (current.tree !== record.resultTree) throw new Error(`Finalized workspace ${record.label} has newer changes; preserve them before deleting its thread.`);
         } finally { deleteRef(record.worktreePath, current.ref); }
       } else snapshotWorkspaceResult(record);
       // Capture/check and forced removal share the destination lock and have no
@@ -2045,8 +2045,8 @@ export function formatWorkspaceRecord(record: WorkspaceRecord): string {
       : publishedWorkMerged(record) ? "this workspace's work is merged" : "not merged";
     lines.push(`- thread branch: ${ref} on ${remote} at ${(published ?? attempts?.at(-1))?.commit} (${state}${deletionFailedAt && !closed ? `; deleting it failed at ${deletionFailedAt} and is tried again` : ""})`);
   }
-  if (record.sourceSessionFile) lines.push(`- source session: ${record.sourceSessionFile}`);
-  if (record.targetSessionFile) lines.push(`- child session: ${record.targetSessionFile}`);
+  if (record.sourceSessionFile) lines.push(`- source thread: ${record.sourceSessionFile}`);
+  if (record.targetSessionFile) lines.push(`- child thread: ${record.targetSessionFile}`);
   if (record.changedFiles.length > 0) lines.push(`- changed files: ${record.changedFiles.join(", ")}`);
   if (record.includedIgnoredFiles?.length) {
     lines.push(`- included ignored files (outside Git patch): ${record.includedIgnoredFiles.map((file) => file.path).join(", ")}`);

@@ -170,7 +170,7 @@ function reportBlockedCommand(lines: string[], onData: (data: Buffer) => void): 
     + "For a proxy network allowlist denial, request networkAccess=true on your continuation command; approval happens before it starts. "
     + "Network approval does not lift filesystem restrictions or fix DNS, TLS, or server errors. "
     + "For Unix-socket denials on macOS, request narrow unixSocketPaths (inspect $TMPDIR for temporary socket directories). "
-    + "If the sandbox cannot support the operation, request unsandboxed=true for unrestricted approval: once, or for this session covering the exact command/CWD, any command from this CWD, or any command from any CWD. "
+    + "If the sandbox cannot support the operation, request unsandboxed=true for unrestricted approval: once, or for this thread covering the exact command/CWD, any command from this CWD, or any command from any CWD. "
     + "Choose a continuation that does not duplicate completed work. Denied access is not task completion.\n", "utf8"));
 }
 
@@ -185,7 +185,7 @@ async function runUnsandboxed(
   admit: () => Promise<void>,
 ): Promise<{ exitCode: number | null }> {
   assertAuthority();
-  if (subagentProtectedRoots().length) throw new Error(process.env.NVPI_SPAWN_WORKER_ID
+  if (subagentProtectedRoots().length) throw new Error(process.env.NVPI_SPAWN_SUBAGENT_ID
     ? "Unsandboxed Bash requires a worktree. Call workspace with action=enter first."
     : "Unsandboxed Bash is blocked while a child owns an unresolved contribution.");
   const authorization = await requestPermission(ctx, { kind: "unsandboxed", scope: command, cwd }, "bash",
@@ -500,7 +500,7 @@ export async function initializeBashSandbox(ctx: ExtensionContext): Promise<void
     } catch (error) {
       const sandboxError = error instanceof Error ? error.message : String(error);
       await resetIdleSandbox();
-      ctx.ui.notify(`Sandbox unavailable: ${sandboxError}. Shell commands require unrestricted approval (once, or for this session covering the exact command/CWD, any command from this CWD, or any command from any CWD); readonly mode cannot grant it.`, "warning");
+      ctx.ui.notify(`Sandbox unavailable: ${sandboxError}. Shell commands require unrestricted approval (once, or for this thread covering the exact command/CWD, any command from this CWD, or any command from any CWD); readonly mode cannot grant it.`, "warning");
     }
   });
 }

@@ -30,7 +30,7 @@ const patches = [
       ["if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {\n            const sandboxCommand = buildSandboxCommand",
         "if (!sessionNetwork && needsNetworkRestriction && httpSocketPath && socksSocketPath) {\n            const sandboxCommand = buildSandboxCommand"],
       ["        return wrappedCommand;\n    }\n    catch (error) {",
-        "        // Namespace handles belong to the trusted session host. Enter before\n" +
+        "        // Namespace handles belong to the trusted thread host. Enter before\n" +
         "        // bwrap creates the workload's private user/PID/mount namespaces.\n" +
         "        return sessionNetwork ? quote(['nsenter', '--user=' + sessionNetwork.user,\n" +
         "            '--net=' + sessionNetwork.net, '--preserve-credentials', '--',\n" +

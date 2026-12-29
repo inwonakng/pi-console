@@ -1,7 +1,7 @@
 local M = {}
 
 local which_key = require("which-key")
-local kill_spec = { lhs = "<leader>ck", action = "kill_session", desc = "Stop session" }
+local kill_spec = { lhs = "<leader>ck", action = "kill_thread", desc = "Stop thread" }
 
 M.specs = {
 	input = {
@@ -11,43 +11,43 @@ M.specs = {
 	shared = {
 		{ lhs = "<leader>a", action = "cycle_access_mode", desc = "Cycle access mode" },
 		{ lhs = "<leader>i", action = "cycle_integration_mode", desc = "Cycle integration mode" },
-		{ lhs = "<leader>?", action = "show_help", desc = "Session help" },
+		{ lhs = "<leader>?", action = "show_help", desc = "Thread help" },
 		{ lhs = "<leader>ch", action = "pick_hosts", desc = "Hosts" },
-		{ lhs = "<leader>pa", action = "move_to_project", desc = "Move session to a project or to none" },
+		{ lhs = "<leader>pa", action = "move_to_project", desc = "Move thread to a project or to none" },
 		{ lhs = "<leader>pp", action = "open_project", desc = "Open the project's coordinator" },
 		{ lhs = "<leader>pr", action = "report_to_project", desc = "Report this thread to its project now" },
-		{ lhs = "<leader>ps", action = "pick_project_session", desc = "Search project sessions (including stopped)" },
+		{ lhs = "<leader>ps", action = "pick_project_thread", desc = "Search project threads (including stopped)" },
 		{ lhs = "<leader>/", action = "pick_command", desc = "Pick nvpi command" },
 		{ lhs = "<leader>ci", action = "show_input", desc = "Show nvpi input" },
 		{ lhs = "<leader>cc", action = "take_control", desc = "Take control" },
-		{ lhs = "<leader>cH", action = "handoff", desc = "Hand off to a new session" },
+		{ lhs = "<leader>cH", action = "handoff", desc = "Hand off to a new thread" },
 		{ lhs = "<leader>cD", action = "change_cwd", desc = "Choose directory on current host" },
 		{ lhs = "<leader>cd", action = "show_workspace_diff", desc = "Diff" },
 		{ lhs = "<leader>cr", action = "restart_console", desc = "Restart frontend" },
-		{ lhs = "<leader>cR", action = "restart", desc = "Restart conversation worker" },
+		{ lhs = "<leader>cR", action = "restart", desc = "Restart thread process" },
 		{ lhs = "<leader>ct", action = "show_transcript", desc = "Show nvpi transcript" },
-		{ lhs = "<leader>cT", action = "retitle", desc = "Generate session title" },
+		{ lhs = "<leader>cT", action = "retitle", desc = "Generate thread title" },
 		{ lhs = "<leader>cl", action = "show_logs", desc = "Show nvpi logs" },
 		{ lhs = "<leader>cL", action = "reset_layout", desc = "Reset nvpi layout in current tab" },
 		{ lhs = "<leader>cB", action = "show_team", desc = "Team board" },
-		{ lhs = "<leader>cS", action = "pick_spawn", desc = "Workers" },
+		{ lhs = "<leader>cS", action = "pick_spawn", desc = "Subagents" },
 		{ lhs = "<leader>cy", action = "retry_turn", desc = "Retry interrupted turn" },
 		{ lhs = "<leader>cw", action = "manage_schedules", desc = "Scheduled actions" },
 		{ lhs = "<leader>cj", action = "pick_jobs", desc = "Show Bash jobs" },
 		{ lhs = "<leader>cs", action = "toggle_side", desc = "Open/hide side chat" },
 		{ lhs = "<leader>cq", action = "pick_queue", desc = "View/edit queued messages" },
-		{ lhs = "<leader>cp", action = "toggle_pin", desc = "Pin/unpin session" },
+		{ lhs = "<leader>cp", action = "toggle_pin", desc = "Pin/unpin thread" },
 		{ lhs = "<leader>A", action = "pick_access_mode", desc = "Pick access mode" },
 		{ lhs = "<leader>I", action = "pick_integration_mode", desc = "Pick integration mode" },
 		{ lhs = "<leader>m", action = "pick_model", desc = "Pick model" },
 		{ lhs = "<leader>t", action = "pick_thinking", desc = "Pick thinking level" },
-		{ lhs = "<leader>s", action = "pick_session", desc = "Pick session" },
-		{ lhs = "<leader>h", action = "show_tree", desc = "Conversation history tree" },
-		{ lhs = "<leader>cn", action = "new_session", desc = "New conversation in original directory" },
-		{ lhs = "<leader>cN", action = "new_session_window", desc = "New conversation window in original directory" },
+		{ lhs = "<leader>s", action = "pick_thread", desc = "Pick thread" },
+		{ lhs = "<leader>h", action = "show_tree", desc = "Thread history tree" },
+		{ lhs = "<leader>cn", action = "new_thread", desc = "New thread in original directory" },
+		{ lhs = "<leader>cN", action = "new_thread_window", desc = "New thread window in original directory" },
 		{ lhs = "<leader>n", action = "toggle_notifications", desc = "Toggle notifications" },
 		{ lhs = "<leader>r", action = "refresh_messages", desc = "Refresh transcript" },
-		{ lhs = "<leader>R", action = "rename_session", desc = "Rename session" },
+		{ lhs = "<leader>R", action = "rename_thread", desc = "Rename thread" },
 	},
 	transcript = {
 		{ lhs = "<Esc><Esc>", action = "abort", desc = "Abort Pi" },
@@ -126,7 +126,7 @@ function M.merged(context)
 end
 
 function M.update_kill(ctx)
-	local enabled = ctx.state.can_kill_session == true
+	local enabled = ctx.state.can_kill_thread == true
 	for _, buf in ipairs({ ctx.state.input_buf, ctx.state.transcript_buf }) do
 		if ctx.buffer.valid(buf) and vim.b[buf].nvpi_kill_enabled ~= enabled then
 			if enabled then
@@ -155,7 +155,7 @@ function M.help_key_lines()
 	local lines = {
 		"- `<C-CR>` or `<C-s>` submit the input buffer.",
 		"- `<leader>qq` choose Detach, Stop or Cancel.",
-		"- `" .. kill_spec.lhs .. "` " .. kill_spec.desc .. " (requires control of a live session).",
+		"- `" .. kill_spec.lhs .. "` " .. kill_spec.desc .. " (requires control of a live thread).",
 	}
 	for _, spec in ipairs(M.specs.shared) do
 		table.insert(lines, "- `" .. spec.lhs .. "` " .. spec.desc .. ".")

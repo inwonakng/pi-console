@@ -4,7 +4,7 @@ local markdown_render = require("nvpi.markdown-render")
 
 local M = {}
 
--- Paged read-only view of a session resource.
+-- Paged read-only view of a thread resource.
 function M.open(ctx, query, title, filetype, page, anchor)
 	local path = page.path
 	local text = page.text

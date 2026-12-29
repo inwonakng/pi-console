@@ -1,7 +1,7 @@
 import { INSTRUCTIONS_BYTES, projectDefinition, validDisplayName, validInstructions, validMemoryName, validProjectId, type ProjectDefinition } from "./project-definition.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
-import { validNative } from "./session-operations.js";
+import { CommandError } from "./thread-commands.js";
+import { validNative } from "./thread-operations.js";
 
 /** Fits MAX_REQUEST even when every byte is escaped. */
 export const THREAD_TEXT_BYTES = 256 * 1024;
@@ -11,7 +11,7 @@ export const CHECK_TEXT_BYTES = 16 * 1024;
 const MEMORIES = 200;
 const MEMORY_BYTES = 64 * 1024;
 
-export type ThreadStart = {
+export type ProjectThreadStart = {
   threadId: string; projectId: string; name: string;
   /** One of the project's repositories; null runs in the project's home directory. */
   repo: string | null;
@@ -22,14 +22,14 @@ export type ThreadStart = {
   check?: { ref: string; commit: string };
 };
 /** Where a result comes from. */
-export type ReportSource = { threadId: string; name: string; host: string; outcome: ThreadReport["outcome"] };
-export type ThreadScope = { threadId: string; projectId: string; membershipId: string };
-export type ThreadMessage = { messageId: string; threadId: string; text: string } & (
-  | (ThreadScope & { report?: never })
+export type ReportSource = { threadId: string; name: string; host: string; outcome: ProjectThreadReport["outcome"] };
+export type ProjectThreadScope = { threadId: string; projectId: string; membershipId: string };
+export type ProjectThreadMessage = { messageId: string; threadId: string; text: string } & (
+  | (ProjectThreadScope & { report?: never })
   // A result follows the thread that asked for the check, even if it changes projects.
   | { report: ReportSource; projectId?: never; membershipId?: never }
 );
-export type ThreadReport = {
+export type ProjectThreadReport = {
   id: string; projectId: string; threadId: string;
   outcome: "completed" | "error" | "aborted";
   /** A summary of the user's own conversation in the thread, not the result of a task. */
@@ -50,7 +50,7 @@ export type ProjectMirror = { projectId: string; contentRevision: string;
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const text = (value: unknown, limit: number): value is string => typeof value === "string" && !!value.trim()
   && Buffer.byteLength(value) <= limit && !value.includes("\0");
-const validOutcome = (value: unknown): value is ThreadReport["outcome"] => ["completed", "error", "aborted"].includes(String(value));
+const validOutcome = (value: unknown): value is ProjectThreadReport["outcome"] => ["completed", "error", "aborted"].includes(String(value));
 /** The form of `threadBranchRef`. A branch keeps its name when its thread moves, so it can name another project; the host that
  * uses it checks that the remote belongs to this one. */
 const branchCommit = (ref: unknown, commit: unknown): boolean => typeof ref === "string" && ref.length <= 256
@@ -62,7 +62,7 @@ function known(value: unknown, keys: string[]): asserts value is Record<string, 
 }
 
 /** Rebuilt in a fixed key order: the stored fingerprint covers the serialized value. */
-export function threadStart(value: unknown): ThreadStart {
+export function threadStart(value: unknown): ProjectThreadStart {
   known(value, ["threadId", "projectId", "name", "repo", "task", "model", "thinking", "check"]);
   const { threadId, projectId, name, repo, task, model, thinking, check } = value;
   if (!uuid(threadId)) fail("A thread ID must be a lowercase UUID");
@@ -82,7 +82,7 @@ export function threadStart(value: unknown): ThreadStart {
     ...(object(check) ? { check: { ref: String(check.ref), commit: String(check.commit) } } : {}) };
 }
 
-export function threadMessage(value: unknown): ThreadMessage {
+export function threadMessage(value: unknown): ProjectThreadMessage {
   known(value, ["messageId", "threadId", "text", "report", "projectId", "membershipId"]);
   const { messageId, threadId, text: body, report, projectId, membershipId } = value;
   if (!uuid(messageId) || !uuid(threadId)) fail("Message and thread IDs must be lowercase UUIDs");
@@ -130,21 +130,21 @@ export function reportAcknowledgement(value: unknown): string[] {
   return reportIds;
 }
 
-export function threadRead(value: unknown): ThreadScope {
+export function threadRead(value: unknown): ProjectThreadScope {
   known(value, ["threadId", "projectId", "membershipId"]);
   return threadScope(value);
 }
 
-function threadScope({ threadId, projectId, membershipId }: Record<string, unknown>): ThreadScope {
+function threadScope({ threadId, projectId, membershipId }: Record<string, unknown>): ProjectThreadScope {
   if (!uuid(threadId)) fail("A thread ID must be a lowercase UUID");
   if (!validProjectId(projectId) || !uuid(membershipId)) fail("A project and membership ID are required");
   return { threadId, projectId, membershipId };
 }
 
 export function threadReport(value: unknown): string {
-  known(value, ["sessionId"]);
-  if (!uuid(value.sessionId)) fail("A session ID must be a lowercase UUID");
-  return value.sessionId;
+  known(value, ["threadId"]);
+  if (!uuid(value.threadId)) fail("A thread ID must be a lowercase UUID");
+  return value.threadId;
 }
 
 export function threadCancel(value: unknown): { projectId: string; threadId: string } {
@@ -156,7 +156,7 @@ export function threadCancel(value: unknown): { projectId: string; threadId: str
 }
 
 /** What a thread host returned. Unknown fields are left out. */
-export function threadReports(value: unknown): { reports: (ThreadReport | CheckRequest)[]; more: boolean } {
+export function threadReports(value: unknown): { reports: (ProjectThreadReport | CheckRequest)[]; more: boolean } {
   if (!object(value) || !Array.isArray(value.reports) || typeof value.more !== "boolean") throw new Error("Invalid thread reports from this host");
   return { more: value.more, reports: value.reports.map((report: unknown) => {
     if (object(report) && report.check !== undefined && uuid(report.id) && uuid(report.threadId) && validProjectId(report.projectId)) {

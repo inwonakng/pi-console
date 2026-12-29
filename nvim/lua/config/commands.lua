@@ -86,11 +86,11 @@ end, { desc = "Pick a Pi slash command/template/skill" })
 
 vim.api.nvim_create_user_command("NvpiCd", function(opts)
 	require("nvpi").change_cwd(opts.args ~= "" and opts.args or nil)
-end, { nargs = "?", desc = "Start a new conversation in a directory on the selected host" })
+end, { nargs = "?", desc = "Start a new thread in a directory on the selected host" })
 
 vim.api.nvim_create_user_command("NvpiRestartThread", function()
 	require("nvpi").restart()
-end, { desc = "Restart conversation worker" })
+end, { desc = "Restart thread process" })
 
 vim.api.nvim_create_user_command("NvpiRestart", function()
 	require("nvpi").restart_console()
@@ -98,7 +98,7 @@ end, { desc = "Restart frontend" })
 
 vim.api.nvim_create_user_command("NvpiSide", function()
 	require("nvpi").toggle_side()
-end, { desc = "Toggle the side conversation" })
+end, { desc = "Toggle the side chat" })
 
 vim.api.nvim_create_user_command("NvpiSides", function()
 	require("nvpi").pick_side()
@@ -106,8 +106,8 @@ end, { desc = "Pick or delete a side chat" })
 
 vim.api.nvim_create_user_command("NvpiSideNew", function()
 	require("nvpi").new_side()
-end, { desc = "Start a new side conversation with fresh main context" })
+end, { desc = "Start a new side chat with fresh main context" })
 
 vim.api.nvim_create_user_command("NvpiSideAbort", function()
 	require("nvpi").abort_side()
-end, { desc = "Abort only the side conversation" })
+end, { desc = "Abort only the side chat" })

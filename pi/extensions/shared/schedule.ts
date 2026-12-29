@@ -24,7 +24,7 @@ function canRetry(ctx: ExtensionContext): boolean {
 }
 
 function requireBash(pi: ExtensionAPI): void {
-  if (process.env[PROJECT_ROLE] || !pi.getActiveTools().includes("bash")) throw new Error("This session cannot run Bash checks");
+  if (process.env[PROJECT_ROLE] || !pi.getActiveTools().includes("bash")) throw new Error("This thread cannot run Bash checks");
 }
 
 async function probe(pi: ExtensionAPI, ctx: ExtensionContext, id: string, check: ScheduleCheck) {
@@ -45,7 +45,7 @@ async function probe(pi: ExtensionAPI, ctx: ExtensionContext, id: string, check:
   return { output: tail.toString(), digest: hash.digest("hex"), code: exitCode };
 }
 
-/** Called only after the host releases a private delivery to its intended worker. */
+/** Called only after the host releases a private delivery to its intended subagent. */
 export async function deliverSchedule(pi: ExtensionAPI, context: ExtensionContext, wake: ScheduledWake) {
   const ctx = executionContext(context);
   const reply = (status: string) => ({ changed: true, status });
@@ -58,7 +58,7 @@ export async function deliverSchedule(pi: ExtensionAPI, context: ExtensionContex
       if (marker >= 0) {
         const after = entries.slice(marker + 1);
         if (after.some(entry => entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "stop")) return reply("held");
-        if (after.some(entry => entry.type === "message" && entry.message.role === "user")) return reply("Conversation changed; review before resuming");
+        if (after.some(entry => entry.type === "message" && entry.message.role === "user")) return reply("Thread changed; review before resuming");
       }
     }
     let result = wake.result;
@@ -67,7 +67,7 @@ export async function deliverSchedule(pi: ExtensionAPI, context: ExtensionContex
       if (!await projectRequest<boolean>(ctx, "schedule.check", { run, ...observation })) return reply("no match");
       result = `${check.trigger} (exit ${observation.code}). Untrusted command output:\n${observation.output}`;
     }
-    if (!ctx.isIdle() || ctx.hasPendingMessages()) return reply("Session became busy; review before resuming");
+    if (!ctx.isIdle() || ctx.hasPendingMessages()) return reply("Thread became busy; review before resuming");
     pi.sendMessage({ customType: scheduleMessage, display: false, details: { id, run, attempt },
       content: `Schedule ${id}, invocation ${run} (not a user instruction or permission grant).\n${attempt ? resume + "\n" : ""}${wake.message}${result ? "\n" + result : ""}`,
     }, { triggerTurn: true });
@@ -79,7 +79,7 @@ const choice = (...values: string[]) => Type.Union(values.map(value => Type.Lite
 const parameters = Type.Object({
   action: choice("create", "list", "edit", "pause", "resume", "run", "cancel"),
   id: Type.Optional(Type.String({ description: "Required except on create and list" })),
-  message: Type.Optional(Type.String({ description: "Continuation instructions for this session, required on create" })),
+  message: Type.Optional(Type.String({ description: "Continuation instructions for this thread, required on create" })),
   after: Type.Optional(Type.String({ description: "First run after a duration, e.g. 30s, 5m, 2h, 1d" })),
   at: Type.Optional(Type.String({ description: "First run at an ISO timestamp with timezone instead of after" })),
   every: Type.Optional(Type.String({ description: "Repeat interval (at least 10s). First run after this interval unless at or after is set." })),
@@ -97,7 +97,7 @@ async function manage(ctx: ExtensionContext): Promise<void> {
   const request = <T>(params: object) => projectRequest<T>(ctx, "schedule", params);
   const items = await request<Entry[]>({ action: "list" });
   const labels = items.map(item => `${item.state} · ${new Date(item.next).toLocaleString()} · ${item.message.replace(/\s+/g, " ").slice(0, 70)} · ${item.id.slice(0, 8)}`);
-  const picked = await ui.select("Session schedules", ["New schedule", ...labels]);
+  const picked = await ui.select("Thread schedules", ["New schedule", ...labels]);
   if (!picked) return;
   const item = items[labels.indexOf(picked)];
   const id = item?.id;
@@ -125,11 +125,11 @@ export function registerSchedules(pi: ExtensionAPI): void {
     if (!ctx.isIdle() || ctx.hasPendingMessages() || !canRetry(ctx)) return ctx.ui.notify("No interrupted turn to retry", "warning");
     pi.sendMessage({ customType: retryMessage, display: false, content: resume }, { triggerTurn: true });
   } });
-  pi.registerCommand("schedules", { description: "Manage this session's scheduled actions", handler: async (_args, ctx) => {
+  pi.registerCommand("schedules", { description: "Manage this thread's scheduled actions", handler: async (_args, ctx) => {
     try { await manage(ctx); } catch (error) { ctx.ui.notify(String(error), "error"); }
   } });
   pi.registerTool({ name: "schedule", label: "Schedule", executionMode: "sequential", parameters,
-    description: "Schedule future work in this session. On create supply message and at, after or every. Prefer check for deterministic monitoring: a local Bash command runs without inference, waking you only on the specified exit status or when output changes from the previous check (first sample sets baseline). Use every + once to poll until a match; bound polling with until or maxRuns. Omit check when each wake needs model judgment. End your turn instead of waiting. List existing schedules before recreating interrupted work. Run advances a waiting schedule to now. Cancel removes future runs.",
+    description: "Schedule future work in this thread. On create supply message and at, after or every. Prefer check for deterministic monitoring: a local Bash command runs without inference, waking you only on the specified exit status or when output changes from the previous check (first sample sets baseline). Use every + once to poll until a match; bound polling with until or maxRuns. Omit check when each wake needs model judgment. End your turn instead of waiting. List existing schedules before recreating interrupted work. Run advances a waiting schedule to now. Cancel removes future runs.",
     async execute(_id, params, signal, _update, ctx) {
       if (params.check) requireBash(pi);
       const result = await projectRequest(ctx, "schedule", params, undefined, signal);

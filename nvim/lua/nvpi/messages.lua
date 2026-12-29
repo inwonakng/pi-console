@@ -11,7 +11,7 @@ local html_preview = require("nvpi.html-preview")
 local function message_role_title(message, state)
 	local role = message.role or message.type or "message"
 	-- Each transcript is written from its own agent's view: Assistant is this
-	-- session's agent, and incoming messages name only their sender.
+	-- thread's agent, and incoming messages name only their sender.
 	if role == "custom" and message.customType == "team_message" and type(message.details) == "table" then
 		return require("nvpi.team").label(message.details.from, state and state.members)
 	end
@@ -22,7 +22,7 @@ local function message_role_title(message, state)
 	if role == "custom" and message.customType == "nvpi-handoff-request" then return "Handoff request" end
 	local context = role == "custom" and message_utils.agent_context(message_utils.extract_text(message)) or nil
 	local sender = context and context.sender
-	if role == "custom" and type(sender) == "table" and sender.kind == "worker" then
+	if role == "custom" and type(sender) == "table" and sender.kind == "subagent" then
 		return require("nvpi.team").label(sender.id, state and state.members)
 	end
 	if role == "custom" and type(sender) == "table" and sender.kind == "parent" then
@@ -75,7 +75,7 @@ end
 local function append_compaction_summary(lines, items, message, has_body)
 	add_message_separator(lines, has_body)
 	local marker_line = #lines + 1
-	local parts = { "󰗨 Session compacted here" }
+	local parts = { "󰗨 Thread compacted here" }
 	local tokens = format_integer(message.tokensBefore)
 	if tokens then
 		table.insert(parts, tokens .. " tokens before")
@@ -163,7 +163,7 @@ function M.append_text_message(lines, message, text, has_body, state)
 	if message.role == "custom" and message.customType == "nvpi-handoff" then
 		local details = type(message.details) == "table" and message.details or {}
 		if type(details.sourceSessionId) == "string" and details.sourceSessionId:match("^[%x%-]+$") then
-			text = "Source session: `" .. details.sourceSessionId .. "`\n\n" .. text
+			text = "Source thread: `" .. details.sourceSessionId .. "`\n\n" .. text
 		end
 		if type(details.instructions) == "string" and vim.trim(details.instructions) ~= "" then
 			local quoted = vim.split(details.instructions, "\n", { plain = true })
@@ -173,7 +173,7 @@ function M.append_text_message(lines, message, text, has_body, state)
 	elseif (message.customType == "team_message" or message.customType == "project_message") and type(message.details) == "table" then
 		text = message.details.text or text
 	elseif message.customType == "spawn_assignment" then
-		-- Show the task itself; the standard worker instructions are context for the model.
+		-- Show the task itself; the standard subagent instructions are context for the model.
 		local details = type(message.details) == "table" and message.details or {}
 		local context = message_utils.agent_context(text)
 		local assignment = context and message_utils.agent_payload_text(context.payload) or text
@@ -679,7 +679,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 	end
 
 	if not has_body then
-		vim.list_extend(lines, { "", "> " .. ctx.notices.empty_session })
+		vim.list_extend(lines, { "", "> " .. ctx.notices.empty_thread })
 	end
 
 	flush_activities()

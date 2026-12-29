@@ -128,7 +128,7 @@ local function project_one(model, raw, parent, checkpoint)
 	end
 
 	-- Pi stores a new assistant record after each tool round-trip. Collapse the
-	-- non-branching records into one logical turn, but stop at real conversation forks.
+	-- non-branching records into one logical turn, but stop at real thread forks.
 	local grouped = { raw }
 	local current = raw
 	while true do

@@ -72,13 +72,13 @@ local function render(row, contents, more, limited)
 		for _, record in ipairs(records) do add(record) end
 	end
 	local state = require("nvpi.state").new()
-	local lines, items = messages.collect_message_lines({ state = state, notices = { empty_session = "No messages yet." },
+	local lines, items = messages.collect_message_lines({ state = state, notices = { empty_thread = "No messages yet." },
 		transcript = { metadata_lines = function() return {} end, html_previews = false } }, visible)
 	lines, items = activity.preview_lines(lines, items)
 	state.transcript_items = items
 	if more then
-		vim.list_extend(lines, { "", limited and "> Preview limited to the first 4 MiB of session history."
-			or "> Loading more conversation history..." })
+		vim.list_extend(lines, { "", limited and "> Preview limited to the first 4 MiB of thread history."
+			or "> Loading more thread history..." })
 	end
 	return { cache_key = row.id, content = lines, filetype = "markdown", pi_state = state }
 end
@@ -117,7 +117,7 @@ function M.pick(label, rows, owners, format_item, on_choice, opts)
 		function base:parse_entry(entry)
 			local row = get_row(entry)
 			if not row then active_entry, sequence = nil, sequence + 1; return {} end
-			if not is_open(row) then return { content = { "Host disconnected; reopen session history." } } end
+			if not is_open(row) then return { content = { "Host disconnected; reopen thread history." } } end
 			local owner = owners[row]
 			local host, connection, epoch = owner.host, owner.connection, owner.epoch
 			local key = row_key(row)
@@ -127,7 +127,7 @@ function M.pick(label, rows, owners, format_item, on_choice, opts)
 			if active_entry == entry then return result end
 			active_entry, sequence = entry, sequence + 1
 			local ticket, data = sequence, cache[key]
-			result = data and data.result or { content = { "Loading conversation transcript..." } }
+			result = data and data.result or { content = { "Loading thread transcript..." } }
 			local function active()
 				local valid = is_open(row) and ticket == sequence and self.last_entry == entry
 					and self.win and self.win:validate_preview()
@@ -144,9 +144,9 @@ function M.pick(label, rows, owners, format_item, on_choice, opts)
 			end
 			local function fetch(offset, version)
 				if not active() then return end
-				connection.request("host.history", { serviceEpoch = epoch, sessionId = row.id, offset = offset, version = version }, function(ok, page)
+				connection.request("host.history", { serviceEpoch = epoch, threadId = row.id, offset = offset, version = version }, function(ok, page)
 					if not active() then return end
-					if not ok then redraw({ content = { page.message or "Session history unavailable." } }); return end
+					if not ok then redraw({ content = { page.message or "Thread history unavailable." } }); return end
 					if not offset then
 						-- Show the cached transcript immediately, then validate its file version.
 						-- Partial downloads can continue when entering the action menu.
@@ -228,7 +228,7 @@ function M.pick(label, rows, owners, format_item, on_choice, opts)
 		end
 		return matches
 	end, {
-		prompt = (opts.archived and "Archived" or "Sessions") .. " on " .. label .. " (regex) > ",
+		prompt = (opts.archived and "Archived" or "Threads") .. " on " .. label .. " (regex) > ",
 		previewer = { _ctor = function() return previewer() end },
 		winopts = winopts,
 		fzf_opts = { ["--delimiter"] = "[\t]", ["--with-nth"] = "2..", ["--multi"] = true, ["--no-sort"] = true,

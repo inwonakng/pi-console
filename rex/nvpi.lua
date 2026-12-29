@@ -84,6 +84,6 @@ local function bind(key, subcommand, title)
 end
 
 bind("g", "toggle", "Switch to nvpi Agents or Go Back")
-bind("shift+g", "new", "New nvpi Conversation")
+bind("shift+g", "new", "New nvpi Thread")
 bind("o", "overview", "Open nvpi Overview")
 bind("ctrl+o", "sidebar", "Toggle nvpi Sidebar")

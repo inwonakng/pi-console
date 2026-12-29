@@ -7,7 +7,7 @@ export function normalizeWhitespace(text: string): string {
 export function cleanTitle(text: string): string {
 	return normalizeWhitespace(text)
 		.replace(/^["'`*_]+|["'`*_]+$/g, "")
-		.replace(/^(title|session title)\s*[:\-]\s*/i, "")
+		.replace(/^(title|thread title)\s*[:\-]\s*/i, "")
 		.replace(/[.?!:;,]+$/g, "")
 		.slice(0, TITLE_LIMIT)
 		.trim();

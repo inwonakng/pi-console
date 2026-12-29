@@ -12,7 +12,7 @@ const PROJECTION_BASES = 3;
 type Kind = "projection" | "entries" | "tree" | "treeEntries";
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 class ReadRefusal extends Error {
-  constructor(readonly code: "session_busy" | "resource_limit" | "resource_unavailable" | "stale_runtime", message: string) { super(message); }
+  constructor(readonly code: "thread_busy" | "resource_limit" | "resource_unavailable" | "stale_runtime", message: string) { super(message); }
 }
 
 function capture(ctx: ExtensionCommandContext, kind: Kind, since?: string): string {
@@ -141,7 +141,7 @@ export function registerServiceHistory(pi: ExtensionAPI): void {
       // Capture and encode in one synchronous interval. Never yield while the
       // session projection/entries/tree can still change underneath this read.
       if (v.kind === "projection") {
-        if (!ctx.isIdle()) throw new ReadRefusal("session_busy", "Projected history requires an idle session");
+        if (!ctx.isIdle()) throw new ReadRefusal("thread_busy", "Projected history requires an idle thread");
         const currentScope = JSON.stringify([v.runtimeId, v.sessionId, v.sessionFile]);
         if (currentScope !== scope) { projections.clear(); scope = currentScope; }
         const { messages } = ctx.sessionManager.buildSessionProjection();
@@ -174,7 +174,7 @@ export function registerServiceHistory(pi: ExtensionAPI): void {
       reply({ index, status: "failed", code: error instanceof ReadRefusal ? error.code
         : error instanceof RangeError ? "resource_limit" : "resource_unavailable",
         error: error instanceof ReadRefusal ? error.message : error instanceof RangeError
-          ? "History read exceeds serialization limits" : "Unable to capture session history" });
+          ? "History read exceeds serialization limits" : "Unable to capture thread history" });
       return;
     }
   } });

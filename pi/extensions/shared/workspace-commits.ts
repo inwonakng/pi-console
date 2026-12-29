@@ -286,7 +286,7 @@ export function prepareWorkspaceCommit(input: {
   if (overlaps.length) throw new Error(`Automatic commit would overlap existing uncommitted work. Ask the user how to separate those edits; do not stage, commit or move them automatically:\n${overlaps.join("\n")}`);
   const message = validateCommitMessage(input.message)
     + `\n\nNvpi-Workspace: ${input.workspaceId}\n`
-    + (input.sessionFile ? `Nvpi-Session: ${basename(input.sessionFile, ".jsonl")}\n` : "")
+    + (input.sessionFile ? `Nvpi-Thread: ${basename(input.sessionFile, ".jsonl")}\n` : "")
     + (input.reverts ? `Nvpi-Reverts: ${input.reverts}\n` : "");
   // Check identity before applying files. Unlike private workspace snapshots,
   // these are user-history commits and must not use a fabricated Git identity.

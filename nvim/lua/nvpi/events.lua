@@ -28,10 +28,10 @@ local function approval_select_opts(payload, prompt)
 			table.insert(header, { key, (value:gsub("[\r\n]+", " ")) })
 		end
 	end
-	if payload.sideConversationId then field("Conversation", "Side") end
+	if payload.sideChatId then field("Chat", "Side") end
 	local origin = type(payload.provenance) == "table" and payload.provenance or {}
-	if origin.workerId then
-		field("Worker", origin.workerId)
+	if origin.subagentId then
+		field("Subagent", origin.subagentId)
 		field("Assignment", origin.assignmentId)
 		field("Workspace", origin.workspaceId or "(none)")
 		field("Request ID", origin.requestId)
@@ -60,7 +60,7 @@ local function confirm_with_preview(ctx, event, respond)
 		return false
 	end
 
-	payload.sideConversationId = event.side_conversation_id
+	payload.sideChatId = event.side_chat_id
 	local prompt = type(event.title) == "string" and event.title ~= "" and event.title
 		or (payload.tool and ("Allow " .. payload.tool .. "?") or "Pi confirm")
 	pending_picker.select(ctx, event.id, { "Allow", "Deny" }, approval_select_opts(payload, prompt), function(choice)
@@ -88,7 +88,7 @@ function M.open_dialog(ctx, event, respond)
 	event = vim.deepcopy(event)
 	local title = type(event.title) == "string" and json.decode_object(event.title) or nil
 	while title do
-		event.side_conversation_id = title.sideConversationId or event.side_conversation_id
+		event.side_chat_id = title.sideChatId or event.side_chat_id
 		event.side_dialog_id = title.sideDialogId or event.side_dialog_id
 		if (title.kind ~= "nvpi_service_dialog" and title.kind ~= "nvpi_side_dialog") or type(title.title) ~= "string" then break end
 		event.title = title.title

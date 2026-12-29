@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import ignore, { type Ignore } from "ignore";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { teamBoardPath } from "../../pi/extensions/shared/team.mjs";
 
 export type ResourceContext = {
@@ -83,7 +83,7 @@ function readInput(value: unknown): ReadInput {
       || typeof value.jobId !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(value.jobId)
       || !["stdout", "stderr"].includes(String(value.stream))) refuse("resource_payload", "Bash reads need jobId and stream only");
   } else if (value.kind === "team") {
-    if (value.path !== undefined) refuse("resource_payload", "Team board is scoped to the session");
+    if (value.path !== undefined) refuse("resource_payload", "Team board is scoped to the thread");
   } else if (value.kind !== "history" && value.path === undefined) {
     refuse("resource_payload", "Invalid fields for resource kind");
   }
@@ -91,7 +91,7 @@ function readInput(value: unknown): ReadInput {
 }
 async function limited<T>(check: () => void, work: () => Promise<T>): Promise<T> {
   check();
-  if (active >= 4) throw new CommandError("session_busy", "Resource read concurrency limit reached");
+  if (active >= 4) throw new CommandError("thread_busy", "Resource read concurrency limit reached");
   active++;
   try {
     const result = await work();
@@ -245,7 +245,7 @@ async function transcriptView(target: Target, input: ReadInput, check: () => voi
   const opened = await openTarget(target, check, true);
   try {
     // Transcripts are append-only. The version pins file identity, not size, so a
-    // snapshot can be paged while the worker keeps appending; `end` bounds it.
+    // snapshot can be paged while the process keeps appending; `end` bounds it.
     const size = Number(opened.stamp.size);
     const version = createHash("sha256").update([opened.stamp.dev, opened.stamp.ino, opened.stamp.mode, opened.stamp.uid, opened.stamp.nlink].join(":")).digest("hex");
     if (input.version !== undefined && input.version !== version) changed();
@@ -447,19 +447,19 @@ async function authorizeOutput(context: ResourceContext, path: string): Promise<
  * immutable side-owner manifests. No requested filesystem path is accepted. */
 async function bashJobTarget(context: ResourceContext, jobId: string, stream: "stdout" | "stderr"): Promise<Target> {
   const check = context.check;
-  const session = await openTarget({ root: dirname(context.sessionFile), path: context.sessionFile, owned: true }, check, true);
+  const thread = await openTarget({ root: dirname(context.sessionFile), path: context.sessionFile, owned: true }, check, true);
   let sessionId: string;
   try {
-    const bytes = await readBytes(session, 0, Math.min(64 * 1024, Number(session.stamp.size)), check);
+    const bytes = await readBytes(thread, 0, Math.min(64 * 1024, Number(thread.stamp.size)), check);
     const newline = bytes.indexOf(10);
     if (newline < 0) refuse("resource_metadata", "Missing managed session header");
     const header: unknown = JSON.parse(decode(bytes.subarray(0, newline)));
-    if (!object(header) || header.type !== "session" || typeof header.id !== "string" || !header.id) refuse("resource_metadata", "Invalid managed session identity");
-    if (header.id !== context.sessionId) refuse("resource_denied", "Managed Bash session identity changed");
+    if (!object(header) || header.type !== "session" || typeof header.id !== "string" || !header.id) refuse("resource_metadata", "Invalid managed thread identity");
+    if (header.id !== context.sessionId) refuse("resource_denied", "Managed Bash thread identity changed");
     sessionId = header.id;
-    await appended(session, check);
-  } finally { await session.file.close(); }
-  const base = dirname(session.canonical);
+    await appended(thread, check);
+  } finally { await thread.file.close(); }
+  const base = dirname(thread.canonical);
   const budget = { bytes: 0 };
   const privateDir = async (path: string) => {
     await canonical({ root: base, path }, check);
@@ -487,7 +487,7 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
   const main = join(mainContainer, createHash("sha256").update(sessionId).digest("hex"));
   try { await privateDir(mainContainer); await privateDir(main); await candidate(main, sessionId); }
   catch (error) { if (!missing(error)) throw error; }
-  const sides = `${session.canonical}.side-jobs`;
+  const sides = `${thread.canonical}.side-jobs`;
   try {
     await privateDir(sides);
     const entries = await directoryEntries({ root: base, path: sides }, check);
@@ -497,13 +497,13 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
       const root = join(sides, entry.name);
       await privateDir(root);
       const manifest = await metadata({ root: base, path: join(root, "owner.json"), private: true }, check, budget);
-      if (manifest.version !== 1 || manifest.parentSessionFile !== session.canonical || manifest.parentSessionId !== sessionId
+      if (manifest.version !== 1 || manifest.parentSessionFile !== thread.canonical || manifest.parentSessionId !== sessionId
         || typeof manifest.sessionId !== "string" || !manifest.sessionId
         || createHash("sha256").update(manifest.sessionId).digest("hex") !== entry.name) refuse("resource_denied", "Retained side owner does not belong to this parent");
       await candidate(root, manifest.sessionId);
     }
   } catch (error) { if (!missing(error)) throw error; }
-  if (candidates.length !== 1) refuse("resource_denied", candidates.length ? "Ambiguous Bash job identity" : "Bash job does not belong to this session");
+  if (candidates.length !== 1) refuse("resource_denied", candidates.length ? "Ambiguous Bash job identity" : "Bash job does not belong to this thread");
   return candidates[0];
 }
 

@@ -279,9 +279,9 @@ local function run()
 			owner_cwd = must(vim.env.NVPI_REX_SOURCE_CWD, "Missing the remote terminal's directory")
 			extra = { "--rex-host", must(vim.env.NVPI_REX_SOURCE_HOST, "Missing the remote Rex host"), "--cwd", owner_cwd }
 		end
-		-- Leave Rex's default label so the frontend can manage it, starting with New Session.
+		-- Leave Rex's default label so the frontend can manage it, starting with New Thread.
 		local created = must(api("session.new_window", { session_id = session, focus = false, layout = layout(cwd, "--new", nil, extra) }))
-		target = reserve(registry, session, created, "conversation", { cwd = owner_cwd })
+		target = reserve(registry, session, created, "thread", { cwd = owner_cwd })
 	elseif action == "toggle" then
 		-- Keep the agents session's last selection.
 		target = { session_id = target.session_id }

@@ -1,6 +1,6 @@
 // Render captured tmux screens and the web UI to PNG files with Playwright.
 //   node render.mjs terminal SCREEN.ansi OUT.png COLS ROWS
-//   node render.mjs web URL OUT_DIR SESSION_COUNT CONVERSATION_TITLE APP DEMO CHANNEL
+//   node render.mjs web URL OUT_DIR THREAD_COUNT THREAD_TITLE APP DEMO
 //   node render.mjs check   (only verify that Chromium starts)
 import { chromium } from "playwright";
 import { existsSync, readFileSync } from "node:fs";
@@ -116,28 +116,29 @@ async function web(browser, [url, outDir, count, title, app, demo]) {
   const { client, hello } = await LocalClient.open(join(demo, ".local/state/nvpi/service"));
   try {
     const origin = new URL(url).origin;
-    if (hello.network?.port !== Number(new URL(url).port) || (await client.request("browser.pair.preview", { code })).origin !== origin) {
+    const preview = await client.request("browser.pair.preview", { code });
+    if (hello.network?.port !== Number(new URL(url).port) || preview.origin !== origin) {
       throw new Error("Pairing request did not come from the demo service");
     }
-    await client.request("browser.pair.approve", { code, origin, name: "Screenshot demo", confirmed: true });
+    await client.request("browser.pair.approve", { approvalId: preview.approvalId, origin, name: "Screenshot demo", confirmed: true });
   } finally { client.close(); }
   await page.locator("#overview").waitFor({ state: "visible" });
   await page.waitForFunction(
     (count) =>
-      document.querySelectorAll("#session-list .session-row").length >= count,
+      document.querySelectorAll("#thread-list .thread-row").length >= count,
     Number(count),
     { timeout: 30_000 },
   );
   await page.waitForTimeout(500);
   await page.screenshot({ path: join(outDir, "webui-overview.png") });
-  await page.locator(".session-row", { hasText: title }).click();
-  const conversation = page.locator(".conversation:not([hidden])");
+  await page.locator(".thread-row", { hasText: title }).click();
+  const conversation = page.locator(".thread-view:not([hidden])");
   await conversation
     .locator("[data-id=messages] > *")
     .first()
     .waitFor({ timeout: 30_000 });
   await page.waitForTimeout(1000);
-  await page.screenshot({ path: join(outDir, "webui-conversation.png") });
+  await page.screenshot({ path: join(outDir, "webui-thread.png") });
   await page.close();
 }
 

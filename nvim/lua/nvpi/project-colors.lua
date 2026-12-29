@@ -18,7 +18,7 @@ vim.api.nvim_create_autocmd("ColorScheme", {
 	callback = function() defined = {} end,
 })
 
--- Sessions without a project, and malformed projects, are gray.
+-- Threads without a project, and malformed projects, are gray.
 function M.highlight(color, title)
 	if type(color) ~= "string" or not color:match("^#%x%x%x%x%x%x$") then return title and "NvpiNoProjectTitle" or "NvpiNoProject" end
 	color = color:lower()

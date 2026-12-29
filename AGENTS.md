@@ -6,7 +6,7 @@ This project contains the configurations necessary to implement a nvim-based fro
 bin/nvpi                launcher
 nvim/                   dedicated Neovim configuration and RPC client
 pi/                     installable Pi extension package
-server/                 service that owns sessions, projects and host connections
+server/                 service that owns threads, projects and host connections
 web/                    browser frontend
 tmux/nvpi.conf          sourceable tmux integration
 tmux/scripts/           popup and session helpers
@@ -21,5 +21,5 @@ scripts/                installer, uninstaller and release scripts
 
 ## Rules
 
-- No superfluous items in the transcript. things like compaction, emtpy session and error messages are fine. but statuses or other things should not be injected into the transcript. if you are not sure, ask.
+- No superfluous items in the transcript. things like compaction, empty thread and error messages are fine. but statuses or other things should not be injected into the transcript. if you are not sure, ask.
 - Do not overengineer. if you think something will really be an issue in the future, bring it up to the user and explain what you are trying to solve. sometimes doing that itself can also help you realize you are overdoing it. 

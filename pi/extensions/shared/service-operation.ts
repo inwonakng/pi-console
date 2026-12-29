@@ -11,8 +11,8 @@ export type BundledOperation =
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
   | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "auto" | "full")[] } }
   | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
-  | { operation: "session.handoff-finish"; payload: Record<string, never> }
-  | { operation: "session.handoff"; payload: { instructions: string } }
+  | { operation: "thread.handoff-finish"; payload: Record<string, never> }
+  | { operation: "thread.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }
   | { operation: "history.clone"; payload: { entryId: string } }
   | { operation: "history.fork"; payload: { entryId: string } }
@@ -45,7 +45,7 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const exact = (p: Record<string, unknown>, keys: string[]) => Object.keys(p).length === keys.length && keys.every((key) => key in p);
 export function validBundled(operation: unknown, p: Record<string, unknown>): boolean {
   switch (operation) {
-    case "session.handoff-finish":
+    case "thread.handoff-finish":
     case "team.deliver":
     case "spawn.cancel": return exact(p, []);
     case "workspace.checkout": return Object.entries(p).every(([key, value]) => ["repo", "ref", "commit"].includes(key) && typeof value === "string")

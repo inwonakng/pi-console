@@ -1,11 +1,11 @@
 import { stat } from "node:fs/promises";
 import type { ReportPosition } from "./catalog-storage.js";
-import type { OwnedSession } from "./host-owner.js";
+import type { OwnedThread } from "./host-owner.js";
 import { object } from "./pi-records.js";
 import type { ProjectStore } from "./project-store.js";
-import type { CatalogSession, SessionCatalog } from "./session-catalog.js";
-import { CommandError } from "./session-commands.js";
-import type { ThreadStore } from "./thread-store.js";
+import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
+import { CommandError } from "./thread-commands.js";
+import type { ProjectThreadStore } from "./project-thread-store.js";
 import { HelperUnresolved } from "./unsaved-helper.js";
 
 const IDLE_MS = 60 * 60 * 1000;
@@ -17,20 +17,20 @@ const MAX_RETRY_MS = 4 * 60 * 60 * 1000;
 export type SummaryRequest = { file: string; bytes: number; since?: string; reported: NonNullable<ReportPosition["entry"]>[]; projectBaseline?: NonNullable<ReportPosition["entry"]> };
 type Summary = { entry: ReportPosition["entry"]; text?: string };
 export type SummaryReply = { status: "stored" | "nothing" } | { status: "failed"; error: string };
-/** Its message is for the client that asked. A provider's words can quote the conversation, so only `reason` is logged. */
+/** Its message is for the client that asked. A provider's words can quote the thread, so only `reason` is logged. */
 class SummaryFailure extends Error {
   constructor(message: string, readonly reason: string) { super(message); }
 }
 type Host = {
-  lookup: (id: string) => OwnedSession | undefined;
+  lookup: (id: string) => OwnedThread | undefined;
   /** Run the helper process. Rejects if it or the model fails. */
   summarize: (request: SummaryRequest, signal: AbortSignal) => Promise<unknown>;
 };
-type Run = { record: CatalogSession; done: Promise<SummaryReply>; start: () => void };
+type Run = { record: CatalogThread; done: Promise<SummaryReply>; start: () => void };
 
-/** Reports on conversation that no coordinator message asked for: the user's own. One at a time, by an unsaved
- * helper process that only reads the session file, so it never touches the session. */
-export class ThreadSummaries {
+/** Reports on conversations that no coordinator message asked for: the user's own. One at a time, by an unsaved
+ * helper process that only reads the session file, so it never touches the thread. */
+export class ProjectThreadSummaries {
   private readonly queue: Run[] = [];
   private readonly runs = new Map<string, Run>();
   private readonly retries = new Map<string, { failures: number; retryAt: number }>();
@@ -40,12 +40,12 @@ export class ThreadSummaries {
   private scanAt = 0;
   private unresolved?: HelperUnresolved;
 
-  constructor(private readonly store: ThreadStore, private readonly projects: ProjectStore, private readonly catalog: SessionCatalog, private readonly host: Host,
+  constructor(private readonly store: ProjectThreadStore, private readonly projects: ProjectStore, private readonly catalog: ThreadCatalog, private readonly host: Host,
     private readonly save: (threadId: string, text: string, position: ReportPosition) => void) {}
 
   /** Stops a running helper. Its thread keeps its position and is due again after a restart. */
   async close(): Promise<void> {
-    this.closing.abort(new CommandError("session_unavailable", "Host service is stopping"));
+    this.closing.abort(new CommandError("thread_unavailable", "Host service is stopping"));
     for (const { start } of this.queue.splice(0)) start(); // Ends at once.
     await this.active;
   }
@@ -74,7 +74,7 @@ export class ThreadSummaries {
     }
   }
 
-  /** Find threads whose conversation has rested long enough. */
+  /** Find threads whose thread has rested long enough. */
   async scan(): Promise<void> {
     if (this.scanning || this.unresolved || Date.now() < this.scanAt) return;
     this.scanning = true;
@@ -98,7 +98,7 @@ export class ThreadSummaries {
     } finally { this.scanning = false; }
   }
 
-  private enqueue(record: CatalogSession, first = false): Run {
+  private enqueue(record: CatalogThread, first = false): Run {
     const threadId = record.id;
     let start!: () => void;
     const turn = new Promise<void>((resolve) => { start = resolve; });
@@ -120,7 +120,7 @@ export class ThreadSummaries {
     this.active = run.done.then(() => undefined, () => undefined).then(() => { this.active = undefined; this.next(); });
   }
 
-  private async run(record: CatalogSession): Promise<SummaryReply> {
+  private async run(record: CatalogThread): Promise<SummaryReply> {
     const { id: threadId, projectBaseline } = record;
     const { signal } = this.closing;
     signal.throwIfAborted();
@@ -144,7 +144,7 @@ export class ThreadSummaries {
       return { status: text ? "stored" : "nothing" };
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof CommandError && ["session_busy", "resource_conflict"].includes(error.code)) throw error;
+      if (error instanceof CommandError && ["thread_busy", "resource_conflict"].includes(error.code)) throw error;
       // Without proof that a helper ended, no other one starts until the service restarts.
       if (error instanceof HelperUnresolved) this.unresolved = error;
       const failures = (this.retries.get(threadId)?.failures ?? 0) + 1;
@@ -154,17 +154,17 @@ export class ThreadSummaries {
     }
   }
 
-  private assertMembership(record: CatalogSession): void {
+  private assertMembership(record: CatalogThread): void {
     const now = this.catalog.find(record.id);
     if (!now || now.deleted || !sameMembership(now, record)) throw new CommandError("resource_conflict", "The thread's project membership changed");
   }
 
   /** Matching either file size avoids an unnecessary run; only the project baseline is a hard cutoff. */
-  private covered({ id, projectBaseline }: CatalogSession): ReportPosition[] {
+  private covered({ id, projectBaseline }: CatalogThread): ReportPosition[] {
     return [this.store.position(id), projectBaseline].filter((position) => position !== undefined);
   }
 
-  private since({ createdAt }: CatalogSession): string | undefined {
+  private since({ createdAt }: CatalogThread): string | undefined {
     const start = this.store.reportStart();
     return Date.parse(createdAt) < Date.parse(start) ? start : undefined;
   }
@@ -177,7 +177,7 @@ export class ThreadSummaries {
     });
   }
 
-  private available(threadId: string): CatalogSession {
+  private available(threadId: string): CatalogThread {
     const problem = this.problem(threadId);
     if (problem) throw problem;
     return this.catalog.find(threadId)!;
@@ -185,17 +185,17 @@ export class ThreadSummaries {
 
   private problem(threadId: string): CommandError | undefined {
     const record = this.catalog.find(threadId);
-    if (!record || record.deleted) return new CommandError("session_unavailable", "Unknown session on this host");
-    if (!record.projectId) return new CommandError("session_unavailable", "This session does not belong to a project");
-    if (record.parentSessionId || record.role) return new CommandError("session_unavailable", "Only a project's threads can report");
-    if (record.archived) return new CommandError("session_unavailable", "The thread is archived; unarchive it first");
-    if (this.host.lookup(threadId)?.midTurn) return new CommandError("session_busy", "The thread is still working or waiting for an answer; report when its turn has ended");
-    if (this.store.unfinished(threadId)) return new CommandError("session_busy", "The thread is working for the coordinator and reports that by itself when it is done");
+    if (!record || record.deleted) return new CommandError("thread_unavailable", "Unknown thread on this host");
+    if (!record.projectId) return new CommandError("thread_unavailable", "This thread does not belong to a project");
+    if (record.parentThreadId || record.role) return new CommandError("thread_unavailable", "Only a project's threads can report");
+    if (record.archived) return new CommandError("thread_unavailable", "The thread is archived; unarchive it first");
+    if (this.host.lookup(threadId)?.midTurn) return new CommandError("thread_busy", "The thread is still working or waiting for an answer; report when its turn has ended");
+    if (this.store.unfinished(threadId)) return new CommandError("thread_busy", "The thread is working for the coordinator and reports that by itself when it is done");
   }
 }
 
-const sameMembership = (a: CatalogSession, b: CatalogSession): boolean => a.projectId === b.projectId && a.membershipId === b.membershipId;
-const lastActivity = ({ lastActivityAt, createdAt }: CatalogSession): string => lastActivityAt ?? createdAt;
+const sameMembership = (a: CatalogThread, b: CatalogThread): boolean => a.projectId === b.projectId && a.membershipId === b.membershipId;
+const lastActivity = ({ lastActivityAt, createdAt }: CatalogThread): string => lastActivityAt ?? createdAt;
 
 function summary(value: unknown): Summary {
   if (object(value) && value.status === "failed" && typeof value.error === "string" && typeof value.reason === "string") throw new SummaryFailure(value.error, value.reason);

@@ -26,17 +26,17 @@ export function nativeCommand(command: NativeOperation): RpcCommand {
   }
 }
 export function isNative(value: { operation: string }): value is NativeOperation { return (NATIVE_OPERATIONS as readonly string[]).includes(value.operation); }
-export const SESSION_READS = ["models", "thinking", "entries", "tree", "treeEntries", "commands"] as const;
-export type SessionRead = typeof SESSION_READS[number];
-export function readCommand(kind: Exclude<SessionRead, "entries" | "tree" | "treeEntries">): RpcCommand {
+export const THREAD_READS = ["models", "thinking", "entries", "tree", "treeEntries", "commands"] as const;
+export type ThreadRead = typeof THREAD_READS[number];
+export function readCommand(kind: Exclude<ThreadRead, "entries" | "tree" | "treeEntries">): RpcCommand {
   switch (kind) {
     case "models": return { type: "get_available_models" };
     case "thinking": return { type: "get_available_thinking_levels" };
     case "commands": return { type: "get_commands" };
   }
 }
-export function validRead(value: unknown): value is { kind: SessionRead; runtimeRevision: number; since?: string } {
-  return object(value) && (SESSION_READS as readonly unknown[]).includes(value.kind)
+export function validRead(value: unknown): value is { kind: ThreadRead; runtimeRevision: number; since?: string } {
+  return object(value) && (THREAD_READS as readonly unknown[]).includes(value.kind)
     && (exact(value, ["kind", "runtimeRevision"])
       || (value.kind === "entries" || value.kind === "treeEntries") && exact(value, ["kind", "runtimeRevision", "since"]) && string(value.since))
     && Number.isSafeInteger(value.runtimeRevision) && Number(value.runtimeRevision) >= 0;

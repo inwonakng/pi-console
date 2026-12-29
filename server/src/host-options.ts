@@ -1,7 +1,7 @@
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import type { HostResources } from "./host-resources.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { HelperUnresolved, runHelper } from "./unsaved-helper.js";
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -45,7 +45,7 @@ function commandInfo(value: unknown): value is SlashCommandInfo {
     && (info.baseDir === undefined || boundedText(info.baseDir, 4096));
 }
 
-/** Ask an unsaved Pi worker. The fixed command reads metadata only; no prompt is sent to a model. */
+/** Ask an unsaved Pi process. The fixed command reads metadata only; no prompt is sent to a model. */
 export async function readHostOptions(resources: HostResources, environment: NodeJS.ProcessEnv,
   input: { cwd?: string; provider?: string; model?: string }, assertExecutionAllowed: () => void): Promise<HostOptions> {
   let value: unknown;

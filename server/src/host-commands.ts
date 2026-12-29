@@ -1,33 +1,33 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { object } from "./pi-records.js";
 import { validProjectId } from "./project-definition.js";
-import type { ThreadBranch } from "./thread-branches.js";
+import type { ThreadBranch } from "./project-thread-branches.js";
 
 export type HostCommand = { id: string; serviceEpoch: string } & (
   | { operation: "host.create"; payload: { cwd: string; provisional?: true; projectId?: string } }
-  | { operation: "host.resume"; payload: { sessionId: string } }
-  | { operation: "host.recover"; payload: { sessionId: string } }
-  | { operation: "host.archive"; payload: { sessionId: string; expectedVersion: string; archived: boolean; confirmed: true } }
-  | { operation: "host.delete"; payload: { sessionId: string; expectedVersion: string; mode: "trash" | "permanent"; confirmed: true } }
+  | { operation: "host.resume"; payload: { threadId: string } }
+  | { operation: "host.recover"; payload: { threadId: string } }
+  | { operation: "host.archive"; payload: { threadId: string; expectedVersion: string; archived: boolean; confirmed: true } }
+  | { operation: "host.delete"; payload: { threadId: string; expectedVersion: string; mode: "trash" | "permanent"; confirmed: true } }
 );
 export type HostReceipt = {
   id: string; serviceEpoch: string; operation: HostCommand["operation"];
   status: "accepted" | "completed" | "failed" | "uncertain";
-  result?: { sessionId: string; archived?: boolean; deleted?: true; mode?: "trash" | "permanent"; branches?: ThreadBranch[] }; error?: { code: string; message: string };
+  result?: { threadId: string; archived?: boolean; deleted?: true; mode?: "trash" | "permanent"; branches?: ThreadBranch[] }; error?: { code: string; message: string };
 };
 export const identifier = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 
 export type HostOrganization = { serviceEpoch: string } & (
-  | { action: "project"; sessionId: string; projectId: string | null }
-  | { action: "pin"; sessionId: string; pinned: boolean }
+  | { action: "project"; threadId: string; projectId: string | null }
+  | { action: "pin"; threadId: string; pinned: boolean }
 );
 export function hostOrganization(value: unknown): HostOrganization {
   if (!object(value) || !identifier(value.serviceEpoch)) throw new CommandError("invalid_command", "Invalid host organization request");
   const keys = Object.keys(value).length; // Each branch requires every key, so the count also rejects extras.
-  if (value.action === "project" ? keys !== 4 || !identifier(value.sessionId) || !(value.projectId === null || validProjectId(value.projectId))
-    : value.action === "pin" ? keys !== 4 || !identifier(value.sessionId) || typeof value.pinned !== "boolean"
+  if (value.action === "project" ? keys !== 4 || !identifier(value.threadId) || !(value.projectId === null || validProjectId(value.projectId))
+    : value.action === "pin" ? keys !== 4 || !identifier(value.threadId) || typeof value.pinned !== "boolean"
     : true) throw new CommandError("invalid_command", "Invalid host organization action");
   return value as HostOrganization;
 }
@@ -42,9 +42,9 @@ export function hostCommand(value: unknown): HostCommand {
     || typeof p.cwd !== "string" || !isAbsolute(p.cwd) || Buffer.byteLength(p.cwd) > 4096
     || p.provisional !== undefined && p.provisional !== true
     || p.projectId !== undefined && !validProjectId(p.projectId)
-    : value.operation === "host.resume" || value.operation === "host.recover" ? Object.keys(p).length !== 1 || !identifier(p.sessionId)
+    : value.operation === "host.resume" || value.operation === "host.recover" ? Object.keys(p).length !== 1 || !identifier(p.threadId)
     : value.operation === "host.archive" || value.operation === "host.delete"
-      ? Object.keys(p).length !== 4 || !identifier(p.sessionId) || typeof p.expectedVersion !== "string" || !/^[a-f0-9]{64}$/.test(p.expectedVersion)
+      ? Object.keys(p).length !== 4 || !identifier(p.threadId) || typeof p.expectedVersion !== "string" || !/^[a-f0-9]{64}$/.test(p.expectedVersion)
         || p.confirmed !== true || (value.operation === "host.archive" ? typeof p.archived !== "boolean" || !("archived" in p)
           : !["trash", "permanent"].includes(String(p.mode)))
     : true) {
@@ -56,7 +56,7 @@ export function hostFingerprint(command: HostCommand): string {
   return createHash("sha256").update(JSON.stringify([command.serviceEpoch, command.operation,
     command.operation === "host.create" ? [command.payload.cwd, ...(command.payload.provisional ? [true] : []),
       ...(command.payload.projectId === undefined ? [] : [{ projectId: command.payload.projectId }])]
-      : command.operation === "host.resume" || command.operation === "host.recover" ? [command.payload.sessionId]
-      : command.operation === "host.archive" ? [command.payload.sessionId, command.payload.expectedVersion, command.payload.archived, command.payload.confirmed]
-      : [command.payload.sessionId, command.payload.expectedVersion, command.payload.mode, command.payload.confirmed]])).digest("hex");
+      : command.operation === "host.resume" || command.operation === "host.recover" ? [command.payload.threadId]
+      : command.operation === "host.archive" ? [command.payload.threadId, command.payload.expectedVersion, command.payload.archived, command.payload.confirmed]
+      : [command.payload.threadId, command.payload.expectedVersion, command.payload.mode, command.payload.confirmed]])).digest("hex");
 }

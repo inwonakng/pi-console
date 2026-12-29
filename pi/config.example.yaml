@@ -1,7 +1,7 @@
 # Optional nvpi settings.
 # Copy to ${XDG_CONFIG_HOME:-~/.config}/nvpi/config.yaml and change
 # only the values you want to override. Extension changes are read on demand.
-# Defaults apply on session start or tree navigation when no saved session
+# Defaults apply on thread start or tree navigation when no saved thread
 # choice exists. Saved choices take precedence over these defaults.
 
 # Web frontend changes require restarting the service.
@@ -30,7 +30,7 @@ workspace:
 
 access-mode:
   # readonly | ask | edit | auto | full
-  # auto needs auto-permission below; without it, sessions fall back to edit.
+  # auto needs auto-permission below; without it, threads fall back to edit.
   default: auto
   # Defaults: all reads (including credentials), and writes under /tmp.
   # These lists add to workspace/system reads and mode-specific writes.
@@ -43,29 +43,29 @@ access-mode:
   # temp-dir-prefix: /tmp/nvpi-
   # Optional macOS diagnostic log reader; sandbox enforcement stays enabled.
   # true runs continuously until shutdown, including while idle. Restart the
-  # session after changing this. Suppressed failures may go unreported when off.
+  # thread after changing this. Suppressed failures may go unreported when off.
   macos-denial-monitor: false
 
-session-picker:
+thread-picker:
   archive-after-days: 180
 
-# Defaults for newly spawned workers, keyed by profile name (or generic role).
+# Defaults for newly spawned subagents, keyed by profile name (or generic role).
 # IDs must exactly match Pi's registry; use spawn_control action=models to inspect.
-# This does not change the parent session model. No personal choices are bundled.
+# This does not change the parent thread model. No personal choices are bundled.
 # subagents:
 #   models:
 #     worker:
 #       provider: exact-provider-id
 #       model: exact-model-id
 
-# Title model per provider of the active session model. A list is tried in
+# Title model per provider of the active thread model. A list is tried in
 # order; unavailable or failing models fall through to the next one.
 # auto-title:
 #   provider-models:
 #     provider-id: model-id
 #     other-provider-id: [first-model-id, fallback-model-id]
 
-# Classifier model for auto access mode, per provider of the active session
+# Classifier model for auto access mode, per provider of the active thread
 # model. Same format as auto-title, but there is no default model: auto mode is
 # unavailable for providers without a working entry here.
 # auto-permission:

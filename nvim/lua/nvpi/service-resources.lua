@@ -44,7 +44,7 @@ function M.new(options)
 		resource.bind(buf, path)
 	end
 	function resource.read(query, callback)
-		if not alive() then options.notify("Session context changed; reopen the resource."); return end
+		if not alive() then options.notify("Thread context changed; reopen the resource."); return end
 		viewer_sequence = viewer_sequence + 1
 		local ticket = viewer_sequence
 		local function fetch(payload)
@@ -58,7 +58,7 @@ function M.new(options)
 	end
 	-- Small complete documents preserve existing renderers. Large text uses explicit pages.
 	function resource.document(query, callback, on_error)
-		if not alive() then options.notify("Session context changed; reopen the resource."); return end
+		if not alive() then options.notify("Thread context changed; reopen the resource."); return end
 		viewer_sequence = viewer_sequence + 1
 		local ticket, parts, bytes = viewer_sequence, {}, 0
 		local function fetch(payload)
@@ -97,7 +97,7 @@ function M.new(options)
 	end
 	function resource.follow(destination, base)
 		resource.select()
-		if not alive() then options.notify("Session context changed; reopen the resource."); return true end
+		if not alive() then options.notify("Thread context changed; reopen the resource."); return true end
 		local scheme = destination:match("^(%a[%w+.-]*):")
 		if scheme and scheme ~= "file" then
 			if scheme == "https" or scheme == "http" or scheme == "mailto" or scheme == "zotero" then
@@ -182,12 +182,12 @@ function M.edit(options, resource, query, title, filetype, anchor)
 		local buf
 		local function lookup()
 			if not saver.pending then return end
-			if not alive() then options.notify("Session context changed; inspect the original command via :NvpiLogs / :NvpiDrafts."); return end
+			if not alive() then options.notify("Thread context changed; inspect the original command via :NvpiLogs / :NvpiDrafts."); return end
 			saver.lookup()
 		end
 		local function save()
 			if saver.pending then options.notify("Unresolved save; checking the original request only."); lookup(); return end
-			if not alive() then options.notify("Session context changed; cannot save."); return end
+			if not alive() then options.notify("Thread context changed; cannot save."); return end
 			saver.send(buf)
 		end
 		buffer_sequence = buffer_sequence + 1
@@ -201,7 +201,7 @@ function M.edit(options, resource, query, title, filetype, anchor)
 		vim.bo[buf].filetype = filetype or M.filetype(page.path)
 		vim.bo[buf].endofline, vim.bo[buf].fixendofline, vim.bo[buf].modified = eol, false, false
 		vim.b[buf].nvpi_review_path = page.reviewPath
-		vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_session = options.owner, captured.session
+		vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_thread = options.owner, captured.thread
 		resource.bind(buf, page.path)
 		vim.keymap.set("n", "gS", lookup, { buffer = buf, desc = "Look up original save" })
 		vim.keymap.set("n", "gO", function()

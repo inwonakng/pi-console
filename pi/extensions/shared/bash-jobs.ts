@@ -95,7 +95,7 @@ function parentSessionIdentity(path: string): { file: string; id: string } {
     const newline = buffer.indexOf(10, 0);
     if (newline < 0 || newline >= length) throw new Error("Invalid side Bash parent session header");
     const header = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
-    if (header?.type !== "session" || typeof header.id !== "string" || !header.id) throw new Error("Invalid side Bash parent session identity");
+    if (header?.type !== "session" || typeof header.id !== "string" || !header.id) throw new Error("Invalid side Bash parent thread identity");
     return { file, id: header.id };
   } finally { closeSync(fd); }
 }
@@ -104,7 +104,7 @@ function parentSessionIdentity(path: string): { file: string; id: string } {
  * No frontend-provided storage path participates in job/output authorization. */
 export function sideBashJobDirectory(parentSessionFile: string, parentSessionId: string, sideSessionId: string): string {
   const parent = parentSessionIdentity(parentSessionFile);
-  if (parent.id !== parentSessionId || !sideSessionId) throw new Error("Side Bash parent/session identity mismatch");
+  if (parent.id !== parentSessionId || !sideSessionId) throw new Error("Side Bash parent/thread identity mismatch");
   const container = `${parent.file}.side-jobs`;
   privateDirectory(container);
   const root = join(container, createHash("sha256").update(sideSessionId).digest("hex"));
@@ -179,7 +179,7 @@ export class BashJobs {
   private get(jobId: string): Job {
     if (!ID.test(jobId)) throw new Error("Invalid Bash job identity");
     const job = this.jobs.get(jobId);
-    if (!job) throw new Error("Bash job does not belong to this session");
+    if (!job) throw new Error("Bash job does not belong to this thread");
     return job;
   }
   private persist(job: Job): void {
@@ -522,7 +522,7 @@ export function initializeBashJobs(ctx: ExtensionContext): BashJobs {
   let root: string;
   if (process.env.NVPI_SIDE_AGENT === "1") {
     const parentFile = ctx.sessionManager.getHeader()?.parentSession;
-    if (!parentFile) throw new Error("Side Bash jobs require their owning parent session record");
+    if (!parentFile) throw new Error("Side Bash jobs require their owning parent thread record");
     const parent = parentSessionIdentity(parentFile);
     root = sideBashJobDirectory(parent.file, parent.id, sessionId);
   } else {
@@ -542,7 +542,7 @@ export function initializeBashJobs(ctx: ExtensionContext): BashJobs {
 }
 export function bashJobs(ctx: ExtensionContext): BashJobs {
   const owner = globals[key];
-  if (!owner || owner.manager !== ctx.sessionManager || owner.jobs.sessionId !== ctx.sessionManager.getSessionId()) throw new Error("No active Bash job owner for this session");
+  if (!owner || owner.manager !== ctx.sessionManager || owner.jobs.sessionId !== ctx.sessionManager.getSessionId()) throw new Error("No active Bash job owner for this thread");
   return owner.jobs;
 }
 export async function shutdownBashJobs(): Promise<void> {

@@ -1,6 +1,6 @@
 import type { PiExit } from "./pi-process.js";
 
-export type WorkerFailure = {
+export type ThreadFailure = {
   timestamp: string;
   serviceEpoch: string;
   runtimeRevision: number;
@@ -17,7 +17,7 @@ function errorText(error: unknown): string {
   for (let current = error, depth = 0; current instanceof Error && depth < 3; current = current.cause, depth++) {
     messages.push(current.message);
   }
-  return (messages.join(": ") || "Unknown worker failure")
+  return (messages.join(": ") || "Unknown process failure")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
     .replace(/\b(Bearer|Basic)\s+\S+/gi, "$1 [redacted]")
     .replace(/((?:api[-_]?key|access[-_]?token|refresh[-_]?token|authorization|password|secret|token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+/gi, "$1[redacted]")
@@ -28,13 +28,13 @@ function errorText(error: unknown): string {
     }).slice(0, 1024);
 }
 
-export function workerFailure(error: unknown, fields: Omit<WorkerFailure, "timestamp" | "message" | "exit">, exit?: PiExit): WorkerFailure {
+export function threadFailure(error: unknown, fields: Omit<ThreadFailure, "timestamp" | "message" | "exit">, exit?: PiExit): ThreadFailure {
   return { ...fields, timestamp: new Date().toISOString(), message: errorText(error),
     ...(exit ? { exit: { code: exit.code, signal: exit.signal, descendantsUnresolved: exit.descendantsUnresolved } } : {}) };
 }
 
-export function logWorkerFailure(hostId: string, sessionId: string, failure: WorkerFailure, persisted: boolean): void {
+export function logThreadFailure(hostId: string, threadId: string, failure: ThreadFailure, persisted: boolean): void {
   try {
-    console.error(JSON.stringify({ type: "worker_failure", pid: process.pid, hostId, sessionId, ...failure, persisted }));
+    console.error(JSON.stringify({ type: "thread_failure", pid: process.pid, hostId, threadId, ...failure, persisted }));
   } catch { /* Diagnostics must not affect ownership cleanup. */ }
 }

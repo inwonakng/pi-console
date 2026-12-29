@@ -7,7 +7,7 @@ import { realpathSync } from "node:fs";
 import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { PiInteractions, type InteractionSnapshot, type PiRuntime } from "./pi-interactions.js";
 import { parsePiRecord, type PiEvent, type PiRecord } from "./pi-records.js";
-import type { ThreadToolSelection } from "./project-session.js";
+import type { ProjectThreadToolSelection } from "./project-context.js";
 import { PeerBashSource } from "./peer-bash.js";
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
@@ -29,13 +29,13 @@ export type PiProcessOptions = {
   provider?: string;
   model?: string;
   assignment?: { environment: NodeJS.ProcessEnv; tools?: string[]; promptFile?: string };
-  /** Stored session role. A coordinator gets exactly its own tools, whatever the settings say. */
+  /** Stored thread role. A coordinator gets exactly its own tools, whatever the settings say. */
   role?: "coordinator";
-  threadTools?: ThreadToolSelection;
+  threadTools?: ProjectThreadToolSelection;
   privateEvent?: (event: PiEvent, reply: (value?: string) => void) => boolean;
   remoteBash?: ConstructorParameters<typeof PeerBashSource>[0];
   /** Fixed, unsaved owner-side workspace cleanup helper; never client-selected. */
-  savedSessionHelper?: boolean;
+  savedThreadHelper?: boolean;
   /** Fixed unsaved helper with normal provider initialization, from pi/scripts. */
   helper?: "host-options" | "thread-report";
   /** Load no project settings from `cwd`, and do not look for a trust decision about it. */
@@ -50,7 +50,7 @@ export type PiProcessOptions = {
 };
 
 /** Plain names are the thread's only tools; a list of `+name` and `-name` entries adjusts the user's defaults. */
-function threadToolArguments({ tools, check }: ThreadToolSelection): string[] {
+function threadToolArguments({ tools, check }: ProjectThreadToolSelection): string[] {
   const args: string[] = [];
   const excluded = new Set<string>();
   if (tools?.length) {
@@ -100,18 +100,18 @@ export class PiProcess {
 
   constructor(private readonly options: PiProcessOptions) {
     for (const path of [options.binary, options.appRoot, options.cwd, options.sessionDirectory, options.workspaceRoot]) {
-      if (!isAbsolute(path)) throw new Error("Pi worker paths must be resolved absolute host paths");
+      if (!isAbsolute(path)) throw new Error("Pi process paths must be resolved absolute host paths");
     }
     if ("file" in options.session && !isAbsolute(options.session.file)) throw new Error("Pi session file must be an absolute host path");
     if (options.provider && !options.model) throw new Error("Selecting a Pi provider also requires a model");
-    if (options.role && options.assignment) throw new Error("A coordinator cannot be a worker");
+    if (options.role && options.assignment) throw new Error("A coordinator cannot be a subagent");
     const binary = realpathSync(options.binary);
     const appRoot = realpathSync(options.appRoot);
-    const args = options.savedSessionHelper
-      ? ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "-e", join(appRoot, "pi", "scripts", "saved-sessions.ts")]
+    const args = options.savedThreadHelper
+      ? ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "-e", join(appRoot, "pi", "scripts", "saved-threads.ts")]
       : ["--mode", "rpc", "-e", join(appRoot, "pi"), "--nvpi-trust-ui", "--session-dir", options.sessionDirectory];
     if (options.helper) args.push("--no-session", "-e", join(appRoot, "pi", "scripts", `${options.helper}.ts`));
-    else if (!options.savedSessionHelper) {
+    else if (!options.savedThreadHelper) {
       if ("file" in options.session) args.push("--session", options.session.file);
       else args.push("--session-id", options.session.id);
     }
@@ -124,13 +124,13 @@ export class PiProcess {
     if (options.assignment?.tools?.length) args.push("--tools", options.assignment.tools.join(","));
     if (options.assignment?.promptFile) args.push("--append-system-prompt", options.assignment.promptFile);
     const env = { ...options.environment };
-    for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "NVPI_OVERVIEW", "NVPI_SIDEBAR", "NVPI_SESSION", "NVPI_RESTART_FILE",
+    for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "NVPI_OVERVIEW", "NVPI_SIDEBAR", "NVPI_THREAD", "NVPI_RESTART_FILE",
       "NVPI_SIDE_AGENT", "NVPI_SPAWN_AGENT", "NVPI_SPAWN_ACCESS_MODE", "NVPI_WORKSPACE_ID", "NVPI_SUBAGENT_NAME", "PI_INTERACTION_MODE", PROJECT_ROLE]) delete env[key];
     for (const key of Object.keys(env)) if (key.startsWith("REX_")) delete env[key];
     Object.assign(env, options.assignment?.environment);
     env.NVPI_SERVICE = "1";
     if (options.role) env[PROJECT_ROLE] = options.role;
-    env.NVPI_SESSION_FILE = "file" in options.session ? options.session.file : "";
+    env.NVPI_THREAD_FILE = "file" in options.session ? options.session.file : "";
     env.NVPI_WORKSPACE_ROOT = options.workspaceRoot;
     env.PI_BINARY = binary;
     this.remoteBash = new PeerBashSource(options.remoteBash);
@@ -192,7 +192,7 @@ export class PiProcess {
     const response = await this.request({ type: "get_state" });
     if (response.command !== "get_state") throw new Error("Pi returned the wrong startup response");
     if (!this.interactions.runtimeSnapshot()?.active) {
-      const error = new Error("Pi worker did not load nvpi's managed lifecycle extension");
+      const error = new Error("Pi process did not load nvpi's managed lifecycle extension");
       this.fail(error);
       throw error;
     }

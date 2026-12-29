@@ -10,7 +10,7 @@ function M.text(value)
 end
 
 function M.active(entry)
-	return entry.is_new_session or entry.live
+	return entry.is_new_thread or entry.live
 end
 
 function M.same(left, right)
@@ -58,7 +58,7 @@ function M.project_label(node, compact)
 	return label, span
 end
 
--- Rows below a project that are not sessions: thread starts no host has accepted, and problems.
+-- Rows below a project that are not threads: thread starts no host has accepted, and problems.
 function M.notice_row(node)
 	if node.kind == "problems" then
 		return "   ⚠ " .. M.text(node.problems[1]) .. (#node.problems > 1 and " (+" .. #node.problems - 1 .. " more)" or ""), "DiagnosticWarn"
@@ -79,7 +79,7 @@ function M.branch_labels(entry)
 	return labels
 end
 
-function M.session_prefix(node)
+function M.thread_prefix(node)
 	local pin = icons.pin(node.entry.pinned) .. " "
 	local arrow = node.running > 0 and (node.expanded and "▾ " or "▸ ") or "  "
 	return pin .. arrow
@@ -95,13 +95,13 @@ function M.command_suffix(entry)
 	return suffix
 end
 
-function M.session_suffix(node)
+function M.thread_suffix(node)
 	local suffix = node.running > 0 and not node.expanded and (" · " .. icons.subagent_icon .. " " .. node.running) or ""
 	return suffix .. M.command_suffix(node.entry)
 end
 
--- Assignment and review state, without repeating the session status.
-function M.worker_state(run)
+-- Assignment and review state, without repeating the thread status.
+function M.subagent_state(run)
 	for _, request in ipairs(type(run.pendingRequests) == "table" and run.pendingRequests or {}) do
 		if request.kind == "permission" then return "Waiting for approval" end
 	end
@@ -121,10 +121,10 @@ function M.worker_state(run)
 	return table.concat(parts, " · ")
 end
 
--- Two rows like a session, nested under the orchestrator: title and slug, then
+-- Two rows like a thread, nested under the parent thread: title and slug, then
 -- access mode, status, assignment state, directory and model. Each row is
 -- { text, spans } where spans are { first, last, group } byte ranges.
-function M.worker_rows(node, opts)
+function M.subagent_rows(node, opts)
 	local run = node.run
 	local access = opts.access(run.accessMode)
 	local guide = "    │ "
@@ -137,9 +137,9 @@ function M.worker_rows(node, opts)
 		first = first .. "  " .. slug
 		table.insert(first_spans, { start, #first, run.color or "NvpiSubagent" })
 	end
-	local status = M.text(run.session_status) ~= "" and M.text(run.session_status) or "Stopped"
+	local status = M.text(run.thread_status) ~= "" and M.text(run.thread_status) or "Stopped"
 	local values = { status }
-	local state = M.worker_state(run)
+	local state = M.subagent_state(run)
 	if state ~= "" then table.insert(values, state) end
 	for _, value in ipairs(opts.details or {}) do
 		local detail = value(run)
@@ -188,7 +188,7 @@ function M.new()
 				if (not host_filter or host_filter == entry.host_id) and matches(M.text(entry.title), M.text(entry.cwd), M.text(entry.status),
 					M.text(entry.host_name), M.text(entry.host_id), section.name) then table.insert(entries_shown, entry) end
 				if reveal and entry.id == reveal.id then collapsed[section.id] = false end
-				entry.check_waiting = waiting[entry.session_id or ""]
+				entry.check_waiting = waiting[entry.thread_id or ""]
 			end
 			if #entries_shown > 0 or #starts > 0 or matches(section.name, section.id) then
 				local color = project and project.color
@@ -209,7 +209,7 @@ function M.new()
 					for _, entry in ipairs(entries_shown) do
 						local running = entry.subagent_runs or {}
 						local row = {
-							kind = "session", key = entry.id, entry = entry,
+							kind = "thread", key = entry.id, entry = entry,
 							section = section.id, color = color, neighbors = entries_shown,
 							running = #running,
 							expanded = #running > 0 and expanded[entry.id] == true,
@@ -228,9 +228,9 @@ function M.new()
 	end
 
 	function list.bind(map, selected, navigation, config, report, refresh)
-		local function session()
+		local function thread()
 			local node = selected()
-			return node and node.kind == "session" and node.entry or nil
+			return node and node.kind == "thread" and node.entry or nil
 		end
 		local function toggle()
 			local node = selected()
@@ -238,7 +238,7 @@ function M.new()
 			if node.kind == "project" then
 				if M.empty(node) then return end
 				collapsed[node.id] = not node.collapsed
-			elseif node.kind == "session" and node.running > 0 then
+			elseif node.kind == "thread" and node.running > 0 then
 				expanded[node.key] = not node.expanded
 			end
 			refresh()
@@ -260,12 +260,12 @@ function M.new()
 				end)
 			end, "Filter host within projects")
 		end
-		map("j", function() navigation.move(vim.v.count1) end, "Next project or session")
-		map("k", function() navigation.move(-vim.v.count1) end, "Previous project or session")
-		map("<Down>", function() navigation.move(vim.v.count1) end, "Next project or session")
-		map("<Up>", function() navigation.move(-vim.v.count1) end, "Previous project or session")
-		map("<C-n>", function() navigation.move(vim.v.count1) end, "Next project or session")
-		map("<C-p>", function() navigation.move(-vim.v.count1) end, "Previous project or session")
+		map("j", function() navigation.move(vim.v.count1) end, "Next project or thread")
+		map("k", function() navigation.move(-vim.v.count1) end, "Previous project or thread")
+		map("<Down>", function() navigation.move(vim.v.count1) end, "Next project or thread")
+		map("<Up>", function() navigation.move(-vim.v.count1) end, "Previous project or thread")
+		map("<C-n>", function() navigation.move(vim.v.count1) end, "Next project or thread")
+		map("<C-p>", function() navigation.move(-vim.v.count1) end, "Previous project or thread")
 		map("<Tab>", toggle, "Expand/collapse project or subagents")
 		map("b", function()
 			local node = selected()
@@ -273,7 +273,7 @@ function M.new()
 		end, "Team board")
 		map("<CR>", function()
 			local node = selected()
-			if node and node.run then return report(hosts.open({ host_id = node.entry.host_id, session_id = node.run.runId })) end
+			if node and node.run then return report(hosts.open({ host_id = node.entry.host_id, thread_id = node.run.runId })) end
 			if node and node.kind == "project" then
 				if node.id == layout.NONE then return toggle() end
 				return report(hosts.open_project(node.id))
@@ -282,28 +282,28 @@ function M.new()
 			if node and node.kind == "start" then
 				return projects.show_details(M.text(node.start.name), { node.start.error or "Waiting " .. projects.waits_for(node.project, node.start) })
 			end
-			local entry = session()
+			local entry = thread()
 			if not entry then return end
 			report(hosts.open(entry))
-		end, "Open project coordinator or focus/reopen session")
+		end, "Open project coordinator or focus/reopen thread")
 		map("p", function()
-			local entry = session()
+			local entry = thread()
 			if entry then report(hosts.organize({ action = "pin", pinned = not entry.pinned }, entry)) end
-		end, "Toggle session pin")
+		end, "Toggle thread pin")
 		for key, delta in pairs({ J = 1, K = -1 }) do
 			map(key, function()
 				local node = selected()
 				if node and sections then report(layout.move(node, sections, delta * vim.v.count1)) end
-			end, delta == 1 and "Move project/session down" or "Move project/session up")
+			end, delta == 1 and "Move project/thread down" or "Move project/thread up")
 		end
 		local function section()
 			local node = selected()
 			return node and node.section or nil
 		end
-		local function new_thread() hosts.new_conversation(section()) end
-		map("n", new_thread, "New conversation in selected project")
-		map("<leader>cn", new_thread, "New conversation in selected project on chosen host")
-		map("<leader>pa", function() projects.move(session()) end, "Move session to a project or to none")
+		local function new_project_thread() hosts.new_thread(section()) end
+		map("n", new_project_thread, "New thread in selected project")
+		map("<leader>cn", new_project_thread, "New thread in selected project on chosen host")
+		map("<leader>pa", function() projects.move(thread()) end, "Move thread to a project or to none")
 		map("<leader>pn", projects.create, "New project")
 		map("<leader>pi", function() projects.edit_instructions(section()) end, "Edit project instructions")
 		map("<leader>pe", function() projects.edit_settings(section()) end, "Edit project settings")
@@ -312,19 +312,19 @@ function M.new()
 		map("<leader>pu", projects.unarchive, "Unarchive a project")
 		if config.role == "overview" then
 			map("<Esc><Esc>", function()
-				local entry = session()
+				local entry = thread()
 				if entry then report(hosts.manage(entry, "interrupt")) end
-			end, "Interrupt current turn (keep session running)")
+			end, "Interrupt current turn (keep thread running)")
 		end
 		map("dd", function()
 			local node = selected()
 			if not node then return end
 			if node.kind == "start" then return projects.cancel_start(node.section, node.start) end
 			if node.kind == "project" and node.id ~= layout.NONE then return report(nil, "Projects can't be deleted here; <leader>px archives one") end
-			local entry = session()
+			local entry = thread()
 			if not entry then return end
 			report(hosts.manage(entry, "kill"))
-		end, "Stop session and close controller / cancel or dismiss a thread start")
+		end, "Stop thread and close controller / cancel or dismiss a thread start")
 	end
 
 	return list

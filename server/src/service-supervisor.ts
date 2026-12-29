@@ -144,7 +144,7 @@ export class ServiceSupervisor {
     const label = `dev.nvpi.${createHash("sha256").update(options.root).digest("hex").slice(0, 16)}`;
     const environment: Record<string, string> = { HOME: homedir(), PATH: options.path ?? process.env.PATH ?? "/usr/bin:/bin", PI_BINARY: await realpath(options.binary) };
     for (const key of ["USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR"]) if (process.env[key]) environment[key] = process.env[key]!;
-    for (const key of ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "ALERTER",
+    for (const key of ["DBUS_THREAD_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "ALERTER",
       "NVPI_DEBUG", "NVPI_NOTIFICATION_ICON", "NVPI_NOTIFICATION_SOUND", "NVPI_NOTIFICATION_TIMEOUT", "NVPI_COMPLETION_SOUND",
       "NVPI_COMPLETION_NOTIFICATION_TIMEOUT", "NVPI_PERMISSION_SOUND", "NVPI_PERMISSION_NOTIFICATION_TIMEOUT", "NVPI_ERROR_SOUND"]) {
       if (process.env[key] !== undefined) environment[key] = process.env[key]!;
@@ -238,13 +238,13 @@ export class ServiceSupervisor {
     return unit;
   }
   /** A restart coordinator must outlive cleanup of the service it is replacing. */
-  async startRestartWorker(worker: string, appRoot: string): Promise<void> {
+  async startRestartProcess(helper: string, appRoot: string): Promise<void> {
     const { config } = this;
     await exec("systemd-run", ["--user", "--collect", "--quiet", "--service-type=exec",
       "--property=UMask=0077", `--property=WorkingDirectory=${appRoot}`,
       `--property=StandardOutput=append:${join(config.root, "service.log")}`, "--property=StandardError=inherit",
       "--", "/usr/bin/env", "-i", ...Object.entries(config.environment).map(([key, value]) => `${key}=${value}`),
-      config.node, worker, config.root, appRoot], { env: await systemdEnvironment() });
+      config.node, helper, config.root, appRoot], { env: await systemdEnvironment() });
   }
   private async running(): Promise<boolean> {
     if (!await this.loaded()) return false;

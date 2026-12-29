@@ -33,7 +33,7 @@ export function exposeToBash(paths: string[]): void {
   for (const path of added) state.paths.add(path);
 }
 
-/** For a new conversation: what is there now is what the user starts it with. */
+/** For a new thread: what is there now is what the user starts it with. */
 export function forgetExposure(): void {
   state.paths.clear();
   state.repositories.clear();
@@ -45,10 +45,10 @@ export function assertNotMadeByBash(root: string, common: string): void {
   const checkout = dirname(common), consequence = "Network and signing commands do not run there.";
   const id = identity(common);
   if (basename(common) !== ".git" || !id || state.repositories.get(common) !== id) {
-    throw new Error(`The Git directory ${common} is where sandboxed Bash can write, and was not known when this session started. ${consequence} If you made it, start a new session in its checkout or run the command yourself.`);
+    throw new Error(`The Git directory ${common} is where sandboxed Bash can write, and was not known when this thread started. ${consequence} If you made it, start a new thread in its checkout or run the command yourself.`);
   }
   // Elsewhere the Bash sandbox leaves .git/config and hooks writable.
   if (checkout !== canonical(process.cwd())) {
-    throw new Error(`Sandboxed Bash can write to ${checkout}, and its Git settings are only protected in the directory where Pi was started, ${process.cwd()}. ${consequence} Start a session in ${checkout}, or run the command yourself.`);
+    throw new Error(`Sandboxed Bash can write to ${checkout}, and its Git settings are only protected in the directory where Pi was started, ${process.cwd()}. ${consequence} Start a thread in ${checkout}, or run the command yourself.`);
   }
 }

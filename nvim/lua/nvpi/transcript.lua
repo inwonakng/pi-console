@@ -17,12 +17,12 @@ end
 
 function M.metadata_lines(ctx)
 	local state = ctx.state
-	local title = state.session_name or "Untitled session"
-	local cwd = state.session_cwd
+	local title = state.thread_name or "Untitled thread"
+	local cwd = state.thread_cwd
 	local lines = {
 		"---",
 		"title: " .. yaml_value(title),
-		"session_id: " .. yaml_value(state.session_id),
+		"thread_id: " .. yaml_value(state.thread_id),
 		"model: " .. yaml_value(state.model_id or ctx.config.model),
 		"provider: " .. yaml_value(state.provider or ctx.config.provider),
 		"thinking: " .. yaml_value(state.thinking_level),
@@ -251,7 +251,7 @@ function M.apply_quote_highlights_to_buffer(buf, state, opts)
 			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 3, { end_col = #line, hl_group = color, strict = false, priority = 1100 })
 			vim.api.nvim_buf_set_extmark(buf, quote_ns, index - 1, 0, {
 				-- Above render-markdown's heading icon (default priority 4096) so the
-				-- robot replaces it, like the Assistant/Orchestrator headers.
+				-- robot replaces it, like the Assistant/Parent thread headers.
 				virt_text = { { " 󰚩 ", { "NvpiTeamHeader", color } } }, virt_text_pos = "overlay", priority = 5000,
 			})
 		end
@@ -259,7 +259,7 @@ function M.apply_quote_highlights_to_buffer(buf, state, opts)
 		local highlight = row and row.highlight
 		if not highlight and line:find("> 󱌽 ", 1, true) == 1 then
 			highlight = "NvpiThinkingQuote"
-		elseif not highlight and line:find("> 󰗨 Session compacted here", 1, true) == 1 then
+		elseif not highlight and line:find("> 󰗨 Thread compacted here", 1, true) == 1 then
 			highlight = "NvpiThinkingQuote"
 		elseif not highlight and line:find("> 󰢱 Using skill:", 1, true) == 1 then
 			highlight = "NvpiSkillQuote"

@@ -67,7 +67,7 @@ export function readExtensionSettings() {
 		const value = document.toJS();
 		if (value === null && document.contents === null) return {};
 		const root = requireMapping(value, "settings");
-		requireKnownKeys(root, ["notifications", "access-mode", "integration-mode", "workspace", "auto-title", "auto-permission", "thread-report", "session-picker", "server", "subagents"], "settings");
+		requireKnownKeys(root, ["notifications", "access-mode", "integration-mode", "workspace", "auto-title", "auto-permission", "thread-report", "thread-picker", "server", "subagents"], "settings");
 		const settings = {};
 
 		if (Object.hasOwn(root, "subagents")) {
@@ -184,18 +184,18 @@ export function readExtensionSettings() {
 			if (Object.hasOwn(root, section)) settings[section] = parseProviderModels(root[section], section);
 		}
 
-		if (Object.hasOwn(root, "session-picker")) {
-			const sessionPicker = requireMapping(root["session-picker"], "session-picker");
-			requireKnownKeys(sessionPicker, ["archive-after-days"], "session-picker");
-			const parsedSessionPicker = {};
+		if (Object.hasOwn(root, "thread-picker")) {
+			const sessionPicker = requireMapping(root["thread-picker"], "thread-picker");
+			requireKnownKeys(sessionPicker, ["archive-after-days"], "thread-picker");
+			const parsedThreadPicker = {};
 			if (Object.hasOwn(sessionPicker, "archive-after-days")) {
 				const archiveAfterDays = sessionPicker["archive-after-days"];
 				if (typeof archiveAfterDays !== "number" || !Number.isInteger(archiveAfterDays) || archiveAfterDays <= 0) {
-					throw new Error("session-picker.archive-after-days must be a positive integer");
+					throw new Error("thread-picker.archive-after-days must be a positive integer");
 				}
-				parsedSessionPicker["archive-after-days"] = archiveAfterDays;
+				parsedThreadPicker["archive-after-days"] = archiveAfterDays;
 			}
-			settings["session-picker"] = parsedSessionPicker;
+			settings["thread-picker"] = parsedThreadPicker;
 		}
 
 		return settings;

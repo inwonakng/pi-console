@@ -9,7 +9,7 @@ import { modelReady } from "../extensions/shared/model-readiness";
 export default function hostOptions(pi: ExtensionAPI): void {
   if (process.env.NVPI_SERVICE !== "1") return;
   pi.registerCommand("nvpi-host-options", {
-    description: "Read initialized host options and commands without starting a conversation",
+    description: "Read initialized host options and commands without starting a thread",
     handler: async (args, ctx) => {
       if (args !== "directory-selected" && args !== "directory-required") throw new Error("Invalid host options request");
       const settings = readExtensionSettings();

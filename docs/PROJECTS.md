@@ -6,8 +6,8 @@ Design reference for projects, threads and coordinators.
 
 ```text
 Project            shared context: repos (0+), instructions, tool settings, memory
-├── Coordinator    one session per project, on the hub; manages threads and memory
-└── Threads        ordinary sessions: one host, one directory, one project
+├── Coordinator    one thread per project, on the hub; manages threads and memory
+└── Threads        one host, one directory, one project
     └── Subagents  existing workers, unchanged; no deeper nesting
 ```
 
@@ -22,7 +22,7 @@ Project            shared context: repos (0+), instructions, tool settings, memo
   project behaves the same way; there are no per-project modes for this.
 - In code and UI, "project" means this concept. Existing uses that mean a directory or
   checkout are renamed to "directory", except Pi's own terms, such as project trust, and the
-  `project` field of a session's workspace state.
+  `project` field of a thread's workspace state.
 
 ## Storage
 
@@ -67,19 +67,19 @@ edit must quote it. `contentRevision` also covers memory and drives mirroring, s
 write never refuses the user's open instructions edit. A malformed memory file is skipped and
 listed in `memoryErrors`; the rest of the project keeps working.
 
-The separate database matters: any SQLite error fences the session catalog for the life of
+The separate database matters: any SQLite error fences the thread catalog for the life of
 the process, so project data must not be written there.
 
-### Session metadata
+### Thread metadata
 
-`CatalogSession` stores `projectId`, `role` (`coordinator`, absent for threads), `origin`
-and `check` (a check thread) in the session's metadata JSON. The membership ID defaults to
-the session ID. Each actual move into a project saves a new `membershipId` and a
-`projectBaseline` at the end of the session's file. Leaving clears both.
+`CatalogThread` stores `projectId`, `role` (`coordinator`, absent for threads), `origin`
+and `check` (a check thread) in the thread's metadata JSON. The membership ID defaults to
+the thread ID. Each actual move into a project saves a new `membershipId` and a
+`projectBaseline` at the end of the thread's file. Leaving clears both.
 
 Clone, fork and handoff keep `projectId`, set `origin: user` and start a new membership at
-the end of the copied history. They are refused for a coordinator. Workers follow their
-orchestrator's project.
+the end of the copied history. They are refused for a coordinator. Subagents follow their
+parent thread's project.
 
 ## Protocol
 
@@ -92,25 +92,25 @@ orchestrator's project.
 | `project.read` | clients | Read a project's files |
 | `project.coordinator` | clients, hub only | Return the project's coordinator, creating, unarchiving or resuming it as needed |
 | `project.mirror` | hub | Replace one project's mirror if its revision changed |
-| `thread.start` | hub | Create a thread with a caller-chosen ID |
-| `thread.message` | hub | Deliver a message to a thread in a specific project membership, or a check result to its requester |
-| `thread.reports` / `thread.reports.ack` | hub | Collect stored reports, then acknowledge them |
-| `thread.read` | hub | A thread's latest reply within its current project membership |
-| `thread.cancel` | clients, hub only | Cancel a waiting start, or dismiss a failed one |
-| `thread.report` | clients, on the thread's host | Report the unreported part of a thread now |
+| `project.thread.start` | hub | Create a thread with a caller-chosen ID |
+| `project.thread.message` | hub | Deliver a message to a thread in a specific project membership, or a check result to its requester |
+| `project.thread.reports` / `project.thread.reports.ack` | hub | Collect stored reports, then acknowledge them |
+| `project.thread.read` | hub | A thread's latest reply within its current project membership |
+| `project.thread.cancel` | clients, hub only | Cancel a waiting start, or dismiss a failed one |
+| `project.thread.report` | clients, on the thread's host | Report the unreported part of a thread now |
 
-- `host.create` accepts `projectId`. `host.organize` accepts `{action: "project", sessionId, projectId}`.
+- `host.create` accepts `projectId`. `host.organize` accepts `{action: "project", threadId, projectId}`.
   An actual move is refused at commit if the runtime is busy or the thread still has local
   project work to take or answer. Pinning and selecting the current project do not move it.
-- Session summaries carry `membershipId` when it differs from the session ID. The hub's
-  `sessions.subscribe` summaries also include `projects`: ID, name, color, repos,
-  coordinator session ID, starts that wait for a host or failed, and problems.
-- `thread.start` and `thread.message` are idempotent by their own IDs, not by service epoch,
+- Thread summaries carry `membershipId` when it differs from the thread ID. The hub's
+  `threads.subscribe` summaries also include `projects`: ID, name, color, repos,
+  coordinator thread ID, starts that wait for a host or failed, and problems.
+- `project.thread.start` and `project.thread.message` are idempotent by their own IDs, not by service epoch,
   so a retry after a restart on either side never repeats work.
 - They do not take the control lease, so they never evict an attached user. Opening tasks and
   messages use the same delivery path as `team.deliver`: agent messages, not user messages.
-  `thread.start` therefore also carries the thread's name.
-- Ordinary `thread.message` and `thread.read` requests carry `threadId`, `projectId` and
+  `project.thread.start` therefore also carries the thread's name.
+- Ordinary `project.thread.message` and `project.thread.read` requests carry `threadId`, `projectId` and
   `membershipId`. Queued messages keep the membership selected when they were sent; a
   pending start uses its thread ID as its initial membership. The thread host verifies both
   IDs even if the thread returns to the same project. A message that can no longer be
@@ -118,7 +118,7 @@ orchestrator's project.
   Older unscoped ordinary messages are refused; the hub never retries a read without scope.
   Update the hub and thread hosts together for ordinary messages and live replies.
 - A receipt means the host has stored the request. The host then retries delivery locally until
-  the session has taken it.
+  the thread has taken it.
 
 ### Hub link
 
@@ -141,8 +141,8 @@ somewhere else instead.
 **Context:** each turn, a bundled extension reads the local copy and sets
 `systemPromptOptions.sections.project`: instructions, repos, the memory index and the path to
 the memory files, which the thread opens with its ordinary read tool. Nothing is added to
-the transcript. Subagents receive their orchestrator's project context. The service also
-returns `canPublish` for each run, based on the calling session's stored project membership,
+the transcript. Subagents receive their parent thread's project context. The service also
+returns `canPublish` for each run, based on the calling thread's stored project membership,
 role, parent and check flag. Memory availability does not affect this flag. Publish and check
 requests still have to pass admission and permission checks.
 
@@ -173,8 +173,8 @@ The coordinator is created when first opened or first needed, and resumed by the
 report arrives. Each project has exactly one. It is always named "Coordinator".
 
 It runs in `coordinator/`, not in `home/`, because Pi loads `AGENTS.md`, `.pi/` and similar
-files from a session's directory. In `home/`, a thread could change the coordinator's
-instructions without the user. So `edit`, `write` and sandboxed Bash of every session are
+files from a thread's directory. In `home/`, a thread could change the coordinator's
+instructions without the user. So `edit`, `write` and sandboxed Bash of every thread are
 kept out of `coordinator/`, as they are out of `memory/`. Pi also reads `AGENTS.md` and
 `.agents/skills` in the parent directories. A thread in `home/` needs approval to write
 there directly. None of this covers code that runs outside the sandbox.
@@ -190,7 +190,7 @@ there directly. None of this covers code that runs outside the sandbox.
   with the report key.
 - Idle and on-demand reports come from an unsaved helper process that reads the session file
   after the last reported entry. It works for live and stopped threads and never writes to
-  the session. If nothing is worth keeping, no report is made. The saved position advances
+  the thread. If nothing is worth keeping, no report is made. The saved position advances
   only once the report is stored.
 - A summary uses what the thread itself uses: only the provider it used last, and the project's
   settings if the thread trusts them. If that is not possible it fails and is retried; it never
@@ -204,7 +204,7 @@ there directly. None of this covers code that runs outside the sandbox.
   report. Reports for an archived project wait until it is unarchived.
 
 The coordinator is the only writer of memory. `edit`, `write` and sandboxed Bash cannot change
-it; Bash outside the sandbox can. If a session's writable paths contain the whole projects
+it; Bash outside the sandbox can. If a thread's writable paths contain the whole projects
 directory, sandboxed Bash gets all of it read-only.
 
 The coordinator updates or deletes an existing memory when a
@@ -279,19 +279,19 @@ requesting thread as a message. The tool returns at once; the thread does not po
 
 Neovim and the web UI show the same model.
 
-- **Project list:** comes from the hub's `projects` rows, never from session rows, because
-  stopped and unpinned sessions are left out of the lists. Threads of every host are placed
-  under their project by `projectId`. Sessions without a project are listed last, under
+- **Project list:** comes from the hub's `projects` rows, never from thread rows, because
+  stopped and unpinned threads are left out of the lists. Threads of every host are placed
+  under their project by `projectId`. Threads without a project are listed last, under
   `No project`.
 - **Opening a project** opens its coordinator. Starting a thread by hand is a separate action
   on the project. The chosen host prepares a private checkout for the selected repository.
 - **Shown on a project:** starts that wait for a host or failed, with cancel and dismiss;
   problems from `hostErrors` and `memoryErrors`; and an offline hub. With the hub offline,
   the last known projects are shown. On connected hosts that support projects, users can
-  keep working in their threads, assign sessions to a known project or start threads by hand.
+  keep working in their threads, assign threads to a known project or start threads by hand.
   Starting in a project's `home/` needs a local mirror on the execution host. Opening
   coordinators and changing project definitions, instructions or memory require the hub.
 - **Shown on a thread:** its published branches, and whether a check is waiting.
 - **In the transcript,** project messages are labelled with who sent them.
 - Ordering and collapse state belong to the client and are keyed by project ID.
-- If no hub has been configured, sessions are listed under `No project`.
+- If no hub has been configured, threads are listed under `No project`.

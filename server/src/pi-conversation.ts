@@ -51,7 +51,7 @@ export function historyMessage(message: PiMessage): { message: FrontendMessage; 
   return { key: messageKey(message), message: frontendMessage(message) };
 }
 
-type SessionStats = Success<"get_session_stats">["data"];
+type ThreadStats = Success<"get_session_stats">["data"];
 type ToolStart = Extract<JsonAgentSessionEvent, { type: "tool_execution_start" }>;
 type ToolEnd = Extract<JsonAgentSessionEvent, { type: "tool_execution_end" }>;
 export type ToolState = Omit<ToolStart, "type" | "args"> & {
@@ -73,7 +73,7 @@ export type ConversationDiagnostic = {
   /** Keep diagnostics with the in-flight response until its final key is known. */
   assistantTimestamp?: number;
 };
-/** Current Pi projection for display, not the full session tree. */
+/** Current Pi projection for display, not the full thread tree. */
 export type ConversationSnapshot = FrontendHistory & {
   historyRevision: number;
   hydrated: boolean;
@@ -96,7 +96,7 @@ export type ConversationSnapshot = FrontendHistory & {
   statuses: Record<string, string>;
   widgets: Record<string, { lines: string[]; placement: "aboveEditor" | "belowEditor" }>;
   title?: string;
-  stats?: SessionStats;
+  stats?: ThreadStats;
 };
 
 // Each changed section replaces its previous fields, including absent optional fields.
@@ -124,7 +124,7 @@ export type ConversationChange =
   | { type: "permission_history"; permissions: PermissionHistoryItem[]; omitted: number }
   | { type: "diagnostic"; message: string }
   | { type: "pi_state"; state: RpcSessionState }
-  | { type: "session_stats"; stats: SessionStats }
+  | { type: "thread_stats"; stats: ThreadStats }
   | { type: "status"; key: string; value?: string }
   | { type: "widget"; key: string; value?: ConversationSnapshot["widgets"][string] }
   | { type: "title"; title: string }
@@ -188,7 +188,7 @@ export class PiConversation {
     this.servedKeys.set(revision, this.state.messageKeys.slice());
     if (this.servedKeys.size > 16) this.servedKeys.delete(this.servedKeys.keys().next().value!);
   }
-  /** Exact owner-observed output metadata, without copying a conversation per chunk. */
+  /** Exact owner-observed output metadata, without copying a thread per chunk. */
   outputPaths(): string[] {
     const paths = new Set<string>();
     const collect = (value: unknown): void => {
@@ -211,7 +211,7 @@ export class PiConversation {
     if (!this.state.hydrated && !this.state.messageKeys.length) return;
     return { afterMessage: this.state.messageKeys.at(-1) ?? null };
   }
-  get sessionState(): RpcSessionState | undefined { return this.piState; }
+  get threadState(): RpcSessionState | undefined { return this.piState; }
   get completedTurns(): number { return this.completionSeq; }
   get turnOutcome(): ConversationSnapshot["execution"]["outcome"] { return this.state.execution.outcome; }
   /** The latest reply after the last project message, and the error that ended it. */
@@ -289,8 +289,8 @@ export class PiConversation {
     if (["history", "invalidate_history", "runtime_ended"].includes(change.type)
       || change.type === "event" && change.event.type === "message_end") this.revisions.history++;
     if (change.type === "runtime_ended" || change.type === "event" && change.event.type.startsWith("tool_execution_")) this.revisions.tools++;
-    if (!["status", "widget", "title", "session_stats"].includes(change.type)) this.revisions.activity++;
-    if (["status", "widget", "title", "session_stats", "runtime_ended"].includes(change.type)) this.revisions.status++;
+    if (!["status", "widget", "title", "thread_stats"].includes(change.type)) this.revisions.activity++;
+    if (["status", "widget", "title", "thread_stats", "runtime_ended"].includes(change.type)) this.revisions.status++;
     switch (change.type) {
       case "diagnostic": {
         if (this.state.diagnostics.length >= 128) {
@@ -338,8 +338,8 @@ export class PiConversation {
         this.piState = change.state;
         this.state.execution.running = change.state.isStreaming;
         break;
-      case "session_stats":
-        this.reserve("session_stats", change.stats);
+      case "thread_stats":
+        this.reserve("thread_stats", change.stats);
         this.state.stats = change.stats;
         break;
       case "status": {
@@ -370,11 +370,11 @@ export class PiConversation {
         this.state.widgets = {};
         this.state.title = undefined;
         this.piState = undefined;
-        // A cwd-bound runtime replacement keeps the managed session's totals
+        // A cwd-bound runtime replacement keeps the managed thread's totals
         // visible until the incoming runtime supplies a fresh snapshot.
         if (!change.preserveContinuation) {
           this.state.stats = undefined;
-          this.reserve("session_stats", undefined);
+          this.reserve("thread_stats", undefined);
         }
         for (const key of this.liveSizes.keys()) {
           if (key.startsWith("status:") || key.startsWith("widget:") || key === "title" || key === "pi_state" || key === "queue" || key.startsWith("execution:")) this.reserve(key, undefined);
@@ -385,7 +385,7 @@ export class PiConversation {
     }
   }
 
-  /** Account changed slots only: serializing the whole partial conversation on
+  /** Account changed slots only: serializing the whole partial thread on
    * every text delta would make the owner's stdout path quadratic in output. */
   private reserve(key: string, value: unknown): void {
     this.reserveBytes(key, value === undefined ? 0 : size(value) + Buffer.byteLength(key));
@@ -482,7 +482,7 @@ export class PiConversation {
       }
       case "tool_execution_start": {
         // Providers may reuse a call ID in a later run/runtime. Completed
-        // conversation results live in messages, not this live-output index.
+        // thread results live in messages, not this live-output index.
         const previous = this.state.tools.findIndex((tool) => tool.toolCallId === event.toolCallId);
         if (previous !== -1) {
           if (this.state.tools[previous]!.state === "running") throw new Error("Duplicate active Pi tool ID");

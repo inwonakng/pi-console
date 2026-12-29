@@ -12,7 +12,7 @@ import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
 import { applicationRoot, defaultRoot, reconcileCommand, requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
-import { LiveWorkersBlockRecovery, reconcileService } from "./service-recovery.js";
+import { LiveProcessesBlockRecovery, reconcileService } from "./service-recovery.js";
 
 process.umask(0o077);
 
@@ -80,13 +80,13 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
     status.running && !status.stopping ? "32" : "33");
   reportStartup(object(status.startup) ? status.startup : { enabled: false });
   row("Version", displayVersion(status.running ? status : { buildId: status.selectedBuildId }));
-  if (status.running && object(status.state) && Array.isArray(status.state.sessions)) {
-    const sessions = status.state.sessions.filter(object);
-    const live = sessions.filter((session) => object(session.live));
-    row("Sessions", `${live.length} loaded, ${sessions.length - live.length} saved`);
+  if (status.running && object(status.state) && Array.isArray(status.state.threads)) {
+    const threads = status.state.threads.filter(object);
+    const live = threads.filter((thread) => object(thread.live));
+    row("Threads", `${live.length} loaded, ${threads.length - live.length} saved`);
     const activity = new Map<string, number>();
-    for (const session of live) {
-      const label = String((session.live as Record<string, unknown>).status ?? "Unknown");
+    for (const thread of live) {
+      const label = String((thread.live as Record<string, unknown>).status ?? "Unknown");
       activity.set(label, (activity.get(label) ?? 0) + 1);
     }
     if (activity.size) row("Activity", [...activity].map(([label, count]) => `${count} ${label.toLowerCase()}`).join(", "));
@@ -241,9 +241,9 @@ async function main(): Promise<void> {
   };
   const port = listenerPort(flags.get("--port"));
   if (action === "reconcile") {
-    if (force) console.error("Forced reconciliation may leave old workers running.");
+    if (force) console.error("Forced reconciliation may leave old processes running.");
     await reconcileService({ root, appRoot: options.appRoot, force });
-    console.log("Reconciled ownership. Start the service, then resume sessions as needed."); return;
+    console.log("Reconciled ownership. Start the service, then resume threads as needed."); return;
   }
   if (action === "run") {
     await serviceInstallation(options.appRoot);
@@ -286,9 +286,9 @@ async function main(): Promise<void> {
       // rechecks ownership; the retry then performs normal startup checks again.
       try { await reconcileService({ root, appRoot: options.appRoot }); }
       catch (blocked) {
-        if (!(blocked instanceof LiveWorkersBlockRecovery)) throw blocked;
+        if (!(blocked instanceof LiveProcessesBlockRecovery)) throw blocked;
         console.error(terminalText(blocked.reason, "33", process.stderr));
-        if (!await confirm("Force reconciliation? Old workers may keep running. [y/N] ")) throw blocked;
+        if (!await confirm("Force reconciliation? Old processes may keep running. [y/N] ")) throw blocked;
         await reconcileService({ root, appRoot: options.appRoot, force: true });
       }
       console.error("Reconciled ownership. Starting the server.");
@@ -311,9 +311,9 @@ async function main(): Promise<void> {
       return;
     }
     try {
-      const status = { ...view.hello, running: true, state: await view.client.request("sessions"), selectedBuildId,
+      const status = { ...view.hello, running: true, state: await view.client.request("threads"), selectedBuildId,
         restartRequired: view.hello.buildId !== selectedBuildId, startup: supervisor ? await supervisor.status() : { enabled: false },
-        stopNotice: "Normal stop suspends idle sessions for frontend reconnect; active work refuses unless --force is intentional." };
+        stopNotice: "Normal stop suspends idle threads for frontend reconnect; active work refuses unless --force is intentional." };
       if (json) console.log(JSON.stringify(status)); else reportStatus(status, root);
     }
     finally { view.client.close(); }
@@ -336,14 +336,14 @@ async function main(): Promise<void> {
     } finally { client.close(); }
     return;
   }
-  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: nvpi server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
+  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: nvpi server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--thread ID] [--id COMMAND_ID]");
   const { client, hello } = await LocalClient.open(root);
   try {
     let result: unknown;
     if (action === "create" || action === "resume") result = await client.request("host.command", { id: flags.get("--id") ?? randomUUID(),
-      serviceEpoch: hello.serviceEpoch, operation: `host.${action}`, payload: action === "create" ? { cwd: resolve(flags.get("--cwd") ?? process.cwd()) } : { sessionId: flags.get("--session") } });
+      serviceEpoch: hello.serviceEpoch, operation: `host.${action}`, payload: action === "create" ? { cwd: resolve(flags.get("--cwd") ?? process.cwd()) } : { threadId: flags.get("--session") } });
     else {
-      result = await client.request("sessions");
+      result = await client.request("threads");
     }
     console.log(JSON.stringify(result));
   } finally { client.close(); }

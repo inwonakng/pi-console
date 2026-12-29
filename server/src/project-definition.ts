@@ -1,6 +1,6 @@
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 export type ProjectRepo = { remote: string };
 export type ProjectSettings = {
@@ -88,7 +88,7 @@ export function projectDefinition(value: unknown): ProjectDefinition {
 export const projectTools = {
   read: "Read files", edit: "Edit files", write: "Write files", bash: "Run shell commands",
   workspace: "Work in an isolated Git checkout", check_on_host: "Run checks on another host",
-  spawn: "Start workers", spawn_control: "Manage workers", team: "Message teammates",
+  spawn: "Start subagents", spawn_control: "Manage subagents", team: "Message teammates",
   question: "Ask a question", todowrite: "Track tasks", codemode: "Combine tool calls in JavaScript",
   web_search: "Search the web", web_fetch: "Read a web page",
 };

@@ -8,15 +8,15 @@ import { openPeerIdentity, PeerTrust } from "./peer-trust.js";
 import { PeerPairing } from "./peer-pairing.js";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedSession, type OwnedSessionUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
+import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedThread, type OwnedThreadUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
 import { CONVERSATION_SECTIONS } from "./pi-conversation.js";
 import { SnapshotPages } from "./snapshot-pages.js";
 import { RemoteNotifications } from "./remote-notifications.js";
 import { DesktopNotifications } from "./desktop-notifications.js";
 import { WebPushNotifications } from "./web-push.js";
-import type { SessionSubscription } from "./session-subscription.js";
+import type { ThreadSubscription } from "./thread-subscription.js";
 import { projectSettingsDraft, projectTools } from "./project-definition.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
@@ -35,10 +35,10 @@ function exact(value: Record<string, unknown>, keys: string[]): void {
 function snapshotCursor(value: unknown): SnapshotCursor | undefined {
   if (value === undefined) return;
   if (!object(value)) throw new CommandError("invalid_command", "Invalid snapshot cursor");
-  exact(value, ["sessionId", "serviceEpoch", "runtimeRevision", "conversationRevisions", "historyDelta"]);
+  exact(value, ["threadId", "serviceEpoch", "runtimeRevision", "conversationRevisions", "historyDelta"]);
   const revisions = value.conversationRevisions;
   if (value.historyDelta !== undefined && value.historyDelta !== true) throw new CommandError("invalid_command", "Invalid snapshot cursor");
-  if (!identifier(value.sessionId) || !identifier(value.serviceEpoch) || !Number.isSafeInteger(value.runtimeRevision) || (value.runtimeRevision as number) < 0 || !object(revisions)
+  if (!identifier(value.threadId) || !identifier(value.serviceEpoch) || !Number.isSafeInteger(value.runtimeRevision) || (value.runtimeRevision as number) < 0 || !object(revisions)
     || Object.keys(revisions).length !== Object.keys(CONVERSATION_SECTIONS).length
     || Object.keys(CONVERSATION_SECTIONS).some((key) => !Number.isSafeInteger(revisions[key]) || (revisions[key] as number) < 0)) {
     throw new CommandError("invalid_command", "Invalid snapshot cursor");
@@ -111,7 +111,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   let resolveStopped!: () => void;
   const stopped = new Promise<void>((resolve) => { resolveStopped = resolve; });
   const shutdown = async (force: boolean, drain = false): Promise<void> => {
-    if (stopping) throw new CommandError("session_unavailable", "Service is already stopping");
+    if (stopping) throw new CommandError("thread_unavailable", "Service is already stopping");
     serviceDiagnostic("shutdown_requested");
     if (drain) {
       stopping = true;
@@ -146,12 +146,12 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     let handshaken = false;
     let plan: Awaited<ReturnType<typeof planInstall>> | undefined;
     let installedBuild: string | undefined;
-    let subscription: SessionSubscription | undefined;
-    let session: OwnedSession | undefined;
+    let subscription: ThreadSubscription | undefined;
+    let thread: OwnedThread | undefined;
     let pending = 0, viewGeneration = 0;
-    type WindowView = { target: OwnedSession; view: SessionSubscription };
+    type WindowView = { target: OwnedThread; view: ThreadSubscription };
     let opening: { id: string; task: Promise<WindowView> } | undefined;
-    const detach = () => { viewGeneration++; pages.clear(); subscription?.close(); subscription = undefined; session = undefined; };
+    const detach = () => { viewGeneration++; pages.clear(); subscription?.close(); subscription = undefined; thread = undefined; };
     let summaryFeed: { previous: string; timer?: NodeJS.Timeout } | undefined;
     const stopSummaries = () => {
       if (summaryFeed?.timer) clearTimeout(summaryFeed.timer);
@@ -187,7 +187,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       closing = true;
       closeViews();
       diagnostics.action("destroy", "service_disconnect", { code: "peer_revoked" });
-      // Do not drain buffered session data after authorization changes.
+      // Do not drain buffered thread data after authorization changes.
       socket.destroy();
     };
     const remoteAdmission = () => {
@@ -234,9 +234,9 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         // Schedule only after the previous write drains. Slow peers retain at
         // most one summary write, and intermediate changes coalesce naturally.
         if (summaryFeed === feed) feed.timer = setTimeout(() => { void pumpSummaries(feed); }, 750);
-      } catch (error) { disconnect(error instanceof Error ? error : new Error("Session discovery failed"), "discovery_error"); }
+      } catch (error) { disconnect(error instanceof Error ? error : new Error("Thread discovery failed"), "discovery_error"); }
     }
-    async function pump(view: SessionSubscription): Promise<void> {
+    async function pump(view: ThreadSubscription): Promise<void> {
       try {
         while (!socket.destroyed && subscription === view) {
           const update = await view.next();
@@ -244,7 +244,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           await send({ type: "update", update });
         }
       } catch (error) {
-        if (subscription === view) disconnect(error instanceof Error ? error : new Error("Session update stream failed"));
+        if (subscription === view) disconnect(error instanceof Error ? error : new Error("Thread update stream failed"));
       }
     }
     async function request(record: Record<string, unknown>): Promise<void> {
@@ -318,17 +318,17 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "health":
             exact(p, []);
-            result = { sessions: [], serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
+            result = { threads: [], serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
             break;
-          case "sessions":
+          case "threads":
             exact(p, []);
-            result = { sessions: owner.list(), serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
+            result = { threads: owner.list(), serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
             break;
-          case "sessions.subscribe": {
+          case "threads.subscribe": {
             exact(p, []);
             await owner.refreshProjects();
             remoteAdmission();
-            if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
+            if (owner.shutdownStarted) throw new CommandError("thread_unavailable", "Service is stopping");
             const summaries = discoverySummaries();
             const initial = !summaryFeed;
             const feed = summaryFeed ??= { previous: JSON.stringify(summaries) };
@@ -338,14 +338,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             return;
           }
           case "notifications.desktop.toggle":
-            exact(p, ["hostId", "sessionId"]);
-            if (!identifier(p.hostId) || !identifier(p.sessionId)) throw new CommandError("invalid_command", "Invalid notification session");
-            if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
-            result = { enabled: await desktop.toggle(p.hostId, p.sessionId) };
+            exact(p, ["hostId", "threadId"]);
+            if (!identifier(p.hostId) || !identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid notification thread");
+            if (owner.shutdownStarted) throw new CommandError("thread_unavailable", "Service is stopping");
+            result = { enabled: await desktop.toggle(p.hostId, p.threadId) };
             break;
           case "notifications.subscribe": {
             exact(p, []);
-            if (owner.shutdownStarted) throw new CommandError("session_unavailable", "Service is stopping");
+            if (owner.shutdownStarted) throw new CommandError("thread_unavailable", "Service is stopping");
             if (!notificationListener) {
               notificationListener = (notification) => {
                 void send({ type: "desktop_notification", notification }).catch(() => undefined);
@@ -412,33 +412,33 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, ["projectId"]);
             result = await owner.openCoordinator(p.projectId, remoteAdmission);
             break;
-          case "project.mirror": result = await owner.threads.mirror(p, remoteAdmission); break;
-          case "thread.start": result = await owner.threads.start(p, remoteAdmission); break;
-          case "thread.message": result = owner.threads.message(p); break;
-          case "thread.cancel": owner.cancelThreadStart(p); result = {}; break;
-          case "thread.read": result = await owner.threads.read(p); break;
-          case "thread.report": result = await owner.threads.summarize(p); break;
-          case "thread.reports": exact(p, []); result = owner.threads.reports(); break;
-          case "thread.reports.ack": owner.threads.acknowledge(p); result = {}; break;
+          case "project.mirror": result = await owner.projectThreads.mirror(p, remoteAdmission); break;
+          case "project.thread.start": result = await owner.projectThreads.start(p, remoteAdmission); break;
+          case "project.thread.message": result = owner.projectThreads.message(p); break;
+          case "project.thread.cancel": owner.cancelThreadStart(p); result = {}; break;
+          case "project.thread.read": result = await owner.projectThreads.read(p); break;
+          case "project.thread.report": result = await owner.projectThreads.summarize(p); break;
+          case "project.thread.reports": exact(p, []); result = owner.projectThreads.reports(); break;
+          case "project.thread.reports.ack": owner.projectThreads.acknowledge(p); result = {}; break;
           case "host.history": {
-            exact(p, ["serviceEpoch", "sessionId", "offset", "version"]);
+            exact(p, ["serviceEpoch", "threadId", "offset", "version"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; reopen history");
-            if (!identifier(p.sessionId)) throw new CommandError("invalid_command", "Invalid history session identity");
-            const { serviceEpoch: _epoch, sessionId, ...query } = p;
-            result = await owner.history(sessionId, query, () => {
+            if (!identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid history thread identity");
+            const { serviceEpoch: _epoch, threadId, ...query } = p;
+            result = await owner.history(threadId, query, () => {
               if (socket.destroyed) throw new CommandError("attachment_closed", "History reader disconnected");
               remoteAdmission?.();
             });
             break;
           }
           case "host.saved": {
-            exact(p, ["serviceEpoch", "sessionId", "sessionIds"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; select the saved session again");
-            const ids = p.sessionIds === undefined ? p.sessionId : p.sessionIds;
-            if (Array.isArray(ids) ? p.sessionId !== undefined || ids.length < 1 || ids.length > 128 || !ids.every(identifier) || new Set(ids).size !== ids.length
-              : p.sessionIds !== undefined || !identifier(ids)) throw new CommandError("invalid_command", "Invalid saved session identities (maximum 128 per batch)");
+            exact(p, ["serviceEpoch", "threadId", "threadIds"]);
+            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; select the saved thread again");
+            const ids = p.threadIds === undefined ? p.threadId : p.threadIds;
+            if (Array.isArray(ids) ? p.threadId !== undefined || ids.length < 1 || ids.length > 128 || !ids.every(identifier) || new Set(ids).size !== ids.length
+              : p.threadIds !== undefined || !identifier(ids)) throw new CommandError("invalid_command", "Invalid saved thread identities (maximum 128 per batch)");
             result = await owner.saved(ids as string | string[], () => {
-              if (socket.destroyed) throw new CommandError("attachment_closed", "Saved-session reader disconnected");
+              if (socket.destroyed) throw new CommandError("attachment_closed", "Saved-thread reader disconnected");
               remoteAdmission?.();
             });
             break;
@@ -453,11 +453,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               const view = target.subscribe("neovim window");
               opened = { target, view };
               if (socket.destroyed || closing || generation !== viewGeneration) { view.close(); return; }
-              session = target; subscription = view;
+              thread = target; subscription = view;
               void view.closed.then((reason) => { if (subscription === view) disconnect(reason, "subscription_closed"); });
             });
             const task = allocation.then(() => {
-              if (!opened) throw new CommandError("session_unavailable", "Window allocation did not produce a session");
+              if (!opened) throw new CommandError("thread_unavailable", "Window allocation did not produce a thread");
               return opened;
             });
             // Capture allocation synchronously, so a following send can wait for
@@ -480,27 +480,27 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           }
           case "host.command": result = await owner.command(p, remoteAdmission); break;
-          case "session.manage": result = await owner.manage(p, () => {
+          case "thread.manage": result = await owner.manage(p, () => {
             if (socket.destroyed) throw new CommandError("attachment_closed", "Management client disconnected");
             remoteAdmission?.();
           }); break;
-          case "session.manage.status":
-            exact(p, ["serviceEpoch", "commandId", "sessionId"]);
-            if (!identifier(p.serviceEpoch) || !identifier(p.commandId) || !identifier(p.sessionId)) throw new CommandError("invalid_command", "Invalid management lookup");
-            result = owner.managementStatus(p.serviceEpoch, p.commandId, p.sessionId); break;
+          case "thread.manage.status":
+            exact(p, ["serviceEpoch", "commandId", "threadId"]);
+            if (!identifier(p.serviceEpoch) || !identifier(p.commandId) || !identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid management lookup");
+            result = owner.managementStatus(p.serviceEpoch, p.commandId, p.threadId); break;
           case "host.status":
             exact(p, ["serviceEpoch", "commandId"]);
             if (!identifier(p.serviceEpoch) || !identifier(p.commandId)) throw new CommandError("invalid_command", "Invalid command lookup");
             result = owner.hostStatus(p.serviceEpoch, p.commandId); break;
           case "attach": {
-            exact(p, ["sessionId", "label", "known"]);
-            if (!identifier(p.sessionId) || typeof p.label !== "string") throw new CommandError("invalid_command", "Invalid attachment");
+            exact(p, ["threadId", "label", "known"]);
+            if (!identifier(p.threadId) || typeof p.label !== "string") throw new CommandError("invalid_command", "Invalid attachment");
             // A reattaching frontend names the snapshot it still holds and receives only changed sections.
             const known = snapshotCursor(p.known);
-            const target = owner.attachmentTarget(p.sessionId);
-            if (!target) throw new CommandError("session_unavailable", "Session is not live; reconnect to restore a suspended session, or explicitly reopen it");
+            const target = owner.attachmentTarget(p.threadId);
+            if (!target) throw new CommandError("thread_unavailable", "Thread is not live; reconnect to restore a suspended thread, or explicitly reopen it");
             detach();
-            session = target;
+            thread = target;
             const view = target.subscribe(p.label, known);
             subscription = view;
             void view.closed.then((reason) => { if (subscription === view) disconnect(reason, "subscription_closed"); });
@@ -515,7 +515,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             if (p.hostId !== owner.hostId || p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Server changed");
             const restart = await restarts.latest();
             remoteAdmission();
-            if (installing || stopping || restart?.status === "accepted") throw new CommandError("session_busy", "Install or restart pending");
+            if (installing || stopping || restart?.status === "accepted") throw new CommandError("thread_busy", "Install or restart pending");
             if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
               const preview = await planInstall(options.appRoot);
               // Already-current hosts keep working while other hosts catch up.
@@ -542,7 +542,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "service.restart": {
             exact(p, ["id", "serviceEpoch", "hostId", "force", "confirmed"]);
-            if (installing || stopping) throw new CommandError("session_busy", "Service is installing or stopping");
+            if (installing || stopping) throw new CommandError("thread_busy", "Service is installing or stopping");
             result = await restarts.request(p, remoteAdmission);
             break;
           }
@@ -557,32 +557,32 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "service.stop":
             exact(p, ["serviceEpoch", "force"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Service epoch changed");
-            if (installing) throw new CommandError("session_busy", "An installation is in progress");
+            if (installing) throw new CommandError("thread_busy", "An installation is in progress");
             if (typeof p.force !== "boolean") throw new CommandError("invalid_command", "Stop requires an intentional force boolean");
             await shutdown(p.force); result = { stopped: true }; stopAfterReply = true; break;
           default: {
-            const target = session;
+            const target = thread;
             const view = subscription;
-            if (!target || !view) throw new CommandError("attachment_closed", "Attach before using session operations");
+            if (!target || !view) throw new CommandError("attachment_closed", "Attach before using thread operations");
             switch (record.method) {
               case "snapshot": exact(p, ["known"]); result = target.snapshotSince(snapshotCursor(p.known)); break;
               case "snapshot.history": result = pages.read(p); break;
-              case "session.read":
+              case "thread.read":
                 result = await target.read(p, () => {
-                  if (socket.destroyed || subscription !== view || session !== target) throw new CommandError("attachment_closed", "Read attachment changed");
+                  if (socket.destroyed || subscription !== view || thread !== target) throw new CommandError("attachment_closed", "Read attachment changed");
                   remoteAdmission?.();
                 });
                 break;
               case "resource.read": case "resource.complete":
                 result = await target.resource(record.method, p, () => {
-                  if (socket.destroyed || subscription !== view || session !== target) throw new CommandError("attachment_closed", "Resource attachment changed");
+                  if (socket.destroyed || subscription !== view || thread !== target) throw new CommandError("attachment_closed", "Resource attachment changed");
                   remoteAdmission?.();
                 });
                 break;
               case "command":
-                exact(p, ["version", "id", "sessionId", "serviceEpoch", "runtimeRevision", "controlToken", "operation", "payload"]);
-                if (p.sessionId !== target.id) throw new CommandError("invalid_command", "Command targets another attachment");
-                result = await target.command({ ...p, attachmentId: view.attachmentId } as Parameters<OwnedSession["command"]>[0], remoteAdmission);
+                exact(p, ["version", "id", "threadId", "serviceEpoch", "runtimeRevision", "controlToken", "operation", "payload"]);
+                if (p.threadId !== target.id) throw new CommandError("invalid_command", "Command targets another attachment");
+                result = await target.command({ ...p, attachmentId: view.attachmentId } as Parameters<OwnedThread["command"]>[0], remoteAdmission);
                 break;
               case "grant": exact(p, []); result = target.controlGrant(view.attachmentId) ?? null; break;
               case "heartbeat":
@@ -606,7 +606,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               case "effect.inspect":
                 exact(p, ["controlToken", "update"]);
                 if (typeof p.controlToken !== "string" || !object(p.update) || !object(p.update.effect)) throw new CommandError("invalid_command", "Invalid effect offer");
-                result = target.inspectEffect(view.attachmentId, p.controlToken, p.update as OwnedSessionUpdate) ?? null;
+                result = target.inspectEffect(view.attachmentId, p.controlToken, p.update as OwnedThreadUpdate) ?? null;
                 break;
               default: throw new CommandError("unsupported_command", `Unavailable in B3: ${record.method}`);
             }

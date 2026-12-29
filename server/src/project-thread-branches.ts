@@ -4,7 +4,7 @@ import { object } from "./pi-records.js";
 
 /** A branch that a thread published, as its host last recorded it. `repo` is the project's name for the repository. */
 export type ThreadBranch = { repo: string; ref: string; commit: string; merged: boolean; deleted?: true };
-type Published = { sessionId: string; key: string; updatedAt: string; branch: ThreadBranch };
+type Published = { threadId: string; key: string; updatedAt: string; branch: ThreadBranch };
 
 /** Per thread, and in what the hub accepts from a host. */
 const MAX_BRANCHES = 16;
@@ -18,19 +18,19 @@ export function threadBranches(value: unknown): ThreadBranch[] {
 }
 
 /** What this host's threads published, read from the records that the workspace tool writes. They outlive the process
- * and the session. Reading costs one `stat` unless a record changed. */
-export class ThreadBranches {
+ * and the thread. Reading costs one `stat` unless a record changed. */
+export class ProjectThreadBranches {
   private readonly directory: string;
   private readonly files = new Map<string, { version: string; published?: Published }>();
   private directoryVersion?: string;
-  private sessions = new Map<string, ThreadBranch[]>();
+  private threads = new Map<string, ThreadBranch[]>();
 
   constructor(workspacesRoot: string) { this.directory = join(workspacesRoot, "records"); }
 
-  /** By session, one per repository, newest first. A deleted one is listed only until the thread publishes there again. */
+  /** By thread, one per repository, newest first. A deleted one is listed only until the thread publishes there again. */
   read(): ReadonlyMap<string, ThreadBranch[]> {
     this.refresh();
-    return this.sessions;
+    return this.threads;
   }
 
   private refresh(): void {
@@ -65,7 +65,7 @@ export class ThreadBranches {
     for (const { published } of this.files.values()) {
       if (published) branches.set(published.key, [...branches.get(published.key) ?? [], published]);
     }
-    this.sessions = new Map();
+    this.threads = new Map();
     const newest = (left: Published, right: Published) => right.updatedAt.localeCompare(left.updatedAt);
     const current = [...branches.values()].map((all): Published => {
       // Several workspaces of a thread can publish to one branch. It is merged when all of their work is.
@@ -73,9 +73,9 @@ export class ThreadBranches {
       const group = (open.length ? open : all).sort(newest);
       return { ...group[0]!, branch: { ...group[0]!.branch, merged: group.every(({ branch }) => branch.merged) } };
     });
-    for (const { sessionId, branch } of current.sort(newest)) {
-      const listed = this.sessions.get(sessionId) ?? [];
-      if (listed.length < MAX_BRANCHES) this.sessions.set(sessionId, [...listed, branch]);
+    for (const { threadId, branch } of current.sort(newest)) {
+      const listed = this.threads.get(threadId) ?? [];
+      if (listed.length < MAX_BRANCHES) this.threads.set(threadId, [...listed, branch]);
     }
   }
 }
@@ -87,6 +87,6 @@ function parse(record: unknown): Published | undefined {
   const push = published ?? (Array.isArray(attempts) ? attempts.at(-1) : undefined);
   const [branch] = threadBranches([{ repo, ref, commit: object(push) ? push.commit : undefined, merged: merged === true, deleted: closed === "deleted" }]);
   if (!branch || typeof updatedAt !== "string") return;
-  // Managed session files are named after their session.
-  return { sessionId: basename(record.sourceSessionFile, ".jsonl"), key: [record.destinationRoot, at, branch.repo, branch.ref].join("\0"), updatedAt, branch };
+  // Managed session files are named after their thread.
+  return { threadId: basename(record.sourceSessionFile, ".jsonl"), key: [record.destinationRoot, at, branch.repo, branch.ref].join("\0"), updatedAt, branch };
 }

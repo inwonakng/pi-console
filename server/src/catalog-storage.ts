@@ -6,9 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import { PROJECT_MESSAGE } from "../../pi/extensions/shared/team.mjs";
 import { assistantText } from "./pi-conversation.js";
 import { object } from "./pi-records.js";
-import { type CommandReceipt, type StoredCommand } from "./session-commands.js";
-import { type AcceptedQueueItem } from "./session-queue.js";
-import type { WorkerFailure } from "./worker-diagnostics.js";
+import { type CommandReceipt, type StoredCommand } from "./thread-commands.js";
+import { type AcceptedQueueItem } from "./thread-queue.js";
+import type { ThreadFailure } from "./thread-diagnostics.js";
 
 /** How far a thread's own conversation counts as reported. Not a time: the clock can step back. */
 export type ReportPosition = {
@@ -17,10 +17,10 @@ export type ReportPosition = {
   /** The size of the file then. Another size means that there may be something new. */
   bytes: number;
 };
-export type CatalogSession = {
+export type CatalogThread = {
   id: string;
   piSessionId: string;
-  parentSessionId?: string;
+  parentThreadId?: string;
   cwd: string;
   createdAt: string;
   lastActivityAt?: string;
@@ -31,11 +31,11 @@ export type CatalogSession = {
   /** Eager window allocation; cleared atomically when work is accepted. */
   provisional?: true;
   projectId?: string;
-  /** Changes on each move into a project. Without it, the session ID is the membership ID. */
+  /** Changes on each move into a project. Without it, the thread ID is the membership ID. */
   membershipId?: string;
   /** Absent for threads. One live coordinator per project, on the hub. */
   role?: "coordinator";
-  /** Who started a project's thread. Moving a session between projects makes it the user's. */
+  /** Who started a project's thread. Moving a thread between projects makes it the user's. */
   origin?: "user" | "coordinator";
   /** Runs one check for another thread, in its own worktree. It cannot publish, integrate or ask for checks. */
   check?: true;
@@ -43,8 +43,8 @@ export type CatalogSession = {
   projectBaseline?: ReportPosition;
   lifecycleRevision?: number;
   stopReason?: "user" | "service_shutdown" | "error";
-  /** Last failure survives reopening so diagnostics are not lost with the worker. */
-  lastFailure?: WorkerFailure;
+  /** Last failure survives reopening so diagnostics are not lost with the process. */
+  lastFailure?: ThreadFailure;
   ownerEpoch?: string;
   acceptedQueue?: AcceptedQueueItem[];
 };
@@ -126,8 +126,8 @@ export async function replacePrivateFile(path: string, text: string): Promise<vo
 
 // catalog.json is an activation guard, not a second writable catalog.
 type Activation = { schemaVersion: 2; database: "catalog.sqlite"; hostId: string; phase: "initializing" | "ready" };
-// Versions 1 to 4 were nvpi profiles, which are not migrated.
-const DATABASE_VERSION = 5;
+// Earlier versions, including all pi-console profiles, are not migrated.
+const DATABASE_VERSION = 6;
 
 async function optionalJson(path: string): Promise<unknown | undefined> {
   try { return await privateJson(path, CATALOG_BYTES); }
@@ -145,8 +145,8 @@ async function activate(root: string, value: Activation): Promise<void> {
   await syncDirectory(root);
 }
 
-async function openManagedFile(root: string, session: CatalogSession): Promise<{ file: FileHandle; header: { piSessionId: string; cwd: string } }> {
-  const file = await open(join(root, "sessions", session.id + ".jsonl"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+async function openManagedFile(root: string, thread: CatalogThread): Promise<{ file: FileHandle; header: { piSessionId: string; cwd: string } }> {
+  const file = await open(join(root, "sessions", thread.id + ".jsonl"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.()) throw new Error("Invalid managed session file ownership");
@@ -155,27 +155,27 @@ async function openManagedFile(root: string, session: CatalogSession): Promise<{
     const end = buffer.subarray(0, bytesRead).indexOf(10);
     if (end < 0) throw new Error("Missing or oversized managed session header");
     const header: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, end)));
-    if (!object(header) || header.type !== "session" || header.version !== 3 || header.id !== session.piSessionId
-      || typeof header.cwd !== "string" || !isAbsolute(header.cwd)) throw new Error("Managed session identity does not match its catalog");
-    return { file, header: { piSessionId: session.piSessionId, cwd: header.cwd } };
+    if (!object(header) || header.type !== "session" || header.version !== 3 || header.id !== thread.piSessionId
+      || typeof header.cwd !== "string" || !isAbsolute(header.cwd)) throw new Error("Managed thread identity does not match its catalog");
+    return { file, header: { piSessionId: thread.piSessionId, cwd: header.cwd } };
   } catch (error) {
     await file.close();
     throw error;
   }
 }
 
-export async function validateManagedFile(root: string, session: CatalogSession): Promise<{ piSessionId: string; cwd: string }> {
-  const { file, header } = await openManagedFile(root, session);
+export async function validateManagedFile(root: string, thread: CatalogThread): Promise<{ piSessionId: string; cwd: string }> {
+  const { file, header } = await openManagedFile(root, thread);
   try { return header; }
   finally { await file.close(); }
 }
 
-/** Session-wide metadata, independent of the currently selected branch. */
-export async function readManagedMetadata(root: string, session: CatalogSession): Promise<{ name?: string; lastActivityAt: string }> {
-  const { file } = await openManagedFile(root, session);
+/** Thread-wide metadata, independent of the currently selected branch. */
+export async function readManagedMetadata(root: string, thread: CatalogThread): Promise<{ name?: string; lastActivityAt: string }> {
+  const { file } = await openManagedFile(root, thread);
   try {
     let name: string | undefined;
-    let lastActivityAt = session.createdAt;
+    let lastActivityAt = thread.createdAt;
     for await (const line of file.readLines({ autoClose: false })) {
       let entry: unknown;
       try { entry = JSON.parse(line); }
@@ -191,9 +191,9 @@ export async function readManagedMetadata(root: string, session: CatalogSession)
   } finally { await file.close(); }
 }
 
-/** The end of a session's file. */
-export async function readReportPosition(root: string, session: CatalogSession): Promise<ReportPosition> {
-  const { file } = await openManagedFile(root, session);
+/** The end of a thread's file. */
+export async function readReportPosition(root: string, thread: CatalogThread): Promise<ReportPosition> {
+  const { file } = await openManagedFile(root, thread);
   try {
     const { size: bytes } = await file.stat();
     let entry: ReportPosition["entry"] = null;
@@ -211,13 +211,13 @@ type HistoryReply = { text: string; finished: boolean };
 
 /** Find held IDs and the latest reply since joining. For restart recovery, also recover the reply to the last
  * specified delivery. A user message ends that reply: nothing tells a steered turn from a new one. */
-export async function readProjectMessages(root: string, session: CatalogSession, recover: readonly string[] = []): Promise<{ held: Set<string>; reply?: HistoryReply; latest?: string }> {
-  const { file } = await openManagedFile(root, session);
+export async function readProjectMessages(root: string, thread: CatalogThread, recover: readonly string[] = []): Promise<{ held: Set<string>; reply?: HistoryReply; latest?: string }> {
+  const { file } = await openManagedFile(root, thread);
   try {
     const held = new Set<string>();
     const recoverIds = new Set(recover);
     const recovering = new Map<string, HistoryReply | undefined>();
-    const cutoff = session.projectBaseline?.entry;
+    const cutoff = thread.projectBaseline?.entry;
     let pastCutoff = !cutoff, reply: HistoryReply | undefined, latest: string | undefined;
     for await (const line of file.readLines({ autoClose: false })) {
       let entry: unknown;
@@ -248,24 +248,24 @@ export async function readProjectMessages(root: string, session: CatalogSession,
   } finally { await file.close(); }
 }
 
-export function insertSession(db: DatabaseSync, session: CatalogSession): void {
-  const { acceptedQueue: _, ...metadata } = session;
-  db.prepare("INSERT INTO sessions(id, pi_id, owner_epoch, metadata) VALUES(?,?,?,?)")
-    .run(session.id, session.piSessionId, session.ownerEpoch ?? null, JSON.stringify(metadata));
-  insertQueue(db, session.id, session.acceptedQueue ?? []);
+export function insertThread(db: DatabaseSync, thread: CatalogThread): void {
+  const { acceptedQueue: _, ...metadata } = thread;
+  db.prepare("INSERT INTO threads(id, pi_id, owner_epoch, metadata) VALUES(?,?,?,?)")
+    .run(thread.id, thread.piSessionId, thread.ownerEpoch ?? null, JSON.stringify(metadata));
+  insertQueue(db, thread.id, thread.acceptedQueue ?? []);
 }
 
-export function insertQueue(db: DatabaseSync, sessionId: string, items: AcceptedQueueItem[]): void {
-  const statement = db.prepare("INSERT INTO queue(session_id, id, position, charge, item) VALUES(?,?,?,?,?)");
-  items.forEach((item, position) => statement.run(sessionId, item.id, position,
+export function insertQueue(db: DatabaseSync, threadId: string, items: AcceptedQueueItem[]): void {
+  const statement = db.prepare("INSERT INTO queue(thread_id, id, position, charge, item) VALUES(?,?,?,?,?)");
+  items.forEach((item, position) => statement.run(threadId, item.id, position,
     Buffer.byteLength(JSON.stringify(item.text)) + 4096, JSON.stringify(item)));
 }
 
 export function insertCommand(db: DatabaseSync, command: StoredCommand): void {
   const { receipt } = command;
   const { metadata, recovery } = splitReceipt(receipt);
-  const result = db.prepare("INSERT INTO commands(epoch, id, session_id, fingerprint, status, operation, reserved_bytes, receipt) VALUES(?,?,?,?,?,?,?,?)")
-    .run(receipt.serviceEpoch, receipt.id, receipt.sessionId, command.fingerprint, receipt.status, receipt.operation, commandBytes(command), JSON.stringify(metadata));
+  const result = db.prepare("INSERT INTO commands(epoch, id, thread_id, fingerprint, status, operation, reserved_bytes, receipt) VALUES(?,?,?,?,?,?,?,?)")
+    .run(receipt.serviceEpoch, receipt.id, receipt.threadId, command.fingerprint, receipt.status, receipt.operation, commandBytes(command), JSON.stringify(metadata));
   if (recovery) db.prepare("INSERT INTO recovery(command_seq, payload) VALUES(?,?)").run(result.lastInsertRowid, JSON.stringify(recovery));
 }
 
@@ -315,7 +315,7 @@ export async function catalogOwnerEpochs(root: string): Promise<string[]> {
     if (version !== DATABASE_VERSION) throw new Error("Unsupported SQLite catalog schema; leaving data unchanged");
     const profile = inspection.prepare("SELECT host_id FROM profile WHERE singleton=1").get();
     if (profile?.host_id !== value.hostId) throw new Error("SQLite profile identity mismatch");
-    return inspection.prepare("SELECT DISTINCT owner_epoch FROM sessions WHERE owner_epoch IS NOT NULL").all().map((row) => String(row.owner_epoch));
+    return inspection.prepare("SELECT DISTINCT owner_epoch FROM threads WHERE owner_epoch IS NOT NULL").all().map((row) => String(row.owner_epoch));
   } finally { inspection.close(); }
 }
 
@@ -358,7 +358,7 @@ export async function openStorage(root: string, mutating: () => void, recoveryEp
     if (version !== 0) {
       const meta = inspection.prepare("SELECT host_id FROM profile WHERE singleton=1").get();
       if (meta?.host_id !== activation.hostId) throw new Error("SQLite profile identity mismatch");
-      const owned = inspection.prepare("SELECT owner_epoch FROM sessions WHERE owner_epoch IS NOT NULL").all();
+      const owned = inspection.prepare("SELECT owner_epoch FROM threads WHERE owner_epoch IS NOT NULL").all();
       if (owned.some((row) => !recoveryEpochs?.includes(String(row.owner_epoch)))) throw new Error("Catalog contains unresolved live ownership; recovery required");
     }
   } finally { inspection.close(); }
@@ -375,10 +375,10 @@ export async function openStorage(root: string, mutating: () => void, recoveryEp
     if (version === 0) {
       db.exec(`BEGIN IMMEDIATE;
         CREATE TABLE profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1), host_id TEXT NOT NULL);
-        CREATE TABLE sessions(id TEXT PRIMARY KEY, pi_id TEXT NOT NULL UNIQUE, owner_epoch TEXT, metadata TEXT NOT NULL);
-        CREATE TABLE queue(session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, position INTEGER NOT NULL, charge INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY(session_id,id), UNIQUE(session_id,position));
-        CREATE TABLE commands(seq INTEGER PRIMARY KEY, epoch TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT REFERENCES sessions(id), fingerprint TEXT NOT NULL, status TEXT NOT NULL, operation TEXT NOT NULL, reserved_bytes INTEGER NOT NULL, receipt TEXT NOT NULL, UNIQUE(epoch,id));
-        CREATE INDEX commands_recent ON commands(session_id,seq DESC);
+        CREATE TABLE threads(id TEXT PRIMARY KEY, pi_id TEXT NOT NULL UNIQUE, owner_epoch TEXT, metadata TEXT NOT NULL);
+        CREATE TABLE queue(thread_id TEXT NOT NULL REFERENCES threads(id), id TEXT NOT NULL, position INTEGER NOT NULL, charge INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY(thread_id,id), UNIQUE(thread_id,position));
+        CREATE TABLE commands(seq INTEGER PRIMARY KEY, epoch TEXT NOT NULL, id TEXT NOT NULL, thread_id TEXT REFERENCES threads(id), fingerprint TEXT NOT NULL, status TEXT NOT NULL, operation TEXT NOT NULL, reserved_bytes INTEGER NOT NULL, receipt TEXT NOT NULL, UNIQUE(epoch,id));
+        CREATE INDEX commands_recent ON commands(thread_id,seq DESC);
         CREATE INDEX commands_pending ON commands(status) WHERE status='accepted';
         CREATE TABLE recovery(command_seq INTEGER PRIMARY KEY REFERENCES commands(seq), payload TEXT NOT NULL);
         PRAGMA user_version=${DATABASE_VERSION};`);

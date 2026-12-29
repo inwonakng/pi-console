@@ -51,7 +51,7 @@ function M.update_input_sidebar(ctx)
 	if not state.input_win then
 		return
 	end
-	local highlight = state.session_id and input_sidebar_highlight(state.access_mode) or "NvpiInputSidebarUnknown"
+	local highlight = state.thread_id and input_sidebar_highlight(state.access_mode) or "NvpiInputSidebarUnknown"
 	for _, win in ipairs(vim.api.nvim_list_wins()) do
 		if buffer.window_matches(win, state.input_buf) then
 			vim.api.nvim_set_option_value("fillchars", "stl: ,stlnc: ,eob:▌,vert: ", { win = win })
@@ -132,7 +132,7 @@ function M.show_transcript(ctx)
 		state.input_win = nil
 	end
 	M.apply_transcript_window_options(ctx, win)
-	ctx.session.setup_keymaps()
+	ctx.thread.setup_keymaps()
 	ctx.transcript.refresh_ui()
 	return recreated
 end
@@ -150,7 +150,7 @@ function M.show_input(ctx)
 		state.transcript_win = nil
 	end
 	M.apply_input_window_options(ctx, win)
-	ctx.session.setup_keymaps()
+	ctx.thread.setup_keymaps()
 	return recreated
 end
 
@@ -177,7 +177,7 @@ function M.open(ctx)
 	M.apply_input_window_options(ctx, state.input_win)
 
 	ctx.transcript.refresh_ui()
-	ctx.session.setup_keymaps()
+	ctx.thread.setup_keymaps()
 	return true
 end
 

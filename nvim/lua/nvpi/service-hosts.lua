@@ -25,14 +25,14 @@ local function host_label(host)
 	local endpoint = host.remote or host.service_remote or host.root or host.service_root
 	return (host.alias or "Saved host") .. (endpoint and (" (" .. endpoint .. ")") or "")
 end
-local function session_title(row)
-	return type(row.name) == "string" and row.name:match("%S") and row.name or "Untitled session"
+local function thread_title(row)
+	return type(row.name) == "string" and row.name:match("%S") and row.name or "Untitled thread"
 end
-local function session_label(host, session_id)
+local function thread_label(host, thread_id)
 	for _, row in ipairs(host and host.rows or {}) do
-		if row.id == session_id then return session_title(row) end
+		if row.id == thread_id then return thread_title(row) end
 	end
-	return "Conversation"
+	return "Thread"
 end
 -- The default order of projects, the same as in the web UI.
 local function by_name(projects)
@@ -47,8 +47,8 @@ local function outcome_label(receipt)
 	local lines = { receipt.status or "unknown" }
 	if receipt.error then table.insert(lines, receipt.error.message) end
 	local result = receipt.result or {}
-	if result.archived ~= nil then table.insert(lines, result.archived and "Conversation archived" or "Conversation unarchived") end
-	if result.deleted then table.insert(lines, "Conversation deleted") end
+	if result.archived ~= nil then table.insert(lines, result.archived and "Thread archived" or "Thread unarchived") end
+	if result.deleted then table.insert(lines, "Thread deleted") end
 	if result.mode then table.insert(lines, "Mode: " .. result.mode) end
 	if result.enabled ~= nil then table.insert(lines, result.enabled and "Enabled" or "Disabled") end
 	if result.changed ~= nil then table.insert(lines, result.changed and "Changed" or "Unchanged") end
@@ -164,7 +164,7 @@ local function flush_cache(host)
 			end
 			rows[index] = row
 		end
-		data[host.host_id] = { sessions = rows, projects = host.projects }
+		data[host.host_id] = { threads = rows, projects = host.projects }
 		return true
 	end)
 	host.cache_dirty = not ok
@@ -174,11 +174,11 @@ local function cache(host, result)
 	local desktop = not host.remote and result.desktopNotifications or nil
 	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
 	host.desktop_notifications = desktop
-	host.rows, host.cache_dirty = result.sessions, true
+	host.rows, host.cache_dirty = result.threads, true
 	host.projects = M.supports(host, "projects.hub") and by_name(result.projects or {}) or nil
 	host.projects_from = host.connection
 	for _, row in ipairs(host.rows) do
-		require("nvpi.logs").worker_failure(host.host_id, host.alias, row.id, row.lastFailure,
+		require("nvpi.logs").thread_failure(host.host_id, host.alias, row.id, row.lastFailure,
 			row.live and row.live.phase)
 	end
 	flush_cache(host)
@@ -191,7 +191,7 @@ local function stop(host)
 	local waiters = host.waiters or {}; host.waiters = nil
 	for _, callback in ipairs(waiters) do callback(false) end
 end
--- Discovery transport failure says nothing about the independent conversation bridge.
+-- Discovery transport failure says nothing about the independent thread bridge.
 -- Only registry changes and deliberate host actions revoke that attachment.
 local function detach_frontend(host, reason)
 	local frontend = package.loaded["nvpi.service-frontend"]
@@ -320,7 +320,7 @@ local function check_version(host)
 	host.warned_commit = nil
 	if commit == frontend then return end
 	if not update_job and frontend_installed(commit) then
-		-- Conversations wait for their own host to finish restarting.
+		-- Threads wait for their own host to finish restarting.
 		local own_host = require("nvpi.service-frontend").config.expected_host
 		if own_host and own_host ~= host.host_id then return end
 		host.warned_commit = commit
@@ -349,7 +349,7 @@ local function connect(host)
 		if host.connection ~= connection then return end
 		if record.type == "hello" then
 			local hello = record.result
-			if not vim.tbl_contains(hello.capabilities or {}, "sessions.subscribe") then
+			if not vim.tbl_contains(hello.capabilities or {}, "threads.subscribe") then
 				host.error = "Incompatible discovery protocol"; host.retry_at = vim.uv.now() + 30000; stop(host); return
 			end
 			host.pending_identity = hello.hostId
@@ -373,13 +373,13 @@ local function connect(host)
 				local waiters = host.waiters or {}; host.waiters = nil
 				for _, callback in ipairs(waiters) do callback(true) end
 				if host.connection ~= connection then return end
-				connection.request("sessions.subscribe", {}, function(ok, result)
+				connection.request("threads.subscribe", {}, function(ok, result)
 					if host.connection ~= connection then return end
 					if ok and result.hostId == host.host_id and result.serviceEpoch == hello.serviceEpoch then
 						cache(host, result)
 						check_version(host)
 						M.maybe_prompt_archive(host.host_id)
-					else host.error = result.message or "Invalid session summaries"; host.retry_at = vim.uv.now() + 30000; stop(host) end
+					else host.error = result.message or "Invalid thread summaries"; host.retry_at = vim.uv.now() + 30000; stop(host) end
 				end)
 			end
 			accept_hello()
@@ -458,7 +458,7 @@ function M.refresh()
 			local saved_host = loaded and type(data) == "table" and data[target.host_id]
 			if type(saved_host) ~= "table" then saved_host = {} end
 			-- Older discovery files stored only an array of rows for each host.
-			host.rows = type(saved_host.sessions) == "table" and saved_host.sessions or saved_host
+			host.rows = type(saved_host.threads) == "table" and saved_host.threads or saved_host
 			host.projects = type(saved_host.projects) == "table" and by_name(saved_host.projects) or nil
 			hosts[target.key] = host
 		end
@@ -502,24 +502,24 @@ local function notification_service(identity)
 	local host = M.find(identity)
 	return host and not host.remote and host or hosts["local"]
 end
-function M.notification_status(identity, session_id)
-	if not identity or not session_id then return nil end
+function M.notification_status(identity, thread_id)
+	if not identity or not thread_id then return nil end
 	local service = notification_service(identity)
 	local prefs = service and service.connected and service.desktop_notifications
 	if not prefs then return nil end
-	local enabled = prefs.overrides[identity .. ":" .. session_id]
+	local enabled = prefs.overrides[identity .. ":" .. thread_id]
 	if enabled == nil then enabled = prefs.defaultEnabled end
 	return enabled and "notify on" or "notify off"
 end
-function M.toggle_notifications(identity, session_id)
-	if not identity or not session_id then return nil, "No session to notify about" end
+function M.toggle_notifications(identity, thread_id)
+	if not identity or not thread_id then return nil, "No thread to notify about" end
 	M.start()
 	local service = notification_service(identity)
 	if not service or not service.connected then return nil, "Local notification service disconnected" end
 	if not vim.tbl_contains(service.hello.capabilities or {}, "notifications.desktop.toggle") then
 		return nil, "Update and restart the local notification service"
 	end
-	service.connection.request("notifications.desktop.toggle", { hostId = identity, sessionId = session_id }, function(ok, result)
+	service.connection.request("notifications.desktop.toggle", { hostId = identity, threadId = thread_id }, function(ok, result)
 		if ok then notify(result.enabled and "Desktop notifications on" or "Desktop notifications off")
 		else notify(result.message or "Could not change desktop notifications") end
 	end)
@@ -590,7 +590,7 @@ function M.project(id)
 	end
 end
 
--- The project if new sessions can start in it, else nil and the reason. Without current
+-- The project if new threads can start in it, else nil and the reason. Without current
 -- rows from the hub it is kept; the hub itself then refuses it.
 function M.startable_project(id)
 	local hub = id and hub_host()
@@ -607,15 +607,15 @@ local navigations = 0
 function M.still_here()
 	navigations = navigations + 1
 	local mine, frontend = navigations, require("nvpi.service-frontend")
-	local same_conversation = frontend.config.role == "conversation" and frontend.selection_check()
-	return function() return navigations == mine and (not same_conversation or same_conversation()) end
+	local same_thread = frontend.config.role == "thread" and frontend.selection_check()
+	return function() return navigations == mine and (not same_thread or same_thread()) end
 end
 
 -- Current status of a project's coordinator, or nil while it is not running.
 function M.coordinator_status(project)
 	local hub = hub_host()
-	for _, row in ipairs(hub and hub.connected and project.coordinatorSessionId and hub.rows or {}) do
-		if row.id == project.coordinatorSessionId then return row.live and (row.live.status or "Idle") end
+	for _, row in ipairs(hub and hub.connected and project.coordinatorThreadId and hub.rows or {}) do
+		if row.id == project.coordinatorThreadId then return row.live and (row.live.status or "Idle") end
 	end
 end
 
@@ -637,13 +637,13 @@ function M.hub_request(method, payload, callback)
 end
 
 function M.organize(payload, entry, on_success)
-	if not entry.session_id then return nil, "Wait for the session to be created first" end
+	if not entry.thread_id then return nil, "Wait for the thread to be created first" end
 	local host = M.find(entry.host_id)
-	if not host or not host.connected then return nil, "Host disconnected; cached sessions cannot be changed" end
+	if not host or not host.connected then return nil, "Host disconnected; cached threads cannot be changed" end
 	if not M.supports(host, payload.action == "project" and "projects" or "host.organize") then
 		return nil, host_label(host) .. ": update this host first; it does not support this"
 	end
-	payload = vim.tbl_extend("force", payload, { sessionId = entry.session_id, serviceEpoch = host.hello.serviceEpoch })
+	payload = vim.tbl_extend("force", payload, { threadId = entry.thread_id, serviceEpoch = host.hello.serviceEpoch })
 	host.connection.request("host.organize", payload, function(ok, result)
 		if not ok then tell(host_label(host) .. ": " .. result.message)
 		elseif on_success then on_success() end
@@ -651,8 +651,8 @@ function M.organize(payload, entry, on_success)
 	return true
 end
 
--- Workers in spawn order: the orchestrator's run record plus the worker's own
--- session row (status, directory, controller) and its team color.
+-- Subagents in spawn order: the parent thread's run record plus the subagent's own
+-- thread row (status, directory, controller) and its team color.
 function M.team_members(identity, parent_id)
 	local host = M.find(identity)
 	local runs, rows, members = {}, {}, {}
@@ -660,15 +660,15 @@ function M.team_members(identity, parent_id)
 		if row.id == parent_id and row.live then
 			for _, run in ipairs(row.live.subagentRuns or {}) do runs[run.runId] = run end
 		end
-		if row.parentSessionId == parent_id then table.insert(rows, row) end
+		if row.parentThreadId == parent_id then table.insert(rows, row) end
 	end
 	table.sort(rows, function(a, b) return (a.createdAt or "") < (b.createdAt or "") end)
 	for index, row in ipairs(rows) do
 		local member = vim.tbl_extend("force", { runId = row.id, slug = row.name, status = "Stopped" }, runs[row.id] or {})
-		member.session_status = host.connected and (row.live and (row.live.status or "Idle") or "Stopped") or "Unknown"
+		member.thread_status = host.connected and (row.live and (row.live.status or "Idle") or "Stopped") or "Unknown"
 		member.cwd = row.live and row.live.cwd or row.cwd
 		member.controller = row.live and row.live.controller
-		member.color = require("nvpi.team-colors").worker(index)
+		member.color = require("nvpi.team-colors").subagent(index)
 		table.insert(members, member)
 	end
 	return members
@@ -681,19 +681,19 @@ local function list_entries(attachments)
 	for _, identity in ipairs(identities) do
 		local host = owners[identity]
 		for _, row in ipairs(host.rows) do
-			if not row.parentSessionId and row.role ~= "coordinator" and not row.archived and (row.live or row.pinned) then
+			if not row.parentThreadId and row.role ~= "coordinator" and not row.archived and (row.live or row.pinned) then
 				local id = vim.json.encode({ identity, row.id })
 				local live, focused = host.connected and row.live or {}
 				for _, pane in ipairs(attachments) do
-					if pane.host_id == identity and pane.session_id == row.id then
+					if pane.host_id == identity and pane.thread_id == row.id then
 						focused = math.max(focused or 0, pane.last_focused_at or 0)
 					end
 				end
 				local members = M.team_members(identity, row.id)
-				table.insert(entries, { id = id, host_id = identity, session_id = row.id, host_name = host.alias,
+				table.insert(entries, { id = id, host_id = identity, thread_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
 					project_id = row.projectId, check = row.check, branches = row.branches, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
-					title = session_title(row), cwd = row.cwd,
+					title = thread_title(row), cwd = row.cwd,
 					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
 					subagent_runs = members,
@@ -705,16 +705,16 @@ local function list_entries(attachments)
 			end
 		end
 	end
-	-- An empty frontend has a pane identity, never a fabricated owner session ID.
+	-- An empty frontend has a pane identity, never a fabricated owner thread ID.
 	for _, pane in ipairs(attachments) do
-		if pane.frontend_attachment and not pane.session_id then
+		if pane.frontend_attachment and not pane.thread_id then
 			local host = M.find(pane.host_id)
 			local entry = vim.deepcopy(pane)
 			entry.id = "pane:" .. pane.id
 			entry.frontend_pane, entry.project_id = pane.id, pane.intended_project
 			entry.host_name = host and host.alias or "Unconnected frontend"
 			entry.location = host and host.alias or pane.location
-			entry.is_new_session = true
+			entry.is_new_thread = true
 			table.insert(entries, entry)
 		end
 	end
@@ -747,14 +747,14 @@ end
 function M.target(host)
 	return { service_root = host.root, service_remote = host.remote, expected_host = host.host_id }
 end
-local function launch_conversation(host, session_id, cwd, project_id)
+local function launch_thread(host, thread_id, cwd, project_id)
 	local config = require("nvpi.service-frontend").config
 	local function add_sidebar(pane)
 		mux.ensure_sidebar(config.launcher, pane, function(ok, err)
-			if not ok then notify("Conversation opened without its sidebar: " .. err) end
+			if not ok then notify("Thread opened without its sidebar: " .. err) end
 		end)
 	end
-	return mux.launch_service(config.launcher, M.target(host), session_id, cwd, project_id,
+	return mux.launch_service(config.launcher, M.target(host), thread_id, cwd, project_id,
 		{ on_open = config.role == "sidebar" and add_sidebar or nil })
 end
 function M.open(entry, in_place)
@@ -764,23 +764,23 @@ function M.open(entry, in_place)
 	if not host or not host.connected then return nil, "Host disconnected; cached rows cannot be attached or mutated" end
 	local resume = entry.status == "Stopped"
 	for _, row in ipairs(host.rows or {}) do
-		if row.id == entry.session_id then
-			if row.archived and not entry.resumed then notify("Conversation is archived on " .. host.alias .. "; explicitly unarchive it in :NvpiSessions before resuming."); return true end
+		if row.id == entry.thread_id then
+			if row.archived and not entry.resumed then notify("Thread is archived on " .. host.alias .. "; explicitly unarchive it in :NvpiThreads before resuming."); return true end
 			-- Picker rows can predate the overview's current live summary.
 			if row.live then resume = false end
 		end
 	end
 	local frontend = require("nvpi.service-frontend")
-	if in_place == nil then in_place = frontend.config.role == "conversation" end
+	if in_place == nil then in_place = frontend.config.role == "thread" end
 	if in_place then
-		frontend.select_owner(M.target(host), entry.session_id, resume)
+		frontend.select_owner(M.target(host), entry.thread_id, resume)
 		return true
 	end
-	if not mux.available() then return nil, "Opening a conversation from this view requires a supported terminal multiplexer" end
+	if not mux.available() then return nil, "Opening a thread from this view requires a supported terminal multiplexer" end
 	local panes, err = mux.list()
 	if not panes then return nil, err end
 	for _, pane in ipairs(panes) do
-		if pane.host_id == entry.host_id and pane.session_id == entry.session_id then
+		if pane.host_id == entry.host_id and pane.thread_id == entry.thread_id then
 			-- A reserved pane is already launching with --resume.
 			if not pane.is_starting then
 				local requested, failure, code = mux.resume_frontend(pane)
@@ -792,7 +792,7 @@ function M.open(entry, in_place)
 			return mux.focus(pane.id)
 		end
 	end
-	return launch_conversation(host, entry.session_id)
+	return launch_thread(host, entry.thread_id)
 end
 -- Opening a project opens its coordinator, which the hub creates or resumes first.
 function M.open_project(id)
@@ -806,7 +806,7 @@ function M.open_project(id)
 		if not wanted() then return end
 		if not ok then return tell(result.message) end
 		-- The hub's summaries can still show the coordinator as archived or stopped.
-		local function open() return M.open({ host_id = hub.host_id, session_id = result.sessionId, status = "Idle", resumed = true }) end
+		local function open() return M.open({ host_id = hub.host_id, thread_id = result.threadId, status = "Idle", resumed = true }) end
 		local opened, err
 		if as_client then opened, err = as_client(open) else opened, err = open() end
 		if not opened then tell(err) end
@@ -818,7 +818,7 @@ local function saved_request(host, envelope, callback)
 	-- Persist intent before delivery. Recovery only looks up this exact ID.
 	local ok, err = store.update("saved-requests", vim.empty_dict(), function(data)
 		for _, item in pairs(data) do
-			if item.host_id == host.host_id and item.envelope.payload.sessionId == envelope.payload.sessionId
+			if item.host_id == host.host_id and item.envelope.payload.threadId == envelope.payload.threadId
 				and not item.reviewed and (not item.receipt or item.receipt.status == "accepted" or item.receipt.status == "unknown" or item.receipt.status == "uncertain") then
 				return nil, "The original request may already have run. Inspect :NvpiSavedOperations before authorizing new work."
 			end
@@ -827,7 +827,7 @@ local function saved_request(host, envelope, callback)
 		return true
 	end)
 	if not ok then
-		notify("Saved-session request was not sent: " .. tostring(err))
+		notify("Saved-thread request was not sent: " .. tostring(err))
 		if callback then callback({ status = "not_sent", error = { message = tostring(err) } }) end
 		return
 	end
@@ -842,7 +842,7 @@ local function saved_request(host, envelope, callback)
 			notify(envelope.operation .. ": " .. receipt.status .. (receipt.error and ("\n" .. receipt.error.message) or ""))
 			if callback then callback(receipt) end
 		else
-			notify("Saved-session request outcome unknown. " .. tostring(receipt.message or "Disconnected") .. " Inspect :NvpiSavedOperations.")
+			notify("Saved-thread request outcome unknown. " .. tostring(receipt.message or "Disconnected") .. " Inspect :NvpiSavedOperations.")
 			if callback then callback({ status = "unknown", error = { message = receipt.message or "Disconnected; inspect :NvpiSavedOperations" } }) end
 		end
 	end)
@@ -851,9 +851,9 @@ function M.saved_operations()
 	M.start()
 	local data = store.load("saved-requests", vim.empty_dict())
 	local entries = vim.tbl_values(data)
-	vim.ui.select(entries, { prompt = "Check saved-session requests", format_item = function(item)
+	vim.ui.select(entries, { prompt = "Check saved-thread requests", format_item = function(item)
 		local host = M.find(item.host_id)
-		return host_label(host or item.target or {}) .. " | " .. session_label(host, item.envelope.payload.sessionId)
+		return host_label(host or item.target or {}) .. " | " .. thread_label(host, item.envelope.payload.threadId)
 			.. " | " .. item.envelope.operation .. " | " .. (item.receipt and item.receipt.status or "unknown")
 	end }, function(item)
 		if not item then return end
@@ -866,10 +866,10 @@ function M.saved_operations()
 					if records[key] then records[key].receipt = receipt end
 					return true
 				end)
-				require("nvpi.logs").notify(item.envelope.operation .. ": " .. outcome_label(receipt), vim.log.levels.INFO, { title = "Saved-session outcome" })
+				require("nvpi.logs").notify(item.envelope.operation .. ": " .. outcome_label(receipt), vim.log.levels.INFO, { title = "Saved-thread outcome" })
 				if receipt.status == "unknown" or receipt.status == "uncertain" then
-					vim.ui.select({ "Allow a new saved-session request", "Keep protected" }, { prompt = "Original work may have partially or fully run. Inspect the session/workspace state on that host first." }, function(choice)
-						if choice ~= "Allow a new saved-session request" then return end
+					vim.ui.select({ "Allow a new saved-thread request", "Keep protected" }, { prompt = "Original work may have partially or fully run. Inspect the thread/workspace state on that host first." }, function(choice)
+						if choice ~= "Allow a new saved-thread request" then return end
 						local saved, err = store.update("saved-requests", vim.empty_dict(), function(records)
 							local entry = records[item.host_id .. "/" .. item.envelope.id]
 							if entry then entry.reviewed = true end
@@ -906,12 +906,12 @@ local function saved_actions(host, rows, operation, archived, done)
 		return complete
 	end
 	local verb = operation == "host.archive" and (archived and "Archive" or "Unarchive") or "Delete"
-	local function failed(row, message) table.insert(failures, session_title(row) .. ": " .. tostring(message)) end
+	local function failed(row, message) table.insert(failures, thread_title(row) .. ": " .. tostring(message)) end
 	local function finish()
 		require("nvpi.logs").notify(verb .. ": " .. succeeded .. " completed, " .. #failures .. " skipped/failed"
 			.. (#failures > 0 and ("\n" .. table.concat(failures, "\n")) or "")
-			.. (background and #failures > 0 and "\nReopen the picker to refresh failed/skipped sessions; inspect :NvpiSavedOperations for uncertain outcomes." or ""),
-			#failures > 0 and vim.log.levels.WARN or vim.log.levels.INFO, { title = "nvpi sessions" })
+			.. (background and #failures > 0 and "\nReopen the picker to refresh failed/skipped threads; inspect :NvpiSavedOperations for uncertain outcomes." or ""),
+			#failures > 0 and vim.log.levels.WARN or vim.log.levels.INFO, { title = "nvpi threads" })
 		if not background and done then done() end
 	end
 	local function confirm()
@@ -920,9 +920,9 @@ local function saved_actions(host, rows, operation, archived, done)
 			finish(); return
 		end
 		if #allowed == 0 then finish(); return end
-		local lines = { verb .. " " .. #allowed .. " conversations (" .. #allowed .. " files) on " .. host_label(host) .. "?" }
+		local lines = { verb .. " " .. #allowed .. " threads (" .. #allowed .. " files) on " .. host_label(host) .. "?" }
 		for _, item in ipairs(allowed) do
-			table.insert(lines, session_title(item.row) .. (item.row.cwd and (" | " .. item.row.cwd) or ""))
+			table.insert(lines, thread_title(item.row) .. (item.row.cwd and (" | " .. item.row.cwd) or ""))
 			local preview = item.preview
 			if operation == "host.delete" then
 				table.insert(lines, preview.mode == "trash" and "Move to trash on this host" or "PERMANENT deletion")
@@ -959,7 +959,7 @@ local function saved_actions(host, rows, operation, archived, done)
 					end
 					finish(); return
 				end
-				local payload = { sessionId = item.row.id, expectedVersion = item.preview.version, confirmed = true }
+				local payload = { threadId = item.row.id, expectedVersion = item.preview.version, confirmed = true }
 				if operation == "host.archive" then payload.archived = archived else payload.mode = item.preview.mode end
 				local complete = watch(function(ok, receipt)
 					pending_deletions[pending_key(item.row)] = nil
@@ -993,20 +993,20 @@ local function saved_actions(host, rows, operation, archived, done)
 		local complete = watch(function(ok, result)
 			local by_id = {}
 			if ok and current() then
-				for _, entry in ipairs(result.sessions or {}) do by_id[entry.sessionId] = entry end
+				for _, entry in ipairs(result.threads or {}) do by_id[entry.threadId] = entry end
 			end
 			for _, row in ipairs(batch) do
 				local entry = by_id[row.id]
 				local data = entry and entry.preview
 				if not ok then failed(row, result.message)
-				elseif not data then failed(row, entry and entry.error and entry.error.message or "Saved-session preview unavailable; select it again")
-				elseif operation == "host.archive" and data.archiveBlocked then failed(row, "Linked workspace protects this session from archival")
+				elseif not data then failed(row, entry and entry.error and entry.error.message or "Saved-thread preview unavailable; select it again")
+				elseif operation == "host.archive" and data.archiveBlocked then failed(row, "Linked workspace protects this thread from archival")
 				elseif operation == "host.archive" and data.archived == archived then failed(row, "Archive state already changed; select it again")
 				else table.insert(allowed, { row = row, preview = data }) end
 			end
 			preview(next_index)
 		end)
-		connection.request("host.saved", { serviceEpoch = epoch, sessionIds = ids }, complete)
+		connection.request("host.saved", { serviceEpoch = epoch, threadIds = ids }, complete)
 	end
 	preview(1)
 end
@@ -1030,7 +1030,7 @@ function M.history_picker(identity, opts)
 			for _, item in pairs(store.load("saved-requests", vim.empty_dict())) do
 				if item.envelope.operation == "host.delete" and (item.receipt and item.receipt.status == "completed"
 					or not item.reviewed and (not item.receipt or item.receipt.status == "accepted" or item.receipt.status == "unknown" or item.receipt.status == "uncertain")) then
-					protected[item.host_id .. "/" .. item.envelope.payload.sessionId] = true
+					protected[item.host_id .. "/" .. item.envelope.payload.threadId] = true
 				end
 			end
 			rows = vim.tbl_filter(function(row) return not protected[owners[row].host.host_id .. "/" .. row.id] end, rows)
@@ -1051,7 +1051,7 @@ function M.history_picker(identity, opts)
 					local owner = ordered[index]
 					if not owner then reopen(); return end
 					if not owner.current() then
-						notify(host_label(owner.host) .. ": host connection changed; selected sessions were skipped")
+						notify(host_label(owner.host) .. ": host connection changed; selected threads were skipped")
 						next_host(index + 1); return
 					end
 					saved_actions(owner.host, groups[owner], operation, not opts.archived, function() next_host(index + 1) end)
@@ -1061,7 +1061,7 @@ function M.history_picker(identity, opts)
 			require("nvpi.history-picker").pick(label, rows, owners, function(row)
 				local timestamp = tostring(row.lastActivityAt or row.createdAt or "Unknown time"):gsub("T", " "):gsub("%.%d+Z$", " UTC")
 				return timestamp .. " | " .. (all and (owners[row].host.alias .. " | ") or "")
-					.. session_title(row) .. (row.cwd and (" | " .. row.cwd) or "") .. " | " .. row.id .. " (" .. (row.live and row.live.status or "Stopped") .. ")"
+					.. thread_title(row) .. (row.cwd and (" | " .. row.cwd) or "") .. " | " .. row.id .. " (" .. (row.live and row.live.status or "Stopped") .. ")"
 			end, function(chosen, preview_opts)
 				if #chosen == 0 then return end
 				if not opts.archived then
@@ -1071,16 +1071,16 @@ function M.history_picker(identity, opts)
 						for _, row in ipairs(chosen) do
 							local owner = owners[row]
 							if owner.current() then
-								local ok, err = M.open({ host_id = owner.host.host_id, session_id = row.id,
+								local ok, err = M.open({ host_id = owner.host.host_id, thread_id = row.id,
 									status = row.live and "Idle" or "Stopped" }, in_place)
 								if not ok then notify(err) end
-							else notify(host_label(owner.host) .. ": host connection changed; session was not opened") end
+							else notify(host_label(owner.host) .. ": host connection changed; thread was not opened") end
 						end
 					end
 					if #chosen == 1 then open(); return end
-					local lines = { "Resume/open " .. #chosen .. " conversations on " .. label .. "?" }
+					local lines = { "Resume/open " .. #chosen .. " threads on " .. label .. "?" }
 					for _, row in ipairs(chosen) do
-						table.insert(lines, host_label(owners[row].host) .. " | " .. session_title(row) .. (row.cwd and (" | " .. row.cwd) or ""))
+						table.insert(lines, host_label(owners[row].host) .. " | " .. thread_title(row) .. (row.cwd and (" | " .. row.cwd) or ""))
 					end
 					vim.ui.select({ "Resume", "Cancel" }, { prompt = table.concat(lines, "\n") }, function(choice)
 						if choice == "Resume" then open() end
@@ -1088,7 +1088,7 @@ function M.history_picker(identity, opts)
 					return
 				end
 				local select_opts = vim.tbl_extend("force", preview_opts, {
-					prompt = "Archived conversations on " .. label .. ": " .. #chosen .. " selected",
+					prompt = "Archived threads on " .. label .. ": " .. #chosen .. " selected",
 				})
 				vim.ui.select({ "Unarchive", "Delete" }, select_opts, function(action)
 					if action then mutate(chosen, action == "Delete" and "host.delete" or "host.archive") end
@@ -1096,7 +1096,7 @@ function M.history_picker(identity, opts)
 			end, { archived = opts.archived, select_all = opts.select_all,
 				on_archive = function(chosen) mutate(chosen, "host.archive") end,
 				on_delete = function(chosen) mutate(chosen, "host.delete") end,
-				on_toggle_view = function() reopen({ archived = not opts.archived, session_ids = false, select_all = false }) end })
+				on_toggle_view = function() reopen({ archived = not opts.archived, thread_ids = false, select_all = false }) end })
 		end
 		local requests = {}
 		for _, host in ipairs(targets) do
@@ -1110,8 +1110,8 @@ function M.history_picker(identity, opts)
 				if not current() then notify(host_label(host) .. ": host connection changed; search results were skipped")
 				elseif not ok then notify(host_label(host) .. ": " .. result.message)
 				else
-					for _, row in ipairs(result.sessions) do
-						if not row.parentSessionId and row.role ~= "coordinator" and not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.session_ids or opts.session_ids[row.id])
+					for _, row in ipairs(result.threads) do
+						if not row.parentThreadId and row.role ~= "coordinator" and not row.deleted and (row.archived == true) == (opts.archived == true) and (not opts.thread_ids or opts.thread_ids[row.id])
 							and (not project_id or (known_project and row.projectId == project_id or not known_project and not M.project(row.projectId))) then
 							table.insert(rows, row); owners[row] = owner
 						end
@@ -1121,7 +1121,7 @@ function M.history_picker(identity, opts)
 				if pending == 0 then show() end
 			end
 			table.insert(requests, function() if not current() then complete(false) end end)
-			connection.request("sessions", {}, complete)
+			connection.request("threads", {}, complete)
 		end
 		-- Deliberate disconnects discard transport callbacks; do not hold up other hosts.
 		local function check_connections()
@@ -1152,21 +1152,21 @@ function M.maybe_prompt_archive(identity)
 	if not ok then notify(config); return end
 	if config == vim.NIL then config = {} end
 	if type(config) ~= "table" then notify("The hosts file must be a mapping"); return end
-	local days = type(config["session-picker"]) == "table" and config["session-picker"]["archive-after-days"] or 180
-	if type(days) ~= "number" or days <= 0 or days % 1 ~= 0 then notify("session-picker.archive-after-days must be a positive integer"); return end
+	local days = type(config["thread-picker"]) == "table" and config["thread-picker"]["archive-after-days"] or 180
+	if type(days) ~= "number" or days <= 0 or days % 1 ~= 0 then notify("thread-picker.archive-after-days must be a positive integer"); return end
 	local loaded, reminders = pcall(store.load, "archive-reminders", vim.empty_dict())
 	if not loaded then notify(reminders); return end
 	local now = os.time()
 	if type(reminders[identity]) == "number" and now - reminders[identity] < 30 * 86400 then reminder_checked[identity] = true; return end
 	local connection, epoch = host.connection, host.hello.serviceEpoch
-	connection.request("sessions", {}, function(success, result)
+	connection.request("threads", {}, function(success, result)
 		if not host.connected or host.connection ~= connection or host.hello.serviceEpoch ~= epoch then return end
 		if not success then notify(result.message); return end
 		reminder_checked[identity] = true
 		local cutoff, stale, count = os.date("!%Y-%m-%dT%H:%M:%S", now - days * 86400), {}, 0
-		for _, row in ipairs(result.sessions) do
+		for _, row in ipairs(result.threads) do
 			local timestamp = row.lastActivityAt or row.createdAt
-			if not row.parentSessionId and row.role ~= "coordinator" and not row.deleted and not row.archived and not row.live and type(timestamp) == "string" and timestamp < cutoff then
+			if not row.parentThreadId and row.role ~= "coordinator" and not row.deleted and not row.archived and not row.live and type(timestamp) == "string" and timestamp < cutoff then
 				stale[row.id], count = true, count + 1
 			end
 		end
@@ -1181,9 +1181,9 @@ function M.maybe_prompt_archive(identity)
 		end)
 		if not saved then notify("Could not save archive reminder: " .. tostring(err)); return end
 		if not should_prompt then return end
-		vim.ui.select({ "Review sessions", "Not now" }, { prompt = "Review " .. count .. " sessions on " .. host_label(host) .. " inactive for over " .. days .. " days for archiving?" }, function(choice)
-			if choice == "Review sessions" and host.connected and host.connection == connection and host.hello.serviceEpoch == epoch then
-				M.history_picker(identity, { session_ids = stale, select_all = true })
+		vim.ui.select({ "Review threads", "Not now" }, { prompt = "Review " .. count .. " threads on " .. host_label(host) .. " inactive for over " .. days .. " days for archiving?" }, function(choice)
+			if choice == "Review threads" and host.connected and host.connection == connection and host.hello.serviceEpoch == epoch then
+				M.history_picker(identity, { thread_ids = stale, select_all = true })
 			end
 		end)
 	end, true) -- Background archive reminder.
@@ -1224,7 +1224,7 @@ local function pick_directory(host, project, connection, browse, done)
 		end)
 	end)
 end
-function M.new_conversation(project_id)
+function M.new_thread(project_id)
 	local project = M.project(project_id)
 	if project and project.error then return tell("Project " .. project.id .. " can't take new threads: " .. project.error) end
 	if project and project.archived then return tell("Project " .. project.name .. " is archived; unarchive it first") end
@@ -1238,18 +1238,18 @@ function M.new_conversation(project_id)
 		local epoch = host.hello.serviceEpoch
 		local function current() return host.connected and host.connection == connection and host.hello.serviceEpoch == epoch end
 		local function launch(cwd)
-			if not wanted() then return tell("Something else was opened meanwhile; no conversation was started") end
-			if not current() then return tell("Host connection changed; no conversation was started") end
-			local opened, err = launch_conversation(host, nil, cwd, project and project.id)
+			if not wanted() then return tell("Something else was opened meanwhile; no thread was started") end
+			if not current() then return tell("Host connection changed; no thread was started") end
+			local opened, err = launch_thread(host, nil, cwd, project and project.id)
 			if not opened then tell(err) end
 		end
 		local function browse()
-			if not current() then return tell("Host connection changed; no conversation was started") end
-			connection.request("sessions", {}, function(ok, result)
+			if not current() then return tell("Host connection changed; no thread was started") end
+			connection.request("threads", {}, function(ok, result)
 				if not current() or not wanted() then return end
 				if not ok then return tell(result.message) end
 				directories.owner_input({ label = host.alias, key = host.host_id,
-					default = directories.default_cwd(result.sessions, project and project.id),
+					default = directories.default_cwd(result.threads, project and project.id),
 					current = current, request = function(query, callback)
 						connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
 					end }, launch)
@@ -1264,8 +1264,8 @@ function M.new_in_directory(entry)
 	local cwd = entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
 	local project_id, problem = M.startable_project(entry.project_id)
-	if problem then tell(problem .. "; the conversation starts without a project.") end
-	return launch_conversation(host, nil, cwd, project_id)
+	if problem then tell(problem .. "; the thread starts without a project.") end
+	return launch_thread(host, nil, cwd, project_id)
 end
 
 local function save_management(host_id, envelope, receipt)
@@ -1278,13 +1278,13 @@ function M.management_operations()
 	local records = store.load("management", vim.empty_dict())
 	vim.ui.select(vim.tbl_values(records), { prompt = "Management outcomes", format_item = function(item)
 		local host = M.find(item.host_id)
-		return host_label(host or {}) .. " | " .. session_label(host, item.envelope.sessionId) .. " | " .. item.envelope.operation .. " | " .. (item.receipt and item.receipt.status or "unknown")
+		return host_label(host or {}) .. " | " .. thread_label(host, item.envelope.threadId) .. " | " .. item.envelope.operation .. " | " .. (item.receipt and item.receipt.status or "unknown")
 	end }, function(item)
 		if not item then return end
 		local host = M.find(item.host_id)
 		if not host or not host.connected then notify("Connect to that host before looking up its outcome"); return end
-		host.connection.request("session.manage.status", { serviceEpoch = item.envelope.serviceEpoch,
-			sessionId = item.envelope.sessionId, commandId = item.envelope.id }, function(ok, receipt)
+		host.connection.request("thread.manage.status", { serviceEpoch = item.envelope.serviceEpoch,
+			threadId = item.envelope.threadId, commandId = item.envelope.id }, function(ok, receipt)
 			if not ok then notify(receipt.message); return end
 			local saved, err = save_management(item.host_id, item.envelope, receipt)
 			if not saved then notify(err) end
@@ -1293,9 +1293,9 @@ function M.management_operations()
 	end)
 end
 function M.manage(entry, action, argument)
-	if action == "toggle_notifications" then return M.toggle_notifications(entry.host_id, entry.session_id) end
-	if not entry.session_id then
-		if action ~= "kill" or not entry.frontend_pane then return nil, "Frontend has no session yet" end
+	if action == "toggle_notifications" then return M.toggle_notifications(entry.host_id, entry.thread_id) end
+	if not entry.thread_id then
+		if action ~= "kill" or not entry.frontend_pane then return nil, "Frontend has no thread yet" end
 		vim.ui.select({ "Close frontend", "Cancel" }, { prompt = "Close this unstarted frontend? Local drafts are preserved." }, function(choice)
 			if choice ~= "Close frontend" then return end
 			local closed, err = mux.close_frontend(entry)
@@ -1303,15 +1303,15 @@ function M.manage(entry, action, argument)
 		end)
 		return true
 	end
-	if entry.status == "Stopped" then return nil, "Session is stopped" end
+	if entry.status == "Stopped" then return nil, "Thread is stopped" end
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected; mutations disabled" end
-	if not vim.tbl_contains(host.hello.capabilities or {}, "session.manage") then return nil, "Server does not support session management" end
+	if not vim.tbl_contains(host.hello.capabilities or {}, "thread.manage") then return nil, "Server does not support thread management" end
 	local preset = action == "set_mode_preset" and argument
 	if preset then action, argument = "set_access_mode", preset.access end
 	local operations = { cycle_access_mode = "access.cycle", set_access_mode = "access.set",
 		cycle_integration_mode = "integration.cycle", set_integration_mode = "integration.set",
-		kill = "session.kill", interrupt = "turn.abort" }
+		kill = "thread.kill", interrupt = "turn.abort" }
 	local operation = operations[action]
 	if not operation then return nil, "Unsupported management action" end
 	local frontend = require("nvpi.service-frontend")
@@ -1326,11 +1326,11 @@ function M.manage(entry, action, argument)
 		elseif action == "set_access_mode" or action == "set_integration_mode" then payload = { mode = argument }
 		elseif action == "interrupt" then payload = {}
 		else payload = { confirmed = true } end
-		local envelope = { version = 1, id = uid(), sessionId = entry.session_id, serviceEpoch = entry.service_epoch,
+		local envelope = { version = 1, id = uid(), threadId = entry.thread_id, serviceEpoch = entry.service_epoch,
 			runtimeRevision = entry.runtime_revision, operation = operation, payload = payload }
 		local saved, err = save_management(entry.host_id, envelope)
 		if not saved then notify("Nothing sent: " .. tostring(err)); return end
-		connection.request("session.manage", envelope, function(ok, receipt)
+		connection.request("thread.manage", envelope, function(ok, receipt)
 			if not ok then notify(tostring(receipt.message) .. " Inspect :NvpiManagement."); return end
 			local stored, failure = save_management(entry.host_id, envelope, receipt)
 			if not stored then notify(failure) end
@@ -1344,8 +1344,8 @@ function M.manage(entry, action, argument)
 			local attempts = 0
 			local function inspect()
 				if not host.connected or host.connection ~= connection then return end
-				connection.request("session.manage.status", { serviceEpoch = envelope.serviceEpoch,
-					sessionId = envelope.sessionId, commandId = envelope.id }, function(found, outcome)
+				connection.request("thread.manage.status", { serviceEpoch = envelope.serviceEpoch,
+					threadId = envelope.threadId, commandId = envelope.id }, function(found, outcome)
 					if not found then notify("Inspect :NvpiManagement for the request outcome"); return end
 					local persisted, problem = save_management(entry.host_id, envelope, outcome)
 					if not persisted then notify(problem) end
@@ -1359,13 +1359,13 @@ function M.manage(entry, action, argument)
 		end)
 	end
 	if action == "kill" then
-		local prompt = "Stop session and close its controller?"
-		if entry.controller and not frontend.controls_session(entry) then
-			prompt = 'Session "' .. entry.title .. '" on ' .. host.alias .. ' is controlled by '
+		local prompt = "Stop thread and close its controller?"
+		if entry.controller and not frontend.controls_thread(entry) then
+			prompt = 'Thread "' .. entry.title .. '" on ' .. host.alias .. ' is controlled by '
 				.. entry.controller.label .. '. Stop it and close that controller? Active work will be interrupted; history is preserved.'
 		end
-		vim.ui.select({ "Stop session", "Cancel" }, { prompt = prompt }, function(choice)
-			if choice == "Stop session" then send() end
+		vim.ui.select({ "Stop thread", "Cancel" }, { prompt = prompt }, function(choice)
+			if choice == "Stop thread" then send() end
 		end)
 	else send() end
 	return true
@@ -1530,14 +1530,14 @@ local function edit(previous)
 		end)
 	end)
 end
--- The host of the project's newest session, else one its repositories name.
+-- The host of the project's newest thread, else one its repositories name.
 local function preferred_host(project_id)
 	local newest, preferred
 	local owners, project = known_hosts(), M.project(project_id)
 	for _, host in pairs(owners) do
 		for _, row in ipairs(host.rows) do
 			if (project and row.projectId == project_id or not project and not M.project(row.projectId))
-				and directories.newer_session(row, newest) then
+				and directories.newer_thread(row, newest) then
 				newest, preferred = row, host
 			end
 		end
@@ -1608,15 +1608,15 @@ local function poll_restart(host, pending)
 			if receipt.status == "failed" then
 				host.restart = nil
 				notify(restart_message(host, receipt))
-				if receipt.error and receipt.error.code == "session_busy" and not pending.force then
-					vim.ui.select({ "Force restart server", "Cancel" }, { prompt = host.alias .. ": interrupt owned work? History/workspaces kept; sessions stay stopped." }, function(choice)
+				if receipt.error and receipt.error.code == "thread_busy" and not pending.force then
+					vim.ui.select({ "Force restart server", "Cancel" }, { prompt = host.alias .. ": interrupt owned work? History/workspaces kept; threads stay stopped." }, function(choice)
 						if choice == "Force restart server" then restart_server(host, true) end
 					end)
 				end
 			elseif receipt.status == "completed" then
 				if host.hello.serviceEpoch == receipt.result.serviceEpoch and host.hello.buildId == receipt.result.buildId then
 					host.restart = nil
-					notify(restart_message(host, receipt) .. "\nReconnect saved conversations explicitly; frontend restart remains separate.")
+					notify(restart_message(host, receipt) .. "\nReconnect saved threads explicitly; frontend restart remains separate.")
 				else stop(host); host.retry_at = nil; M.refresh() end
 			end
 		end)

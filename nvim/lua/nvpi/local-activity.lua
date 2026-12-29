@@ -1,5 +1,5 @@
 -- Window-local activity: connecting, user-visible reads, and local computation.
--- Session-changing operations come from the server as the Busy status instead.
+-- Thread-changing operations come from the server as the Busy status instead.
 -- Entries become visible after a short delay so fast reads do not flicker.
 local M = { delay_ms = 100 }
 local entries, sequence, listeners = {}, 0, {}

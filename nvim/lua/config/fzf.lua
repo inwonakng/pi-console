@@ -344,7 +344,7 @@ fzf.register_ui_select(function(select_opts, items)
 	}
 end)
 
--- Guard both vim.ui.select and direct providers (including the session picker).
+-- Guard both vim.ui.select and direct providers (including the thread picker).
 -- Check before replacing fzf-lua's singleton so a pending RPC dialog survives.
 local pending_picker = require("nvpi.pending-picker")
 local ui_select = vim.ui.select
@@ -369,7 +369,7 @@ end
 
 fzf.setup({
 	-- Disable hide-on-cancel/accept and replay for every provider, including
-	-- session history and pending RPC dialogs.
+	-- thread history and pending RPC dialogs.
 	defaults = { no_hide = true, no_resume = true },
 	fzf_colors = true,
 	fzf_opts = fzf_opts.default,

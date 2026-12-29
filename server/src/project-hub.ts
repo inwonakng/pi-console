@@ -1,37 +1,37 @@
 import type { ProjectPost } from "../../pi/extensions/shared/team.mjs";
-import type { HostSummaries, OwnedSession } from "./host-owner.js";
+import type { HostSummaries, OwnedThread } from "./host-owner.js";
 import { HostLinks, type KnownHost, type Peer } from "./host-links.js";
 import { HubStore, type HubRequest, type HubReport, type WaitingStart } from "./hub-store.js";
 import { validHostId, validProjectId } from "./project-definition.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import type { Project, ProjectStore } from "./project-store.js";
-import type { CatalogSession, SessionCatalog } from "./session-catalog.js";
-import { CommandError } from "./session-commands.js";
-import { threadBranches, type ThreadBranch } from "./thread-branches.js";
-import type { ThreadHost } from "./thread-host.js";
-import { checkTarget, projectMirror, threadCancel, threadMessage, threadReports, threadStart, type CheckRequest, type ThreadReport, type ThreadScope } from "./thread-requests.js";
+import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
+import { CommandError } from "./thread-commands.js";
+import { threadBranches, type ThreadBranch } from "./project-thread-branches.js";
+import type { ProjectThreadHost } from "./project-thread-host.js";
+import { checkTarget, projectMirror, threadCancel, threadMessage, threadReports, threadStart, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope } from "./project-thread-requests.js";
 
 const TICK_MS = 5000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
 const RETRY_MS = 30_000;
 const MAX_THREADS = 5000;
 /** Answers that no retry can change. Everything else a host answers is worth trying again. */
-const FINAL = new Set(["invalid_command", "command_conflict", "unsupported_command", "session_unavailable", "resource_unavailable", "resource_conflict", "resource_limit"]);
-const RETRY = new Set(["storage_pressure", "queue_limit", "service_error", "session_busy", "command_limit"]);
+const FINAL = new Set(["invalid_command", "command_conflict", "unsupported_command", "thread_unavailable", "resource_unavailable", "resource_conflict", "resource_limit"]);
+const RETRY = new Set(["storage_pressure", "queue_limit", "service_error", "thread_busy", "command_limit"]);
 
 type Host = {
   hostId: string;
-  threads: ThreadHost;
-  lookup: (id: string) => OwnedSession | undefined;
+  projectThreads: ProjectThreadHost;
+  lookup: (id: string) => OwnedThread | undefined;
   /** Creates, unarchives or resumes it as needed. */
-  openCoordinator: (projectId: string) => Promise<{ sessionId: string }>;
-  summaries: () => Pick<HostSummaries, "sessions">;
+  openCoordinator: (projectId: string) => Promise<{ threadId: string }>;
+  summaries: () => Pick<HostSummaries, "threads">;
 };
-type ThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; origin?: "user" | "coordinator"; check?: true; archived?: true; branches?: ThreadBranch[] };
+type ProjectThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; origin?: "user" | "coordinator"; check?: true; archived?: true; branches?: ThreadBranch[] };
 export type ProjectThread = {
   threadId: string; name: string; hostId: string; hostAlias: string;
-  /** The session's activity status, or `Waiting for host`, `Starting` or `Failed to start`. */
+  /** The thread's activity status, or `Waiting for host`, `Starting` or `Failed to start`. */
   status: string;
   origin?: "user" | "coordinator";
   /** It runs one check for another thread, which gets the result. */
@@ -45,8 +45,8 @@ export type ProjectThread = {
   offline?: true;
   error?: string;
 };
-type ListedThread = ProjectThread & Pick<ThreadScope, "membershipId">;
-export type ThreadDetails = ProjectThread & { reports: Pick<ThreadReport, "outcome" | "summary" | "text" | "time">[]; reply?: string; replyError?: string };
+type ListedThread = ProjectThread & Pick<ProjectThreadScope, "membershipId">;
+export type ProjectThreadDetails = ProjectThread & { reports: Pick<ProjectThreadReport, "outcome" | "summary" | "text" | "time">[]; reply?: string; replyError?: string };
 export type StartRequest = { name: string; repo: string | null; task: string; host?: string; model?: { provider: string; modelId: string }; thinking?: string };
 export type HubProjectFields = {
   starts?: Omit<WaitingStart, "projectId">[];
@@ -69,18 +69,18 @@ export class ProjectHub {
   private readonly links: HostLinks;
   private readonly local: Peer;
   private readonly exchanges = new WeakMap<Peer, Exchange>();
-  private readonly rows = new Map<string, ThreadRow[]>();
+  private readonly rows = new Map<string, ProjectThreadRow[]>();
   private readonly savedRows = new Map<string, string>();
   private readonly delivering = new Set<string>();
   private readonly launches = new Map<string, { count: number; retryAt: number }>();
   private timer?: NodeJS.Timeout;
   private tickError?: string;
 
-  constructor(private readonly store: HubStore, private readonly projects: ProjectStore, private readonly catalog: SessionCatalog, private readonly host: Host) {
+  constructor(private readonly store: HubStore, private readonly projects: ProjectStore, private readonly catalog: ThreadCatalog, private readonly host: Host) {
     this.links = new HostLinks(host.hostId, {
       needed: () => projects.any,
       connected: (peer) => this.sync(peer),
-      // Other sessions on the host stream too; only this hub's threads matter here.
+      // Other threads on the host stream too; only this hub's threads matter here.
       summaries: (peer, value) => { if (this.updateRows(peer.hostId, value)) this.sync(peer); },
     });
     const hosts = () => this.links.hosts();
@@ -91,7 +91,7 @@ export class ProjectHub {
     try {
       for (const [hostId, saved] of this.store.loadThreads()) {
         this.savedRows.set(hostId, saved);
-        this.rows.set(hostId, JSON.parse(saved) as ThreadRow[]);
+        this.rows.set(hostId, JSON.parse(saved) as ProjectThreadRow[]);
       }
     } catch { /* Logged by the store; the rows return when hosts connect. */ }
     this.timer = setInterval(() => { void this.tick(); }, TICK_MS);
@@ -104,7 +104,7 @@ export class ProjectHub {
     this.links.close();
   }
 
-  /** Never rejects: an unhandled rejection would end the service and every session in it. */
+  /** Never rejects: an unhandled rejection would end the service and every thread in it. */
   private async tick(): Promise<void> {
     try {
       await this.projects.refresh(); // Notices hand edits.
@@ -122,10 +122,10 @@ export class ProjectHub {
   private saveRows(): void {
     try {
       for (const [hostId, rows] of this.rows) {
-        const threads = JSON.stringify(rows);
-        if (hostId === this.host.hostId || threads === this.savedRows.get(hostId)) continue;
-        this.store.saveThreads(hostId, threads);
-        this.savedRows.set(hostId, threads);
+        const projectThreads = JSON.stringify(rows);
+        if (hostId === this.host.hostId || projectThreads === this.savedRows.get(hostId)) continue;
+        this.store.saveThreads(hostId, projectThreads);
+        this.savedRows.set(hostId, projectThreads);
       }
     } catch { /* Logged by the store and retried on the next tick. */ }
   }
@@ -198,8 +198,8 @@ export class ProjectHub {
       if (!this.store.known(messageId, input)) {
         this.links.refresh();
         const thread = this.currentThread(projectId, target);
-        if (thread.check) throw new CommandError("session_unavailable", "This thread only runs a check for another thread; message that thread instead");
-        if (thread.archived) throw new CommandError("session_unavailable", "The thread is archived; unarchive it first");
+        if (thread.check) throw new CommandError("thread_unavailable", "This thread only runs a check for another thread; message that thread instead");
+        if (thread.archived) throw new CommandError("thread_unavailable", "The thread is archived; unarchive it first");
         const unavailable = this.links.unavailable(thread);
         if (unavailable) throw new CommandError("resource_unavailable", unavailable);
         this.store.enqueue({ id: messageId, threadId, projectId, hostId: thread.hostId, hostAlias: thread.hostAlias, kind: "message", request }, input);
@@ -223,21 +223,21 @@ export class ProjectHub {
     return [...listed, ...pending(this.store.starting(), "Starting"), ...pending(this.store.starts(), "Waiting for host")];
   }
 
-  private listed(hosts: KnownHost[], hostId: string, { threadId, membershipId, name, status, origin, check, archived, branches }: ThreadRow): ListedThread {
+  private listed(hosts: KnownHost[], hostId: string, { threadId, membershipId, name, status, origin, check, archived, branches }: ProjectThreadRow): ListedThread {
     const host = hosts.find((host) => host.hostId === hostId);
     // A host removed from Hosts keeps the name it had when the thread was started.
     return { threadId, membershipId: membershipId ?? threadId, name: name ?? "Unnamed thread", hostId, hostAlias: host?.alias ?? this.store.start(threadId)?.hostAlias ?? hostId, status,
       ...(origin ? { origin } : {}), ...(check ? { check } : {}), ...(archived ? { archived } : {}), ...(branches ? { branches } : {}), ...(host?.connected ? {} : { offline: true }) };
   }
 
-  async read(projectId: string, threadId: string): Promise<ThreadDetails> {
+  async read(projectId: string, threadId: string): Promise<ProjectThreadDetails> {
     const { membershipId, ...thread } = this.thread(projectId, threadId);
     const reports = this.store.threadReports(projectId, threadId).map(({ outcome, summary, text, time }) => ({ outcome, ...(summary ? { summary } : {}), text, time }));
     const peer = this.peer(thread.hostId);
     if (!peer || ["Waiting for host", "Starting", "Failed to start"].includes(thread.status)) return { ...thread, reports };
-    let reply: Pick<ThreadDetails, "reply" | "replyError">;
+    let reply: Pick<ProjectThreadDetails, "reply" | "replyError">;
     try {
-      const result = await peer.request("thread.read", { threadId, projectId, membershipId });
+      const result = await peer.request("project.thread.read", { threadId, projectId, membershipId });
       reply = object(result) && typeof result.reply === "string" ? { reply: result.reply } : {};
     } catch (error) { reply = { replyError: message(error) }; }
     this.currentThread(projectId, { ...thread, membershipId });
@@ -316,15 +316,15 @@ export class ProjectHub {
   }
 
   private localRequest(method: string, payload: unknown): Promise<unknown> {
-    const { threads } = this.host;
+    const { projectThreads } = this.host;
     const admission = () => { if (!this.timer) throw new Error("The hub is closing"); };
     return Promise.resolve().then((): unknown => {
       switch (method) {
-        case "thread.start": return threads.start(payload, admission);
-        case "thread.message": return threads.message(payload);
-        case "thread.read": return threads.read(payload);
-        case "thread.reports": return threads.reports();
-        case "thread.reports.ack": return threads.acknowledge(payload);
+        case "project.thread.start": return projectThreads.start(payload, admission);
+        case "project.thread.message": return projectThreads.message(payload);
+        case "project.thread.read": return projectThreads.read(payload);
+        case "project.thread.reports": return projectThreads.reports();
+        case "project.thread.reports.ack": return projectThreads.acknowledge(payload);
         default: throw new Error(`Unknown hub request: ${method}`);
       }
     }).catch((error: unknown) => {
@@ -408,7 +408,7 @@ export class ProjectHub {
         continue;
       }
       if (!this.store.setSent(item.id, true)) continue; // Cancelled meanwhile.
-      try { await peer.request(`thread.${item.kind}`, item.request); }
+      try { await peer.request(`project.thread.${item.kind}`, item.request); }
       catch (error) {
         if (!answered(error)) throw error;
         if (FINAL.has(errorCode(error))) {
@@ -441,14 +441,14 @@ export class ProjectHub {
   private async collect(peer: Peer, state: Exchange): Promise<void> {
     let more = true;
     while (more) {
-      const page = threadReports(await peer.request("thread.reports", {}));
+      const page = threadReports(await peer.request("project.thread.reports", {}));
       more = page.more;
       if (page.reports.length) {
-        const host = { hostId: peer.hostId, hostAlias: peer.alias }, reports: ThreadReport[] = [];
+        const host = { hostId: peer.hostId, hostAlias: peer.alias }, reports: ProjectThreadReport[] = [];
         for (const item of page.reports) if ("check" in item) await this.startCheck(item, host); else reports.push(item);
         this.store.receive(reports, host);
         this.changed();
-        await peer.request("thread.reports.ack", { reportIds: page.reports.map(({ id }) => id) });
+        await peer.request("project.thread.reports.ack", { reportIds: page.reports.map(({ id }) => id) });
       } else if (state.collected) return;
       else more = false;
     }
@@ -478,14 +478,14 @@ export class ProjectHub {
 
   /** True if a project thread changed. */
   private updateRows(hostId: string, value: unknown): boolean {
-    if (!object(value) || !Array.isArray(value.sessions)) return false;
-    const rows = value.sessions.flatMap((session: unknown): ThreadRow[] => {
-      if (!object(session) || typeof session.id !== "string" || !validProjectId(session.projectId) || session.role || session.parentSessionId) return [];
-      const branches = threadBranches(session.branches);
-      const status = object(session.live) && typeof session.live.status === "string" ? session.live.status : "Stopped";
-      return [{ threadId: session.id, projectId: session.projectId, status: status.slice(0, 64), ...(typeof session.name === "string" ? { name: session.name.slice(0, 256) } : {}),
-        ...(typeof session.membershipId === "string" ? { membershipId: session.membershipId } : {}),
-        ...(session.origin === "user" || session.origin === "coordinator" ? { origin: session.origin } : {}), ...(session.check === true ? { check: true } : {}), ...(session.archived === true ? { archived: true } : {}), ...(branches.length ? { branches } : {}) }];
+    if (!object(value) || !Array.isArray(value.threads)) return false;
+    const rows = value.threads.flatMap((thread: unknown): ProjectThreadRow[] => {
+      if (!object(thread) || typeof thread.id !== "string" || !validProjectId(thread.projectId) || thread.role || thread.parentThreadId) return [];
+      const branches = threadBranches(thread.branches);
+      const status = object(thread.live) && typeof thread.live.status === "string" ? thread.live.status : "Stopped";
+      return [{ threadId: thread.id, projectId: thread.projectId, status: status.slice(0, 64), ...(typeof thread.name === "string" ? { name: thread.name.slice(0, 256) } : {}),
+        ...(typeof thread.membershipId === "string" ? { membershipId: thread.membershipId } : {}),
+        ...(thread.origin === "user" || thread.origin === "coordinator" ? { origin: thread.origin } : {}), ...(thread.check === true ? { check: true } : {}), ...(thread.archived === true ? { archived: true } : {}), ...(branches.length ? { branches } : {}) }];
     }).slice(0, MAX_THREADS);
     const changed = JSON.stringify(rows) !== JSON.stringify(this.rows.get(hostId));
     this.rows.set(hostId, rows);
@@ -524,21 +524,21 @@ export class ProjectHub {
   private async deliver(projectId: string): Promise<void> {
     let reports = this.store.waitingReports(projectId);
     const record = this.catalog.coordinator(projectId);
-    let session = record && this.host.lookup(record.id);
-    if (!session) {
+    let thread = record && this.host.lookup(record.id);
+    if (!thread) {
       const held = record && await this.heldReports(record);
       for (const { id } of reports) if (held?.has(id)) this.held(id);
       reports = reports.filter(({ id }) => !held?.has(id));
       const launch = this.launches.get(projectId) ?? { count: 0, retryAt: 0 };
       if (!reports.length || Date.now() < launch.retryAt) return;
       this.launches.set(projectId, { count: launch.count + 1, retryAt: Date.now() + Math.min(MAX_BACKOFF_MS, TICK_MS * 2 ** Math.min(launch.count, 10)) });
-      session = this.host.lookup((await this.host.openCoordinator(projectId)).sessionId);
+      thread = this.host.lookup((await this.host.openCoordinator(projectId)).threadId);
     }
-    if (!session?.ready) return; // It calls wake() when ready.
-    for (const report of reports) if (await session.deliverProjectMessage(this.post(report))) this.held(report.id);
+    if (!thread?.ready) return; // It calls wake() when ready.
+    for (const report of reports) if (await thread.deliverProjectMessage(this.post(report))) this.held(report.id);
   }
 
-  private async heldReports({ id }: CatalogSession): Promise<Set<string> | undefined> {
+  private async heldReports({ id }: CatalogThread): Promise<Set<string> | undefined> {
     try { return (await this.catalog.projectMessages(id)).held; }
     catch (error) {
       if (object(error) && error.code === "ENOENT") return;

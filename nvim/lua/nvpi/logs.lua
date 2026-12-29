@@ -19,9 +19,9 @@ end
 
 local function summary(entry, full)
 	local owner = entry.host_label or entry.host
-	local scope = { owner, entry.session and entry.session:sub(1, 8) or nil }
-	-- A hostless entry may still have a session identity.
-	if not owner then scope = { entry.session and entry.session:sub(1, 8) or nil } end
+	local scope = { owner, entry.thread and entry.thread:sub(1, 8) or nil }
+	-- A hostless entry may still have a thread identity.
+	if not owner then scope = { entry.thread and entry.thread:sub(1, 8) or nil } end
 	local label = #scope > 0 and (" [" .. table.concat(scope, " / ") .. "]") or ""
 	return string.format("%s %-5s%s %s%s", entry.timestamp, entry.level:upper(), label,
 		full and entry.message:gsub("[%c]", " ") or M.truncate(entry.message, 200),
@@ -31,7 +31,7 @@ end
 local function lines_for(entry)
 	local lines = { summary(entry, true) }
 	if entry.host then table.insert(lines, "Host: " .. entry.host) end
-	if entry.session then table.insert(lines, "Session: " .. entry.session) end
+	if entry.thread then table.insert(lines, "Thread: " .. entry.thread) end
 	if entry.count then table.insert(lines, "Occurrences: " .. entry.count .. "; last seen: " .. entry.last_timestamp) end
 	local details = entry.details
 	if details ~= nil and details ~= "" then
@@ -56,15 +56,15 @@ function M.refresh()
 	line_entries = {}
 	for _, entry in ipairs(entries) do
 		local in_scope = all_contexts or ((not entry.host or not context.host or entry.host == context.host)
-			and (not entry.session or not context.session or entry.session == context.session))
+			and (not entry.thread or not context.thread or entry.thread == context.thread))
 		if in_scope and (include_info or entry.level == "warn" or entry.level == "error") then
 			table.insert(lines, summary(entry))
 			line_entries[#lines], entry_rows[entry] = entry, #lines
 		end
 	end
-	if #lines == 0 then lines = { "No matching nvpi logs. Press i for routine entries or a for all hosts/sessions." } end
+	if #lines == 0 then lines = { "No matching nvpi logs. Press i for routine entries or a for all hosts/threads." } end
 	if valid_win(log_win) then
-		vim.api.nvim_win_set_config(log_win, { title = " nvpi logs: " .. (all_contexts and "all hosts/sessions" or "current host/session")
+		vim.api.nvim_win_set_config(log_win, { title = " nvpi logs: " .. (all_contexts and "all hosts/threads" or "current host/thread")
 			.. (include_info and " | all levels " or " | warnings/errors ") })
 	end
 	vim.bo[log_buf].modifiable = true
@@ -93,7 +93,7 @@ function M.add(level, message, details, opts)
 	if #text > 0 then details = table.concat(text, "\n") .. (details and ("\n" .. tostring(details)) or "") end
 	local severity = level_name(level)
 	local group = not opts.key and (severity == "warn" or severity == "error")
-		and vim.json.encode({ opts.host or "", opts.session or "", severity, message }) or nil
+		and vim.json.encode({ opts.host or "", opts.thread or "", severity, message }) or nil
 	local entry = opts.key and keyed[opts.key] or group and grouped[group]
 	local changed = not entry or entry.message ~= message or entry.level ~= severity or not vim.deep_equal(entry.details, details)
 		or opts.timestamp ~= nil and entry.timestamp ~= opts.timestamp
@@ -110,7 +110,7 @@ function M.add(level, message, details, opts)
 	end
 	entry.timestamp = opts.timestamp or entry.timestamp
 	entry.level, entry.message, entry.details = severity, message, details
-	entry.session, entry.inspect = opts.session or entry.session, opts.inspect or entry.inspect
+	entry.thread, entry.inspect = opts.thread or entry.thread, opts.inspect or entry.inspect
 	entry.host, entry.host_label = opts.host or entry.host, opts.host_label or entry.host_label
 	while #entries > max_entries do
 		local removed = table.remove(entries, 1)
@@ -121,25 +121,25 @@ function M.add(level, message, details, opts)
 	return entry, changed
 end
 
-function M.worker_failure(host, label, session, failure, phase)
+function M.thread_failure(host, label, thread, failure, phase)
 	if type(failure) ~= "table" or type(failure.message) ~= "string" then return end
-	local key = table.concat({ "worker", host or "", session, failure.serviceEpoch or "", tostring(failure.runtimeRevision) }, "/")
+	local key = table.concat({ "thread", host or "", thread, failure.serviceEpoch or "", tostring(failure.runtimeRevision) }, "/")
 	local usable = phase == "ready"
-	local availability = usable and "Session is running again."
-		or phase == "initializing" and "Session is starting."
+	local availability = usable and "Thread is running again."
+		or phase == "initializing" and "Thread is starting."
 		or (failure.cleanupRequired or failure.exit and failure.exit.descendantsUnresolved) and "Cleanup unresolved; recovery is required before reopening."
-		or "Session unavailable; start it from the session picker."
-	local message = "Worker failed: " .. M.truncate(failure.message, 120) .. ". " .. availability
+		or "Thread unavailable; start it from the thread picker."
+	local message = "Process failed: " .. M.truncate(failure.message, 120) .. ". " .. availability
 	M.add(usable and "warn" or "error", message, failure,
-		{ key = key, host = host, host_label = label, session = session, timestamp = failure.timestamp })
+		{ key = key, host = host, host_label = label, thread = thread, timestamp = failure.timestamp })
 end
 
-function M.worker_state(host, label, session, owner)
+function M.thread_state(host, label, thread, owner)
 	local failure = owner.lastFailure
 	local failed = owner.error and owner.error ~= vim.NIL
-	M.worker_failure(host, label, session, failure, failed and "failed" or owner.phase)
+	M.thread_failure(host, label, thread, failure, failed and "failed" or owner.phase)
 	if failed and (type(failure) ~= "table" or failure.serviceEpoch ~= owner.serviceEpoch or failure.runtimeRevision ~= owner.runtimeRevision) then
-		M.worker_failure(host, label, session, {
+		M.thread_failure(host, label, thread, {
 			message = tostring(owner.error), serviceEpoch = owner.serviceEpoch, runtimeRevision = owner.runtimeRevision,
 			phase = owner.phase, exit = owner.exit,
 		}, "failed")
@@ -257,7 +257,7 @@ function M.show(scope)
 			if entry.inspect then entry.inspect() else M.detail(table.concat(lines_for(entry), "\n")) end
 		end, { buffer = log_buf, desc = "Inspect nvpi log entry" })
 		vim.keymap.set("n", "a", function() all_contexts = not all_contexts; M.refresh() end,
-			{ buffer = log_buf, desc = "Toggle all hosts/sessions" })
+			{ buffer = log_buf, desc = "Toggle all hosts/threads" })
 		vim.keymap.set("n", "i", function() include_info = not include_info; M.refresh() end,
 			{ buffer = log_buf, desc = "Toggle routine log entries" })
 	end

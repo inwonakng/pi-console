@@ -99,9 +99,9 @@ export class ServiceClient {
           resolve();
         }, { once: true });
       });
-      const hello = await this.request("hello", { version: 1, responseChunks: true });
-      if (!hello || hello.version !== 1 || !Array.isArray(hello.capabilities)
-        || !["snapshot", "updates", "sessions.subscribe", "control.acquire"].every(value => hello.capabilities.includes(value))) {
+      const hello = await this.request("hello", { version: 2, responseChunks: true });
+      if (!hello || hello.version !== 2 || !Array.isArray(hello.capabilities)
+        || !["snapshot", "updates", "threads.subscribe", "control.acquire"].every(value => hello.capabilities.includes(value))) {
         this.recoveryBlocked = true;
         throw new Error("Incompatible host protocol. Refresh its registration explicitly.");
       }
@@ -173,7 +173,7 @@ export class ServiceClient {
         // Runs when the page regains focus or visibility; a socket that died in the background should fail fast.
         const value = await this.request("health", {}, 2000);
         if (value.serviceEpoch !== this.hello.serviceEpoch || value.buildId !== this.hello.buildId
-          || (value.sessions !== undefined && !Array.isArray(value.sessions))) {
+          || (value.threads !== undefined && !Array.isArray(value.threads))) {
           throw new Error("Host service changed. Refreshing its connection.");
         }
         return value;

@@ -20,7 +20,7 @@ import { workspaceToolBlock } from "./shared/workspace-policy";
 import { previewPush, type PushPlan } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
-import { requestWorkerWorkspace } from "./shared/spawn-protocol";
+import { requestSubagentWorkspace } from "./shared/spawn-protocol";
 import { projectCanPublish } from "./shared/project-memory";
 import { callId, projectRequest } from "./shared/project-request";
 import { threadRemote, type ProjectThread } from "./shared/thread-branch";
@@ -87,16 +87,16 @@ type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 /** Publishing switches nothing, but its snapshot also needs commands and subagents to have ended. */
 const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo", "publish"]);
 
-// Workers move into a worktree the orchestrator owns and integrates.
-const worker = !!process.env.NVPI_SPAWN_WORKER_ID;
-const WORKER_GUIDANCE = [
+// Subagents move into a worktree the parent thread owns and integrates.
+const subagent = !!process.env.NVPI_SPAWN_SUBAGENT_ID;
+const SUBAGENT_GUIDANCE = [
   "With write access and no worktree, call workspace with action=enter as the only tool call in that response before editing the repository. Wait for the cwd switch. Reuse that worktree for the rest of the assignment and its corrections.",
-  "Workers can only use action=enter (without other parameters) and action=status. The orchestrator integrates or discards your changes after spawn_report.",
+  "Subagents can only use action=enter (without other parameters) and action=status. The parent thread integrates or discards your changes after spawn_report.",
 ];
 
 const REVIEW_ACTION = "Review / modify";
 const PUSH_ACTION = "Commit, push and return";
-const RETURN_ACTION = "Not yet — return to conversation";
+const RETURN_ACTION = "Not yet — return to thread";
 const DISCARD_KEEP_ACTION = "Discard, keep the remote branch";
 const DISCARD_DELETE_ACTION = "Discard and delete the remote branch";
 const INTEGRATION_ICONS: Record<IntegrationMode, string> = {
@@ -241,7 +241,7 @@ function queueCommand(pi: ExtensionAPI, command: string): void {
 
 function publishWorkspaceContinuation(ctx: ExtensionContext, workspaceId: string): void {
   const file = sessionFile(ctx);
-  if (!file) throw new Error("Workspace switching requires a persisted session.");
+  if (!file) throw new Error("Workspace switching requires a persisted thread.");
   setPendingWorkspace(workspaceId);
   beginWorkspaceContinuation(file);
   publishWorkspaceState(ctx);
@@ -273,7 +273,7 @@ function formatStatus(ctx: ExtensionContext): string {
     `- lifecycle: ${state.lifecycle}`,
     `- cwd: ${state.cwd}`,
     `- path: ${state.path}`,
-    `- session: ${state.sessionFile ?? "ephemeral"}`,
+    `- thread: ${state.sessionFile ?? "ephemeral"}`,
     `- storage: ${workspaceStorageRoot()}`,
   ];
   if (state.id) lines.push(`- id: ${state.id}`);
@@ -295,7 +295,7 @@ async function statusWithRepositories(ctx: ExtensionContext, record?: WorkspaceR
   return withBashIdle(async () => {
     for (const authorization of authorizations) await authorization.validate();
     return [record ? formatWorkspaceRecord(record) : formatStatus(ctx),
-      "Repository status (host view, after this session's sandbox cleanup):",
+      "Repository status (host view, after this thread's sandbox cleanup):",
       ...roots.map(repositoryStatus)].join("\n\n");
   });
 }
@@ -317,7 +317,7 @@ function workspaceList(offset = 0, limit = 20) {
   const nextOffset = offset + records.length < all.length ? offset + records.length : null;
   const lines = records.length > 0
     ? [`Workspaces ${offset + 1}-${offset + records.length} of ${all.length} (newest first):`,
-      ...records.map((record) => `${record.id} | session: ${record.sessionId ?? "unknown"}`)]
+      ...records.map((record) => `${record.id} | thread: ${record.sessionId ?? "unknown"}`)]
     : [all.length === 0 ? "No nvpi workspaces." : `No workspaces at offset ${offset} (${all.length} total).`];
   lines.push("Details: workspace action=status id=<workspace-id>, or /nvpi-workspace status <workspace-id>.");
   if (nextOffset !== null) {
@@ -450,7 +450,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
   pi.on("session_before_fork", (_event, ctx) => {
     if (!workspaceForContext(executionCwd(ctx), sessionFile(ctx))) return;
-    ctx.ui.notify("A workspace belongs to one conversation. Use the tree for another branch, or return to the origin checkout before forking.", "warning");
+    ctx.ui.notify("A workspace belongs to one thread. Use the tree for another branch, or return to the origin checkout before forking.", "warning");
     return { cancel: true };
   });
 
@@ -484,7 +484,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
     // Persist the notice alongside the next prompt, never starting a turn just
     // for a setting change. Compare only the active, post-compaction branch.
-    if (worker || !options.toolGuidelines.workspace.length) return;
+    if (subagent || !options.toolGuidelines.workspace.length) return;
     const last = ctx.sessionManager.buildContextEntries().findLast(entry => entry.type === "custom_message" && entry.customType === MODE_NOTICE);
     const message = integrationNotice();
     if (last?.type !== "custom_message" || last.content !== message.content) return { message };
@@ -500,7 +500,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (!hasLocation && (last || executionCwd(ctx) !== ctx.sessionManager.getHeader()?.cwd)) {
       messages.push({ role: "custom", customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice });
     }
-    if (!worker && toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
+    if (!subagent && toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
       const mode = messages.findLast(message => message.role === "custom" && message.customType === MODE_NOTICE);
       const current = integrationNotice();
       if (mode?.role !== "custom" || mode.content !== current.content) {
@@ -519,7 +519,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (getAccessMode() === "readonly") throw new Error("Workspace entry is blocked in readonly mode.");
     if (getAccessMode() === "full" || loadSessionSetting(ctx, key) === true) return;
     const approved = await confirmDestructive(ctx, "Enter an external project?",
-      `Allow workspaces for ${root} in this conversation? nvpi may fetch and fast-forward this checkout before creating a Git worktree. Integration and pushing follow your integration mode.`, undefined, true);
+      `Allow workspaces for ${root} in this thread? nvpi may fetch and fast-forward this checkout before creating a Git worktree. Integration and pushing follow your integration mode.`, undefined, true);
     if (!approved || ctx.signal?.aborted || getAccessMode() === "readonly") throw new Error("External project entry was not approved.");
     saveSessionSetting(pi, key, true);
   };
@@ -528,7 +528,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const file = sessionFile(ctx);
       const continuation = getWorkspaceContinuation(file);
       const record = loadWorkspace(args.trim());
-      const owned = worker ? record?.kind === "child" && record.id === process.env.NVPI_WORKSPACE_ID
+      const owned = subagent ? record?.kind === "child" && record.id === process.env.NVPI_WORKSPACE_ID
         : record?.kind === "task" && sameSessionFile(record.sourceSessionFile, sessionFile(ctx));
       if (!record || !owned || !record.retained || isWorkspaceFinalized(record)) {
         setPendingWorkspace(undefined);
@@ -554,8 +554,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!moved) throw new Error("Workspace switch was cancelled.");
         return moved;
       } catch (error) {
-        // A worker outside its worktree stays barred from the orchestrator's checkout.
-        if (worker) delete process.env.NVPI_WORKSPACE_ID;
+        // A subagent outside its worktree stays barred from the parent thread's checkout.
+        if (subagent) delete process.env.NVPI_WORKSPACE_ID;
         const pendingContinuation = getWorkspaceContinuation(file);
         if (!pendingContinuation || pendingContinuation === continuation) {
           const transitionPending = getPendingWorkspaceId() !== undefined;
@@ -570,7 +570,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         throw error;
       }
   };
-  pi.registerCommand("nvpi-workspace-enter", { description: "Internal command that moves the current session into its task worktree",
+  pi.registerCommand("nvpi-workspace-enter", { description: "Internal command that moves the current thread into its task worktree",
     handler: async (args, ctx) => { await enterWorkspace(args, ctx); } });
 
   pi.registerCommand("nvpi-workspace-restore", {
@@ -596,7 +596,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
       } catch (error) {
         if (file && !getWorkspaceTransitionError(file)) {
-          setWorkspaceTransitionError(file, `Workspace restoration failed: ${error instanceof Error ? error.message : String(error)} Resolve the cause, then restart the session to retry.`);
+          setWorkspaceTransitionError(file, `Workspace restoration failed: ${error instanceof Error ? error.message : String(error)} Resolve the cause, then restart the thread to retry.`);
         }
         const transitionPending = getPendingWorkspaceId() !== undefined;
         setPendingWorkspace(undefined);
@@ -645,7 +645,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const pendingContinuation = getWorkspaceContinuation(file);
         if (!pendingContinuation || pendingContinuation === continuation) {
           if (file && !getWorkspaceTransitionError(file)) {
-            setWorkspaceTransitionError(file, `Workspace return failed: ${error instanceof Error ? error.message : String(error)} Resolve the cause, then restart the session to retry.`);
+            setWorkspaceTransitionError(file, `Workspace return failed: ${error instanceof Error ? error.message : String(error)} Resolve the cause, then restart the thread to retry.`);
           }
           const transitionPending = getPendingWorkspaceId() !== undefined;
           setPendingWorkspace(undefined);
@@ -661,7 +661,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         throw error;
       }
   };
-  pi.registerCommand("nvpi-workspace-return", { description: "Internal command that returns this session to its origin checkout",
+  pi.registerCommand("nvpi-workspace-return", { description: "Internal command that returns this thread to its origin checkout",
     handler: async (args, ctx) => { await returnWorkspace(args, ctx); } });
 
   pi.registerCommand("nvpi-workspace-publish", {
@@ -672,11 +672,11 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("nvpi-workspace-review", {
-    description: "Review the current session's workspace diff",
+    description: "Review the current thread's workspace diff",
     handler: async (_args, ctx) => {
       const record = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (!record) {
-        ctx.ui.notify("No workspace is available for the current session.", "warning");
+        ctx.ui.notify("No workspace is available for the current thread.", "warning");
         return;
       }
       if (!existsSync(record.worktreePath)) {
@@ -757,16 +757,16 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     defaultActive: false,
     label: "Workspace",
     exposure: available ? "direct" : "hidden",
-    description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/session IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup."
+    description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/thread IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup."
       + (publishes ? " Publish pushes the active workspace's current state to this thread's own branch, for work on another host." : ""),
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
-    promptGuidelines: worker ? WORKER_GUIDANCE : [
-      "Before editing a different Git repository, use workspace action=enter projectDir=<absolute checkout path> instead of writing directly. Use projectDir or id to switch between unfinished tasks. Integrate each separately; integration or discard returns to the previous unfinished task or session home.",
-      "Before making implementation changes with edit or write inside the git repository containing the current session cwd, call workspace with action=enter as the only tool call in that assistant response, unless the current session is already in an associated workspace. Ignored context files (AGENTS.md, CLAUDE.md) and the project .pi directory are carried over automatically and integrated like selected ignored files; installed .pi packages are shared, not integrated. To edit other existing ignored files, provide their paths relative to the original cwd in ignoredFiles on the first enter call; those files are copied and later integrated. Wait for the cwd switch before using more tools.",
+    promptGuidelines: subagent ? SUBAGENT_GUIDANCE : [
+      "Before editing a different Git repository, use workspace action=enter projectDir=<absolute checkout path> instead of writing directly. Use projectDir or id to switch between unfinished tasks. Integrate each separately; integration or discard returns to the previous unfinished task or thread home.",
+      "Before making implementation changes with edit or write inside the git repository containing the current thread cwd, call workspace with action=enter as the only tool call in that assistant response, unless the current thread is already in an associated workspace. Ignored context files (AGENTS.md, CLAUDE.md) and the project .pi directory are carried over automatically and integrated like selected ignored files; installed .pi packages are shared, not integrated. To edit other existing ignored files, provide their paths relative to the original cwd in ignoredFiles on the first enter call; those files are copied and later integrated. Wait for the cwd switch before using more tools.",
       "Temporary probes, scripts, and generated artifacts may be created under $TMPDIR without entering a workspace; keep them outside the repository and remove them when finished.",
       "Call workspace with action=status when the expected workspace is missing, its lifecycle is unclear, or sandboxed git status reports unexpected files. Status inspects the host view after sandbox cleanup; sandbox protection placeholders are not evidence that real files appeared in the checkout.",
       "To preserve newly created ignored files, provide ignoredFiles on action=integrate, with paths relative to the original cwd. They must be ignored in the worktree and absent from the origin. You may also reserve absent paths on the first enter call. Keep these files in the worktree; do not manually copy them into the origin before integration. They are copied outside the Git commit after the ignore rule is applied.",
-      "Switching workspaces leaves workers in their original directories. Resolve dependent workers before integrating or discarding their workspace.",
+      "Switching workspaces leaves subagents in their original directories. Resolve dependent subagents before integrating or discarding their workspace.",
       "When workspace integration commits are enabled, supply commitMessage describing what changed and why. Leave pushing to the workspace tool; never push separately on your own.",
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before integration, even when integration is pre-authorized. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
       "To remove an accidental local integration commit, use action=undo with its workspace id and a reason from the origin checkout. Undo requires explicit user confirmation even in allowed mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
@@ -776,7 +776,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       action: StringEnum(WORKSPACE_ACTIONS.filter((action) => publishes || action !== "publish"), { description: "Workspace lifecycle action." }),
-      projectDir: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id. Git checkout path (relative to the session home or absolute). Switch to its retained task workspace or create one at its root." })),
+      projectDir: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id. Git checkout path (relative to the thread home or absolute). Switch to its retained task workspace or create one at its root." })),
       id: Type.Optional(Type.String({ description: "Workspace id for enter, status, integration, or discard; undo and revert require the original integration's workspace id." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List only: zero-based offset (default 0). Use nextOffset from the previous page." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
@@ -802,14 +802,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const { text, details } = workspaceList(params.offset, params.limit);
         return { content: [{ type: "text", text }], details };
       }
-      if (worker) {
-        if (action !== "enter") throw new Error("Workers can only enter or inspect a workspace; the orchestrator integrates and discards changes.");
-        if (Object.keys(params).some(key => key !== "action")) throw new Error("Workers enter the orchestrator's workspace; action=enter takes no other parameters.");
+      if (subagent) {
+        if (action !== "enter") throw new Error("Subagents can only enter or inspect a workspace; the parent thread integrates and discards changes.");
+        if (Object.keys(params).some(key => key !== "action")) throw new Error("Subagents enter the parent thread's workspace; action=enter takes no other parameters.");
         const assigned = process.env.NVPI_WORKSPACE_ID;
         if (assigned) return { content: [{ type: "text", text: `Already in workspace ${assigned}.` }], details: loadWorkspace(assigned) };
         assertBashTransitionAllowed();
-        const record = loadWorkspace(await requestWorkerWorkspace(ctx, signal));
-        if (!record) throw new Error("The orchestrator's workspace record is unavailable.");
+        const record = loadWorkspace(await requestSubagentWorkspace(ctx, signal));
+        if (!record) throw new Error("The parent thread's workspace record is unavailable.");
         process.env.NVPI_WORKSPACE_ID = record.id;
         publishWorkspaceContinuation(ctx, record.id);
         queueCommand(pi, `/nvpi-workspace-enter ${record.id}`);
@@ -864,7 +864,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!source) throw new Error("Task workspaces require a persisted Pi session.");
         const active = taskForCurrentContext(ctx);
         if (process.env.NVPI_SPAWN_AGENT || (!active && workspaceForContext(executionCwd(ctx), source))) {
-          throw new Error("Assigned workers and unrelated worktrees cannot enter task workspaces.");
+          throw new Error("Assigned subagents and unrelated worktrees cannot enter task workspaces.");
         }
         const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
         const homeRoot = findGitRoot(home);
@@ -882,7 +882,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         if (record) {
           if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) {
-            throw new Error(`Workspace ${record.id} is not a task owned by this conversation.`);
+            throw new Error(`Workspace ${record.id} is not a task owned by this thread.`);
           }
           if (!record.retained || isWorkspaceFinalized(record) || returnPending(record)) {
             throw new Error(`Workspace ${record.id} cannot be re-entered.`);

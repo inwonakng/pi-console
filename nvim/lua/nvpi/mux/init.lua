@@ -8,7 +8,7 @@ elseif (vim.env.REX_BLOCK or "") ~= "" then
 end
 
 local function unavailable()
-	return nil, "Opening a conversation window requires a supported terminal multiplexer"
+	return nil, "Opening a thread window requires a supported terminal multiplexer"
 end
 local function unavailable_action(_, callback)
 	callback(nil, "No supported terminal multiplexer is available")
@@ -26,8 +26,8 @@ local M = setmetatable({}, { __index = function(_, key)
 	return fallback[key]
 end })
 
-function M.restore_argv(config, session_id, cwd)
-	return restore.argv(config, session_id, cwd)
+function M.restore_argv(config, thread_id, cwd)
+	return restore.argv(config, thread_id, cwd)
 end
 
 function M.prepare(callback)
@@ -83,9 +83,9 @@ end
 local function instances(registry, records, live)
 	local entries = {}
 	for pane, entry in pairs(registry:entries(records, live)) do
-		if entry.role == "conversation" and type(entry.title) == "string" and type(entry.status) == "string"
+		if entry.role == "thread" and type(entry.title) == "string" and type(entry.status) == "string"
 			and (type(entry.cwd) == "string" or entry.cwd == nil and
-				(entry.reservation == true or entry.frontend_attachment == true and entry.session_id == nil)) then
+				(entry.reservation == true or entry.frontend_attachment == true and entry.thread_id == nil)) then
 			entry.id, entry.location = pane, live[pane]
 			table.insert(entries, entry)
 		end
@@ -121,12 +121,12 @@ function M.resume_frontend(entry)
 	-- The selection flow has already checked liveness, and focus checks it again.
 	-- Recheck just this block's publication before sending the RPC.
 	local registry = current_registry()
-	if not registry then return nil, "Frontend changed; select the session again" end
+	if not registry then return nil, "Frontend changed; select the thread again" end
 	local records, err = registry:snapshot(entry.id)
 	if not records then return nil, err end
 	local target = registry:entries(records)[entry.id]
-	if not target or target.pid ~= entry.pid or target.host_id ~= entry.host_id or target.session_id ~= entry.session_id then
-		return nil, "Frontend changed; select the session again"
+	if not target or target.pid ~= entry.pid or target.host_id ~= entry.host_id or target.thread_id ~= entry.thread_id then
+		return nil, "Frontend changed; select the thread again"
 	end
 	if type(target.server) ~= "string" or target.server == "" then return nil, "Frontend is busy; try again", "busy" end
 	local connected, channel = pcall(vim.fn.sockconnect, "pipe", target.server, { rpc = true })
@@ -136,7 +136,7 @@ function M.resume_frontend(entry)
 		if not resume then return { false, 'Restart this frontend to resume it from the overview' } end
 		local started, err, code = resume(...)
 		return { started == true, err, code }
-	]], { target.pid, target.host_id, target.session_id })
+	]], { target.pid, target.host_id, target.thread_id })
 	vim.fn.chanclose(channel)
 	if not ok then return nil, "Could not resume this frontend from the overview" end
 	if result[1] ~= true then return nil, result[2], result[3] end
@@ -151,7 +151,7 @@ function M.close_frontend(entry)
 		if instance.id == entry.frontend_pane and instance.pid == entry.pid then target = instance; break end
 	end
 	if not target then return nil, "That frontend is no longer open" end
-	if not target.frontend_attachment or target.session_id then return nil, "Frontend changed; select the action again" end
+	if not target.frontend_attachment or target.thread_id then return nil, "Frontend changed; select the action again" end
 	if type(target.server) ~= "string" or target.server == "" then return nil, "Frontend is still starting or does not support closing; try again after restarting it" end
 	local connected, channel = pcall(vim.fn.sockconnect, "pipe", target.server, { rpc = true })
 	if not connected or channel == 0 then return nil, "Could not connect to the frontend" end

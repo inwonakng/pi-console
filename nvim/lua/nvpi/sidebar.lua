@@ -3,11 +3,11 @@ local hosts = require("nvpi.service-hosts")
 local mux = require("nvpi.mux")
 local help = require("nvpi.help")
 local build_info = require("nvpi.build-info")
-local session_list = require("nvpi.session-list")
+local thread_list = require("nvpi.thread-list")
 local list_cursor = require("nvpi.list-cursor")
 local icons = require("nvpi.status-icons")
 local project_colors = require("nvpi.project-colors")
-local session_navigation = require("nvpi.session-navigation")
+local thread_navigation = require("nvpi.thread-navigation")
 local M = {}
 
 local function text(value)
@@ -31,8 +31,8 @@ function M.render_statusline()
 end
 
 function M.open(config)
-	-- This is only a viewer: do not publish a conversation or register it as
-	-- the persistent overview used by the session launcher.
+	-- This is only a viewer: do not publish a thread or register it as
+	-- the persistent overview used by the thread launcher.
 	local buf = vim.api.nvim_create_buf(false, true)
 	local win = vim.api.nvim_get_current_win()
 	vim.api.nvim_buf_set_name(buf, "nvpi://sidebar")
@@ -53,9 +53,9 @@ function M.open(config)
 	vim.o.ruler = false
 	local ns = vim.api.nvim_create_namespace("nvpi-sidebar")
 	local selection_ns = vim.api.nvim_create_namespace("nvpi-sidebar-selection")
-	local list = session_list.new()
+	local list = thread_list.new()
 	local rows, starts, status_icons = {}, {}, {}
-	local navigation = session_navigation.new(win)
+	local navigation = thread_navigation.new(win)
 	local updating = false
 	local last_focused_at = 0
 	local timer = vim.uv.new_timer()
@@ -70,7 +70,7 @@ function M.open(config)
 		vim.api.nvim_buf_clear_namespace(buf, selection_ns, 0, -1)
 		local row = vim.api.nvim_win_get_cursor(win)[1]
 		local node = rows[row]
-		if not node or node.kind ~= "session" and node.kind ~= "subagent" then return end
+		if not node or node.kind ~= "thread" and node.kind ~= "subagent" then return end
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(buf, selection_ns, line - 1, 0, {
 				end_row = line, end_col = 0, hl_group = "CursorLine", hl_eol = true, priority = 200,
@@ -78,7 +78,7 @@ function M.open(config)
 		end
 	end
 	local function notify(err)
-		require("nvpi.logs").notify(err or "Session operation failed", vim.log.levels.WARN, { title = "nvpi sidebar", show = true })
+		require("nvpi.logs").notify(err or "Thread operation failed", vim.log.levels.WARN, { title = "nvpi sidebar", show = true })
 	end
 	local function render(instances, err)
 		if closed or not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(buf) then
@@ -100,7 +100,7 @@ function M.open(config)
 		if reveal then last_focused_at = latest.last_focused_at end
 		local active, waiting = 0, 0
 		for _, entry in ipairs(entries) do
-			if session_list.active(entry) then active = active + 1 end
+			if thread_list.active(entry) then active = active + 1 end
 			if entry.status == "Waiting" then waiting = waiting + 1 end
 		end
 		local width = math.max(1, vim.api.nvim_win_get_width(win) - 2)
@@ -121,7 +121,7 @@ function M.open(config)
 			if node.kind == "project" and #starts > 0 then table.insert(lines, "") end
 			local row = #lines + 1
 			if node.kind == "project" then
-				local label, status = session_list.project_label(node, true)
+				local label, status = thread_list.project_label(node, true)
 				table.insert(lines, truncate(label, width))
 				highlight(row, 0, #lines[row], project_colors.highlight(node.color, true))
 				if status and lines[row] == label then
@@ -130,7 +130,7 @@ function M.open(config)
 				end
 				if node.collapsed and #node.entries + #node.starts > 0 then
 					local summary = "   "
-					for _, part in ipairs(session_list.project_summary(node)) do
+					for _, part in ipairs(thread_list.project_summary(node)) do
 						local separator = summary == "   " and "" or " · "
 						if vim.fn.strdisplaywidth(summary .. separator .. part) > width then
 							table.insert(lines, summary)
@@ -143,33 +143,33 @@ function M.open(config)
 					highlight(#lines, 0, #summary, "Comment")
 				end
 			elseif node.kind == "start" or node.kind == "problems" then
-				local text_row, hl = session_list.notice_row(node)
+				local text_row, hl = thread_list.notice_row(node)
 				table.insert(lines, truncate(text_row, width))
 				highlight(row, 0, #lines[row], hl)
 				table.insert(stripes, { row = row - 1, color = node.color })
 			elseif node.kind == "subagent" then
-				local worker_rows = session_list.worker_rows(node, { width = width, truncate = truncate,
+				local subagent_rows = thread_list.subagent_rows(node, { width = width, truncate = truncate,
 					access = function(mode) return require("nvpi.statusline").status_indicators({ access_mode = mode })[1] end })
-				for offset, worker_row in ipairs(worker_rows) do
-					table.insert(lines, worker_row[1])
-					for _, span in ipairs(worker_row[2]) do
-						if span[1] < #worker_row[1] then highlight(row + offset - 1, span[1], math.min(span[2], #worker_row[1]), span[3]) end
+				for offset, subagent_row in ipairs(subagent_rows) do
+					table.insert(lines, subagent_row[1])
+					for _, span in ipairs(subagent_row[2]) do
+						if span[1] < #subagent_row[1] then highlight(row + offset - 1, span[1], math.min(span[2], #subagent_row[1]), span[3]) end
 					end
 					table.insert(stripes, { row = row + offset - 2, color = node.color })
 				end
 			else
 				local entry = node.entry
 				local icon = icons.get(entry.status).icon
-				local icon_col = 1 + #session_list.session_prefix(node)
+				local icon_col = 1 + #thread_list.thread_prefix(node)
 				table.insert(status_icons, { row = row - 1, col = icon_col, status = entry.status, icon = icon })
-				local prefix = " " .. session_list.session_prefix(node) .. icon .. " "
+				local prefix = " " .. thread_list.thread_prefix(node) .. icon .. " "
 				local pin_icon, pin_hl = icons.pin(entry.pinned)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
-				highlight(row, 1 + #session_list.session_prefix(node), #prefix - 1, icons.highlight(entry.status))
+				highlight(row, 1 + #thread_list.thread_prefix(node), #prefix - 1, icons.highlight(entry.status))
 				table.insert(lines, prefix .. truncate(entry.title, width - vim.fn.strdisplaywidth(prefix)))
 				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. vim.fn.fnamemodify(text(entry.cwd), ":t")
 				if text(entry.activity) ~= "" then detail = detail .. " · " .. text(entry.activity) end
-				local suffix = session_list.session_suffix(node)
+				local suffix = thread_list.thread_suffix(node)
 				-- Reserve space for the running count even when activity is long.
 				local lead, bell_hl, bell_bytes = icons.notification_lead(entry)
 				table.insert(lines, lead .. truncate(detail, width - 5 - vim.fn.strdisplaywidth(suffix)) .. suffix)
@@ -182,10 +182,10 @@ function M.open(config)
 			end
 			rows[row] = node
 			table.insert(starts, row)
-			if session_list.same(previous, node) then cursor = row end
+			if thread_list.same(previous, node) then cursor = row end
 		end
 		cursor = focused_row or cursor
-		if #starts == 0 then table.insert(lines, " No open or pinned sessions.") end
+		if #starts == 0 then table.insert(lines, " No open or pinned threads.") end
 		if not cursor then
 			cursor = starts[1] or 1
 			for _, row in ipairs(starts) do
@@ -205,7 +205,7 @@ function M.open(config)
 			vim.api.nvim_buf_set_extmark(buf, ns, hl.row, hl.start, { end_col = hl.finish, hl_group = hl.group })
 		end
 		for _, stripe in ipairs(stripes) do project_colors.stripe(buf, ns, stripe.row, stripe.color) end
-		-- Keep the viewport stable unless the selected session moves out of view.
+		-- Keep the viewport stable unless the selected thread moves out of view.
 		local height = vim.api.nvim_win_get_height(win)
 		if cursor < view.topline then
 			view.topline = cursor
@@ -250,8 +250,8 @@ function M.open(config)
 	map("r", refresh, "Refresh summary")
 	map("<leader>cr", function() require("nvpi").restart_console() end, "Restart frontend")
 	map("/", function()
-		vim.ui.input({ prompt = "Filter sessions/hosts: ", default = query }, function(value) if value then query = value; refresh() end end)
-	end, "Search sessions/hosts")
+		vim.ui.input({ prompt = "Filter threads/hosts: ", default = query }, function(value) if value then query = value; refresh() end end)
+	end, "Search threads/hosts")
 	map("c", function() query = ""; refresh() end, "Clear search")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Sidebar", "", "## Keys", "" }

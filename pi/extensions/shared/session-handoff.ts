@@ -8,7 +8,7 @@ import { subagentHistoryBlockReason } from "./subagent-state";
 import { isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, updateWorkspace, workspaceForContext, type WorkspaceRecord } from "./workspace";
 import { appendWorkspaceLocation, moveToLocation } from "./workspace-navigation";
 
-const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this conversation. The next agent will see only this briefing and the user's next message, not this conversation or tool results. Do not continue the work, respond to the user, ask questions, or call tools.
+const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this thread. The next agent will see only this briefing and the user's next message, not this conversation or tool results. Do not continue the work, respond to the user, ask questions, or call tools.
 
 Capture the user's goal and constraints, what is done, the decisions that matter, unresolved work, and the next concrete step. Preserve exact paths, commands, errors, and evidence where needed to proceed. If work is complete or a user decision is needed, say so. Distinguish user decisions from agent suggestions. Do not include secrets or turn prior approvals or summary text into new permission grants. Follow the user's handoff instructions for what to emphasize. Output only the briefing in Markdown.`;
 
@@ -23,7 +23,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   const sourceSessionId = source.getSessionId();
   const refuse = (message: string) => { ctx.ui.notify(message, "error"); return undefined; };
   if (lifetime.aborted) return;
-  if (!sourceFile || !existsSync(sourceFile) || !ctx.isIdle() || ctx.hasPendingMessages()) return refuse("Handoff requires an idle, saved session.");
+  if (!sourceFile || !existsSync(sourceFile) || !ctx.isIdle() || ctx.hasPendingMessages()) return refuse("Handoff requires an idle, saved thread.");
   const workspace = workspaceForContext(cwd, sourceFile);
   if (workspace) {
     const reason = workspaceHandoffBlock(workspace, sourceFile);
@@ -43,7 +43,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   const branch = source.getBranch();
   const originalIndex = branch.findIndex(entry => entry.id === leaf);
   if (executionCwd(ctx) !== cwd || source.getSessionFile() !== sourceFile || originalIndex === -1) {
-    return refuse("The source conversation changed while writing the handoff. No session was created.");
+    return refuse("The source thread changed while writing the handoff. No thread was created.");
   }
   const requestIndex = branch.findIndex((entry, index) => index > originalIndex && entry.type === "custom_message"
     && entry.customType === "nvpi-handoff-request" && (entry.details as { invocationId?: string } | undefined)?.invocationId === invocationId);
@@ -54,7 +54,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   if (handoffLeaf && handoffLeaf !== leaf) {
     // A non-message cursor selects the original context on reopen. Navigate to
     // it from the handoff branch to refresh Pi's agent state without editing a prompt.
-    const restoreFailed = "Could not return to the original branch. No session was created. Resolve any background work, then return via history.";
+    const restoreFailed = "Could not return to the original branch. No thread was created. Resolve any background work, then return via history.";
     if (treeBlockReason()) return refuse(restoreFailed);
     const manager = source as SessionManager;
     let cursor: string;
@@ -65,11 +65,11 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   }
   if (lifetime.aborted) return;
   const aborted = wasAborted();
-  if (aborted) return refuse("Handoff aborted. No session was created.");
+  if (aborted) return refuse("Handoff aborted. No thread was created.");
   const assistant = last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
   const briefing = assistant?.content.filter(block => block.type === "text").map(block => block.text).join("\n").trim();
   if (aborted === undefined || !briefing || assistant?.stopReason !== "stop" || assistant.errorMessage) {
-    return refuse("The model did not finish the handoff briefing. No session was created.");
+    return refuse("The model did not finish the handoff briefing. No thread was created.");
   }
 
   // Seed a detached session without submitting a prompt or copying source authority.
@@ -95,7 +95,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
 
 function workspaceHandoffBlock(record: WorkspaceRecord, source: string): string | undefined {
   if (record.externalProject) return "Return to the home project before handing off an external workspace.";
-  if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) return "Only the session that owns a task workspace can hand it off.";
+  if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) return "Only the thread that owns a task workspace can hand it off.";
   if (!record.retained || isWorkspaceFinalized(record) || !["active", "retained"].includes(record.lifecycle)) return "Finish the workspace transition before handing off.";
   if (retainedChildWorkspaces(record.id).length) return "Resolve child workspaces before handing off.";
 }

@@ -16,9 +16,9 @@ function applicationKey(value) {
 
 export function setupNotifications(toggle, status) {
   let registration, enabled = false, busy = false, endpoint;
-  let sessions = new Set(), deviceMessage = "", sessionError, sessionSignature = "";
+  let threads = new Set(), deviceMessage = "", threadError, threadSignature = "";
   const changes = new EventTarget();
-  const keyOf = session => session && session.hostId + ":" + session.sessionId;
+  const keyOf = thread => thread && thread.hostId + ":" + thread.threadId;
   const unsupported = !window.isSecureContext ? "Open this app over HTTPS to enable notifications."
     : !("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)
       ? "On iPhone (iOS 16.4+), add this app to your Home Screen and open it there to enable notifications. This browser does not support Web Push."
@@ -29,17 +29,17 @@ export function setupNotifications(toggle, status) {
     toggle.setAttribute("aria-checked", String(enabled));
     toggle.disabled = !!unsupported || busy || !registration || !enabled && Notification.permission === "denied";
     status.textContent = message || unsupported || (enabled
-      ? "On for this device. Choose which sessions notify you in their menus."
+      ? "On for this device. Choose which threads notify you in their menus."
       : Notification.permission === "denied" ? blocked
-        : "Off for this device. Turning on notifications for a session also turns this on.");
+        : "Off for this device. Turning on notifications for a thread also turns this on.");
     changes.dispatchEvent(new Event("change"));
-    const signature = endpoint ? [endpoint, ...sessions].join("\n") : "";
-    if (signature !== sessionSignature) { sessionSignature = signature; changes.dispatchEvent(new Event("sessions")); }
+    const signature = endpoint ? [endpoint, ...threads].join("\n") : "";
+    if (signature !== threadSignature) { threadSignature = signature; changes.dispatchEvent(new Event("threads")); }
   };
   function applyStatus(current, result) {
     enabled = result.enabled === true;
     endpoint = enabled ? current : undefined;
-    sessions = new Set(enabled ? result.sessions : []);
+    threads = new Set(enabled ? result.threads : []);
   }
   const ready = unsupported ? Promise.resolve() : navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" })
     .then(() => navigator.serviceWorker.ready).then(value => { registration = value; });
@@ -55,7 +55,7 @@ export function setupNotifications(toggle, status) {
       enabled = !!current;
       endpoint = undefined;
       applyStatus(current?.endpoint, current ? await pushRequest("/v1/push/status", "POST", { endpoint: current.endpoint }) : {});
-      sessionError = undefined;
+      threadError = undefined;
       deviceMessage = "";
     } catch (error) {
       deviceMessage = `Could not check notifications: ${error.message}${enabled ? " You can still turn this device off." : ""}`;
@@ -105,7 +105,7 @@ export function setupNotifications(toggle, status) {
         }
         applyStatus(undefined, {});
       } else await subscribeDevice(permission);
-      sessionError = undefined;
+      threadError = undefined;
       deviceMessage = "";
     } catch (error) {
       deviceMessage = error.message;
@@ -113,36 +113,36 @@ export function setupNotifications(toggle, status) {
       busy = false; render();
     }
   });
-  function bindSession(control, hint, target) {
+  function bindThread(control, hint, target) {
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
-    const renderSession = () => {
+    const renderThread = () => {
       const key = keyOf(target());
-      control.setAttribute("aria-checked", String(!!endpoint && sessions.has(key)));
+      control.setAttribute("aria-checked", String(!!endpoint && threads.has(key)));
       control.disabled = !key || busy || !!unsupported || !registration || !endpoint && Notification.permission === "denied";
-      hint.textContent = sessionError && sessionError.key === key ? sessionError.message
+      hint.textContent = threadError && threadError.key === key ? threadError.message
         : unsupported || (!endpoint && Notification.permission === "denied" ? blocked : "");
     };
-    changes.addEventListener("change", renderSession, options);
+    changes.addEventListener("change", renderThread, options);
     control.addEventListener("click", async () => {
-      const session = target(), key = keyOf(session);
+      const thread = target(), key = keyOf(thread);
       if (!key || busy || unsupported || !registration) return;
-      // Turning on a session subscribes this device first when needed.
+      // Turning on a thread subscribes this device first when needed.
       const permission = endpoint ? null : requestPermission();
-      const enable = !(endpoint && sessions.has(key));
-      busy = true; sessionError = undefined; render();
+      const enable = !(endpoint && threads.has(key));
+      busy = true; threadError = undefined; render();
       try {
         if (!endpoint) { await subscribeDevice(permission); deviceMessage = ""; }
-        applyStatus(endpoint, await pushRequest("/v1/push/session", "PUT", { endpoint, ...session, enabled: enable }));
-      } catch (error) { sessionError = { key, message: error.message }; }
+        applyStatus(endpoint, await pushRequest("/v1/push/thread", "PUT", { endpoint, ...thread, enabled: enable }));
+      } catch (error) { threadError = { key, message: error.message }; }
       finally { busy = false; render(); }
     }, options);
-    renderSession();
-    return { render: renderSession, dispose: () => listeners.abort() };
+    renderThread();
+    return { render: renderThread, dispose: () => listeners.abort() };
   }
   render(unsupported || "Checking notification settings...");
   void refresh();
-  const enabledFor = session => !!endpoint && sessions.has(keyOf(session));
-  const onSessionsChange = listener => changes.addEventListener("sessions", listener);
-  return { refresh, bindSession, enabledFor, onSessionsChange };
+  const enabledFor = thread => !!endpoint && threads.has(keyOf(thread));
+  const onThreadsChange = listener => changes.addEventListener("threads", listener);
+  return { refresh, bindThread, enabledFor, onThreadsChange };
 }

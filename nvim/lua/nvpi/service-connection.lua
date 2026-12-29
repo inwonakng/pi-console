@@ -1,15 +1,15 @@
 -- One bridge per owner connection; no execution replay or owner startup.
 local M = {}
--- User-visible requests in flight across all owner connections. The session
+-- User-visible requests in flight across all owner connections. The thread
 -- subscription is a long-lived background feed and never counts as loading.
-local background = { ["sessions.subscribe"] = true }
+local background = { ["threads.subscribe"] = true }
 local labels = {
-	sessions = "loading sessions", ["snapshot.history"] = "loading history", ["host.history"] = "loading preview",
-	["host.directories"] = "listing directories", ["host.saved"] = "checking sessions", ["host.command"] = "updating sessions",
-	["host.organize"] = "organizing sessions",
+	threads = "loading threads", ["snapshot.history"] = "loading history", ["host.history"] = "loading preview",
+	["host.directories"] = "listing directories", ["host.saved"] = "checking threads", ["host.command"] = "updating threads",
+	["host.organize"] = "organizing threads",
 	["project.checkout"] = "preparing checkout", ["project.storage"] = "measuring storage",
 	["project.coordinator"] = "opening project", ["project.read"] = "loading project", ["project.edit"] = "saving project",
-	["host.status"] = "checking status", ["session.manage"] = "updating session", ["session.manage.status"] = "checking status",
+	["host.status"] = "checking status", ["thread.manage"] = "updating thread", ["thread.manage.status"] = "checking status",
 	["service.restart"] = "restarting server", ["service.restart.status"] = "checking restart",
 }
 local local_activity = require("nvpi.local-activity")

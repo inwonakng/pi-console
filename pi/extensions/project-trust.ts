@@ -2,8 +2,8 @@ import { executionCwd } from "./shared/execution-cwd";
 import { serviceUi } from "./shared/service-ui";
 import { hasTrustRequiringProjectResources, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  canonical, chooseProjectTrust, conversationTrust, frontendTrust, resolveProjectTrust,
-  saveConversationTrust, sessionHeaderCwd, trustScope, trustSessionFile, trustState,
+  canonical, chooseProjectTrust, threadOnlyTrust, frontendTrust, resolveProjectTrust,
+  saveThreadTrust, sessionHeaderCwd, trustScope, trustSessionFile, trustState,
 } from "./shared/project-trust";
 
 const STATUS = "nvpi-project-trust";
@@ -44,7 +44,7 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
     if (frontendTrust()) trustState.ready = false;
     trustState.sessionFile = ctx.sessionManager.getSessionFile();
     if (event.reason === "fork" && trustState.forkDecision && trustState.sessionFile) {
-      saveConversationTrust(trustState.forkDecision.cwd, trustState.sessionFile, trustState.forkDecision.trusted);
+      saveThreadTrust(trustState.forkDecision.cwd, trustState.sessionFile, trustState.forkDecision.trusted);
     }
     trustState.forkDecision = undefined;
     trustState.destination = undefined;
@@ -89,14 +89,14 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
     if (!trustState.ready) return { cancel: true };
     const file = event.targetSessionFile;
     if (!file) {
-      return cancelTransition(ctx, "Use nvpi's new-session action so Pi starts with fresh project trust.");
+      return cancelTransition(ctx, "Use nvpi's new-thread action so Pi starts with fresh project trust.");
     }
     try {
       const cwd = trustState.destination?.cwd ?? sessionHeaderCwd(file, ctx.cwd);
       const decision = await chooseProjectTrust(ctx, cwd, file);
       const cached = trustState.applied.get(canonical(cwd));
       if (cached && cached.trusted !== decision) {
-        throw new Error("This directory has a different cached trust decision. Reopen the conversation through nvpi to restart Pi.");
+        throw new Error("This directory has a different cached trust decision. Reopen the thread through nvpi to restart Pi.");
       }
       trustState.destination = { cwd, sessionFile: file };
     } catch (error) {
@@ -110,13 +110,13 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
     if (!trustState.ready) return { cancel: true };
     trustState.forkDecision = undefined;
     try {
-      const decision = conversationTrust(ctx.cwd, ctx.sessionManager.getSessionFile());
+      const decision = threadOnlyTrust(ctx.cwd, ctx.sessionManager.getSessionFile());
       if (decision === undefined) return;
       // Pi caches trust by cwd across forks. Authorize carrying a temporary
       // choice before the new runtime can load any project resources.
       const approved = await serviceUi(ctx).confirm(
-        JSON.stringify({ kind: "nvpi_confirmation", prompt: "Copy conversation-only project trust to the fork?", notify: false }),
-        `The new conversation will start ${decision ? "trusted" : "untrusted"} for this project and its managed workspaces.`);
+        JSON.stringify({ kind: "nvpi_confirmation", prompt: "Copy thread-only project trust to the fork?", notify: false }),
+        `The new thread will start ${decision ? "trusted" : "untrusted"} for this project and its managed workspaces.`);
       if (!approved) return { cancel: true };
       trustState.forkDecision = { cwd: trustScope(ctx.cwd, ctx.sessionManager.getSessionFile()).cwd, trusted: decision };
     } catch (error) {

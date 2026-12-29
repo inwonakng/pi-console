@@ -45,7 +45,7 @@ function M.agent_context(text)
 	local context = encoded and json.decode_object(encoded)
 	local sender = context and context.sender
 	if context and context.version == 1 and type(sender) == "table"
-		and (sender.kind == "parent" or sender.kind == "worker") and type(context.payload) == "table" then
+		and (sender.kind == "parent" or sender.kind == "subagent") and type(context.payload) == "table" then
 		return context
 	end
 end
@@ -64,7 +64,7 @@ function M.subagent_label(run)
 end
 
 function M.agent_label(sender)
-	return sender.kind == "parent" and "Orchestrator" or M.subagent_label({ runId = sender.id })
+	return sender.kind == "parent" and "Parent" or M.subagent_label({ runId = sender.id })
 end
 
 function M.agent_payload_text(payload)

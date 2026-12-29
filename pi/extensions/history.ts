@@ -355,11 +355,11 @@ type HistoryOutcome = { changed: true; status: "applied" | "cleanup_incomplete" 
 async function revertAfter(ctx: ExtensionCommandContext, targetId: string | null, selected: SessionEntry | undefined, isRuntimeActive: () => boolean): Promise<HistoryOutcome | undefined> {
 	assertBashTransitionAllowed();
 	if (!ctx.isIdle()) {
-		ctx.ui.notify("Wait for Pi to finish before reverting session history.", "warning");
+		ctx.ui.notify("Wait for Pi to finish before reverting thread history.", "warning");
 		return;
 	}
 	const sessionFile = ctx.sessionManager.getSessionFile();
-	assertOk(sessionFile, "Reverting history requires a persisted session.");
+	assertOk(sessionFile, "Reverting history requires a persisted thread.");
 	const sourceLeaf = ctx.sessionManager.getLeafId();
 	const branch = ctx.sessionManager.getBranch();
 	const afterIds = branchIdsAfter(branch, targetId);
@@ -380,7 +380,7 @@ async function revertAfter(ctx: ExtensionCommandContext, targetId: string | null
 		const record = loadWorkspace(id);
 		assertOk(record, `Cannot revert: workspace record ${id} is missing.`);
 		assertOk(record.kind === "task" && sameSessionFile(record.sourceSessionFile, sessionFile),
-			`Cannot revert workspace ${id}: it does not belong to this conversation.`);
+			`Cannot revert workspace ${id}: it does not belong to this thread.`);
 		return record;
 	});
 	// Applied changes cannot be undone by deleting their worktree, even if another branch references it.
@@ -412,7 +412,7 @@ async function revertAfter(ctx: ExtensionCommandContext, targetId: string | null
 		const workspace = loadWorkspace(id);
 		assertOk(workspace?.retained && existsSync(workspace.worktreePath), `Rollback workspace ${id} is unavailable.`);
 		assertOk(workspace.kind === "task" && sameSessionFile(workspace.sourceSessionFile, sessionFile),
-			`Rollback workspace ${id} does not belong to this conversation.`);
+			`Rollback workspace ${id} does not belong to this thread.`);
 		return { workspace, files: restorePlan(rollbackRecords.filter((record) => record.workspaceId === id)) };
 	});
 	const conflict = () => subagentHistoryBlockReason(deletedIds) ?? subagentWorkspaceBlockReason([
@@ -444,7 +444,7 @@ ${files.map(({ path, before, after }) => {
 	if (!approved) return;
 	assertBashTransitionAllowed();
 	assertOk(isRuntimeActive() && ctx.sessionManager.getSessionFile() === sessionFile
-		&& ctx.sessionManager.getLeafId() === sourceLeaf, "Session history changed; select the subtree again.");
+		&& ctx.sessionManager.getLeafId() === sourceLeaf, "Thread history changed; select the subtree again.");
 	return withBashTransition(async () => {
 		let historyDeleted = false;
 		let filesRestored = false;
@@ -466,10 +466,10 @@ ${files.map(({ path, before, after }) => {
 					assertOk(isRuntimeActive() && ctx.isIdle() && !conflict(),
 						"Pi or a subagent became busy; revert cancelled.");
 					assertOk(ctx.sessionManager.getSessionFile() === sessionFile && ctx.sessionManager.getLeafId() === sourceLeaf,
-						"Session history changed; select the subtree again.");
+						"Thread history changed; select the subtree again.");
 					const validateSession = () => assertOk(
 						readFileSync(sessionFile, "utf8") === contents,
-						"Session history changed while preparing revert; select the rollback point again.");
+						"Thread history changed while preparing revert; select the rollback point again.");
 					validateSession();
 					for (const { workspace, files } of rollback) {
 						for (const file of files) {
@@ -519,7 +519,7 @@ ${files.map(({ path, before, after }) => {
 					await withFileMutationQueue(sessionFile, async () => {
 						assertBashTransitionAllowed();
 						assertOk(JSON.stringify(readSessionRecords(sessionFile)) === JSON.stringify(plan.records),
-							"Session changed after the revert commit; refusing to overwrite concurrent entries.");
+							"Thread changed after the revert commit; refusing to overwrite concurrent entries.");
 						writeJsonlFile(sessionFile, records);
 						const manager = ctx.sessionManager as SessionManager;
 						manager.setSessionFile(sessionFile);
@@ -562,11 +562,11 @@ ${files.map(({ path, before, after }) => {
 }
 
 export async function revertSubtree(ctx: ExtensionCommandContext, entryId: string, isRuntimeActive: () => boolean): Promise<HistoryOutcome | undefined> {
-	assertOk(isRuntimeActive(), "Session changed; select the subtree again.");
+	assertOk(isRuntimeActive(), "Thread changed; select the subtree again.");
 	const entry = ctx.sessionManager.getEntry(entryId);
 	assertOk(entry, `Unknown tree entry: ${entryId}`);
 	assertOk(ctx.sessionManager.getBranch().some((item) => item.id === entryId),
-		"Undo work is only available for a subtree on the active conversation path.");
+		"Undo work is only available for a subtree on the active thread path.");
 	return revertAfter(ctx, entry.parentId, entry, isRuntimeActive);
 }
 

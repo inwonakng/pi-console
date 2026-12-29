@@ -20,7 +20,7 @@ map("n", "q", "<Nop>")
 
 map("n", "<leader>cl", "<cmd>NvpiLogs<cr>", { desc = "Show nvpi logs" })
 
--- Conversation-only actions must not start an agent in the overview.
+-- Thread-only actions must not start an agent in the overview.
 if not vim.g.nvpi_overview then
 	map("n", "<leader>ci", function()
 		require("nvpi").show_input()

@@ -154,8 +154,8 @@ export class HostLinks {
         finally { clearTimeout(deadline); }
       };
       const created: Peer = { hostId, get alias() { return link.target.alias; }, request, fail };
-      const summaries = await request("sessions.subscribe", {});
-      if (!object(summaries) || summaries.hostId !== hostId) throw new Error("Invalid session subscription identity");
+      const summaries = await request("threads.subscribe", {});
+      if (!object(summaries) || summaries.hostId !== hostId) throw new Error("Invalid thread subscription identity");
       if (!current()) return;
       assertOnce(); // The other entry may have connected at the same time.
       link.attempts = 0;

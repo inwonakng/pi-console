@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 const PAGE_BYTES = 1024 * 1024;
 type History = { messages: unknown[]; messageKeys: unknown[] };

@@ -2,7 +2,7 @@ local tool_output = require("nvpi.tool-output")
 local M = {}
 
 -- Fold request/decision entries into one inspectable row at the request's
--- original position. Used by raw owner history and saved-session previews.
+-- original position. Used by raw owner history and saved-thread previews.
 function M.add_record(messages, requests, record)
 	if record.type ~= "custom" or record.customType ~= "nvpi-permission-history" then return false end
 	local data = record.data
@@ -45,8 +45,8 @@ function M.append(ctx, lines, items, permission)
 		scope = "This command"
 	end
 	local origin = type(permission.provenance) == "table" and permission.provenance or {}
-	if origin.workerId then
-		field(detail, "Worker", origin.workerId)
+	if origin.subagentId then
+		field(detail, "Subagent", origin.subagentId)
 		field(detail, "Assignment", origin.assignmentId)
 		field(detail, "Workspace", origin.workspaceId or "(none)")
 		field(detail, "Request ID", origin.requestId)
@@ -81,8 +81,8 @@ function M.append(ctx, lines, items, permission)
 		preview_filetype = permission.previewFiletype,
 	})
 	local decision = status:lower()
-	if permission.state == "allowed" and response:lower():find("for%s+.-session") then
-		decision = "allowed for session"
+	if permission.state == "allowed" and response:lower():find("for%s+.-thread") then
+		decision = "allowed for thread"
 	end
 	local summary = "permission: " .. tostring(permission.tool or "tool") .. " - " .. decision
 	local text = "> " .. tool_output.summary_icon("permission") .. " " .. summary:gsub("[\r\n]", " ")

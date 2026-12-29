@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ScheduleCheck, ScheduledWake } from "../../pi/extensions/shared/team.mjs";
 
 type Schedule = {
-  session: string; id: string; message: string; next: number; every?: number; until?: number; maxRuns?: number;
+  thread: string; id: string; message: string; next: number; every?: number; until?: number; maxRuns?: number;
   once: boolean; check?: ScheduleCheck; baseline?: string; count: number; last?: string;
   state: "waiting" | "checking" | "running" | "paused" | "done";
   run?: string; attempt: number; result?: string;
@@ -40,34 +40,34 @@ function describe({ id, message, next, every, until, maxRuns, once, check, count
 /** One service owns the catalog. Persist each decision before handing work to Pi. */
 export class Schedules {
   constructor(private readonly db: DatabaseSync) {
-    db.exec(`CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, session TEXT NOT NULL, due INTEGER, data TEXT NOT NULL);
+    db.exec(`CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, thread TEXT NOT NULL, due INTEGER, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS schedules_due ON schedules(due);
-      CREATE INDEX IF NOT EXISTS schedules_session ON schedules(session)`);
+      CREATE INDEX IF NOT EXISTS schedules_thread ON schedules(thread)`);
   }
 
   private save(item: Schedule): void {
     const due = item.state === "paused" || item.state === "done" ? null : item.next;
-    this.db.prepare("INSERT OR REPLACE INTO schedules VALUES(?,?,?,?)").run(item.id, item.session, due, JSON.stringify(item));
+    this.db.prepare("INSERT OR REPLACE INTO schedules VALUES(?,?,?,?)").run(item.id, item.thread, due, JSON.stringify(item));
   }
 
-  private all(session: string): Schedule[] {
-    return this.db.prepare("SELECT data FROM schedules WHERE session=? ORDER BY due IS NULL,due").all(session)
+  private all(thread: string): Schedule[] {
+    return this.db.prepare("SELECT data FROM schedules WHERE thread=? ORDER BY due IS NULL,due").all(thread)
       .map(row => JSON.parse(String(row.data)));
   }
 
-  request(session: string, params: Record<string, unknown>, canCheck: boolean): unknown {
+  request(thread: string, params: Record<string, unknown>, canCheck: boolean): unknown {
     const { action, id, message } = params;
     const keys = action === "create" || action === "edit" ? ["action", "id", "message", "after", "at", "every", "check", "once", "maxRuns", "until"] : ["action", "id"];
     if (Object.keys(params).some(key => !keys.includes(key))) throw new Error("Unsupported schedule parameter");
-    const items = this.all(session);
+    const items = this.all(thread);
     if (action === "list") return items.map(describe);
     let item = items.find(s => s.id === id);
     const now = Date.now();
     if (action === "create" || action === "edit") {
       if (action === "create") {
-        if (id !== undefined || items.filter(s => s.state !== "done").length >= 32) throw new Error("Omit id on create; at most 32 active schedules per session");
-        if (items.length >= 48) this.db.prepare("DELETE FROM schedules WHERE session=? AND due IS NULL AND json_extract(data,'$.state')='done'").run(session);
-        item = { session, id: randomUUID(), next: 0, message: "", count: 0, attempt: 0, state: "waiting", once: false };
+        if (id !== undefined || items.filter(s => s.state !== "done").length >= 32) throw new Error("Omit id on create; at most 32 active schedules per thread");
+        if (items.length >= 48) this.db.prepare("DELETE FROM schedules WHERE thread=? AND due IS NULL AND json_extract(data,'$.state')='done'").run(thread);
+        item = { thread, id: randomUUID(), next: 0, message: "", count: 0, attempt: 0, state: "waiting", once: false };
       }
       if (!item || item.run || item.state === "done") throw new Error("Choose a waiting or paused schedule to edit");
       if (message !== undefined) {
@@ -76,7 +76,7 @@ export class Schedules {
       }
       if (!item.message) throw new Error("A continuation message is required");
       if (params.check !== undefined) {
-        if (!canCheck) throw new Error("Command checks require Bash in an ordinary session");
+        if (!canCheck) throw new Error("Command checks require Bash in an ordinary thread");
         item.check = checkSpec(params.check);
         item.baseline = undefined;
       }
@@ -101,7 +101,7 @@ export class Schedules {
       }
       if (item.check?.trigger === "output_changed" && (!item.every || item.maxRuns === 1)) throw new Error("output_changed needs repeated checks to establish a baseline");
     } else {
-      if (!item) throw new Error("Unknown schedule in this session");
+      if (!item) throw new Error("Unknown schedule in this thread");
       if (action === "cancel") {
         this.db.prepare("DELETE FROM schedules WHERE id=?").run(item.id);
         return { cancelled: item.id };
@@ -124,26 +124,26 @@ export class Schedules {
     delete item.result;
   }
 
-  pauseSession(session: string, deleted = false, reason = "Session stopped or archived"): void {
-    if (deleted) this.db.prepare("DELETE FROM schedules WHERE session=?").run(session);
-    else for (const item of this.all(session)) if (item.state !== "done") {
+  pauseThread(thread: string, deleted = false, reason = "Thread stopped or archived"): void {
+    if (deleted) this.db.prepare("DELETE FROM schedules WHERE thread=?").run(thread);
+    else for (const item of this.all(thread)) if (item.state !== "done") {
       this.pause(item, reason);
       this.save(item);
     }
   }
 
   due(): string[] {
-    return this.db.prepare("SELECT DISTINCT session FROM schedules WHERE due<=?").all(Date.now()).map(row => String(row.session));
+    return this.db.prepare("SELECT DISTINCT thread FROM schedules WHERE due<=?").all(Date.now()).map(row => String(row.thread));
   }
 
-  /** Only called when the session has no active delivery. An existing run outlived its worker. */
-  claim(session: string): ScheduledWake | undefined {
-    const items = this.all(session);
+  /** Only called when the thread has no active delivery. An existing run outlived its process. */
+  claim(thread: string): ScheduledWake | undefined {
+    const items = this.all(thread);
     const now = Date.now();
     const item = items.find(s => s.run) ?? items.find(s => s.state === "waiting" && s.next <= now);
     if (!item || item.next > now) return;
     if (item.state === "checking") this.pause(item, "Check interrupted; inspect its effects before resuming");
-    else if (item.attempt >= 3 && item.run) this.pause(item, "Recovery limit reached; review the conversation");
+    else if (item.attempt >= 3 && item.run) this.pause(item, "Recovery limit reached; review the thread");
     else if (item.until && now >= item.until) { item.state = "done"; item.last = "Expired"; delete item.run; }
     else {
       if (!item.run) {
@@ -159,10 +159,10 @@ export class Schedules {
     this.save(item);
   }
 
-  current(session: string, run: string): boolean { return this.all(session).some(s => s.run === run); }
+  current(thread: string, run: string): boolean { return this.all(thread).some(s => s.run === run); }
 
-  checked(session: string, run: string, params: Record<string, unknown>): boolean {
-    const item = this.all(session).find(s => s.run === run);
+  checked(thread: string, run: string, params: Record<string, unknown>): boolean {
+    const item = this.all(thread).find(s => s.run === run);
     const { code, output, digest } = params;
     if (!item?.check || item.state !== "checking" || typeof code !== "number" || !Number.isInteger(code)
       || typeof output !== "string" || output.length > 8192 || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid or cancelled schedule check");
@@ -178,8 +178,8 @@ export class Schedules {
     return matched;
   }
 
-  settle(session: string, run: string, outcome: string): void {
-    const item = this.all(session).find(s => s.run === run);
+  settle(thread: string, run: string, outcome: string): void {
+    const item = this.all(thread).find(s => s.run === run);
     if (!item) return;
     if (outcome === "completed") this.advance(item, "Completed", true);
     else {

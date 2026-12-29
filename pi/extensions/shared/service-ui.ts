@@ -14,7 +14,7 @@ type Runtime = {
   publish: (state: "started" | "moved" | "stopped") => void;
 };
 
-// A managed Pi process owns one conversation. Keep this across extension reloads,
+// A managed Pi process owns one thread. Keep this across extension reloads,
 // like the existing access/workspace state, but replace it at each runtime start.
 const key = Symbol.for("nvpi.service-ui");
 const globals = globalThis as typeof globalThis & { [key]?: Runtime };

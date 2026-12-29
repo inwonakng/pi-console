@@ -50,15 +50,15 @@ local function format_stat_parts(parts)
 	return table.concat(plain_parts, "·"), table.concat(statusline_parts, "%#NvpiStatusSeparator#·")
 end
 
-local function format_session_stats(state)
-	local stats = state.session_stats
+local function format_thread_stats(state)
+	local stats = state.thread_stats
 	if not stats and not state.workspace_diff then
 		return "tokens: --", statusline_escape("tokens: --"), "", ""
 	end
 
 	stats = stats or {}
 	local tokens = stats.tokens or {}
-	-- Session stats contain finalized entries only. Add provider-reported usage
+	-- Thread stats contain finalized entries only. Add provider-reported usage
 	-- for the current response without modifying the authoritative totals.
 	local streaming = state.streaming_usage or {}
 	local function total(kind)
@@ -101,7 +101,7 @@ local function format_session_stats(state)
 	end
 
 	local primary_text, primary_statusline = format_stat_parts(primary_parts)
-	if not state.session_stats then
+	if not state.thread_stats then
 		primary_text, primary_statusline = "tokens: --", statusline_escape("tokens: --")
 	end
 	local secondary_text, secondary_statusline = format_stat_parts(secondary_parts)
@@ -221,7 +221,7 @@ end
 
 -- Spinner label from the same status as the mux icon: server activity, then local activity.
 local function spinner_label(state)
-	local status = state.session_activity
+	local status = state.thread_activity
 	if status == "Compacting" then return "compacting" end
 	if status == "Retrying" then return "retry" end
 	if status == "Busy" then return state.busy_label or "working" end
@@ -238,7 +238,7 @@ local function activity_statusline_label(state)
 		elseif pending.status == "sending" then sending = true end
 	end
 	local suffix = queued > 0 and ("·" .. tostring(queued) .. " queued") or ""
-	if state.session_activity == "Error" then return " error" .. suffix end
+	if state.thread_activity == "Error" then return " error" .. suffix end
 	local request = state.active_ui_request_id and (state.pending_ui_requests or {})[state.active_ui_request_id]
 	if request and not request.navigation and (not request.expires or request.expires > vim.uv.now()) then
 		return " waiting·" .. request.label .. suffix
@@ -369,7 +369,7 @@ function M.render(ctx)
 	local model_label = status_delimiter .. current_model_statusline_label(ctx)
 	local thinking_level = current_thinking_level_label(state)
 	local thinking_label = thinking_level and (" [" .. thinking_level .. "]") or ""
-	local stats_text, stats_statusline = format_session_stats(state)
+	local stats_text, stats_statusline = format_thread_stats(state)
 	local width = vim.api.nvim_win_get_width(state.status_win)
 	local mode_width = vim.fn.strdisplaywidth(mode_label)
 	local integration_width = vim.fn.strdisplaywidth(integration_segment_label)
@@ -451,7 +451,7 @@ function M.render_secondary(ctx)
 	local width = vim.api.nvim_win_get_width(state.status_win)
 	local build_label = build_info.statusline_label(math.max(0, width - 1)) .. " "
 	local build_width = vim.fn.strdisplaywidth(build_label)
-	local _, _, _, _, parts = format_session_stats(state)
+	local _, _, _, _, parts = format_thread_stats(state)
 	parts = parts or {}
 	local stats_text, stats_statusline = format_stat_parts(parts)
 	local gap_width = left_text ~= "" and 3 or 0
@@ -626,20 +626,20 @@ end
 local connection_highlights = { connected = "NvpiStatusGood", connecting = "NvpiStatusPending", disconnected = "NvpiStatusError" }
 local client_highlights = {
 	active = "NvpiStatusGood", ["view only"] = "NvpiStatusViewOnly",
-	starting = "NvpiStatusPending", ["session checking"] = "NvpiStatusPending", ["session attaching"] = "NvpiStatusPending",
-	["session restoring"] = "NvpiStatusPending", reconnecting = "NvpiStatusPending", stopping = "NvpiStatusPending",
-	["session failed"] = "NvpiStatusError", ["session unavailable"] = "NvpiStatusError", ["stop outcome unknown"] = "NvpiStatusError",
+	starting = "NvpiStatusPending", ["thread checking"] = "NvpiStatusPending", ["thread attaching"] = "NvpiStatusPending",
+	["thread restoring"] = "NvpiStatusPending", reconnecting = "NvpiStatusPending", stopping = "NvpiStatusPending",
+	["thread failed"] = "NvpiStatusError", ["thread unavailable"] = "NvpiStatusError", ["stop outcome unknown"] = "NvpiStatusError",
 }
 
 local function directory_name(state)
 	local directory = state.workspace and state.workspace.project
-	if type(directory) ~= "string" or directory == "" then directory = state.session_cwd end
+	if type(directory) ~= "string" or directory == "" then directory = state.thread_cwd end
 	if type(directory) ~= "string" or directory == "" then return "--" end
 	return vim.fs.basename((directory:gsub("/+$", ""))) or directory
 end
 
 local function header_formats(state, width)
-	local title = single_line(state.session_name or "Untitled session")
+	local title = single_line(state.thread_name or "Untitled thread")
 	local connection = state.connection_status or "disconnected"
 	local client = state.client_status or "view only"
 	local status_plain = connection .. " · " .. client
@@ -674,7 +674,7 @@ local function header_formats(state, width)
 			.. statusline_text(truncate_plain_to_width(single_line(label), project_width), project_colors.highlight(state.project.color))
 	end
 	details = details .. "%=" .. right .. "%#NvpiUsageStats# %*"
-	return statusline_text(" " .. truncate_plain_to_width(title, math.max(0, width - 2)), "NvpiSessionTitle") .. "%*", details
+	return statusline_text(" " .. truncate_plain_to_width(title, math.max(0, width - 2)), "NvpiThreadTitle") .. "%*", details
 end
 
 local function write_bar_row(bar, buf, evaluated)
@@ -754,7 +754,7 @@ function M.setup(ctx)
 
 	local footer_group = vim.api.nvim_create_augroup("NvpiNvimStatusFooter", { clear = true })
 	do
-		local interval_ms = 250 -- Match the stable conversation footer.
+		local interval_ms = 250 -- Match the stable thread footer.
 		local timer = vim.uv.new_timer()
 		timer:start(interval_ms, interval_ms, vim.schedule_wrap(function()
 			if not timer then return end

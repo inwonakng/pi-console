@@ -15,11 +15,11 @@ usage() {
     printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [OPTIONS]\n' "${0##*/}" >&2
     printf '       %s update\n' "${0##*/}" >&2
     printf '       %s --version\n' "${0##*/}" >&2
-    printf 'Local launches select the invocation directory; the first prompt or shell command creates a session.\n' >&2
+    printf 'Local launches select the invocation directory; the first prompt or shell command creates a thread.\n' >&2
     printf 'server enable [--path PATH] [--supervisor-dir DIR] enables login startup; Pi is discovered on PATH.\n' >&2
     printf 'server status shows a readable summary; add --json for full machine-readable details.\n' >&2
-    printf 'server start/restart offer confirmed recovery; server reconcile --force can override unresolved worker records.\n' >&2
-    printf 'stop/restart/disable refuse active work unless --force; idle sessions are stopped and saved.\n' >&2
+    printf 'server start/restart offer confirmed recovery; server reconcile --force can override unresolved process records.\n' >&2
+    printf 'stop/restart/disable refuse active work unless --force; idle threads are stopped and saved.\n' >&2
     exit "${1:-2}"
 }
 
@@ -96,7 +96,7 @@ if [ "${1-}" = rex ]; then
     esac
 fi
 
-unset NVPI_SESSION NVPI_OVERVIEW NVPI_SIDEBAR NVPI_SERVICE_SESSION NVPI_SERVICE_ROOT NVPI_SERVICE_REMOTE NVPI_SERVICE_CWD NVPI_SERVICE_EXPECTED_HOST NVPI_REX_HOST
+unset NVPI_OVERVIEW NVPI_SIDEBAR NVPI_SERVICE_THREAD NVPI_SERVICE_ROOT NVPI_SERVICE_REMOTE NVPI_SERVICE_CWD NVPI_SERVICE_EXPECTED_HOST NVPI_REX_HOST
 selection=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -111,7 +111,7 @@ while [ "$#" -gt 0 ]; do
     esac
     [ "$#" -ge 2 ] && [ -n "$2" ] || usage
     case "$1" in
-        --resume) export NVPI_SERVICE_SESSION=$2 ;;
+        --resume) export NVPI_SERVICE_THREAD=$2 ;;
         --root) export NVPI_SERVICE_ROOT=$2 ;;
         --remote) export NVPI_SERVICE_REMOTE=$2 ;;
         --cwd) export NVPI_SERVICE_CWD=$2 ;;
@@ -127,7 +127,7 @@ if [ -n "${NVPI_SERVICE_REMOTE-}" ]; then
 else
     # Explicit resume must not create a replacement owner, and may target
     # another compatible checkout's running service.
-    if [ -z "${NVPI_SERVICE_SESSION-}" ]; then
+    if [ -z "${NVPI_SERVICE_THREAD-}" ]; then
         start_args=(server start)
         if [ -n "${NVPI_SERVICE_ROOT-}" ]; then start_args+=(--root "$NVPI_SERVICE_ROOT"); fi
         bash "$script_path" "${start_args[@]}" >/dev/null
@@ -136,7 +136,7 @@ fi
 [ -f "$app_root/server/dist/bridge.js" ] || { printf 'Service bridge missing. Rerun the installer or build server/.\n' >&2; exit 1; }
 
 # A private handoff file lets Neovim request a relaunch without shell-parsing
-# session paths or prompt text. Each launcher owns its own restart state.
+# paths or prompt text. Each launcher owns its own restart state.
 restart_dir=$(mktemp -d "${TMPDIR:-/tmp}/nvpi-restart.XXXXXX")
 trap 'rm -rf -- "$restart_dir"' EXIT
 export NVPI_RESTART_FILE="$restart_dir/request.json"

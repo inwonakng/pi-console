@@ -1,9 +1,9 @@
 -- Display order only, keyed by project ID. The hub owns projects; hosts own membership.
 local store = require("nvpi.frontend-store")
 local M = {}
--- Section ID of sessions without a project; never a valid project ID.
+-- Section ID of threads without a project; never a valid project ID.
 M.NONE = ""
-local initial = { projects = {}, sessions = vim.empty_dict() }
+local initial = { projects = {}, threads = vim.empty_dict() }
 
 local function ordered(saved, current)
 	local result, seen = {}, {}
@@ -15,7 +15,7 @@ local function ordered(saved, current)
 	return result
 end
 
--- `projects` are the hub's rows, in their default order. Sessions of an unknown project count as having none.
+-- `projects` are the hub's rows, in their default order. Threads of an unknown project count as having none.
 function M.sections(entries, projects)
 	local ok, state = pcall(store.load, "project-layout", initial)
 	if not ok then return nil, tostring(state) end
@@ -28,8 +28,8 @@ function M.sections(entries, projects)
 	local sections = {}
 	local function append(id, project)
 		local rows = members[id]
-		-- Hosts send rows by activity; unmoved sessions use creation order, newest last.
-		-- Sessions still being created have no timestamp and sort last.
+		-- Hosts send rows by activity; unmoved threads use creation order, newest last.
+		-- Threads still being created have no timestamp and sort last.
 		table.sort(rows, function(a, b)
 			local left, right = a.created_at or "~", b.created_at or "~"
 			if left ~= right then return left < right end
@@ -41,7 +41,7 @@ function M.sections(entries, projects)
 			table.insert(keys, entry.id)
 		end
 		local sorted = {}
-		for _, key in ipairs(ordered(state.sessions[id], keys)) do
+		for _, key in ipairs(ordered(state.threads[id], keys)) do
 			if by_key[key] then table.insert(sorted, by_key[key]) end
 		end
 		table.insert(sections, { id = id, name = project and (project.name or id) or "No project", project = project, entries = sorted })
@@ -70,9 +70,9 @@ local function move(order, visible, selected, delta)
 end
 
 function M.move(node, sections, delta)
-	if node.kind == "project" and node.id == M.NONE then return nil, "Sessions without a project stay last" end
-	if node.kind == "session" and not node.entry.session_id then return nil, "Wait for the session to be created before moving it" end
-	if node.kind ~= "project" and node.kind ~= "session" then return true end
+	if node.kind == "project" and node.id == M.NONE then return nil, "Threads without a project stay last" end
+	if node.kind == "thread" and not node.entry.thread_id then return nil, "Wait for the thread to be created before moving it" end
+	if node.kind ~= "project" and node.kind ~= "thread" then return true end
 	return store.update("project-layout", initial, function(state)
 		local ids, visible = {}, {}
 		if node.kind == "project" then
@@ -85,17 +85,17 @@ function M.move(node, sections, delta)
 			for _, section in ipairs(sections) do
 				if section.id == node.section then
 					for _, entry in ipairs(section.entries) do
-						if entry.session_id then table.insert(ids, entry.id) end
+						if entry.thread_id then table.insert(ids, entry.id) end
 					end
 					break
 				end
 			end
 			for _, entry in ipairs(node.neighbors) do
-				if entry.session_id then visible[entry.id] = true end
+				if entry.thread_id then visible[entry.id] = true end
 			end
-			local order = ordered(state.sessions[node.section], ids)
+			local order = ordered(state.threads[node.section], ids)
 			move(order, visible, node.entry.id, delta)
-			state.sessions[node.section] = order
+			state.threads[node.section] = order
 		end
 		return true
 	end)

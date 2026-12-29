@@ -89,7 +89,7 @@ function sendNotification(
 	}
 	const notification = { id: randomUUID(), title: options.title, kind: options.kind, body: notificationBody(ctx).slice(0, 8192) };
 	if (serviceManaged(ctx)) {
-		// Private live signal: the owner consumes it before conversation reduction.
+		// Private live signal: the owner consumes it before thread reduction.
 		// Publish even when this execution host has no desktop notifier installed.
 		ctx.ui.setStatus(DESKTOP_NOTIFICATION_STATUS, JSON.stringify(notification));
 		return true;

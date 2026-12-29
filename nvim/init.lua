@@ -9,7 +9,7 @@ require("nvpi.build-info") -- Capture the launch identity before loading plugins
 
 -- vim.pack has no separate lockfile path: it uses vim.fn.stdpath("config").
 -- Redirect that Lua lookup without changing XDG_CONFIG_HOME, which user settings
--- and child processes still need. Leave plugin data and session state in place.
+-- and child processes still need. Leave plugin data and thread state in place.
 local stdpath = vim.fn.stdpath
 local cache_home = vim.env.XDG_CACHE_HOME
 if not cache_home or cache_home == "" then cache_home = vim.fs.joinpath(vim.fn.expand("~"), ".cache") end

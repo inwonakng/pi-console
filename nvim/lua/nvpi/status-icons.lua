@@ -1,5 +1,5 @@
 -- Shared by the compact overview and multiplexer window titles.
--- Colors use Catppuccin Frappe with a dedicated new-session accent.
+-- Colors use Catppuccin Frappe with a dedicated new-thread accent.
 local M = { animation_interval_ms = 500, subagent_icon = "󰇥" }
 -- Material bookmark pair: same grid, so toggling a pin keeps the column width.
 M.pinned_icon, M.unpinned_icon = "\u{F00C0}", "\u{F00C3}"
@@ -12,13 +12,13 @@ function M.notification(status)
 	if status == "notify on" then return "\u{F009E}", "NvpiNotifyOn" end
 	return "\u{F009B}", "NvpiNotifyOff"
 end
--- Leading cell of a session's second line: the bell sits under the bookmark.
+-- Leading cell of a thread's second line: the bell sits under the bookmark.
 function M.notification_lead(entry)
-	if not entry.session_id then return "     ", nil end
+	if not entry.thread_id then return "     ", nil end
 	local icon, hl = M.notification(entry.notification_status)
 	return " " .. icon .. "   ", hl, #icon
 end
--- The conversation footer uses these same frames at its faster local cadence.
+-- The thread footer uses these same frames at its faster local cadence.
 M.working_frames = { "⠖", "⠲", "⢒", "⢰", "⣰", "⣠", "⣄", "⣆" }
 local loading_frames = { "󰞌", "󰔟", "󰚭" }
 local colors = {
@@ -56,7 +56,7 @@ styles.Unattached = styles.Idle
 styles.Unresponsive = styles.Unknown
 styles.Disconnected = styles.Unknown
 
--- Tabs know which kind of request a waiting session has; session lists do not.
+-- Tabs know which kind of request a waiting thread has; thread lists do not.
 function M.tab_status(status, waiting_kind)
 	if status == "Waiting" and waiting_kind == "question" then return "Question" end
 	return status
@@ -104,7 +104,7 @@ end
 
 function M.highlight(status)
 	local style = M.get(status)
-	local name = "NvpiSessionStatus" .. style.color:sub(2) .. (style.bold and "Bold" or "")
+	local name = "NvpiThreadStatus" .. style.color:sub(2) .. (style.bold and "Bold" or "")
 	vim.api.nvim_set_hl(0, name, { fg = style.color, bold = style.bold == true })
 	return name
 end

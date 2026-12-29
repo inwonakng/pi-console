@@ -1,10 +1,10 @@
 import { performance } from "node:perf_hooks";
 import type { LocalClient } from "./local-client.js";
-import type { ControlGrant, Controller } from "./session-commands.js";
+import type { ControlGrant, Controller } from "./thread-commands.js";
 import { object } from "./pi-records.js";
 import { renewalDiagnostic } from "./connection-diagnostics.js";
 
-type Attachment = { sessionId: string; serviceEpoch: string; attachmentId: string; sequence: number; controller?: Controller };
+type Attachment = { threadId: string; serviceEpoch: string; attachmentId: string; sequence: number; controller?: Controller };
 type Lease = { attachment: Attachment; grantId: string; grant?: ControlGrant; pending: boolean; timer?: NodeJS.Timeout;
   deadline?: NodeJS.Timeout; warning?: NodeJS.Timeout; deadlineAt: number; confirmedAt?: number; scheduledAt?: number;
   pendingAt?: number; timerDelayMs?: number };
@@ -26,8 +26,8 @@ export class BridgeControl {
   attached(result: unknown, generation: number): void {
     if (generation !== this.generation || !object(result) || typeof result.attachmentId !== "string" || !object(result.snapshot)) return;
     const snapshot = result.snapshot;
-    if (typeof snapshot.sessionId !== "string" || typeof snapshot.serviceEpoch !== "string") return;
-    this.attachment = { sessionId: snapshot.sessionId, serviceEpoch: snapshot.serviceEpoch, attachmentId: result.attachmentId, sequence: -1 };
+    if (typeof snapshot.threadId !== "string" || typeof snapshot.serviceEpoch !== "string") return;
+    this.attachment = { threadId: snapshot.threadId, serviceEpoch: snapshot.serviceEpoch, attachmentId: result.attachmentId, sequence: -1 };
     this.snapshot(snapshot);
   }
 
@@ -46,7 +46,7 @@ export class BridgeControl {
 
   private observe(value: Record<string, unknown>, owner: Record<string, unknown>): void {
     const attachment = this.attachment;
-    if (!attachment || value.sessionId !== attachment.sessionId || value.serviceEpoch !== attachment.serviceEpoch
+    if (!attachment || value.threadId !== attachment.threadId || value.serviceEpoch !== attachment.serviceEpoch
       || typeof value.sequence !== "number" || value.sequence <= attachment.sequence) return;
     attachment.sequence = value.sequence;
     const controller = object(owner.controller) && typeof owner.controller.attachmentId === "string"
@@ -68,7 +68,7 @@ export class BridgeControl {
     if (diagnostic) this.diagnostic(lease, "lost");
     this.lease = undefined;
     clearTimeout(lease.timer); clearTimeout(lease.deadline); clearTimeout(lease.warning);
-    this.output({ type: "control_lost", sessionId: lease.attachment.sessionId, serviceEpoch: lease.attachment.serviceEpoch,
+    this.output({ type: "control_lost", threadId: lease.attachment.threadId, serviceEpoch: lease.attachment.serviceEpoch,
       attachmentId: lease.attachment.attachmentId, grantId: lease.grantId, reason });
   }
 

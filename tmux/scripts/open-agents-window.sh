@@ -19,12 +19,12 @@ socket=$(tmux display-message -p -t "$pane_id" '#{socket_path}')
 
 # Ensure the agents session exists without changing the current view.
 bash "$script_dir/open-agents-overview.sh" --ensure "$pane_id" "$client_name" >/dev/null
-conversation=$(tmux new-window -P -F $'#{pane_id}\t#{pane_pid}' -t "=$NVPI_TMUX_SESSION:" -n 'New Session' -c "$current_path" bash "$launcher" --new)
-IFS=$'\t' read -r conversation_pane conversation_pid <<< "$conversation"
+thread=$(tmux new-window -P -F $'#{pane_id}\t#{pane_pid}' -t "=$NVPI_TMUX_SESSION:" -n 'New Thread' -c "$current_path" bash "$launcher" --new)
+IFS=$'\t' read -r thread_pane thread_pid <<< "$thread"
 # Launcher-created windows follow the Pi title until manually renamed.
-tmux set-option -wqo -t "$conversation_pane" @nvpi_tab "{\"pane\":\"$conversation_pane\",\"name\":\"New Session\"}"
-if ! nvim --headless -u NONE -i NONE -l "$script_dir/registry.lua" reserve "$socket" "$conversation_pane" "$conversation_pid" conversation "$current_path"; then
-    printf 'nvpi: conversation opened, but could not reserve pane %s\n' "$conversation_pane" >&2
+tmux set-option -wqo -t "$thread_pane" @nvpi_tab "{\"pane\":\"$thread_pane\",\"name\":\"New Thread\"}"
+if ! nvim --headless -u NONE -i NONE -l "$script_dir/registry.lua" reserve "$socket" "$thread_pane" "$thread_pid" thread "$current_path"; then
+    printf 'nvpi: thread opened, but could not reserve pane %s\n' "$thread_pane" >&2
 fi
 
 if [ "$current_session" != "$NVPI_TMUX_SESSION" ]; then

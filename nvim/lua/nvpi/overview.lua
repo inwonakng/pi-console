@@ -2,14 +2,14 @@ local help = require("nvpi.help")
 local runtime = require("nvpi.runtime")
 local hosts = require("nvpi.service-hosts")
 local mux = require("nvpi.mux")
-local session_list = require("nvpi.session-list")
+local thread_list = require("nvpi.thread-list")
 local list_cursor = require("nvpi.list-cursor")
 local icons = require("nvpi.status-icons")
 local statusline = require("nvpi.statusline")
 local local_activity = require("nvpi.local-activity")
 local project_colors = require("nvpi.project-colors")
 local project_layout = require("nvpi.project-layout")
-local session_navigation = require("nvpi.session-navigation")
+local thread_navigation = require("nvpi.thread-navigation")
 local M = {}
 local ns = vim.api.nvim_create_namespace("nvpi-overview")
 local selection_ns = vim.api.nvim_create_namespace("nvpi-overview-selection")
@@ -90,7 +90,7 @@ local function metadata(entry)
 		workspace = workspace_label(entry),
 		host = host .. (entry.connected == false and " (unreachable)" or ""),
 		controller = controller_label(entry),
-		branches = entry.branches and #entry.branches > 0 and "branch: " .. table.concat(session_list.branch_labels(entry), ", ") or nil,
+		branches = entry.branches and #entry.branches > 0 and "branch: " .. table.concat(thread_list.branch_labels(entry), ", ") or nil,
 	}
 end
 
@@ -143,9 +143,9 @@ function M.open(config)
 	vim.wo[list_win].cursorlineopt = "line"
 	list_cursor.attach(list_buf)
 
-	local list = session_list.new()
+	local list = thread_list.new()
 	local rows = {}
-	local navigation = session_navigation.new(list_win)
+	local navigation = thread_navigation.new(list_win)
 	local query = ""
 	local updating = false
 	local closed = false
@@ -174,7 +174,7 @@ function M.open(config)
 		vim.api.nvim_buf_clear_namespace(list_buf, selection_ns, 0, -1)
 		local row = vim.api.nvim_win_get_cursor(list_win)[1]
 		local node = rows[row]
-		if not node or node.kind ~= "session" and node.kind ~= "subagent" then return end
+		if not node or node.kind ~= "thread" and node.kind ~= "subagent" then return end
 		if rows[row - 1] == node then row = row - 1 end
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(list_buf, selection_ns, line - 1, 0, {
@@ -191,10 +191,10 @@ function M.open(config)
 		if instances then nodes, entries = list.build(instances, query, focus_target) end
 		-- Keep the last successful list on backend or persistence failures.
 		if not nodes then
-			require("nvpi.logs").notify("Could not refresh sessions: " .. text(entries or err), vim.log.levels.WARN, { key = "overview-refresh", title = "nvpi overview" })
+			require("nvpi.logs").notify("Could not refresh threads: " .. text(entries or err), vim.log.levels.WARN, { key = "overview-refresh", title = "nvpi overview" })
 			return
 		end
-		-- Compact empty projects above the trailing sessions without a project.
+		-- Compact empty projects above the trailing threads without a project.
 		local ordered_nodes, empty_projects = {}, {}
 		local unassigned_start
 		for index, node in ipairs(nodes) do
@@ -202,7 +202,7 @@ function M.open(config)
 				unassigned_start = index
 				break
 			end
-			local destination = node.kind == "project" and session_list.empty(node) and empty_projects or ordered_nodes
+			local destination = node.kind == "project" and thread_list.empty(node) and empty_projects or ordered_nodes
 			table.insert(destination, node)
 		end
 		vim.list_extend(ordered_nodes, empty_projects)
@@ -213,11 +213,11 @@ function M.open(config)
 		local starts, highlights, stripes = {}, {}, {}
 		local active, pinned_count = 0, 0
 		for _, entry in ipairs(entries) do
-			if session_list.active(entry) then active = active + 1 end
+			if thread_list.active(entry) then active = active + 1 end
 			if entry.pinned then pinned_count = pinned_count + 1 end
 		end
 		local lines = {
-			" nvpi sessions · " .. active .. " active · " .. pinned_count .. " pinned",
+			" nvpi threads · " .. active .. " active · " .. pinned_count .. " pinned",
 			query == "" and "" or (" Filter: " .. query),
 			"",
 		}
@@ -228,39 +228,39 @@ function M.open(config)
 		local cursor, nearest_row, focused_row
 		local previous_empty = false
 		for _, node in ipairs(nodes) do
-			local empty_project = node.kind == "project" and node.id ~= project_layout.NONE and session_list.empty(node)
+			local empty_project = node.kind == "project" and node.id ~= project_layout.NONE and thread_list.empty(node)
 			if node.kind == "project" and #starts > 0 and not (empty_project and previous_empty) then table.insert(lines, "") end
 			previous_empty = empty_project
 			local row = #lines + 1
 			if node.kind == "project" then
-				local label, status = session_list.project_label(node)
+				local label, status = thread_list.project_label(node)
 				table.insert(lines, label)
 				highlight(row, 0, #label, project_colors.highlight(node.color, true))
 				if status then highlight(row, status[1], status[2], status[3]) end
 			elseif node.kind == "start" or node.kind == "problems" then
-				local text_row, hl = session_list.notice_row(node)
+				local text_row, hl = thread_list.notice_row(node)
 				table.insert(lines, text_row)
 				highlight(row, 0, #text_row, hl)
 				table.insert(stripes, { row = row - 1, color = node.color })
 			elseif node.kind == "subagent" then
-				local worker_rows = session_list.worker_rows(node, { access = access_indicator, details = {
+				local subagent_rows = thread_list.subagent_rows(node, { access = access_indicator, details = {
 					function(run) return vim.fn.fnamemodify(node.entry.cwd, ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
 					function(run) return run.selectedModel and text(run.selectedModel.id) or nil end,
 				} })
-				for offset, worker_row in ipairs(worker_rows) do
-					table.insert(lines, worker_row[1])
-					for _, span in ipairs(worker_row[2]) do highlight(row + offset - 1, span[1], span[2], span[3]) end
+				for offset, subagent_row in ipairs(subagent_rows) do
+					table.insert(lines, subagent_row[1])
+					for _, span in ipairs(subagent_row[2]) do highlight(row + offset - 1, span[1], span[2], span[3]) end
 					table.insert(stripes, { row = row + offset - 2, color = node.color })
 					rows[row + offset - 1] = node
 				end
 			else
 				local entry = node.entry
-				local prefix = " " .. session_list.session_prefix(node)
-				local suffix = (node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or "") .. session_list.command_suffix(entry)
+				local prefix = " " .. thread_list.thread_prefix(node)
+				local suffix = (node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or "") .. thread_list.command_suffix(entry)
 				table.insert(lines, prefix .. text(entry.title) .. suffix)
 				local pin_icon, pin_hl = icons.pin(entry.pinned)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
-				highlight(row, #prefix, #lines[row] - #suffix, entry.is_new_session and "NvpiOverviewNewSession" or "NvpiOverviewTitle")
+				highlight(row, #prefix, #lines[row] - #suffix, entry.is_new_thread and "NvpiOverviewNewThread" or "NvpiOverviewTitle")
 				if suffix ~= "" then highlight(row, #lines[row] - #suffix, #lines[row], "NvpiSubagent") end
 				local values = metadata(entry)
 				local indicators, spans = indicator_columns(entry)
@@ -286,11 +286,11 @@ function M.open(config)
 			rows[row] = node
 			table.insert(starts, row)
 			if not nearest_row or math.abs(row - view.lnum) < math.abs(nearest_row - view.lnum) then nearest_row = row end
-			if session_list.same(previous, node) then cursor = row end
+			if thread_list.same(previous, node) then cursor = row end
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then
-			table.insert(lines, " No matching conversations. Press <leader>cn to start one.")
+			table.insert(lines, " No matching threads. Press <leader>cn to start one.")
 		end
 		cursor = cursor or nearest_row or math.max(1, math.min(view.lnum, #lines))
 		updating = true
@@ -315,7 +315,7 @@ function M.open(config)
 	end
 	local function refresh(foreground)
 		if closed or not vim.api.nvim_win_is_valid(list_win) or vim.api.nvim_win_get_buf(list_win) ~= list_buf then return end
-		if foreground == true then local_activity.set("overview-refresh", "loading sessions") end
+		if foreground == true then local_activity.set("overview-refresh", "loading threads") end
 		if refreshing then return end
 		refreshing = true
 		hosts.list_async(function(instances, err)
@@ -328,7 +328,7 @@ function M.open(config)
 	end
 	local function report(result, err)
 		if not result then
-			require("nvpi.logs").notify(err or "Session operation failed", vim.log.levels.WARN, { title = "nvpi overview" })
+			require("nvpi.logs").notify(err or "Thread operation failed", vim.log.levels.WARN, { title = "nvpi overview" })
 		end
 		refresh()
 	end
@@ -343,8 +343,8 @@ function M.open(config)
 	end
 	local function require_selected()
 		local entry = selected()
-		if not entry or entry.kind ~= "session" then
-			require("nvpi.logs").notify("Select a conversation first", vim.log.levels.WARN, { title = "nvpi overview" })
+		if not entry or entry.kind ~= "thread" then
+			require("nvpi.logs").notify("Select a thread first", vim.log.levels.WARN, { title = "nvpi overview" })
 			return nil
 		end
 		return entry.entry
@@ -369,13 +369,13 @@ function M.open(config)
 
 	list.bind(map, selected, navigation, config, report, refresh)
 	map("/", function()
-		vim.ui.input({ prompt = "Filter sessions: ", default = query }, function(value)
+		vim.ui.input({ prompt = "Filter threads: ", default = query }, function(value)
 			if value then
 				query = text(value)
 				refresh()
 			end
 		end)
-	end, "Filter conversations")
+	end, "Filter threads")
 	map("c", function()
 		query = ""
 		refresh()
@@ -390,36 +390,36 @@ function M.open(config)
 	end
 	map("<leader>a", function()
 		control_selected("cycle_access_mode")
-	end, "Cycle selected conversation access mode")
+	end, "Cycle selected thread access mode")
 	map("<leader>A", function()
 		pick_mode(config.access_modes or {}, "nvpi access mode", "set_access_mode")
-	end, "Pick selected conversation access mode")
+	end, "Pick selected thread access mode")
 	map("<leader>i", function()
 		control_selected("cycle_integration_mode")
-	end, "Cycle selected conversation integration mode")
+	end, "Cycle selected thread integration mode")
 	map("<leader>I", function()
 		pick_mode(config.integration_modes or {}, "nvpi integration mode", "set_integration_mode")
-	end, "Pick selected conversation integration mode")
+	end, "Pick selected thread integration mode")
 	map("<leader>n", function()
 		control_selected("toggle_notifications")
-	end, "Toggle selected conversation notifications")
-	map("<leader>s", function() require("nvpi.service-hosts").history_picker() end, "Pick session")
+	end, "Toggle selected thread notifications")
+	map("<leader>s", function() require("nvpi.service-hosts").history_picker() end, "Pick thread")
 	map("<leader>ps", function()
 		local node = selected()
 		if not node then
-			require("nvpi.logs").notify("Select a project or conversation first", vim.log.levels.WARN, { title = "nvpi overview" })
+			require("nvpi.logs").notify("Select a project or thread first", vim.log.levels.WARN, { title = "nvpi overview" })
 			return
 		end
 		hosts.history_picker(nil, { all_hosts = true, project_id = node.section })
-	end, "Search project sessions (including stopped)")
+	end, "Search project threads (including stopped)")
 	vim.api.nvim_buf_create_user_command(list_buf, "NvpiNew", function()
 		local node = selected()
-		hosts.new_conversation(node and node.section)
+		hosts.new_thread(node and node.section)
 	end, {})
 	map("<leader>cN", function()
 		local entry = require_selected()
 		if entry then report(hosts.new_in_directory(entry)) end
-	end, "New conversation in selected directory")
+	end, "New thread in selected directory")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Help", "", "## Keys", "" }
 		for _, spec in ipairs(mapping_specs) do

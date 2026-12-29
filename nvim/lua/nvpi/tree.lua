@@ -382,7 +382,7 @@ local function render_nodes(ctx, nodes, leaf_id, lines, line_nodes, highlights_b
 		render_node(ctx, nodes[1], leaf_id, lines, line_nodes, highlights_by_line, "", "")
 		return
 	end
-	-- Hidden session metadata can be the common ancestor of every visible branch.
+	-- Hidden thread metadata can be the common ancestor of every visible branch.
 	-- Draw top-level siblings as a fork instead of presenting them as unrelated roots.
 	for index, node in ipairs(nodes) do
 		local is_last = index == #nodes
@@ -671,7 +671,7 @@ local function render_tree_buffer(ctx, opts)
 	local state = ctx.state
 	local roots, leaf_id, focus_id = build_tree(ctx)
 	if #roots == 0 and not opts.allow_empty and (state.tree_search_query or "") == "" and state.tree_scope ~= "branch" then
-		ctx.ui.notify("No tree entries found in this session.", vim.log.levels.WARN)
+		ctx.ui.notify("No tree entries found in this thread.", vim.log.levels.WARN)
 		return false
 	end
 
@@ -699,7 +699,7 @@ local function render_tree_buffer(ctx, opts)
 	state.tree_workspace_highlights = {}
 	state.tree_workspace_highlight_slots = {}
 	if #roots == 0 then
-		table.insert(lines, (state.tree_search_query or "") ~= "" and "No matching turns." or "No tree entries found in this session.")
+		table.insert(lines, (state.tree_search_query or "") ~= "" and "No matching turns." or "No tree entries found in this thread.")
 	else
 		render_nodes(ctx, roots, leaf_id, lines, line_nodes, highlights)
 	end
@@ -989,13 +989,13 @@ local function show_tree(ctx, position, reuse)
 		help.toggle_window(state.tree_help, {
 			name = "nvpi://tree-help", title = "History keys", parent = state.tree_win,
 			lines = {
-				"# Conversation history", "",
+				"# Thread history", "",
 				"- `Enter` jump to the selected turn (preserves history). Jumping to a user turn replaces the input text.",
 				"- `S` jump with a branch summary.",
 				"- `f` fork before the selected user turn and prefill the new window's input with that turn.",
 				"- `c` clone through the selected turn into a new window.",
-				"- Connected viewers can browse; mutations require current control and an idle session. Refresh after taking control.",
-				"- History is fetched from the session host; disconnecting closes this view. Offline browsing is unavailable.",
+				"- Connected viewers can browse; mutations require current control and an idle thread. Refresh after taking control.",
+				"- History is fetched from the thread host; disconnecting closes this view. Offline browsing is unavailable.",
 				"- `d` delete the turn and all descendants; choose whether to undo recorded work.",
 				"- `D` keep only the active branch. File changes and worktrees are left alone.",
 				"- `b` toggle full tree / current branch.",

@@ -6,9 +6,9 @@ import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.m
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
 import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit, type ProjectRepo } from "./project-definition.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { ProjectRepositories } from "./project-repositories.js";
-import type { ProjectMirror } from "./thread-requests.js";
+import type { ProjectMirror } from "./project-thread-requests.js";
 
 const DEFINITION_BYTES = 64 * 1024;
 const MEMORY_BYTES = 64 * 1024;
@@ -179,7 +179,7 @@ export class ProjectStore {
     return this.serial(async () => this.project(id, await this.load(id)));
   }
 
-  /** The project must accept new sessions. */
+  /** The project must accept new threads. */
   async requireActive(id: string): Promise<Project> {
     const project = await this.read(id);
     if (project.archived) throw unavailable("Project is archived; unarchive it first");

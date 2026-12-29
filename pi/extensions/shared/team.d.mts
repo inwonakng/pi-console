@@ -1,4 +1,4 @@
-export const WORKER_REQUEST: "nvpi-worker:";
+export const SUBAGENT_REQUEST: "nvpi-subagent:";
 export const TEAM_DELIVER_COMMAND: "nvpi-op-team-deliver";
 export const TEAM_DELIVERY_RESULT: "nvpi-team-delivery-result";
 export type TeamPost = { id: string; from: string; to: string; text: string; time: string };

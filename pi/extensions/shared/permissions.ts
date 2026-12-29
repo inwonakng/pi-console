@@ -80,12 +80,12 @@ export function assertPermissionSnapshot(snapshot: PermissionSnapshot): void {
 type AdmissionRouter = (ctx: ExtensionContext, snapshot: PermissionSnapshot) => Promise<void>;
 export function registerAdmissionRouter(router: AdmissionRouter): void { state.admissionRouter = router; }
 
-/** In workers the parent's response is the admission linearization point.
+/** In subagents the parent's response is the admission linearization point.
  * Do not revalidate live mode after it: subsequent changes are future-only. */
 export async function admitPermissionSnapshot(ctx: ExtensionContext, snapshot: PermissionSnapshot): Promise<boolean> {
   assertPermissionSnapshot(snapshot);
-  if (!process.env.NVPI_SPAWN_WORKER_ID) return false;
-  if (!state.admissionRouter) throw new Error("Worker admission transport is unavailable");
+  if (!process.env.NVPI_SPAWN_SUBAGENT_ID) return false;
+  if (!state.admissionRouter) throw new Error("Subagent admission transport is unavailable");
   await state.admissionRouter(ctx, snapshot);
   return true;
 }
@@ -137,7 +137,7 @@ export function validPermissionAttempt(value: unknown): value is PermissionAttem
 /** Audit entries are non-context data, never a source of permission grants. */
 export function registerPermissionHistory(pi: ExtensionAPI): void {
   const close = () => {
-    for (const cancel of state.history?.pending ?? []) cancel("Session runtime ended.");
+    for (const cancel of state.history?.pending ?? []) cancel("Thread runtime ended.");
     state.history = undefined;
   };
   const restore = (_event: unknown, ctx: ExtensionContext) => {
@@ -153,7 +153,7 @@ export function registerPermissionHistory(pi: ExtensionAPI): void {
     }
     for (const id of pending) pi.appendEntry(PERMISSION_HISTORY, {
       version: 1, id, state: "cancelled", answeredAt: new Date().toISOString(),
-      reason: "Session resumed without a recorded permission decision.",
+      reason: "Thread resumed without a recorded permission decision.",
     });
     if (ctx.mode === "rpc") ctx.ui.setStatus(PERMISSION_HISTORY, JSON.stringify(permissionSnapshot(ctx.sessionManager.getBranch())));
   };
@@ -316,11 +316,11 @@ function permissionSummary(permission: Permission): string {
       ? `Allow changing ${permission.scope}? Git can run commands because of this file, outside the Bash sandbox.`
       : `Allow reading and writing ${permission.scope}? Directory approval includes descendants.`;
     case "network": return permission.scope === "*"
-      ? "Allow outbound network access to any host, once or for this session? Commands can send data they can read, including inherited environment values. Filesystem restrictions and sandbox network safeguards remain in place."
+      ? "Allow outbound network access to any host, once or for this thread? Commands can send data they can read, including inherited environment values. Filesystem restrictions and sandbox network safeguards remain in place."
       : `Allow network access to ${permission.scope}?`;
     case "tool": return `Allow running ${permission.scope}?`;
     case "unix-socket": return `Allow Unix-socket binding and connections at ${permission.scope}? Directory approval includes descendants and can expose local services. Filesystem and outbound-network restrictions remain in place.`;
-    case "unsandboxed": return `Run this command outside the sandbox in ${permission.cwd}? Approval grants unrestricted host filesystem, environment, and network access, including child processes and future script modifications. Allow once, or remember this exact command/CWD, any command from this CWD, or any command from any CWD for this session. CWD limits which executions qualify, not what they can access. Normally sandboxed commands remain sandboxed. Session grants expire on session/branch replacement or process exit.`;
+    case "unsandboxed": return `Run this command outside the sandbox in ${permission.cwd}? Approval grants unrestricted host filesystem, environment, and network access, including child processes and future script modifications. Allow once, or remember this exact command/CWD, any command from this CWD, or any command from any CWD for this thread. CWD limits which executions qualify, not what they can access. Normally sandboxed commands remain sandboxed. Thread grants expire on thread/branch replacement or process exit.`;
   }
 }
 
@@ -366,7 +366,7 @@ export function requestPermission(
   const modelPreview = options?.modelPreview ?? { text: `${tool}: ${permission.kind} ${permission.scope}`, filetype: "text" };
   const run = async () => {
     const assertCurrent = () => {
-      if (accessGeneration() !== requestedGeneration) throw new Error("Permission request cancelled because the active session or branch changed.");
+      if (accessGeneration() !== requestedGeneration) throw new Error("Permission request cancelled because the active thread or branch changed.");
       if (signal.aborted) throw new Error("aborted");
     };
     assertCurrent();
@@ -391,7 +391,7 @@ export function requestPermission(
     const question = options?.question;
     if (!question && hasPermission(permission, authorityCwd)) return authorization();
     if (!question && getAccessMode() === "readonly") throw new Error(`${permission.kind} access is blocked in readonly mode: ${scopeLabel}`);
-    if (state.router && process.env.NVPI_SPAWN_WORKER_ID) {
+    if (state.router && process.env.NVPI_SPAWN_SUBAGENT_ID) {
       const contents = typeof userPreview === "function" ? userPreview() : userPreview;
       const routed = await state.router({ ...ctx, signal }, { permission, tool, preview: modelPreview, cwd: canonicalPath(ctx.cwd), remember }, contents);
       assertCurrent();
@@ -412,7 +412,7 @@ export function requestPermission(
     if (!question && !schedule && getAccessMode() === "auto") {
       try {
         const review = await reviewPermission(ctx, {
-          access: reviewAccess(permission), tool, action: modelPreview.text, directory: ctx.cwd, fromSubagent: !!options?.provenance?.workerId,
+          access: reviewAccess(permission), tool, action: modelPreview.text, directory: ctx.cwd, fromSubagent: !!options?.provenance?.subagentId,
         }, signal);
         assertCurrent();
         // One request only: a classifier decision never becomes a session grant.
@@ -447,13 +447,13 @@ export function requestPermission(
     });
     notifyToolApproval(ctx);
     const sessionChoice = permission.kind === "unsandboxed"
-      ? "Allow this command outside the sandbox for this session"
-      : permission.kind === "network" ? "Allow network for this session" : "Allow for session";
+      ? "Allow this command outside the sandbox for this thread"
+      : permission.kind === "network" ? "Allow network for this thread" : "Allow for thread";
     const sessionChoices = new Map<string, Permission>([[sessionChoice, { ...permission }]]);
     if (permission.kind === "unsandboxed") {
-      sessionChoices.set("Allow any command outside the sandbox from this working directory for this session",
+      sessionChoices.set("Allow any command outside the sandbox from this working directory for this thread",
         { ...permission, scopeType: "directory" });
-      sessionChoices.set("Allow any command outside the sandbox for this session",
+      sessionChoices.set("Allow any command outside the sandbox for this thread",
         { ...permission, scopeType: "session" });
     }
     const choices = schedule ? ["Approve for schedule", "Deny"] : remember ? ["Allow once", ...sessionChoices.keys(), "Deny"] : ["Allow once", "Deny"];

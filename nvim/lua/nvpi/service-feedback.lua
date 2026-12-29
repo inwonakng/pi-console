@@ -4,10 +4,10 @@ function M.tracks(operation)
 	return not operation:match("^control%.") and not operation:match("^interaction%.")
 		and operation ~= "queue.reserve" and operation ~= "queue.release"
 end
-function M.add(entries, id, operation, payload, session, epoch, revision, snapshot)
+function M.add(entries, id, operation, payload, thread, epoch, revision, snapshot)
 	local conversation = snapshot and snapshot.conversation or { messages = {} }
 	local keys = conversation.messageKeys or {}
-	local entry = { id = id, operation = operation, payload = payload, sessionId = session,
+	local entry = { id = id, operation = operation, payload = payload, threadId = thread,
 		serviceEpoch = epoch, runtimeRevision = revision, status = "Pending", sent = false,
 		timeline = (#keys > 0 or #conversation.messages == 0) and { afterMessage = keys[#keys] or vim.NIL } or nil }
 	table.insert(entries, entry)
@@ -33,15 +33,15 @@ function M.receipt(entries, id, ok, receipt, synced)
 		end
 	end
 end
-function M.sending(entries, session)
+function M.sending(entries, thread)
 	for _, entry in ipairs(entries) do
-		if entry.sessionId == session and entry.operation == "prompt.submit" and entry.status == "Sending" then return true end
+		if entry.threadId == thread and entry.operation == "prompt.submit" and entry.status == "Sending" then return true end
 	end
 	return false
 end
-function M.bind(entries, host_request, session)
+function M.bind(entries, host_request, thread)
 	for _, entry in ipairs(entries) do
-		if entry.hostRequest == host_request then entry.sessionId = session end
+		if entry.hostRequest == host_request then entry.threadId = thread end
 	end
 end
 function M.interrupt(entries)
@@ -61,21 +61,21 @@ function M.reconcile(entries, snapshot)
 	for index = #entries, 1, -1 do
 		local entry = entries[index]
 		local receipt = receipts[entry.id]
-		if entry.sessionId == snapshot.sessionId and receipt and receipt.serviceEpoch == entry.serviceEpoch then
+		if entry.threadId == snapshot.threadId and receipt and receipt.serviceEpoch == entry.serviceEpoch then
 			-- Admission and queue handoff use the original command identity.
 			M.receipt(entries, entry.id, true, receipt, true)
 		end
 	end
 	for index = #entries, 1, -1 do
 		local entry = entries[index]
-		if entry.sessionId == snapshot.sessionId and entry.operation == "prompt.submit"
+		if entry.threadId == snapshot.threadId and entry.operation == "prompt.submit"
 			and entry.receipt and entry.receipt.status == "completed" and not queued[queue_id(entry)] then
 			table.remove(entries, index)
 		end
 	end
 end
 -- Main transcript user messages come only from Pi's conversation history.
-function M.timeline_messages(entries, session, snapshot, echo_side_prompts)
+function M.timeline_messages(entries, thread, snapshot, echo_side_prompts)
 	local conversation = snapshot and snapshot.conversation or {}
 	-- Snapshot content is immutable; only the renderer's message-key wrapper is local.
 	local history = {}
@@ -123,7 +123,7 @@ function M.timeline_messages(entries, session, snapshot, echo_side_prompts)
 		place(item.text, item.error and item.error.message, item.timeline, item.status)
 	end
 	for _, entry in ipairs(entries) do
-		if entry.sessionId == session and entry.operation == "prompt.submit" and entry.status ~= "Not sent"
+		if entry.threadId == thread and entry.operation == "prompt.submit" and entry.status ~= "Not sent"
 			and not queued[queue_id(entry)] then
 			place(entry.payload.text, entry.error, entry.timeline, entry.status, echo_side_prompts)
 		end
@@ -174,15 +174,15 @@ function M.timeline_messages(entries, session, snapshot, echo_side_prompts)
 	-- Unknown chronology stays out of the transcript; request details remain in :NvpiLogs.
 	return visible, unmatched
 end
--- Side prompts are serialized by the frontend and the side worker refuses a
+-- Side prompts are serialized by the frontend and the side subagent refuses a
 -- second active turn. The next user after the captured anchor replaces the
 -- display-only local echo; no text matching or delivery/replay inference.
-function M.side_timeline_messages(entries, session, side)
+function M.side_timeline_messages(entries, thread, side)
 	side = side or {}
 	local local_entries = {}
 	local keys, history = side.messageKeys or {}, side.messages or {}
 	for _, entry in ipairs(entries) do
-		if entry.operation == "side.prompt" and entry.sideConversationId == side.id then
+		if entry.operation == "side.prompt" and entry.sideChatId == side.id then
 			local copy = vim.tbl_extend("force", {}, entry, { operation = "prompt.submit" })
 			copy.timeline = vim.deepcopy(entry.timeline)
 			local after = copy.timeline and copy.timeline.afterMessage
@@ -199,7 +199,7 @@ function M.side_timeline_messages(entries, session, side)
 			table.insert(local_entries, copy)
 		end
 	end
-	return M.timeline_messages(local_entries, session, { acceptedQueue = { items = {} }, conversation = {
+	return M.timeline_messages(local_entries, thread, { acceptedQueue = { items = {} }, conversation = {
 		messages = history, messageKeys = keys, permissions = side.permissions and side.permissions.items,
 		omittedPermissions = side.permissions and side.permissions.omitted,
 		partialAssistant = side.partialMessage and { message = side.partialMessage },

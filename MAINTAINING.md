@@ -22,7 +22,7 @@ Rerun the installer after source or dependency changes, then run `:NvpiRestart`
 in open frontends and `nvpi server restart`. Existing processes keep their
 original snapshot until then.
 
-A nightly works on your real sessions. For a risky change, such as one to the
+A nightly works on your real threads. For a risky change, such as one to the
 database format, start the installed build on a separate profile:
 
 ```sh
@@ -52,10 +52,10 @@ credentials and workspaces remain.
 ## Update screenshots
 
 `scripts/screenshots/screenshots.sh` regenerates `assets/overview.png`,
-`assets/regular.png`, `assets/webui-overview.png` and `assets/webui-conversation.png`.
+`assets/regular.png`, `assets/webui-overview.png` and `assets/webui-thread.png`.
 It runs real frontends against a private service under a throwaway `HOME`
 (`/tmp/nvpi-demo`), with a scripted model endpoint instead of a provider, and
-leaves your own service, sessions, settings and tmux alone. Requirements are
+leaves your own service, threads, settings and tmux alone. Requirements are
 the usual full-client tools plus a Nerd Font. Install the renderer once:
 
 ```sh
@@ -77,11 +77,11 @@ against a built checkout (the default):
 NVPI_APP=~/.local/share/nvpi/current scripts/screenshots/screenshots.sh
 ```
 
-Projects, sessions, titles and replies come from `scripts/screenshots/scenario.json`.
+Projects, threads, titles and replies come from `scripts/screenshots/scenario.json`.
 The private service is a projects hub, so the build must support projects. One
 coordinator is asked for a thread on a host that is never online, which shows as
 `Waiting for laptop`.
-A session's `turn` is `reply`, `working` (stays busy) or `approval` (waits on a
+A thread's `turn` is `reply`, `working` (stays busy) or `approval` (waits on a
 file write). Useful variables: `SCREENSHOT_OUT` (output directory),
 `SCREENSHOT_FONT` (font family, default `BlexMono Nerd Font`),
 `SCREENSHOT_COLS`/`SCREENSHOT_ROWS`, `SCREENSHOT_TMUX_CONF` (use your own tmux
@@ -95,7 +95,7 @@ Start from a clean `main` checkout that has been pushed to origin. The release
 script needs an authenticated GitHub CLI (`gh`).
 
 Before publishing, manually check startup and the changed behavior, then exercise
-prompting, streaming, tool execution, and approvals. Also check session resume,
+prompting, streaming, tool execution, and approvals. Also check thread resume,
 restarts, subagents, and overview/sidebar navigation. Keep a working installed
 release available while developing.
 
@@ -167,14 +167,14 @@ Builds share one set of Neovim plugin data, state and cache under the
 builds use a local `nvim-extras` checkout when present; stable builds use the locked
 plugin.
 
-Old runtime directories remain so running sessions are not disrupted. The installer
+Old runtime directories remain so running threads are not disrupted. The installer
 never starts/stops services or installs supervisor definitions. Ordinary full-client
 launches ensure an independent local service; overview/sidebar launches create no
-conversation. Startup is separately enabled with
+thread. Startup is separately enabled with
 `nvpi server enable` (discovers `pi` on PATH). Service status
 compares running `buildId` and `selectedBuildId`, reports `restartRequired`, and
-shows sessions/registration. Restart is explicit and guarded; it saves/stops idle
-sessions and never replays work or automatically resumes them. A selected update
+shows threads/registration. Restart is explicit and guarded; it saves/stops idle
+threads and never replays work or automatically resumes them. A selected update
 must not rewrite the running snapshot, its dependencies or external Pi/Node files.
 
 Use isolated installation destinations, `--root` and `--supervisor-dir` for lifecycle
@@ -192,4 +192,4 @@ The installer never upgrades the external Pi/Node executables; changing those ca
 invalidate live service resource checks, so keep them unchanged during live work.
 Selecting an older release does not roll back Pi, Node, Neovim, personal packages, or user
 data. Credentials, settings, and history remain shared. Back them up before
-incompatible changes, and do not edit one conversation in multiple processes.
+incompatible changes, and do not edit one thread in multiple processes.

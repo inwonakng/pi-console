@@ -9,8 +9,8 @@ local function launcher_for(launcher)
 	return vim.fs.joinpath(vim.fs.dirname(versions), "current", "bin", "nvpi")
 end
 
-function M.argv(config, session_id, cwd)
-	local state = { launcher = config.launcher, role = config.role, session_id = session_id,
+function M.argv(config, thread_id, cwd)
+	local state = { launcher = config.launcher, role = config.role, thread_id = thread_id,
 		cwd = cwd, service_remote = config.service_remote, service_root = config.service_root,
 		expected_host = config.expected_host }
 	if vim.deep_equal(last_state, state) then return last_argv end
@@ -18,8 +18,8 @@ function M.argv(config, session_id, cwd)
 	if type(state.launcher) ~= "string" or state.launcher:sub(1, 1) ~= "/" then return end
 	local args = { launcher_for(state.launcher) }
 	if state.role == "overview" or state.role == "sidebar" then table.insert(args, "--" .. state.role)
-	elseif state.role ~= "conversation" then return
-	elseif session_id then vim.list_extend(args, { "--resume", session_id }) end
+	elseif state.role ~= "thread" then return
+	elseif thread_id then vim.list_extend(args, { "--resume", thread_id }) end
 	for _, item in ipairs({ { "service_remote", "--remote" }, { "service_root", "--root" },
 		{ "expected_host", "--expected-host" }, { "cwd", "--cwd" } }) do
 		local value = state[item[1]]

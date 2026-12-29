@@ -21,7 +21,7 @@ export type SpawnInteractionRun = {
     tool: string;
     kind: "read" | "write" | "network" | "tool" | "unix-socket" | "unsandboxed";
     preview?: string;
-    decidedBy: "orchestrator" | "user";
+    decidedBy: "parent" | "user";
   };
   /** Accept only: machine-readable integration outcome. Human-readable context is in the result content. */
   integration?: "pending" | "not_applicable" | "none" | "applied" | "needs_parent" | "failed";

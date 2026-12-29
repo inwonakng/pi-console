@@ -2,7 +2,7 @@ import { lstat, readFile, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { bootIdentity, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
-import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogSession } from "./catalog-storage.js";
+import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogThread } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { reconcileCommand, serviceInstallation } from "./service-paths.js";
 import { managementLock } from "./service-supervisor.js";
@@ -10,10 +10,10 @@ import { managementLock } from "./service-supervisor.js";
 export type RecoveryOptions = { root: string; appRoot: string; force?: boolean };
 const terminal = new Set(["done", "cancelled", "interrupted"]);
 
-/** Recovery cannot establish that old workers ended; only a forced reconcile proceeds. */
-export class LiveWorkersBlockRecovery extends Error {
+/** Recovery cannot establish that old processes ended; only a forced reconcile proceeds. */
+export class LiveProcessesBlockRecovery extends Error {
   constructor(readonly reason: string, forceCommand: string) {
-    super(`${reason}\nOld workers may still be running. To proceed anyway:\n  ${forceCommand}`);
+    super(`${reason}\nOld processes may still be running. To proceed anyway:\n  ${forceCommand}`);
   }
 }
 
@@ -84,7 +84,7 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
           }
           if (typeof archived === "string" && archived !== text) throw new Error(`Conflicting recovery claim evidence for ${epoch}`);
           const boot = bootValue(typeof row.boot === "string" ? row.boot : null);
-          if (boot && currentBoot && boot.machineId !== currentBoot.machineId) throw new Error(`Epoch ${epoch} belongs to another host; local reboot recovery is not evidence of its worker termination`);
+          if (boot && currentBoot && boot.machineId !== currentBoot.machineId) throw new Error(`Epoch ${epoch} belongs to another host; local reboot recovery is not evidence of its process termination`);
           return { epoch, text, boot, systemdUnit: identity.systemdUnit, recovered: row.recovery !== null };
         });
         // Archive exact durable claim bytes before changing catalog ownership or
@@ -113,8 +113,8 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
                 break;
               }
               const hint = !boot || !currentBoot
-                ? " No usable boot evidence is available; worker termination cannot be established." : "";
-              throw new LiveWorkersBlockRecovery(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`,
+                ? " No usable boot evidence is available; process termination cannot be established." : "";
+              throw new LiveProcessesBlockRecovery(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`,
                 `${reconcileCommand(root)} --force`);
             }
             await delay(50);
@@ -124,11 +124,11 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
         const { db } = await openStorage(root, () => {}, epochs);
         try {
           db.exec("BEGIN IMMEDIATE");
-          for (const epoch of epochs) for (const row of db.prepare("SELECT id,metadata FROM sessions WHERE owner_epoch=?").all(epoch)) {
-            const session = JSON.parse(String(row.metadata)) as CatalogSession;
-            if (session.stopReason !== "user") session.stopReason = "error";
-            delete session.ownerEpoch;
-            db.prepare("UPDATE sessions SET owner_epoch=NULL,metadata=? WHERE id=?").run(JSON.stringify(session), row.id);
+          for (const epoch of epochs) for (const row of db.prepare("SELECT id,metadata FROM threads WHERE owner_epoch=?").all(epoch)) {
+            const thread = JSON.parse(String(row.metadata)) as CatalogThread;
+            if (thread.stopReason !== "user") thread.stopReason = "error";
+            delete thread.ownerEpoch;
+            db.prepare("UPDATE threads SET owner_epoch=NULL,metadata=? WHERE id=?").run(JSON.stringify(thread), row.id);
           }
           db.exec("COMMIT");
           if (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0) throw new Error("Recovery checkpoint blocked; retry reconciliation before starting");

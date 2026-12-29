@@ -2,7 +2,7 @@ import { constants, closeSync, fchmodSync, fstatSync, ftruncateSync, fsyncSync, 
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fingerprint } from "./resource-reads.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 const FILE_BYTES = 1024 * 1024;
 const TOTAL_BYTES = 4 * FILE_BYTES;

@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectPost } from "../../pi/extensions/shared/team.mjs";
 import type { ReportPosition } from "./catalog-storage.js";
-import type { OwnedSession } from "./host-owner.js";
+import type { OwnedThread } from "./host-owner.js";
 import type { ProjectStore } from "./project-store.js";
-import type { CatalogSession, SessionCatalog } from "./session-catalog.js";
-import type { ThreadStartup } from "./session-queue.js";
-import { CommandError } from "./session-commands.js";
+import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
+import type { ProjectThreadStartup } from "./thread-queue.js";
+import { CommandError } from "./thread-commands.js";
 import { object } from "./pi-records.js";
-import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, type CheckRequest, type ThreadReport, type ThreadScope } from "./thread-requests.js";
-import { reportText, ThreadStore, type Delivery } from "./thread-store.js";
-import { ThreadSummaries, type SummaryReply, type SummaryRequest } from "./thread-summaries.js";
+import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope } from "./project-thread-requests.js";
+import { reportText, ProjectThreadStore, type Delivery } from "./project-thread-store.js";
+import { ProjectThreadSummaries, type SummaryReply, type SummaryRequest } from "./project-thread-summaries.js";
 
 const TICK_MS = 5000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
@@ -22,24 +22,24 @@ export const REOPEN_MS = 60_000;
 
 type Host = {
   hostId: string;
-  lookup: (id: string) => OwnedSession | undefined;
-  resume: (id: string) => OwnedSession;
-  /** Run in the host's session admission lane. */
+  lookup: (id: string) => OwnedThread | undefined;
+  resume: (id: string) => OwnedThread;
+  /** Run in the host's thread admission lane. */
   admit: <T>(run: () => Promise<T>) => Promise<T>;
   /** Stop a finished check, remove its worktree and archive it. False while it is in use. */
   putAway: (id: string) => Promise<boolean>;
   /** Have a helper process sum up a part of a session file. */
   summarize: (request: SummaryRequest, signal: AbortSignal) => Promise<unknown>;
 };
-export type ProjectReply = Pick<ThreadReport, "outcome" | "text">;
+export type ProjectReply = Pick<ProjectThreadReport, "outcome" | "text">;
 type Attempt = { launches: number; launchAt: number; failures: number; retryAt: number };
 /** This delivery can never succeed. */
 export class Undeliverable extends CommandError {
-  constructor(message: string) { super("session_unavailable", message); }
+  constructor(message: string) { super("thread_unavailable", message); }
 }
 
 /** Threads on this host: accepts the hub's requests, delivers them, and keeps reports until collected. */
-export class ThreadHost {
+export class ProjectThreadHost {
   private readonly busy = new Set<string>();
   /** Threads holding a coordinator message whose turn is not reported yet. */
   private readonly awaiting = new Set<string>();
@@ -48,18 +48,18 @@ export class ThreadHost {
   private readonly attempts = new Map<string, Attempt>();
   /** Checks to put away once their result is stored, and when to try next. */
   private readonly checks = new Map<string, number>();
-  private readonly summaries: ThreadSummaries;
+  private readonly summaries: ProjectThreadSummaries;
   private timer?: NodeJS.Timeout;
 
-  constructor(private readonly store: ThreadStore, private readonly projects: ProjectStore,
-    private readonly catalog: SessionCatalog, private readonly host: Host) {
-    this.summaries = new ThreadSummaries(store, projects, catalog, host, (threadId, text, position) => this.report(threadId, "completed", text, [], position));
+  constructor(private readonly store: ProjectThreadStore, private readonly projects: ProjectStore,
+    private readonly catalog: ThreadCatalog, private readonly host: Host) {
+    this.summaries = new ProjectThreadSummaries(store, projects, catalog, host, (threadId, text, position) => this.report(threadId, "completed", text, [], position));
   }
 
   /** Continue what an earlier service process accepted. */
   open(): void {
     try { for (const id of this.store.unreportedThreads()) this.awaiting.add(id); }
-    catch { /* Logged by the store; ordinary sessions do not need it. */ }
+    catch { /* Logged by the store; ordinary threads do not need it. */ }
     for (const { id, check } of this.catalog.projectThreads()) if (check) this.checks.set(id, Date.now() + REOPEN_MS);
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.tick();
@@ -80,7 +80,7 @@ export class ThreadHost {
     const request = threadStart(input), { threadId } = request;
     const delivery: Delivery = { id: threadId, threadId, kind: "start", request };
     if (!this.store.accepted(delivery)) {
-      if (this.catalog.find(threadId)) throw new CommandError("command_conflict", "This thread ID belongs to an existing session");
+      if (this.catalog.find(threadId)) throw new CommandError("command_conflict", "This thread ID belongs to an existing thread");
       await this.projects.requireRepo(request.projectId, request.repo);
       admission();
       this.store.accept(delivery);
@@ -117,19 +117,19 @@ export class ThreadHost {
   async summarize(input: unknown): Promise<SummaryReply> { return this.summaries.request(threadReport(input)); }
 
   assertCanMove(threadId: string): void {
-    if (this.store.unfinished(threadId)) throw new CommandError("session_busy", "The thread still has project work to take or answer; retry after it reports");
-    if (this.host.lookup(threadId)?.busyForProjectMove) throw new CommandError("session_busy", "The session is working; retry when idle");
+    if (this.store.unfinished(threadId)) throw new CommandError("thread_busy", "The thread still has project work to take or answer; retry after it reports");
+    if (this.host.lookup(threadId)?.busyForProjectMove) throw new CommandError("thread_busy", "The thread is working; retry when idle");
   }
 
   /** Repeating a request does nothing more. */
   requestCheck(request: CheckRequest): void { this.store.requestCheck(request); }
-  reports(): ReturnType<ThreadStore["reports"]> { return this.store.reports(); }
+  reports(): ReturnType<ProjectThreadStore["reports"]> { return this.store.reports(); }
   acknowledge(input: unknown): void { this.store.acknowledge(reportAcknowledgement(input)); }
 
-  /** A session can now take messages. */
+  /** A thread can now take messages. */
   wake(): void { if (this.timer) setImmediate(() => this.deliverPending()); }
 
-  /** The session's history contains the message. `stopped`: the user pressed Stop before a turn read it. */
+  /** The thread's history contains the message. `stopped`: the user pressed Stop before a turn read it. */
   held(threadId: string, messageId: string, stopped = false): void {
     // Tracked even if storing fails: redelivery finds the message and records it again.
     this.awaiting.add(threadId);
@@ -155,9 +155,9 @@ export class ThreadHost {
 
   private check(threadId: string): void {
     if (!this.timer || !this.awaiting.has(threadId)) return;
-    const session = this.host.lookup(threadId);
-    const turn = session?.projectTurn();
-    if (session && !turn) return;
+    const thread = this.host.lookup(threadId);
+    const turn = thread?.projectTurn();
+    if (thread && !turn) return;
     if (!turn?.reply) { void this.exclusive(threadId, () => this.reportHistory(threadId)); return; }
     const { reply, runningCommands, quietMs } = turn;
     if (!runningCommands) { this.answered(threadId, reply); return; }
@@ -177,15 +177,15 @@ export class ThreadHost {
   }
 
   /** Store a report from any source. `messages` are the coordinator messages it answers. A summary of the user's own
-   * conversation comes with the position it reaches. */
-  report(threadId: string, outcome: ThreadReport["outcome"], text: string, messages: string[] = [], summarized?: ReportPosition): void {
+   * thread comes with the position it reaches. */
+  report(threadId: string, outcome: ProjectThreadReport["outcome"], text: string, messages: string[] = [], summarized?: ReportPosition): void {
     const { projectId } = this.catalog.getMetadata(threadId);
     // A thread moved out of its project has nobody to report to; its messages are still finished.
     if (projectId) this.store.report({ ...this.newReport(projectId, threadId, outcome, text), ...(summarized ? { summary: true } : {}) }, messages, summarized);
     else this.store.finish(messages);
   }
 
-  private newReport(projectId: string, threadId: string, outcome: ThreadReport["outcome"], text: string): ThreadReport {
+  private newReport(projectId: string, threadId: string, outcome: ProjectThreadReport["outcome"], text: string): ProjectThreadReport {
     return { id: randomUUID(), projectId, threadId, outcome, text: reportText(text), time: new Date().toISOString() };
   }
 
@@ -206,8 +206,8 @@ export class ThreadHost {
         if (await this.host.putAway(threadId)) this.checks.delete(threadId);
         else this.checks.set(threadId, Date.now() + REOPEN_MS);
       } catch (error) {
-        // Another session began to start or to switch workspaces meanwhile. Each try costs a helper process.
-        if (error instanceof CommandError && error.code === "session_busy") { this.checks.set(threadId, Date.now() + MAX_BACKOFF_MS); continue; }
+        // Another thread began to start or to switch workspaces meanwhile. Each try costs a helper process.
+        if (error instanceof CommandError && error.code === "thread_busy") { this.checks.set(threadId, Date.now() + MAX_BACKOFF_MS); continue; }
         this.checks.delete(threadId);
         console.error(JSON.stringify({ type: "check_cleanup_failed", threadId, message: message(error) }));
       } finally { this.busy.delete(threadId); }
@@ -248,16 +248,16 @@ export class ThreadHost {
   private async deliver(threadId: string, deliveries: Delivery[]): Promise<void> {
     for (const delivery of deliveries) {
       try {
-        const session = await this.session(delivery);
-        if (session === "held") { this.held(threadId, delivery.id); continue; }
-        if (!session?.ready) return; // It calls wake() when ready; a failed start is seen on a later tick.
+        const thread = await this.thread(delivery);
+        if (thread === "held") { this.held(threadId, delivery.id); continue; }
+        if (!thread?.ready) return; // It calls wake() when ready; a failed start is seen on a later tick.
         const { id } = delivery;
         const text = delivery.kind === "start" ? delivery.request.task : delivery.request.text;
         const startup = delivery.kind === "start" ? await this.startup(delivery) : undefined;
         const report = delivery.kind === "message" ? delivery.request.report : undefined;
         this.deliveryThread(delivery);
         const post: ProjectPost = { id, ...(report ? { from: "thread", ...report } : { from: "coordinator" }), text, time: new Date().toISOString() };
-        if (await session.deliverProjectMessage(post, startup)) this.held(threadId, id);
+        if (await thread.deliverProjectMessage(post, startup)) this.held(threadId, id);
       } catch (error) {
         if (!(error instanceof Undeliverable)) throw error;
         const { projectId } = delivery.request;
@@ -269,9 +269,9 @@ export class ThreadHost {
     }
   }
 
-  /** The live session for a delivery, created or resumed when needed; "held" if a stopped one already has it,
+  /** The live thread for a delivery, created or resumed when needed; "held" if a stopped one already has it,
    * undefined while a failed launch waits for its next try. */
-  private async session(delivery: Delivery): Promise<OwnedSession | "held" | undefined> {
+  private async thread(delivery: Delivery): Promise<OwnedThread | "held" | undefined> {
     const { threadId } = delivery;
     if (!this.catalog.find(threadId) && delivery.kind === "start") {
       const { projectId, repo, name, check } = delivery.request;
@@ -296,12 +296,12 @@ export class ThreadHost {
     const attempt = this.attempt(threadId);
     if (attempt.launches >= MAX_LAUNCHES) throw new Undeliverable(`The thread could not be opened: ${record.lastFailure?.message ?? "it stopped before taking the message"}`);
     if (Date.now() < attempt.launchAt) return;
-    const session = this.host.resume(threadId);
+    const thread = this.host.resume(threadId);
     attempt.launchAt = Date.now() + TICK_MS * 2 ** attempt.launches++;
-    return session;
+    return thread;
   }
 
-  private async startup({ request }: Delivery & { kind: "start" }): Promise<ThreadStartup> {
+  private async startup({ request }: Delivery & { kind: "start" }): Promise<ProjectThreadStartup> {
     const { projectId, repo, check } = request;
     const { merge } = await this.projects.read(projectId).catch((error: unknown) => {
       throw error instanceof CommandError ? new Undeliverable(error.message) : error;
@@ -310,10 +310,10 @@ export class ThreadHost {
     return { "access.set": { mode: "edit" }, "integration.set": { mode: check ? "ask" : merge },
       ...(check && repo ? { "workspace.checkout": { repo, ...check } } : {}),
       ...(request.model ? { "model.set": request.model } : {}),
-      ...(request.thinking ? { "thinking.set": { level: request.thinking } } : {}) } as ThreadStartup;
+      ...(request.thinking ? { "thinking.set": { level: request.thinking } } : {}) } as ProjectThreadStartup;
   }
 
-  private deliveryThread({ threadId, kind, request }: Delivery): CatalogSession {
+  private deliveryThread({ threadId, kind, request }: Delivery): CatalogThread {
     const record = this.catalog.find(threadId);
     try {
       if (kind === "start") this.assertThread(record, { projectId: request.projectId, membershipId: threadId });
@@ -327,16 +327,16 @@ export class ThreadHost {
   }
 
   /** Only a check result may go to a thread without verifying its project membership. */
-  private assertThread(record: CatalogSession | undefined, scope?: Pick<ThreadScope, "projectId" | "membershipId">): asserts record is CatalogSession {
-    if (!record || record.deleted || record.parentSessionId || record.role) throw new CommandError("session_unavailable", "Unknown project thread on this host");
+  private assertThread(record: CatalogThread | undefined, scope?: Pick<ProjectThreadScope, "projectId" | "membershipId">): asserts record is CatalogThread {
+    if (!record || record.deleted || record.parentThreadId || record.role) throw new CommandError("thread_unavailable", "Unknown project thread on this host");
     if (scope && (scope.projectId !== record.projectId || scope.membershipId !== (record.membershipId ?? record.id))) {
       throw new CommandError("resource_conflict", "The thread is no longer in this project membership");
     }
-    if (record.archived) throw new CommandError("session_unavailable", "The thread is archived; unarchive it first");
+    if (record.archived) throw new CommandError("thread_unavailable", "The thread is archived; unarchive it first");
   }
 
-  /** Undefined when the session was deleted or its file is gone. */
-  private async history(threadId: string, recover?: readonly string[]): Promise<Awaited<ReturnType<SessionCatalog["projectMessages"]>> | undefined> {
+  /** Undefined when the thread was deleted or its file is gone. */
+  private async history(threadId: string, recover?: readonly string[]): Promise<Awaited<ReturnType<ThreadCatalog["projectMessages"]>> | undefined> {
     try { return await this.catalog.projectMessages(threadId, recover); }
     catch (error) {
       if (object(error) && error.code === "ENOENT") return;

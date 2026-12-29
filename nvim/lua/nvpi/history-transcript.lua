@@ -46,7 +46,7 @@ end
 local function make_render_ctx(state, path)
 	return {
 		state = state,
-		notices = { empty_session = "No messages yet." },
+		notices = { empty_thread = "No messages yet." },
 		transcript = {
 			metadata_lines = function()
 				return metadata_lines(path)

@@ -2,11 +2,11 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { RpcResponse } from "@earendil-works/pi-coding-agent";
 import { historyMessage, type FrontendHistory, type PiMessage } from "./pi-conversation.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { readResource, type ResourceContext } from "./resource-reads.js";
 
-/** Best-effort saved-history fallback. Complex projections remain worker-owned. */
-export async function savedHistoryPreview(context: ResourceContext, workerHistory = false): Promise<FrontendHistory | undefined> {
+/** Best-effort saved-history fallback. Complex projections remain process-owned. */
+export async function savedHistoryPreview(context: ResourceContext, subagentHistory = false): Promise<FrontendHistory | undefined> {
   let page = await readResource(context, { kind: "history" });
   const version = page.version;
   let text = page.text;
@@ -26,9 +26,9 @@ export async function savedHistoryPreview(context: ResourceContext, workerHistor
     const entry: unknown = JSON.parse(line);
     if (!object(entry)) return;
     if (entry.type === "session") continue;
-    // Closed workers have no runtime to project their history. Preserve the
+    // Closed subagents have no runtime to project their history. Preserve the
     // selected branch, including directed messages and compaction boundaries.
-    if (!workerHistory && !["message", "thinking_level_change", "model_change", "usage", "custom", "label", "session_info"].includes(String(entry.type))) return;
+    if (!subagentHistory && !["message", "thinking_level_change", "model_change", "usage", "custom", "label", "session_info"].includes(String(entry.type))) return;
     if (typeof entry.id !== "string" || entries.has(entry.id)
       || entry.parentId !== null && typeof entry.parentId !== "string") return;
     entries.set(entry.id, entry);
@@ -60,7 +60,7 @@ export async function savedHistoryPreview(context: ResourceContext, workerHistor
   return { messages: messages.reverse(), messageKeys: messageKeys.reverse(), omittedMessages: 0 };
 }
 
-// Private worker wire contract; public snapshot paging is handled separately.
+// Private process wire contract; public snapshot paging is handled separately.
 export const HISTORY_COMMAND = "nvpi-history-read";
 export const HISTORY_STATUS = "nvpi-history-result";
 export const HISTORY_RESULT_BYTES = 80 * 1024 * 1024 - 64 * 1024;
@@ -118,7 +118,7 @@ export class HistoryRead {
     if (value.status === "failed") {
       keys.push("status", "code", "error");
       if ((this.identity.kind !== "projection" && this.chunks.length) || (value.code !== "resource_limit" && value.code !== "resource_unavailable"
-        && value.code !== "session_busy" && value.code !== "stale_runtime")
+        && value.code !== "thread_busy" && value.code !== "stale_runtime")
         || typeof value.error !== "string" || Buffer.byteLength(value.error) > 8192
         || Object.keys(value).some(key => !keys.includes(key))) throw new Error("Invalid history refusal");
       this.chunks.length = 0;

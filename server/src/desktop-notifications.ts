@@ -6,8 +6,8 @@ import { object } from "./pi-records.js";
 import type { OriginNotification } from "./host-owner.js";
 
 const LIMIT = 256 * 1024;
-export const notificationSessionKey = (hostId: string, sessionId: string): string => `${hostId}:${sessionId}`;
-export function validNotificationSessionKey(value: unknown): value is string {
+export const notificationThreadKey = (hostId: string, threadId: string): string => `${hostId}:${threadId}`;
+export function validNotificationThreadKey(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const parts = value.split(":");
   return parts.length === 2 && parts.every(identifier);
@@ -27,7 +27,7 @@ export class DesktopNotifications {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return result;
       throw error;
     }
-    if (!object(stored) || !Object.entries(stored).every(([key, value]) => validNotificationSessionKey(key) && typeof value === "boolean")) {
+    if (!object(stored) || !Object.entries(stored).every(([key, value]) => validNotificationThreadKey(key) && typeof value === "boolean")) {
       throw new Error("Invalid desktop-notifications.json");
     }
     result.overrides = stored as Record<string, boolean>;
@@ -38,8 +38,8 @@ export class DesktopNotifications {
     return { defaultEnabled: this.defaultEnabled, overrides: this.overrides };
   }
 
-  toggle(hostId: string, sessionId: string): Promise<boolean> {
-    const key = notificationSessionKey(hostId, sessionId);
+  toggle(hostId: string, threadId: string): Promise<boolean> {
+    const key = notificationThreadKey(hostId, threadId);
     const task = this.writes.then(async () => {
       const enabled = !(this.overrides[key] ?? this.defaultEnabled);
       const next = { ...this.overrides, [key]: enabled };
@@ -52,7 +52,7 @@ export class DesktopNotifications {
   }
 
   publish(event: OriginNotification): void {
-    if (!(this.overrides[notificationSessionKey(event.hostId, event.sessionId)] ?? this.defaultEnabled)) return;
+    if (!(this.overrides[notificationThreadKey(event.hostId, event.threadId)] ?? this.defaultEnabled)) return;
     const report = (message: string) => console.error(JSON.stringify({ type: "desktop_notification_error", message }));
     const sent = deliverDesktopNotification({ ...event, onError: error => report(error.message) });
     if (!sent && !this.missingNotifier) report("No local desktop notifier available");

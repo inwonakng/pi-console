@@ -9,12 +9,12 @@ const TITLE_TIMEOUT_MS = 60_000;
 const TITLE_EXCHANGES = 3;
 const TITLE_MESSAGE_LIMIT = 600;
 const TITLE_PROMPT_LIMIT = 3600;
-const LABEL_ENTRY = "nvpi-session-label";
+const LABEL_ENTRY = "nvpi-thread-label";
 const HANDOFF_ENTRY = "nvpi-handoff";
 type SessionLabel = { title: string; slug?: string };
 const TITLE_SYSTEM_PROMPT = [
-	'You generate conversation labels. Output ONLY a JSON object: {"title":"...","slug":"..."}.',
-	"Generate a brief title that would help the user find this conversation later.",
+	'You generate thread labels. Output ONLY a JSON object: {"title":"...","slug":"..."}.',
+	"Generate a brief title that would help the user find this thread later.",
 	"Also generate a concise slug for a narrow terminal tab: 1–4 lowercase words joined by single hyphens.",
 	"The slug must capture the topic, not just copy the first four words of the title. Use only letters, numbers, and hyphens.",
 	"Example output: {\"title\":\"Cleaning up Zotero library tags\",\"slug\":\"zotero-tag-cleanup\"}",
@@ -33,7 +33,7 @@ const TITLE_SYSTEM_PROMPT = [
 	"- Remove: the, this, my, a, an",
 	"- Never assume tech stack",
 	"- Never use tools",
-	"- NEVER respond to questions, just generate a title for the conversation",
+	"- NEVER respond to questions, just generate a title for the thread",
 	"- The title should NEVER include \"summarizing\" or \"generating\" when generating a title",
 	"- DO NOT SAY YOU CANNOT GENERATE A TITLE OR COMPLAIN ABOUT THE INPUT",
 	"- Always output something meaningful, even if the input is minimal.",
@@ -84,7 +84,7 @@ export function deterministicTitle(text: string) {
 		.replace(/[.?!:;,]+$/g, "")
 		.trim();
 	if (normalized.length <= TITLE_LIMIT) {
-		return normalized || "New session";
+		return normalized || "New thread";
 	}
 	return `${normalized.slice(0, TITLE_LIMIT - 3).trimEnd()}...`;
 }
@@ -116,7 +116,7 @@ function savedLabel(ctx: ExtensionContext, title: string | undefined): SessionLa
 }
 
 function titleUserPrompt(text: string) {
-	return `Generate a title and short slug for this conversation:\n${text.slice(0, TITLE_PROMPT_LIMIT)}`;
+	return `Generate a title and short slug for this thread:\n${text.slice(0, TITLE_PROMPT_LIMIT)}`;
 }
 
 function previewText(value: unknown, limit = 160) {
@@ -261,7 +261,7 @@ function setTitle(pi: ExtensionAPI, ctx: ExtensionContext, title: string, slug?:
 	const label = { title, slug };
 	pi.appendEntry<SessionLabel>(LABEL_ENTRY, label);
 	ctx.ui.setTitle(`nvpi - ${title}`);
-	ctx.ui.setStatus("nvpi-session-title", title);
+	ctx.ui.setStatus("nvpi-thread-title", title);
 	publishLabel(ctx, label);
 }
 
@@ -281,7 +281,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		publishLabel(ctx, savedLabel(ctx, title));
 		if (title) {
 			ctx.ui.setTitle(`nvpi - ${title}`);
-			ctx.ui.setStatus("nvpi-session-title", title);
+			ctx.ui.setStatus("nvpi-thread-title", title);
 		}
 	});
 
@@ -306,7 +306,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		const exchanges = branchExchanges(ctx);
 		const last = exchanges[exchanges.length - 1];
 		if (last?.label !== "User" || last.request !== prompt) exchanges.push({ label: "User", request: prompt });
-		ctx.ui.setStatus("nvpi-session-title", "Generating title…");
+		ctx.ui.setStatus("nvpi-thread-title", "Generating title…");
 
 		const signal = sessionController.signal;
 		void modelTitle(conversationPrompt(exchanges), ctx, signal)
@@ -322,7 +322,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 					setTitle(pi, ctx, deterministicTitle(prompt));
 				}
 				const message = error instanceof Error ? error.message : String(error);
-				ctx.ui.notify(`Could not generate model session title: ${message}`, "warning");
+				ctx.ui.notify(`Could not generate model thread title: ${message}`, "warning");
 			})
 			.finally(() => {
 				if (!signal.aborted && titleGenerationInFlightForSession === sessionKey) {
@@ -336,7 +336,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 	// A fixed, managed-only capability. Legacy slash commands retain their UI and
 	// normalization behavior; only this path promises a correlated terminal result.
 	if (process.env.NVPI_SERVICE === "1") pi.registerCommand("nvpi-apply-rename", {
-		description: "Internal managed session rename",
+		description: "Internal managed thread rename",
 		handler: async (args, ctx) => {
 			const request: unknown = JSON.parse(args);
 			if (ctx.mode !== "rpc" || !request || typeof request !== "object" || Array.isArray(request)) {
@@ -378,7 +378,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("nvpi-title", {
-		description: "Set the current session title: /nvpi-title <title>",
+		description: "Set the current thread title: /nvpi-title <title>",
 		handler: async (args, ctx) => {
 			const title = cleanTitle(args);
 			if (!title) {
@@ -414,24 +414,24 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 				fallback = pi.getSessionName();
 			}
 			const message = error instanceof Error ? error.message : String(error);
-			ctx.ui.notify(`Could not generate model session title: ${message}`, "warning");
+			ctx.ui.notify(`Could not generate model thread title: ${message}`, "warning");
 			return fallback ? { title: fallback } : undefined;
 		}
 		return { title: pi.getSessionName()! };
 	};
 	registerServiceOperation(pi, "title.generate", (_payload, ctx) => retitle(ctx));
 	pi.registerCommand("nvpi-retitle", {
-		description: "Regenerate the current session title and short tab slug from the latest exchanges",
+		description: "Regenerate the current thread title and short tab slug from the latest exchanges",
 		handler: async (_args, ctx) => { await retitle(ctx, true); },
 	});
 
 	pi.registerCommand("nvpi-rename", {
-		description: "Rename the current session",
+		description: "Rename the current thread",
 		handler: async (args, ctx) => {
 			let title = cleanTitle(args);
 			if (!title) {
 				const value = await serviceUi(ctx).input(
-					JSON.stringify({ kind: "nvpi_input", prompt: "Rename Session: ", notify: false }),
+					JSON.stringify({ kind: "nvpi_input", prompt: "Rename Thread: ", notify: false }),
 					pi.getSessionName() || "",
 				);
 				title = cleanTitle(value || "");

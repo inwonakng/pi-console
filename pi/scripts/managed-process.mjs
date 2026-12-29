@@ -180,7 +180,7 @@ export function interruptEpoch(path, epoch, evidence) {
     const jobs = db.prepare(`SELECT id,status FROM jobs WHERE epoch=? AND status NOT IN ${terminal}`).all(epoch);
     db.prepare('UPDATE epochs SET recovery=? WHERE id=?').run(JSON.stringify({ ...evidence, jobs }), epoch);
     // Preserve result bytes and original statuses. A forced interruption retires
-    // ownership without proving the workers are gone.
+    // ownership without proving the subagents are gone.
     db.prepare(`UPDATE jobs SET status='interrupted',launch_open=0 WHERE epoch=? AND status NOT IN ${terminal}`).run(epoch);
   }); } finally { db.close(); }
 }

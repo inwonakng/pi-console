@@ -1,8 +1,8 @@
 # Host-side Pi owner (in development)
 
 This package contains the independent service and default Neovim attachment,
-typed single-session operations, paired HTTPS/WSS hosts, owner resource reads/completion,
-workspace review/guarded saves, saved-session archival/deletion and live frontend
+typed single-thread operations, paired HTTPS/WSS hosts, owner resource reads/completion,
+workspace review/guarded saves, saved-thread archival/deletion and live frontend
 effects. Full and server-only packaging includes explicit macOS launchd
 and Linux user-systemd startup management. Symlink/submodule staging/restoration
 remains unsupported. Cross-host/no-shared-storage, Linux and Node 22 verification
@@ -47,7 +47,7 @@ while work is running.
 ## Service usage
 
 Ordinary local launches ensure the service, create in the invocation directory and
-attach. Overview/sidebar launches ensure discovery without creating a conversation.
+attach. Overview/sidebar launches ensure discovery without creating a thread.
 Explicit attach/resume never starts a replacement owner. `--service` remains an
 optional spelling for existing scripts. No failure falls back to editor-owned Pi.
 Source-only use can build manually above. Keep the service profile on private local
@@ -68,7 +68,7 @@ bin/nvpi server create --cwd /absolute/project --id explicit-request-id
 bin/nvpi
 bin/nvpi --overview
 bin/nvpi --sidebar
-bin/nvpi --resume SERVICE_SESSION_ID
+bin/nvpi --resume SERVICE_THREAD_ID
 ```
 
 Use `--root /short/private/path` on both service and frontend for an isolated profile;
@@ -79,49 +79,49 @@ and controller separately from Pi tool permissions. Another installation cannot 
 attachment remains allowed.
 Missing service/build/version errors do not start local Pi as a fallback.
 
-Normal `server stop` / `restart` saves/stops idle sessions but refuses active
+Normal `server stop` / `restart` saves/stops idle threads but refuses active
 work, accepted queues, approvals, startup/transitions or known managed nested work.
 An intentional `--force` interrupts owned work, retains history/workspaces and waits
 for managed cleanup. Cleanup failure exits the owner with its claim retained; it does
 not leave a falsely healthy listener or authorize replacement. SIGTERM/SIGINT are
 explicit forced administrative shutdown, not frontend detach. They stop background project work and wait for
-sessions being created or opened at that moment, where a stop request refuses instead; pending project work
+threads being created or opened at that moment, where a stop request refuses instead; pending project work
 continues after the next start. Headless installation
-is available through `--server-only`. Confirmed session restart/kill
+is available through `--server-only`. Confirmed thread restart/kill
 are attachment-bound commands, separate from these service administration actions.
 
 In a terminal, lifecycle commands show named steps and elapsed time on stderr,
 with an update every five seconds while a step is pending. Startup readiness includes
 fingerprinting Pi/extensions and their dependencies, claiming catalog ownership,
-and opening listeners; it does not resume saved sessions. Redirected output and
+and opening listeners; it does not resume saved threads. Redirected output and
 automatic frontend startup omit progress. Failures identify the pending step before
-the error details. These messages are CLI output, not conversation transcript entries.
+the error details. These messages are CLI output, not thread transcript entries.
 
 Linux systemd services recover interrupted ownership automatically at startup,
 after systemd has cleaned up the previous service's cgroup. Other launch modes
 retain explicit recovery: interactive `server start` and `server restart` ask for
 `y` or `yes`; non-interactive commands show `server reconcile` instead.
 Recovery still refuses foreign ownership and live/unresolved work without
-systemd-cleanup or previous-boot evidence. Saved sessions remain stopped until
-`server resume --session ID`; commands, queues and approvals are never replayed.
+systemd-cleanup or previous-boot evidence. Saved threads remain stopped until
+`server resume --thread ID`; commands, queues and approvals are never replayed.
 Do not delete `owner.lock`: errors include its path and the recovery command.
 If it was already removed, reconciliation can
 recover the installation/epoch identity retained in `processes.sqlite` and find
-orphaned session ownership in the catalog.
+orphaned thread ownership in the catalog.
 
 New macOS and Linux epochs record machine and kernel boot IDs when available.
 Linux systemd epochs also record their unit. Recovery can distinguish previous-boot
 jobs and work cleaned up by the same systemd service from potentially live
-unsupervised workers. It records those jobs as `interrupted`, preserves their
-results and original statuses as recovery evidence, and releases sessions without
+unsupervised processes. It records those jobs as `interrupted`, preserves their
+results and original statuses as recovery evidence, and releases threads without
 claiming that commands succeeded. Same-boot live/unresolved work outside the
-supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of worker death.
+supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of process death.
 
-If normal recovery cannot verify that old workers stopped, run
+If normal recovery cannot verify that old processes stopped, run
 `nvpi server reconcile --force`, then start the server. The command gives managed cleanup its normal
 chance, then marks any remaining jobs interrupted without prompting. It still
-requires valid ownership and refuses a live server. Escaped workers may still be
-running; saved sessions are not resumed or replayed. This also works for older
+requires valid ownership and refuses a live server. Escaped processes may still be
+running; saved threads are not resumed or replayed. This also works for older
 macOS epochs without recorded boot IDs.
 
 Upgrading an old Linux service definition happens on
@@ -133,7 +133,7 @@ with the currently installed version, remove only `processes.sqlite` and its
 `-wal`, `-shm`, and `-journal` sidecars from that service profile, install the new
 version and start it. A fresh schema-2 execution registry is created automatically.
 Do not remove `catalog.sqlite`, `catalog.json`, `sessions/`, `workspaces/` or
-ownership files. Saved conversations and their IDs are unchanged. Fresh
+ownership files. Saved threads and their IDs are unchanged. Fresh
 installations need no reset. Existing execution registries are never migrated.
 
 ### Service environment and startup
@@ -156,7 +156,7 @@ retain explicit crash recovery. `stop` leaves startup enabled;
 stop/restart/disable refuses work at the owner's execution boundary, not from a
 previous status snapshot. `--force` is intentional authorization to interrupt
 owned work; an in-flight host lifecycle admission can still refuse and require
-an explicit retry. Idle sessions are stopped and saved, not resumed on restart.
+an explicit retry. Idle threads are stopped and saved, not resumed on restart.
 
 Neovim Hosts (`<leader>ch`) and the web Hosts panel offer a confirmed Restart
 server action for local or connected hosts. `service.restart` accepts only the
@@ -166,12 +166,12 @@ the target installation's current build and records its outcome in private
 `service-restart.json`. `service.restart.status` reads the original request
 (`serviceEpoch`/`id`), or the latest durable outcome with an empty payload.
 Frontends reconnect and verify the replacement epoch/build without replaying the
-mutation or automatically resuming saved sessions. Last server restart / Last
+mutation or automatically resuming saved threads. Last server restart / Last
 restart inspects the latest outcome. A failed replacement can require shell-based
 inspection of the service log, outcome and retained claims. Installation and
 frontend restart remain separate.
 
-Restart and status on peer streams require the receiving machine's `sessions`
+Restart and status on peer streams require the receiving machine's `threads`
 grant. `service.stop` remains local-only. In-epoch request IDs are deduplicated (128 attempts per owner);
 only the latest durable restart outcome is retained across owners. An unresolved
 accepted outcome blocks another frontend restart; it is never treated
@@ -219,7 +219,7 @@ A legacy directory management lock still requires the inspection described above
 Startup definitions reference the installation's `current` selection for the next
 process; a running owner resolves and pins its release. Updates change neither
 the registration nor live processes. Status summarizes the server, login startup,
-version, sessions, connection URLs and file paths. `server status --json` retains
+version, threads, connection URLs and file paths. `server status --json` retains
 full details, including `buildId` (running), `selectedBuildId`, `restartRequired`
 and startup registration. A stopped profile reports `running: false` and
 `claimPresent` in JSON; the summary warns when an owner lock remains.
@@ -231,10 +231,10 @@ USER/LOGNAME/LANG/LC_ALL/TMPDIR/PI_CODING_AGENT_DIR are captured at enable time.
 Desktop session variables (including DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR),
 ALERTER and NVPI_NOTIFICATION_*/NVPI_COMPLETION_*/NVPI_PERMISSION_* notification settings
 are also captured. The running service delivers desktop alerts for its own and
-registered remote sessions, even when Neovim is closed. Neovim's notification
-toggle saves an override on the local service for that host and session. Sessions
+registered remote threads, even when Neovim is closed. Neovim's notification
+toggle saves an override on the local service for that host and thread. Threads
 without an override use the local `notifications.default` (enabled by default).
-Previously saved host-side session toggles don't carry over. Update and restart
+Previously saved host-side thread toggles don't carry over. Update and restart
 both ends of remote connections when switching to these preferences. Linux
 requires `notify-send` and access to the user's notification service; macOS
 requires `alerter`.
@@ -254,7 +254,7 @@ environment variables are not inherited. Store provider credentials/settings on
 the execution host through Pi's normal private agent directory. To change the
 captured startup environment, Pi installation or options, disable then enable
 again; repeating enable retains the registered configuration. Detached startup instead uses its invoking host shell
-environment, with worker frontend/tmux markers filtered by the owner. A frontend
+environment, with process frontend/tmux markers filtered by the owner. A frontend
 connecting to an existing service never changes its environment. Keep external Pi
 and Node resources unchanged during live work; installation does not upgrade them.
 
@@ -299,17 +299,17 @@ hostname resolution and firewall access are external.
 ```sh
 bin/nvpi server start
 # On the paired machine:
-bin/nvpi --remote https://host.example:8443 --resume SESSION_ID
+bin/nvpi --remote https://host.example:8443 --resume THREAD_ID
 ```
 
 [Pair hosts in `:NvpiHosts`](../docs/USAGE.md#pair-hosts). Every peer connection to
 `/v1/stream` authenticates both TLS identities before service operations. An
 unpaired or disabled peer receives no service operations. A malformed registry or
 removed trust invalidates live peer access. Revoking or removing access does not
-undo work the owner already accepted. Each service reports only its own sessions.
+undo work the owner already accepted. Each service reports only its own threads.
 
 **Pairing trusts a host to run commands as the service user.** Enabled peers can
-manage sessions and projects, update and restart the service, approve browsers and
+manage threads and projects, update and restart the service, approve browsers and
 run [foreground Bash](../docs/USAGE.md#run-bash-on-a-paired-host). The dedicated
 Bash endpoint is separate from the generic service stream and the web UI.
 
@@ -334,18 +334,18 @@ the file. Existing running services retain their old runtime until restarted.
 ### Attachment UI
 
 C adds typed model/thinking/mode pickers and cycles,
-native steering / `:NvpiFollowUp`, session handoff (`:NvpiHandoff` / `<leader>cH`),
+native steering / `:NvpiFollowUp`, thread handoff (`:NvpiHandoff` / `<leader>cH`),
 history navigation/fork/clone/delete, `:NvpiWorkspace` enter/integrate/discard,
-side/spawn controls, retitle/notifications and confirmed owner-session restart.
-`:NvpiKill` / `<leader>ck` stops the session worker and closes this frontend after
+side/spawn controls, retitle/notifications and confirmed owner-thread restart.
+`:NvpiKill` / `<leader>ck` stops the thread process and closes this frontend after
 preserving drafts. `<leader>qq` offers Stop, Detach and Cancel, in that order.
-Detach closes the frontend while the worker keeps running. Stop uses the
+Detach closes the frontend while the process keeps running. Stop uses the
 same confirmation as `<leader>ck`. `<leader>cd` opens the workspace diff.
-In the Neovim overview, `dd` stops the selected session and closes the controller
+In the Neovim overview, `dd` stops the selected thread and closes the controller
 attachment captured when the stop is accepted. Other attachments remain open.
-`<Esc><Esc>` interrupts the selected turn without stopping the worker or taking control.
-Pinned sessions without a runtime display `Stopped`; an unreachable host displays
-`(unreachable)` in the Host column and its session activity is `Unknown`.
+`<Esc><Esc>` interrupts the selected turn without stopping the process or taking control.
+Pinned threads without a runtime display `Stopped`; an unreachable host displays
+`(unreachable)` in the Host column and its thread activity is `Unknown`.
 `:NvpiOperations` inspects outcomes/recovered history text; `:NvpiHostRequest` reviews an
 unresolved create/resume ID. These do not replay work. See the C report for exact
 arguments, confirmations and what completion means.
@@ -353,9 +353,9 @@ arguments, confirmations and what completion means.
 - `:NvpiControl` / `<leader>cc` acquires control, confirming before replacing another
   controller. Attach/reconnect automatically acquires unclaimed control; otherwise
   it stays view-only. `<leader>ch` / `:NvpiHosts` manages hosts;
-  select a host and "Attach current frontend" to switch the conversation frontend
+  select a host and "Attach current frontend" to switch the thread frontend
   to it. `<leader>cD` / `:NvpiCd` selects a directory on that host. These
-  selections and new frontend windows create no session until the first prompt
+  selections and new frontend windows create no thread until the first prompt
   submission. Pre-start settings are applied before that submission.
 - `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:NvpiQueue` / `<leader>cq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
@@ -383,7 +383,7 @@ arguments, confirmations and what completion means.
   Skill `f` inspects the current discovered owner file; ordinary inspection shows
   recorded skill content. `@` completion uses the execution cwd on the owner.
   `:NvpiNew` selects an owner, then browses its directories without changing frontend cwd.
-- E1 resource buffers are host/session/context-qualified, non-writing views.
+- E1 resource buffers are host/thread/context-qualified, non-writing views.
   Large text uses 64-KiB pages: `n` next, `p` first, `r` reload. Complete rendered
   documents are limited to 4 MiB; larger documents explicitly open as paged text.
   Subagent transcripts load every page of a snapshot taken at open (`r` reload keeps
@@ -393,7 +393,7 @@ arguments, confirmations and what completion means.
   Reads need authentication and a live attachment/context, but no control grant.
   Context/selection changes, disconnect and revocation fence pending reads; reconnect
   does not replay mutations or reacquire control. Only the latest completion query
-  is cached, for two seconds, qualified by host/epoch/session/revision/cwd.
+  is cached, for two seconds, qualified by host/epoch/thread/revision/cwd.
 - `:NvpiWorkspaceReview` / the diff shortcut opens the current owner's workspace review;
   `:NvpiWorkspaceReviews` selects current/historical task reviews. Workspace tool output
   `d` opens its owner review, pinning historical comparisons to the recorded result.
@@ -423,18 +423,18 @@ arguments, confirmations and what completion means.
 
 The typed transport exposes `resource.read`, `resource.complete` and host-level
 `host.directories`; these are read operations, never commands or tool execution.
-Session resource payloads include the current `runtimeRevision`; directory requests
+Thread resource payloads include the current `runtimeRevision`; directory requests
 include `serviceEpoch`. The owner checks context/authentication across asynchronous
 work and revalidates before returning data.
 
 | Read | Allowed owner scope |
 | --- | --- |
-| `history` | Exact catalog-managed Pi JSONL, after header/identity/ownership validation. No arbitrary session-file input. |
+| `history` | Exact catalog-managed Pi JSONL, after header/identity/ownership validation. No arbitrary thread-file input. |
 | `file` | Paths in the active published workspace/repository root, resolving relative paths against execution cwd. Symlinks may point outside that root. Other outside paths are not implicitly readable. |
 | File completion | Recursive project index or an explicit owner directory, including outside the workspace. Symlink files/directories are included under their requested paths; recursive scans stop at directory cycles. This grants filename discovery, not arbitrary host file reads. |
 | `skill` | Exact currently discovered skill files, including configured paths outside the workspace. This does not grant their supporting directories. Recorded content remains inspectable. |
 | `output` | Exact `fullOutputPath` metadata observed in managed history/live results or validated child transcripts. The file must be inside the owner's temporary root, single-linked, regular and service-user-owned. Arbitrary path mentions are not authorization. Missing retained output refuses. |
-| `spawn` | Fixed brief/result/transcript/status/subagent-prompt files for a run whose persisted parent belongs to the managed conversation; bounded validated child ancestry is supported. Patches additionally require the matching child-workspace/recovery relation and fixed artifact path. |
+| `spawn` | Fixed brief/result/transcript/status/subagent-prompt files for a run whose persisted parent belongs to the managed thread; bounded validated child ancestry is supported. Patches additionally require the matching child-workspace/recovery relation and fixed artifact path. |
 | Host directories | Directory names on the owner before attachment, including explicit absolute project selection. This grants neither arbitrary host file reads nor frontend cwd changes. |
 
 Paths containing traversal/control characters refuse. Project-file reads follow
@@ -458,20 +458,20 @@ same-user filesystem mutation.
 Directory pages contain at most 128 entries, with a 10,000-entry scan limit. Output
 reference discovery limits individual JSONL records to 16 MiB, total history/transcript
 scanning to 256 MiB/128 files, run discovery to 256 runs/16 ancestors, and aggregate
-provenance metadata to 16 MiB. Resource filesystem work has four global slots; session
+provenance metadata to 16 MiB. Resource filesystem work has four global slots; thread
 preflight also has four slots. Limits refuse explicitly and yield during scans; slow
 resource peers do not hold Pi's reduction lane. Historical nested output not retained
 by Pi remains unavailable; E1 does not fabricate it or alter Pi's JSONL format.
 
-### E3 saved sessions and live effects
+### E3 saved threads and live effects
 
-`:NvpiSessions` offers archive/unarchive and deletion on the selected owner. Open
-conversations remain protected; use current control to explicitly kill them first.
-`host.saved {serviceEpoch, sessionId}` returns a versioned preview and the owner's
-trash/permanent mode. Host-scoped `host.archive {sessionId, expectedVersion,
-archived, confirmed: true}` and `host.delete {sessionId, expectedVersion, mode,
+`:NvpiThreads` offers archive/unarchive and deletion on the selected owner. Open
+threads remain protected; use current control to explicitly kill them first.
+`host.saved {serviceEpoch, threadId}` returns a versioned preview and the owner's
+trash/permanent mode. Host-scoped `host.archive {threadId, expectedVersion,
+archived, confirmed: true}` and `host.delete {threadId, expectedVersion, mode,
 confirmed: true}` use the existing durable IDs/status lookup and serialized lifecycle
-lane. Archival is catalog metadata; session paths and workspace associations stay
+lane. Archival is catalog metadata; thread paths and workspace associations stay
 unchanged. Deleted identities retain receipts/queue recovery data but cannot resume.
 
 Archiving and deleting never remove a thread's remote branches; the preview and the deletion result
@@ -485,7 +485,7 @@ changes remain. Partial/unproven cleanup is uncertain; unresolved helper executi
 fences the owner until shutdown and explicit reconciliation.
 
 `:NvpiSavedOperations` only looks up original IDs. Uncertain/unknown requests protect
-the selected conversation until explicit review permits a new request; reconnect
+the selected thread until explicit review permits a new request; reconnect
 never repeats them. Frontend notifications and editor effects are live-only,
 attachment/grant/runtime/cwd-bound offers revalidated through `effect.inspect`.
 Editor text opens a separate recoverable draft. Main-turn and side-input
@@ -497,7 +497,7 @@ Snapshots and reconnect never deliver these effects. `:NvpiOffers` remains inspe
 
 `resource.read` additionally accepts `workspaceReviews`, `workspaceReview {workspaceId?}`
 and `workspaceReviewFile {reviewId, path, resourceId?}`. These authenticated reads need
-no controller. Review IDs bind the owner/session/runtime and exact workspace metadata;
+no controller. Review IDs bind the owner/thread/runtime and exact workspace metadata;
 file reads return signed resource references plus the E1 stat version and content hash.
 Action snapshots are captured before asynchronous file rendering and rechecked after
 the final await; changed bytes cannot receive a reference for an older displayed diff.
@@ -535,7 +535,7 @@ Stage/restore of symlink/submodule resources is unsupported, including staging t
 deletions. Full unstage changes only the index and may clear such staged changes.
 Integrate/discard confirmations and the legacy local Diffview workflow are unchanged.
 
-Saving rechecks authentication/current control, epoch/session/runtime/workspace,
+Saving rechecks authentication/current control, epoch/thread/runtime/workspace,
 metadata, path components, opened inode/stat version and exact original bytes after
 asynchronous work and immediately before synchronous descriptor writes. A deferred save
 loses authority on takeover, detach, revocation or context replacement, unlike accepted
@@ -570,44 +570,44 @@ The same-user security boundary is the 0700 profile and 0600 Unix socket. This i
 remote authentication or isolation from other processes running as that user. Each
 connection must handshake `{id,method:"hello",payload:{version:1}}` before other
 requests. Responses are `{type:"response",id,success,result|error}`; updates are
-`{type:"update",update}` with the owner's epoch/session/runtime/sequence. The handshake
+`{type:"update",update}` with the owner's epoch/thread/runtime/sequence. The handshake
 reports capabilities, host, service epoch, resolved application path, running
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `sessions`, `sessions.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `thread.start`, `thread.message`, `thread.read`, `thread.cancel`, `thread.reports`, `thread.reports.ack`, `thread.report`, `host.command`, `host.status`, `attach`, `detach`,
-`snapshot`, typed `session.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
+Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.read`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
+`snapshot`, typed `thread.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
-owns at most one session attachment. `command` accepts the existing version-1 session
+owns at most one thread attachment. `command` accepts the existing version-1 thread
 command **without** `attachmentId`; the service stamps its own transport attachment
 and rejects caller-supplied attachment IDs or other targets. Tokens are returned only
 by `grant`, never in snapshots/receipts. `attach` returns a copied watermark snapshot
 before strictly newer updates. Detach or slow-view eviction revokes that attachment,
 not accepted work. UI snapshot replacement is a pure render coalesced after updates.
-`health` returns an empty `sessions` array for compatibility; use the `sessions` method to list sessions.
+`health` returns an empty `threads` array for compatibility; use the `threads` method to list threads.
 
-`sessions.subscribe` takes `{}` and returns `{hostId,serviceEpoch,sessions}`.
+`threads.subscribe` takes `{}` and returns `{hostId,serviceEpoch,threads}`.
 The owner pushes the same shape as `{type:"summaries",result}` when it changes.
-Rows include all non-deleted sessions, including stopped, provisional, and archived sessions.
+Rows include all non-deleted threads, including stopped, provisional, and archived threads.
 Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
-`pinned: true`, `archived: true`, `projectId`, `membershipId` (defaults to the session ID), `role: "coordinator"`,
-`origin: "user"|"coordinator"`, `check: true` (see [Checks on another host](#checks-on-another-host)), `branches` (see [Thread branches](#thread-branches)), and `live` (current runtime summary). Worker rows have no
-`projectId`; they follow the session in `parentSessionId`. The hub also sends `projects`
+`pinned: true`, `archived: true`, `projectId`, `membershipId` (defaults to the thread ID), `role: "coordinator"`,
+`origin: "user"|"coordinator"`, `check: true` (see [Checks on another host](#checks-on-another-host)), `branches` (see [Thread branches](#thread-branches)), and `live` (current runtime summary). Subagent rows have no
+`projectId`; they follow the thread in `parentThreadId`. The hub also sends `projects`
 (see [Projects](#projects)).
 
 The `host.organize` capability and request are available locally and remotely.
 Each payload includes the current `serviceEpoch` and exactly the fields for its action:
 
-- `{action:"project",sessionId,projectId}`: move the session to a project, set `origin` to `user`, and assign a fresh `membershipId`; `null` removes it from its project. Requires the `projects` capability. Workers cannot be organized directly; coordinators and check threads cannot move. An actual move fails with `session_busy` at commit if the runtime is busy or there is unfinished project work on the host. Selecting the current project does not change membership.
-- `{action:"pin",sessionId,pinned}`: set or clear the pin with a boolean.
+- `{action:"project",threadId,projectId}`: move the thread to a project, set `origin` to `user`, and assign a fresh `membershipId`; `null` removes it from its project. Requires the `projects` capability. Subagents cannot be organized directly; coordinators and check threads cannot move. An actual move fails with `thread_busy` at commit if the runtime is busy or there is unfinished project work on the host. Selecting the current project does not change membership.
+- `{action:"pin",threadId,pinned}`: set or clear the pin with a boolean.
 
-Unknown and deleted sessions are refused; archiving keeps organization.
+Unknown and deleted threads are refused; archiving keeps organization.
 Other actions fail with `invalid_command`. Success returns `{}` without a command receipt.
 
 Host `host.create` / `host.resume` commands contain `{id,serviceEpoch,operation,payload}`.
 `host.create` accepts `{cwd,projectId?}` (and `provisional: true` for `window.open`).
 The optional project is validated and committed with the allocation, including
-for provisional sessions. It is part of the command fingerprint. `projectId` requires
+for provisional threads. It is part of the command fingerprint. `projectId` requires
 the `projects` capability. For a thread without a checkout, `host.directories` with `projectId`
 instead of `path` returns the project's `home/` on that host, creating it if needed; its `path` is
 then the `cwd`. This also requires the `projects` capability, and the project must be active there.
@@ -659,9 +659,9 @@ covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memor
     field present replaces the stored one.
   - `{action:"instructions",projectId,expectedRevision,instructions}`
   - `{action:"archive",projectId,expectedRevision,archived}`
-- `project.coordinator` (hub only) `{projectId}` returns `{sessionId}`. It resumes the
+- `project.coordinator` (hub only) `{projectId}` returns `{threadId}`. It resumes the
   project's coordinator, creating or unarchiving it first if needed. Concurrent calls get
-  the same session.
+  the same thread.
 
 `tools` has one of two forms; a list that mixes them is refused:
 
@@ -675,16 +675,16 @@ security boundary: subagents keep the tools of their profile, and it does not ap
 
 An `expectedRevision` other than the current `revision`, or creating an ID that exists,
 fails with `resource_conflict` and changes nothing. Unknown, malformed and archived projects
-fail with `resource_unavailable`. The hub also checks this when a session is created in or
+fail with `resource_unavailable`. The hub also checks this when a thread is created in or
 moved to a project; other hosts check only the ID format. If the hub is offline, a client can use its last known
 project list to send `host.create` or `host.organize` to a connected execution host that supports projects.
 `host.directories` with a `projectId` requires an active local copy to resolve the project's `home/`.
 Editing project definitions or instructions and opening coordinators require the hub.
 
 The hub's summaries include `projects`, sorted by ID:
-`{id,name,color,repos,archived?,memoryErrors?,coordinatorSessionId?,starts?,hostErrors?}`, or
-`{id,error,coordinatorSessionId?,starts?,hostErrors?}` for a malformed project. Changes made through
-`project.edit` are pushed like session changes; hand edits take a few seconds.
+`{id,name,color,repos,archived?,memoryErrors?,coordinatorThreadId?,starts?,hostErrors?}`, or
+`{id,error,coordinatorThreadId?,starts?,hostErrors?}` for a malformed project. Changes made through
+`project.edit` are pushed like thread changes; hand edits take a few seconds.
 
 - `starts` `[{threadId,name,hostId,hostAlias,error?,check?,requestedBy?}]` lists the thread starts that no host has
   accepted, without their tasks. Show one without `error` as `Waiting for <hostAlias>`; `error` means
@@ -693,7 +693,7 @@ The hub's summaries include `projects`, sorted by ID:
   for example because its memories are too large to copy, nvpi there is too old for a waiting start, or the
   host's own project storage fails. An entry disappears once the host accepts.
 
-`thread.cancel` (hub only) `{projectId,threadId}` returns `{}`. It cancels a waiting start, with any messages
+`project.thread.cancel` (hub only) `{projectId,threadId}` returns `{}`. It cancels a waiting start, with any messages
 queued behind it, or dismisses a failed one. It fails with `resource_conflict` once a start is accepted, and also
 while a start was sent but not confirmed, because the host may already be running it. That entry
 settles by itself when the host answers. If the host will not return, remove or disable it in Hosts, then cancel. The
@@ -710,31 +710,31 @@ The hub uses these methods on every thread host. All need the `projects` capabil
   `{definition,instructions,memories:[{name,content}]}`, where `definition` holds the
   `project.yaml` settings including `archived`. It replaces the copy and never
   touches `home/` or anything else there. A hub refuses it. The whole request must fit the 2 MiB request limit.
-- `thread.start` `{threadId,projectId,name,repo,task,model?:{provider,modelId},thinking?,check?:{ref,commit}}` returns
-  `{threadId}`. The caller chooses `threadId`, a UUID that becomes the session ID. `repo` is
+- `project.thread.start` `{threadId,projectId,name,repo,task,model?:{provider,modelId},thinking?,check?:{ref,commit}}` returns
+  `{threadId}`. The caller chooses `threadId`, a UUID that becomes the thread ID. `repo` is
   one of the project's remotes, or `null` for the project's `home/`. The host finds the directory
-  in its own copy of the project, so mirror first. The session has origin `coordinator`,
+  in its own copy of the project, so mirror first. The thread has origin `coordinator`,
   edit access and the project's `merge` as integration mode. `check` makes it a check thread.
-- `thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
-- A check result instead uses `thread.message` `{messageId,threadId,text,report:{threadId,name,host,outcome}}`, without scope. It follows the requesting thread even if it has moved or the original project is unavailable.
-- `thread.read` `{threadId,projectId,membershipId}` returns `{reply?}`, the latest reply after the membership's join boundary, cut like a report. If the boundary entry was deleted, no reply is exported. There is no unscoped fallback.
-- `thread.reports` `{}` returns `{reports:[{id,projectId,threadId,outcome,summary?,text,time}],more}`, oldest
+- `project.thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
+- A check result instead uses `project.thread.message` `{messageId,threadId,text,report:{threadId,name,host,outcome}}`, without scope. It follows the requesting thread even if it has moved or the original project is unavailable.
+- `project.thread.read` `{threadId,projectId,membershipId}` returns `{reply?}`, the latest reply after the membership's join boundary, cut like a report. If the boundary entry was deleted, no reply is exported. There is no unscoped fallback.
+- `project.thread.reports` `{}` returns `{reports:[{id,projectId,threadId,outcome,summary?,text,time}],more}`, oldest
   first, at most 32. `outcome` is `completed`, `error` or `aborted`. `summary: true` marks a summary of the
   user's own conversation, always `completed`. An entry can also be a request for a check:
   `{id,projectId,threadId,time,check:{name,host,repo,ref,commit,run,expect}}`.
-- `thread.reports.ack` `{reportIds}` deletes up to 128 collected reports and returns `{}`.
+- `project.thread.reports.ack` `{reportIds}` deletes up to 128 collected reports and returns `{}`.
 
-A reply to `thread.start` or `thread.message` means "stored". Repeating a request with the same
+A reply to `project.thread.start` or `project.thread.message` means "stored". Repeating a request with the same
 ID does nothing more, also after a restart; other content under the same ID fails with
 `command_conflict`. `storage_pressure`, `queue_limit` and a lost connection are worth
-retrying; other errors are final. The host delivers a stored request until the session's history contains
-its ID: it steers a busy session, wakes an idle one and resumes a stopped one, without taking
+retrying; other errors are final. The host delivers a stored request until the thread's history contains
+its ID: it steers a busy thread, wakes an idle one and resumes a stopped one, without taking
 control. If the user presses Stop before a queued message is read, it is added to the history
 without starting a turn and reported as `aborted`. Killing a thread does not cancel its queued
 messages: the host reopens it to deliver them. In the transcript it is a custom message of
 type `project_message` with `details: {id,from:"coordinator",text,time}`, or for the result of a check with the details of a
-report (see [Hub link](#hub-link)). `thread.message` refuses a
-coordinator session.
+report (see [Hub link](#hub-link)). `project.thread.message` refuses a
+coordinator thread.
 
 A turn that included such a message is reported once it settles, no subagent or background command
 is still running, and nothing has happened for a second, so the follow-up turn of a finished subagent or
@@ -742,9 +742,9 @@ command is included. If only background commands remain after 10 minutes, one in
 gives the latest reply and `N background command(s) still running`; the final report still follows. Text over 32 KiB is cut and ends with `[Report truncated: N bytes in total]`. A
 thread that stops mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be delivered as `error`. After a restart the host can recover a reply to its exact unreported delivery IDs from history independently of the live read cutoff.
 
-`projects/projects.sqlite` holds this state, apart from the session catalog. If it is damaged,
-the thread methods except `project.mirror` fail with `storage_pressure` and sessions keep working. `deliveries` has a row
-per request: `pending`, `delivered` (in the session, not reported yet), `finished` or `failed`. Request
+`projects/projects.sqlite` holds this state, apart from the thread catalog. If it is damaged,
+the thread methods except `project.mirror` fail with `storage_pressure` and threads keep working. `deliveries` has a row
+per request: `pending`, `delivered` (in the thread, not reported yet), `finished` or `failed`. Request
 text is dropped on delivery, and the newest 10,000 ended rows are kept to recognize repeats.
 `reports` holds up to 1,000 uncollected reports; beyond that the oldest are dropped and logged.
 At most 256 requests can be unfinished. `report_positions` and `report_start` say how far threads are summarized.
@@ -753,16 +753,16 @@ At most 256 requests can be unfinished. `report_positions` and `report_start` sa
 
 What a user does in a thread directly is summed up once the thread has been idle for an hour, or on request:
 
-- `thread.report` `{sessionId}` goes to the thread's own host, needs no control lease and answers when the run is over:
+- `project.thread.report` `{threadId}` goes to the thread's own host, needs no control lease and answers when the run is over:
   `{status:"stored"}`, `{status:"nothing"}` if there was nothing new or nothing worth keeping, or
   `{status:"failed",error}`. Requests for the same project membership share a run; if that run had started before the newest turn ended,
-  they wait for it and share a second one. A request after a move waits for any earlier run of the thread, then reports for the new membership. It fails with `session_busy` while the thread is
-  in a turn, waits for an answer or works for the coordinator, and with `session_unavailable` for anything but an
+  they wait for it and share a second one. A request after a move waits for any earlier run of the thread, then reports for the new membership. It fails with `thread_busy` while the thread is
+  in a turn, waits for an answer or works for the coordinator, and with `thread_unavailable` for anything but an
   unarchived thread of a project. The answer can take a few minutes, because runs are done one at a time.
 
-`src/thread-summaries.ts` looks for due threads every minute, live or stopped. A thread with active subagents and threads of an
+`src/project-thread-summaries.ts` looks for due threads every minute, live or stopped. A thread with active subagents and threads of an
 archived project wait. An unsaved Pi process (`pi/scripts/thread-report.ts`, no tools or MCP, started twice, at most 3 minutes each) reads the session file,
-makes the model call and returns the text; it never opens the session or writes to its file. The text is stored like any
+makes the model call and returns the text; it never opens the thread or writes to its file. The text is stored like any
 other report, with `summary: true`, and the coordinator sees it as `Summary of the user's own conversation in thread …`.
 
 - **What is new:** everything on the current branch after the last covered entry, also across compactions. After a jump in the
@@ -770,13 +770,13 @@ other report, with `summary: true`, and the coordinator sees it as `Summary of t
   the file's size, is stored in the same transaction as the report, or alone when there was nothing to report. A thread whose
   file still has that size is not due.
 - **Coordinator turns** are left out, from the coordinator's message up to the user's next message, since they have their own report.
-- **Earlier history** is excluded by `projectBaseline`, the end of the file when a session joined the project or was cloned,
+- **Earlier history** is excluded by `projectBaseline`, the end of the file when a thread joined the project or was cloned,
   forked or handed off. This cutoff applies in file order on every branch, independently of the last summary position.
-  If the cutoff entry was deleted, earlier and later entries are withheld because the boundary cannot be verified. In sessions older
+  If the cutoff entry was deleted, earlier and later entries are withheld because the boundary cannot be verified. In threads older
   than `projects.sqlite` or its upgrade to version 3, everything before that time also counts as reported.
 - **Input:** messages up to 8,000 characters each, tool calls and results up to 400, 120,000 in total. Every cut leaves a marker.
 - **Model:** `thread-report.provider-models` for the provider the thread used last, else that provider's cheapest text model. The
-  conversation never goes to another provider: without a usable model, or if no reply names a provider, the run fails.
+  thread never goes to another provider: without a usable model, or if no reply names a provider, the run fails.
 - **Project settings** can change what a provider is, so the helper runs in the thread's directory (its task workspace, if it is in one)
   with the trust decision that applies to that thread. After "Do not trust" it uses the global settings, as the thread does. It never
   asks, changes a decision or installs project packages: a first start outside the project checks all this, and the run fails if the directory
@@ -784,22 +784,22 @@ other report, with `summary: true`, and the coordinator sees it as `Summary of t
   A summary uses the project's settings as they are at that time, so if they changed since the last turn it uses the new endpoint, as
   reopening the thread would.
 - **Failures** are logged as `thread_summary_delayed` with the model and an HTTP status, but not the provider's message, which can quote the
-  conversation; only the client that asked gets it. They keep the position and are retried after 5 minutes, doubling up to 4 hours.
+  thread; only the client that asked gets it. They keep the position and are retried after 5 minutes, doubling up to 4 hours.
   Shutdown stops a running helper, and the thread is due again after the restart.
 
-##### What sessions are told
+##### What threads are told
 
-Before every run, the bundled `pi/extensions/project.ts` asks its own service for the session's project and puts the answer in
+Before every run, the bundled `pi/extensions/project.ts` asks its own service for the thread's project and puts the answer in
 the `project` section of the system prompt: name, instructions, repository remotes, and the first line of
 each memory with the directory to read the rest from. It is read from this host's copy each time, so edits and moves to
-another project apply from the next run. A worker gets the section of its orchestrator's project. If the project is missing or
+another project apply from the next run. A subagent gets the section of its parent thread's project. If the project is missing or
 malformed, or cannot be read within 5 seconds, the section says so and the run continues; Stop also ends that wait. Pi records system prompt sections in the session file like all others;
-they are not conversation messages. Sessions without a project get no section.
+they are not conversation messages. Threads without a project get no section.
 
-A session can read its project's memory directory in every access mode without a prompt, also when `access-mode.read-paths` is
+A thread can read its project's memory directory in every access mode without a prompt, also when `access-mode.read-paths` is
 restricted. `edit` and `write` refuse every project's `memory/` and `coordinator/` in every mode. Sandboxed Bash cannot write there either: when
 one of its writable paths contains `projects/`, all of `projects/` is read-only for it, and when one contains a single
-project's directory, that directory is. This includes `home/`, so Bash in a session that works in a project's `home/` loses
+project's directory, that directory is. This includes `home/`, so Bash in a thread that works in a project's `home/` loses
 write access there while a directory above `projects/` is writable too, for example after approving `~`; `edit` and `write` still work, and on its own `home/` is writable. A `writePaths` request for
 a path that stays read-only is refused without asking the user. Bash without the sandbox, in full mode or after an unsandboxed
 approval, is not restricted.
@@ -807,7 +807,7 @@ approval, is not restricted.
 ##### Thread branches
 
 The workspace tool offers `publish` only in ordinary project threads. Each run gets `canPublish` from the service, based on the
-calling session's stored project membership, role, parent and check flag. The memory directory does not affect eligibility.
+calling thread's stored project membership, role, parent and check flag. The memory directory does not affect eligibility.
 The extension asks the service for the calling thread's ID, name, project and repositories; the service applies the same
 eligibility check again. The extension enforces publish permissions and pushes from its own process:
 
@@ -830,13 +830,13 @@ eligibility check again. The extension enforces publish permissions and pushes f
   holds one branch. `refs/nvpi/workspaces/<id>/thread-branch` keeps the commit.
 - **Deletion:** `deleteFinishedBranches` runs in the background after every integration and when a workspace is entered, for all
   branches published from that checkout. A branch goes, with a lease on the recorded commit, when every workspace that published to it
-  is merged. That includes workspaces that a handoff moved to another session, and records with another URL of the repository.
+  is merged. That includes workspaces that a handoff moved to another thread, and records with another URL of the repository.
   Merged means: its recorded integration commit is in a remote-tracking ref outside `nvpi/`, was not undone, and no later
   commit reverts it (`Nvpi-Reverts:` or `This reverts commit` with at least 7 characters of the ID, unless that one is reverted too). Without a recorded commit the branch stays.
   Two known limits: reverting a merge commit that brought the work in (`git revert -m`) is not noticed. And only the local remote-tracking
   refs are looked at, so after re-pointing the Git remote and pointing it back without a fetch, a merge pushed to the other address can count.
   Only refs of the exact form `refs/heads/nvpi/<project>/<thread-name>-<short-id>` are ever deleted, whatever the record says. The user's
-  pre-push hook does not run. The network is used without the destination lock, and the Git processes end with the session's process;
+  pre-push hook does not run. The network is used without the destination lock, and the Git processes end with the thread's process;
   returning to the checkout after an integration does not stop them. The record gets `merged`, and then `closed: "deleted"`, `closed: "moved"` if
   someone else changed the branch, or `deletionFailedAt`, which the next run tries again. Workspace cleanup keeps
   a record whose branch is not `closed`. If the Git remote points to another host or path than at the last publish, or is gone, it is not
@@ -853,7 +853,7 @@ eligibility check again. The extension enforces publish permissions and pushes f
   ignores merge drivers, as publishing does. The start is refused if a configured `clean`, `smudge` or `process` filter other than
   Git LFS's standard commands applies to a file of the commit. This is checked in the new worktree before any file is checked out. With
   `ancestor`, the branch may have moved on as long as it still contains the commit; checks use that.
-- **Shown to clients:** `src/thread-branches.ts` reads the workspace records, which outlive the process and the session. A project thread's
+- **Shown to clients:** `src/project-thread-branches.ts` reads the workspace records, which outlive the process and the thread. A project thread's
   summary row has `branches` `[{repo,ref,commit,merged,deleted?}]`, at most 16, one per repository; `repo` is the remote as the project lists it.
   The hub keeps them with the rest of the row, so `thread_list` and `thread_read` also show them for stopped threads and offline
   hosts. `merged` is what the last deletion run in that checkout recorded. The `host.saved` preview and the
@@ -871,12 +871,12 @@ The path of a check:
    names that are not registered or are disabled. Other hosts do not know the names, so there the hub's answer arrives as a message.
 2. The request waits in `reports` until the hub collects it. At most 256 can wait. Its ID, derived from the tool call, becomes the ID of the check
    thread, so repeating any step starts nothing twice. The hub stores the start before it acknowledges the request.
-3. The hub sends `thread.start` with `check`. The session starts in the managed clone. After the access and integration
+3. The hub sends `project.thread.start` with `check`. The thread starts in the managed clone. After the access and integration
    modes, and before the task is delivered, the private operation `workspace.checkout` creates the worktree in the thread's own Pi process
-   with `createBranchWorkspace` and moves the session there without starting a turn. After a retry or a restart it finds the worktree
+   with `createBranchWorkspace` and moves the thread there without starting a turn. After a retry or a restart it finds the worktree
    of the first attempt. If the branch no longer contains the commit, or the worktree cannot be created, nothing is run.
 4. The report of a check thread goes to the thread that asked: `HubStore.receive` stores it as delivered to the coordinator, and queues a
-   `thread.message` with the report's ID in the same transaction. A start that fails or is cancelled is answered the same way and never needs to be
+   `project.thread.message` with the report's ID in the same transaction. A start that fails or is cancelled is answered the same way and never needs to be
    dismissed. If the asking thread is archived or deleted by then, the result is only kept for `thread_read`. The result follows the requester
    after a move, without waiting for the original project's mirror or unarchive.
 
@@ -892,22 +892,22 @@ an allowlist containing only excluded tools. The service refuses its requests to
 workspace operations, clones, forks, handoffs and project changes. The coordinator cannot message it.
 
 Once its result is stored, the service stops the thread, removes its worktree and archives it. This waits until no client has had it open for a
-minute, for a minute after a service restart, so that clients can reconnect, and while another session on the host is starting or switching
+minute, for a minute after a service restart, so that clients can reconnect, and while another thread on the host is starting or switching
 workspaces, for example at a trust question. Its edits stay in the workspace's `result.patch` until workspace cleanup removes that record. A
 failure is logged as `check_cleanup_failed` and not tried again until the service restarts; the 7-day workspace cleanup still applies.
-Unarchived checks are archived again after a restart. A check whose edit subagent was never accepted stays until that worker is closed or the
+Unarchived checks are archived again after a restart. A check whose edit subagent was never accepted stays until that subagent is closed or the
 service restarts.
 
-Limits: `run` and `expect` 16 KiB each. Git commands in a service session end after 10 seconds, and those that use the network after 30, so a
+Limits: `run` and `expect` 16 KiB each. Git commands in a service thread end after 10 seconds, and those that use the network after 30, so a
 very large checkout can fail; the asking thread is told.
 
 ##### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_list`,
 `thread_read`, `thread_cancel`, `project_memory` and `project_instructions`, plus `--no-mcp`. This follows from the stored
-role at every start, whatever the user's settings add. Side chats, workspaces, workers, cloning, forking and handoff are refused.
+role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
-The tools call the service through the private channel of the `team` tool. The calling session, and so its project, is the one
+The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one
 that owns the process, never a field of the request. `thread_start` and `thread_message` use an ID derived from the tool call, so
 repeating that request does nothing more. Only `project_instructions` asks the user: it shows the change as a diff in every
 access mode, including auto and full, and waits until someone answers. The change must quote the current `revision`, which is
@@ -952,7 +952,7 @@ The hub's tables are also in `projects.sqlite`. `hub_requests` has a row per req
 it may have reached the host), `accepted`, `started`, `failed`, `cancelled` or `dismissed`. `requester` names the thread a check
 belongs to. At most 256 can be queued, not counting the results of checks. `hub_reports` is `waiting` or `delivered`; the newest 2,000 delivered ones are kept, and at most
 1,000 per project wait, beyond which the oldest are dropped and logged. `hub_threads` keeps each remote host's last known threads for when it is offline.
-An older build cannot use the project features of an upgraded `projects.sqlite`; its sessions keep working.
+An older build cannot use the project features of an upgraded `projects.sqlite`; its threads keep working.
 
 Limits: tasks and messages 256 KiB; `project.yaml`, instructions and each memory 64 KiB; the memory index 200 lines and
 25 KiB; all memories of a project 1 MiB as JSON; 64 repositories. Remotes must be SSH, HTTP or git, without credentials.
@@ -982,43 +982,43 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
   an initializing handle before startup; concurrent resume returns that handle.
   It validates managed history, claims ownership before spawning, runs
   trust/workspace initialization, and awaits managed cleanup before releasing ownership.
-  Session rows expose an optional `live` runtime summary instead of a stored lifecycle
+  Thread rows expose an optional `live` runtime summary instead of a stored lifecycle
   status. `stopReason` retains user-stop, service-shutdown, or error information for
-  recovery; it is not an activity status. Lookup/list/snapshot never start workers.
+  recovery; it is not an activity status. Lookup/list/snapshot never start processes.
 - `src/pi-process.ts` starts one owned RPC child, reads LF-framed records using a
   fatal streaming UTF-8 decoder, correlates responses and serializes stdin writes
-  with backpressure. Worker environment comes from the host owner, with frontend,
+  with backpressure. Process environment comes from the host owner, with frontend,
   tmux and inherited child-role markers removed. Application/Pi executable symlinks
   are resolved before launch.
 - `src/pi-conversation.ts` continuously reduces assistant deltas, tool output,
   native queue/execution state and retained extension values before startup. It
   separates live-only effects from snapshot data and bounds retained state.
-- `src/session-subscription.ts` implements owner-internal pull subscriptions with
+- `src/thread-subscription.ts` implements owner-internal pull subscriptions with
   snapshot watermarks and local slow-view eviction. It is not a client transport.
 - `src/pi-interactions.ts` consumes the bundled `nvpi-runtime` and
   `nvpi-dialog` statuses. It retains current pending interactions, fences
   replies to the owning runtime, reserves answers before dispatch, and cancels
   invalidated raw editor callbacks. Returned interaction snapshots are copies.
-- `src/session-catalog.ts` owns serialized SQLite transactions in an explicit
+- `src/thread-catalog.ts` owns serialized SQLite transactions in an explicit
   private profile root, claims one writer, and creates stable Pi JSONL headers
   before a first prompt. `src/catalog-storage.ts` defines the schema and guards activation. Neither
   starts Pi or changes legacy editor-owned state.
 - `src/project-store.ts` reads and writes project files on one host; other hosts than the hub
   only replace their mirror.
-- `src/thread-host.ts` delivers the hub's starts and messages to sessions and stores reports.
-  `src/thread-store.ts` holds its state; `src/thread-requests.ts` validates its requests. `src/thread-summaries.ts`
+- `src/project-thread-host.ts` delivers the hub's starts and messages to threads and stores reports.
+  `src/project-thread-store.ts` holds its state; `src/project-thread-requests.ts` validates its requests. `src/project-thread-summaries.ts`
   runs the summaries of the user's own conversation.
 - `src/unsaved-helper.ts` runs one fixed command in an unsaved Pi process, for host options and summaries.
 - `src/project-hub.ts` is the hub's side: mirrors, requests, reports, and the calls behind the coordinator's
   tools. `src/host-links.ts` holds its connections and `src/hub-store.ts` its state. `src/project-database.ts`
   opens `projects.sqlite` for both sides.
   `src/project-definition.ts` validates `project.yaml` and `project.edit` requests.
-  `src/project-session.ts` applies session-level project policy; `src/project-section.ts` builds the project section of the system prompt.
+  `src/project-context.ts` applies thread-level project policy; `src/project-section.ts` builds the project section of the system prompt.
 - `src/pi-records.ts` uses Pi's exported types and checks raw record envelopes.
   It is **not** an application-protocol validator or a client-command allowlist.
 
 `PiProcess.request()` is private to the host owner. Never forward arbitrary
-frontend records to it. `src/session-commands.ts` now defines a private version-1
+frontend records to it. `src/thread-commands.ts` now defines a private version-1
 allowlist, attachment-bound control and durable command admission. This is not a
 complete application protocol or authenticated client endpoint.
 `PiProcess.ready()` means the subprocess RPC and lifecycle extension are available; it does
@@ -1041,9 +1041,9 @@ intentionally accepts unknown escaped descendants.
   preserves provider/settings discovery, and supplies a documented default PATH.
   `binary` and `appRoot` remain explicit absolute host paths.
 - Resolved bundled/installed Pi resource trees and dependencies are fingerprinted;
-  `buildId` identifies those resources. Full checks before top-level workers and
+  `buildId` identifies those resources. Full checks before top-level processes and
   inherited stat/realpath/dependency-resolution checks before nested launches
-  refuse changed resources. Bundled same-child workspace/session switches are
+  refuse changed resources. Bundled same-child workspace/thread switches are
   checked before reloading. This is restart-required change detection, not an atomic
   source snapshot for direct checkout launches, hot reload, or a pin on arbitrary
   user/project extensions. Nightly installs instead ship immutable application/dependency
@@ -1053,7 +1053,7 @@ intentionally accepts unknown escaped descendants.
 - Main/side/spawn and bundled model-facing Bash use stable-ID detached supervisors and trusted workload anchors.
   `processes.sqlite` stores prelaunch intents, grants, ancestor launch fences and
   terminal cleanup evidence. Owner death disconnects the supervisor lifeline and
-  initiates cleanup; it does **not** automatically restart a conversation.
+  initiates cleanup; it does **not** automatically restart a thread.
 - Model sandboxed and approved-unrestricted Bash register before execution.
   Supervisors also observe stdio MCP, sandbox bridges/monitors and other
   descendants through live process-table sampling. They retain observed identities
@@ -1068,7 +1068,7 @@ intentionally accepts unknown escaped descendants.
   Previous-boot evidence or cleanup by the same systemd unit accounts for
   interrupted work without inventing successful results. Other live/unresolved
   jobs refuse replacement unless the CLI explicitly forces reconciliation. The
-  recorded override does not establish worker termination.
+  recorded override does not establish process termination.
   PID files, closed pipes and empty groups are never recovery authority.
 - Registry schema 2 stores durable epoch claim/installation, boot and interruption
   evidence. Only this format is supported; there is no execution-registry migration.
@@ -1076,7 +1076,7 @@ intentionally accepts unknown escaped descendants.
   `processes.sqlite.recoveries` before changing the main catalog or unlinking the
   claim. Repeating recovery after interrupted publication/catalog commit is
   idempotent. Missing durable service identity refuses recovery.
-  Session/Pi/host identities and all recovery text remain intact. Reopen marks
+  Thread/Pi/host identities and all recovery text remain intact. Reopen marks
   unresolved receipts uncertain and unfinished queue items failed; resume is explicit.
 - Spawn waits for managed cleanup before final patch capture; a durable child
   workspace marker blocks capture, integration and removal after incomplete cleanup.
@@ -1099,7 +1099,7 @@ resource manifests currently have no garbage collection.
 B2 introduced inspection-only offers; E3 adds the bounded live frontend handlers
 above. Offers carry owned-stream provenance, recipient attachment/grant and
 runtime/cwd context. Nonrecipients and stale buffered deliveries receive the sequence
-envelope without an effect. `OwnedSession.inspectEffect(attachmentId, token, update)`
+envelope without an effect. `OwnedThread.inspectEffect(attachmentId, token, update)`
 rechecks current grant/token, epoch, owner runtime revision, cwd/readiness and storage
 before returning copied data. Offers are absent from snapshots, never replayed, limited
 to 128 / 4 MiB (2 MiB each), and may be evicted. There is no promise that an uncorrelated
@@ -1112,8 +1112,8 @@ Fresh evidence and remaining platform gaps are in `docs/SERVER-MODE-CONTRACTS.md
 
 `catalog.sqlite` is the authoritative service ledger. Its SQLite
 `user_version` is 5; any other version refuses without changes.
-Indexed tables hold profile identity, session metadata/ownership, ordered queue items,
-epoch-wide unique command IDs/fingerprints/outcomes and separate recovery payloads. A nullable command session reference permits future host-scoped receipts;
+Indexed tables hold profile identity, thread metadata/ownership, ordered queue items,
+epoch-wide unique command IDs/fingerprints/outcomes and separate recovery payloads. A nullable command thread reference permits future host-scoped receipts;
 B3 host create/resume admission uses that nullable reference without a schema change. Queue-plus-admission and
 rename-plus-outcome are single `BEGIN IMMEDIATE` transactions. No transaction
 awaits Pi, filesystem work or a client. Pi JSONL remains Pi's history source.
@@ -1136,12 +1136,12 @@ initialization can continue from the empty database, **only after ownership has 
 independently reconciled**. A ready profile with a missing database refuses.
 Unknown JSON/SQLite schemas refuse before writable database opening.
 
-Profile/session/workspace directories are 0700; database, WAL/SHM/journal, guard
+Profile/thread/workspace directories are 0700; database, WAL/SHM/journal, guard
 and claim are private owner files (0600 on creation). Existing foreign,
 linked or group/world-accessible storage files refuse. Temporary activation
 files are private and can remain after a failed write; they are not authoritative.
-For backup, stop all owned sessions, cleanly close the catalog, then copy the whole
-profile to a private destination, preserving session/workspace data. Do not copy a
+For backup, stop all owned threads, cleanly close the catalog, then copy the whole
+profile to a private destination, preserving thread/workspace data. Do not copy a
 live database without its WAL or edit/restore files while an owner exists. Restore
 only a complete quiescent profile, preserving the activation guard and identity;
 never launch a backup as a second owner of that identity. There is no online
@@ -1172,7 +1172,7 @@ and internal interaction cleanup. The adapter checks again after callbacks, imme
 before writing; making SQLite writable again never clears this fence.
 
 A one-shot failure notification runs outside SQLite transactions and retires all
-owned sessions, clearing ephemeral edit pauses without reading the database,
+owned threads, clearing ephemeral edit pauses without reading the database,
 revoking control and initiating the existing stdin/signal shutdown. Diagnostic
 reads remain available where storage can still be read; cleanup failures retain
 open ownership and the claim. These actions require no successful durable write.
@@ -1208,11 +1208,11 @@ All APIs remain owner-internal.
 
 Snapshots contain copied startup/interactions and materialized conversation state.
 `lookup()` and `subscribe()` never start or restore anything.
-`OwnedSession.stop()` is explicit low-level owner shutdown, not detach and not an
+`OwnedThread.stop()` is explicit low-level owner shutdown, not detach and not an
 unrestricted frontend stop endpoint. `HostOwner.close()` refuses active/initializing
-sessions; it never silently stops them.
+threads; it never silently stops them.
 
-The catalog's exclusive claim is not proof that all worker descendants have died.
+The catalog's exclusive claim is not proof that all process descendants have died.
 It refuses stale claims and unresolved ownership rather than guessing from a
 PID or replaying work. Ownership is claimed before child launch and released only
 after managed terminal evidence is available. User-stop intent is persisted at
@@ -1227,14 +1227,14 @@ Actual power-loss durability has not been tested.
 
 ### Continuous state and ordering
 
-The reducer exists before spawning the worker and runs with zero viewers, including
+The reducer exists before spawning the process and runs with zero viewers, including
 while trust blocks startup. Assistant text/thinking and serialized tool-call argument
 deltas are retained until authoritative block/message ends replace them. Tool partial
 results replace previous results; nested parent IDs survive.
 
-Initial history and idle reconciliation use `get_state`, session stats and the
+Initial history and idle reconciliation use `get_state`, thread stats and the
 bundled private `nvpi-history-read` command. History and typed bundled
-operations share one `get_commands` discovery per worker, runtime ID and runtime
+operations share one `get_commands` discovery per process, runtime ID and runtime
 revision. Dispatch requires one extension command with the exact name and expected
 source path. Failed discovery is evicted; a discovered list stays cached for its
 runtime scope even if an individual command is refused.
@@ -1247,7 +1247,7 @@ and streams only the tail. Without a known base, it streams the full projection.
 Messages are streamed independently, with no message-count or aggregate-history
 byte limit and a 16-MiB limit per message. History is applied synchronously after
 its terminal result and handled acknowledgment, fenced at dispatch and stdout
-reduction by worker/runtime, idle state and event version.
+reduction by process/runtime, idle state and event version.
 History replacement publishes a lightweight sequence checkpoint; attachments fetch
 the changed snapshot sections rather than receiving a large subscription update.
 Typed entries (including `since`) and tree reads use the same private channel,
@@ -1259,9 +1259,9 @@ replacement invalidates hydration; ended activity is marked interrupted/uncertai
 not silently continued. Runtime-scoped statuses/widgets/title and native pending
 queue are retired on runtime end. Startup must hydrate before publishing ready.
 
-`session.subscribe()` synchronously captures a copied `snapshot` and registers a
+`thread.subscribe()` synchronously captures a copied `snapshot` and registers a
 pull stream. `next()` yields strictly newer, consecutive `sequence` values within
-the session/service epoch, with the owner runtime revision. Updates carry owner
+the thread/service epoch, with the owner runtime revision. Updates carry owner
 metadata, reducer changes or a distinct live-only `effect`. There is no cursor
 replay. Closing a subscription only detaches that view. A dropped view must take
 a fresh snapshot; it cannot silently continue after a gap. Watermarks survive
@@ -1293,7 +1293,7 @@ cursor. When the host still remembers the history served at the cursor's revisio
 a changed history section carries `keep`: retain that many leading
 `messages`/`messageKeys` from the client's baseline and append the sent ones.
 Without `keep`, the section is a complete replacement as before.
-Hosts advertising `history.treeEntries` accept typed `session.read` with
+Hosts advertising `history.treeEntries` accept typed `thread.read` with
 `{ kind: "treeEntries", runtimeRevision, since? }`. It returns flat `entries` and
 `leafId` for the complete history tree (or all entries after `since`). Every raw
 ID/parent link is retained, along with full tree display/search text and workspace
@@ -1320,7 +1320,7 @@ There is still no arbitrary command endpoint.
 - `interaction.respond` with `{ requestId, answer: { value } | { confirmed } }`,
   or `interaction.cancel` with `{ requestId }`. These work during startup too.
 - `turn.abort` with an empty payload.
-- `session.rename` with `{ title }`: the bounded managed extension capability below.
+- `thread.rename` with `{ title }`: the bounded managed extension capability below.
 - `prompt.submit` with `{ text }`, `queue.edit` with `{ itemId, expectedRevision,
   text }`, `queue.remove` and `queue.reserve` with `{ itemId, expectedRevision }`,
   and `queue.release` with `{ reservationId }`.
@@ -1328,22 +1328,22 @@ There is still no arbitrary command endpoint.
 Nonempty text up to 1 MiB UTF-8 is accepted (trimmed on save), including slash
 commands. Pi dispatches registered extension commands and expands templates/skills.
 `prompt.submit` never forwards raw RPC; settings/history/workspace/lifecycle
-also have separate typed operations. Explicit `session.rename` remains a private
+also have separate typed operations. Explicit `thread.rename` remains a private
 fixed bundled command.
 
-Every envelope carries `version: 1`, `id`, `sessionId`, `serviceEpoch`,
+Every envelope carries `version: 1`, `id`, `threadId`, `serviceEpoch`,
 `runtimeRevision`, `attachmentId`, `operation`, and `payload`. All but acquisition
 and confirmed takeover require `controlToken`. Unknown fields/operations and
 mismatched answer types are rejected. Answer text is limited to 1 MiB.
 Typed `CommandError.code` values distinguish invalid commands, stale epoch/runtime,
 unavailable runtime, closed attachment, required/revoked/claimed control,
 resolved interactions, command conflict, queue conflict, expired reservations,
-busy sessions, unsupported managed commands and capacity limits.
+busy threads, unsupported managed commands and capacity limits.
 
 `controlGrant(attachmentId)` returns the current holder's secret token only to that
 attachment; snapshots/events/receipts contain only controller label, attachment ID
 and grant ID. The transport binds each caller to its attachment; these grants control
-session editing, not network access. Heartbeat every 5 seconds with
+thread editing, not network access. Heartbeat every 5 seconds with
 `heartbeat(attachmentId, token)`; expiry is 20 seconds on `performance.now()`, not
 client/wall-clock time. Heartbeats are ephemeral liveness checks, not durable
 commands, and never reacquire a grant. Timer/authority checks expire old grants.
@@ -1353,19 +1353,19 @@ This does not extend the control lease or reacquire expired control.
 Neovim's bridge renews control while the editor process remains alive and connected,
 including during modal prompts. Queue-edit reservation renewal still depends on the
 visible Neovim editor, so an interrupted editing pause can expire without losing
-session control. Control-loss reasons appear in the frontend header and `:NvpiLogs`
+thread control. Control-loss reasons appear in the frontend header and `:NvpiLogs`
 without opening another modal notification. Neovim attach/reconnect makes one
 acquisition attempt if unclaimed; it never automatically takes over or reacquires
 after losing control.
-Clean detach, slow-view drop, explicit release, takeover and session shutdown
+Clean detach, slow-view drop, explicit release, takeover and thread shutdown
 revoke control without answering dialogs or cancelling accepted execution.
 
 ### Failure and connection logs
 
-Worker failures produce a `worker_failure` service-log record with host/session,
+Process failures produce a `thread_failure` service-log record with host/thread,
 service epoch, runtime revision, lifecycle phase, a bounded/redacted exception
 message and exit code/signal. The latest failure is also stored in the catalog
-and included in snapshots/session summaries, so reopening does not erase it.
+and included in snapshots/thread summaries, so reopening does not erase it.
 Raw protocol records and provider stderr are not copied into these diagnostics.
 A `persisted: false` record means catalog storage was unavailable; inspect the
 service log and retained ownership before attempting recovery.
@@ -1377,9 +1377,9 @@ lifecycle events. Startup registration captures this value at `server enable`;
 existing registrations retain their saved environment. This does not change
 connection or cancellation behavior.
 
-Neovim's `:NvpiLogs` defaults to warnings/errors for its current host/session, with
+Neovim's `:NvpiLogs` defaults to warnings/errors for its current host/thread, with
 one summary line per entry. Enter opens details; `i` toggles routine entries and
-`a` toggles all hosts/sessions. Repeated unkeyed warnings/errors are grouped with
+`a` toggles all hosts/threads. Repeated unkeyed warnings/errors are grouped with
 an occurrence count and the latest details. Action receipts still update their
 own entry, preserving status lookup and recovery text.
 
@@ -1390,7 +1390,7 @@ payload returns the existing receipt, even after takeover or attachment reconnec
 a changed mutation is `command_conflict`. Attachment/token are delivery authority,
 not payload identity. A duplicate never renews/recreates/releases control again.
 New commands under revoked tokens fail. Already accepted execution survives
-control transfer/detach, but still checks its worker/runtime/interaction immediately
+control transfer/detach, but still checks its process/runtime/interaction immediately
 before writing; it cannot land in a replacement context.
 
 Acceptance and outcome are separate. `command()` returns after durable acceptance;
@@ -1432,13 +1432,13 @@ an owner-side cancellation of still-live side operations.
 
 ### Editable accepted queue
 
-`src/session-queue.ts` defines session-owned items (`id`, `revision`, `serviceEpoch`,
+`src/thread-queue.ts` defines thread-owned items (`id`, `revision`, `serviceEpoch`,
 `runtimeRevision`, `text`, `status`, optional `error`) and ephemeral edit reservations.
 Snapshots and ordered updates expose `acceptedQueue: { items, reservation? }`.
 Queue mutation and command-ID reservation are a single catalog commit, before
 receipt publication or dispatch. Command `completed` means the queue mutation
 completed, **not** Pi delivery or turn completion; inspect the item's state and
-conversation separately. Duplicate commands return the same item/result, never a
+thread separately. Duplicate commands return the same item/result, never a
 second item or a renewed pause.
 
 Items retain insertion order and `queued`/`sending`/`failed` states. Edit/remove
@@ -1467,10 +1467,10 @@ retires after an observed user message; if settlement arrives without one it sta
 failed/uncertain. Text remains recoverable in its receipt even after retirement.
 Native rejection retains a failed item; unproven delivery is never auto-retried.
 
-Queued prompts stay with the live session across workspace and history changes.
+Queued prompts stay with the live thread across workspace and history changes.
 Each prompt binds to the current runtime revision when it enters `sending`.
-At the actual backpressured write, worker/runtime/identity and readiness/execution
-are rechecked. Trust/workspace status must belong to the current worker runtime,
+At the actual backpressured write, process/runtime/identity and readiness/execution
+are rechecked. Trust/workspace status must belong to the current process runtime,
 not merely an earlier runtime with matching cwd/file. Fresh binding-time statuses
 between old-runtime stop and incoming-runtime start are attributed to the incoming
 revision. A not-yet-written temporary readiness/busy change defers the item;
@@ -1493,7 +1493,7 @@ Pi; the owner fences observed context changes, not arbitrary unpublished extensi
 
 ### Bounded typed extension capability: explicit rename
 
-`session.rename` takes exactly `{ title: string }`. Input must be nonempty, at most
+`thread.rename` takes exactly `{ title: string }`. Input must be nonempty, at most
 4,096 UTF-8 bytes, and contain no C0/C1 controls or Unicode line/paragraph separators.
 The existing bundled title helper normalizes whitespace/title prefixes/punctuation
 and truncates to 80 JavaScript characters. An empty normalized title is refused;
@@ -1505,7 +1505,7 @@ workspace state, and settled execution without a sending/preflight queue item or
 pending main dialog. Busy requests are rejected, not placed in another queue.
 One rename gates application queue dispatch through durable outcome persistence;
 queue text/edit reservations/native queues remain separate. Controller transfer or
-detach does not cancel accepted execution. Worker/runtime/readiness/execution are
+detach does not cancel accepted execution. Process/runtime/readiness/execution are
 checked again at the actual backpressured stdin write. A rename appends metadata,
 not a different conversational context, so it does not advance owner runtime revision.
 
@@ -1529,7 +1529,7 @@ conservative policy. Persistence failure also fences execution. Neither a native
 exception nor an uncertain receipt proves rollback. Pi history and catalog commits
 are not a cross-file transaction or a power-loss guarantee.
 
-Managed envelopes/results are absent from conversation status/effect streams;
+Managed envelopes/results are absent from thread status/effect streams;
 only normal title/label/name data and application receipts are published. No editor
 text or navigation action is introduced by rename. Rename is not a generic dispatcher;
 C's separately typed operations handle supported retitle/model/modes/history/workspace/
@@ -1547,15 +1547,15 @@ recovery, not a broadcast editor action or receipt/snapshot/reconnect replay.
   the full recovery payload rather than silently truncating it.
 - Accepted items: 128 / 8 MiB per profile, charging JSON-escaped text plus 4 KiB
   metadata/error headroom per item. Capacity refuses before acceptance; no queued
-  work is evicted. Queue rows retain per-session insertion order and revisions.
+  work is evicted. Queue rows retain per-thread insertion order and revisions.
 - Outstanding commands and queued stdin records: 128 each; queued stdin data:
   32 MiB.
 - Pending dialogs: 256 and 32 MiB total; retained stderr tail: 8,192 characters.
-- Conversation history: complete current projection, without an aggregate count/byte
+- Thread history: complete current projection, without an aggregate count/byte
   cap. Individual messages: 16 MiB. Snapshot history pages target 1 MiB, with one
   larger message allowed; all pages load automatically.
-- Live conversation accounting: 32 MiB / 2,048 retained slots; assistant delta
-  accounting is conservative. Oversize live state fails the worker explicitly
+- Live thread accounting: 32 MiB / 2,048 retained slots; assistant delta
+  accounting is conservative. Oversize live state fails the process explicitly
   before retaining the offending value. Completed/interrupted tool slots: 256.
 - Viewers: 32 per handle; each queue: 256 updates / 8 MiB. Overflow rejects its
   pending/future reads and frees queued data without stopping Pi or another view.
@@ -1588,7 +1588,7 @@ The B1 shared-storage fence repair was separately verified on macOS 27.0.1 arm64
 Node **26.12.0**. Actual-child deferred prompts/replies/rename, isolated pipe and
 post-callback barriers, read/full/checkpoint faults, nonfatal pressure and retained
 claims passed. Unchanged Pi 1.3.0 passed startup/trust, rename/dedup, takeover, idle
-abort, missing-credential prompt, cross-session failure and clean resume/no-replay
+abort, missing-credential prompt, cross-thread failure and clean resume/no-replay
 checks. No successful provider turn, Node 22 or Linux run was repeated for this
 repair. See the handoff and contracts document for reproduction steps and limits.
 
@@ -1619,7 +1619,7 @@ bounds and shutdown escalation. Separate catalog probes checked concurrency,
 persistence, failure/ownership/schema guards, directory-sync error handling and
 real Pi header compatibility. Owner probes additionally covered concurrent resume,
 startup failure/ownership fencing, unattended trust choices, awaited replacement,
-persisted conversation trust and real bundled saved-workspace restoration. No
+persisted thread trust and real bundled saved-workspace restoration. No
 permanent tests are shipped. Additional materialization probes covered pre-ready
 partial state without viewers, watermark ordering, copy isolation, effect separation,
 slow-view limits, same-batch settlement/runtime replacement and live-budget cleanup.

@@ -1,4 +1,4 @@
--- Window labels belong to the user; conversation state belongs to panes.
+-- Window labels belong to the user; thread state belongs to panes.
 -- Every publisher can refresh a window. Compare-and-swap commits prevent peers
 -- from overwriting each other's saved theme formats or manual window renames.
 local json = require("nvpi.utils.json")
@@ -129,7 +129,7 @@ function M.refresh(window, run, registry, attempt)
 		local pane, dead = line:match("^(%%%d+)\t([01])$")
 		local entry = dead == "0" and registered[pane]
 		if pane and not (entry and entry.role == "sidebar" and entry.companion == true) then pane_count = pane_count + 1 end
-		if entry and entry.role == "conversation" and type(entry.status) == "string" and type(entry.title) == "string" then
+		if entry and entry.role == "thread" and type(entry.status) == "string" and type(entry.title) == "string" then
 			table.insert(entries, entry)
 		elseif entry and entry.role == "overview" and entry.overview_busy == true then
 			table.insert(entries, { pane = pane, status = "Loading", overview = true })
@@ -164,19 +164,19 @@ function M.refresh(window, run, registry, attempt)
 		end
 		if previous then change(changes, { "set-option", "-wu", "-t", window, option }) end
 	else
-		local single_conversation = #entries == 1 and pane_count == 1 and not entries[1].overview
-		if tab.managed_name == nil and single_conversation then
+		local single_thread = #entries == 1 and pane_count == 1 and not entries[1].overview
+		if tab.managed_name == nil and single_thread then
 			tab.managed_name = automatic == "1" or automatic == "on"
 			tab.original_name, tab.original_rename = name, automatic
 		end
 		if tab.managed_name and (automatic == "1" or automatic == "on") then
 			change(changes, { "set-option", "-w", "-t", window, "automatic-rename", "off" })
 		end
-		if tab.managed_name and single_conversation then
+		if tab.managed_name and single_thread then
 			local entry = entries[1]
 			local label = type(entry.slug) == "string" and entry.slug ~= "" and entry.slug or entry.title
 			local title = vim.trim(label:gsub("[%c]", " "))
-			if title == "" then title = "New Session" end
+			if title == "" then title = "New Thread" end
 			if name ~= title then change(changes, { "rename-window", "-t", window, title }) end
 			tab.name = title
 		end

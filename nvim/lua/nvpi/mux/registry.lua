@@ -3,7 +3,7 @@ local uv = vim.uv
 local json = require("nvpi.utils.json")
 local Registry = {}
 Registry.__index = Registry
-local roles = { conversation = true, overview = true, sidebar = true }
+local roles = { thread = true, overview = true, sidebar = true }
 
 local function valid_pid(pid)
 	return type(pid) == "number" and pid > 0 and pid <= 2147483647 and pid == math.floor(pid)
@@ -127,10 +127,10 @@ function Registry:reserve(pane, pid, role, fields)
 	if has_editor(records) then return true end
 	-- The pane launcher remains alive while the editor runs as a separate PID.
 	local snapshot = vim.tbl_extend("force", fields or {}, { role = role, reservation = true })
-	if role == "conversation" then
+	if role == "thread" then
 		snapshot = vim.tbl_extend("keep", snapshot, {
 			build = require("nvpi.build-info").snapshot(), frontend_attachment = true,
-			title = "Conversation", status = "Starting", is_starting = true, activity = "Starting nvpi",
+			title = "Thread", status = "Starting", is_starting = true, activity = "Starting nvpi",
 		})
 	end
 	local written, err = write(self, pane, pid, snapshot)
@@ -230,7 +230,7 @@ local function preferred(entry, other)
 end
 
 -- Pass live only for a successful full-server pane query: only then may a
--- reader prune. For a window/session query, callers intersect locally.
+-- reader prune. For a window/thread query, callers intersect locally.
 function Registry:entries(records, live)
 	if not records then
 		local err
@@ -241,7 +241,7 @@ function Registry:entries(records, live)
 	for _, entry in ipairs(records) do
 		if (not live or live[entry.pane]) and uv.kill(entry.pid, 0) ~= nil then
 			if preferred(entry, entries[entry.pane]) then
-				if entry.role == "conversation" and type(entry.status) == "string" and now - entry.updated > 10 then
+				if entry.role == "thread" and type(entry.status) == "string" and now - entry.updated > 10 then
 					entry.status = "Unresponsive"
 				end
 				entries[entry.pane] = entry

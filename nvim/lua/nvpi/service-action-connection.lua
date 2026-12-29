@@ -15,7 +15,7 @@ function M.new(ctx)
 			finished = true
 			done(ok, reason)
 		end
-		if not ctx.connected() then finish(false, "Conversation bridge is not connected"); return end
+		if not ctx.connected() then finish(false, "Thread bridge is not connected"); return end
 		local id = ctx.request("health", {}, function(ok, result)
 			finish(ok, not ok and ("Health request failed: " .. tostring(result and result.message or "Unknown error")) or nil)
 		end)
@@ -53,12 +53,12 @@ function M.new(ctx)
 			if ready then finish(true)
 			elseif vim.uv.hrtime() / 1e6 >= deadline then
 				-- A slow startup is not evidence that the bridge has failed.
-				finish(false, "Session is still waiting: " .. tostring(reason or "Unknown pending state") .. ".")
+				finish(false, "Thread is still waiting: " .. tostring(reason or "Unknown pending state") .. ".")
 			else vim.defer_fn(function() wait_ready(deadline) end, 25) end
 		end
 		if not ctx.connected() then
 			status("Reconnecting")
-			ctx.reconnect("Conversation bridge is not connected")
+			ctx.reconnect("Thread bridge is not connected")
 		end
 		-- Reuse an existing bridge even while its handshake or attachment is pending.
 		-- The bridge handshake has a 10-second deadline; allow attachment recovery too.

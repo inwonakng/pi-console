@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { HOOKS_OFF, gitAsync } from "../../pi/extensions/shared/git-sandbox.mjs";
 import { canonical, fingerprint, metadata, readResource, historicalWorkspaceReview, type ResourceContext } from "./resource-reads.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 import { actionSnapshot, applyReviewAction, type ReviewAction, type ReviewRecovery } from "./workspace-review-actions.js";
 
 const TEXT_BYTES = 1024 * 1024;
@@ -77,7 +77,7 @@ async function git(root: string, args: string[], check: () => void, bytes = REVI
   return result.stdout;
 }
 
-/** Ephemeral, signed resource references bind reads to this owner/session/runtime.
+/** Ephemeral, signed resource references bind reads to this owner/thread/runtime.
  * Nothing is persisted except ordinary save command receipts. References never authorize a write. */
 export class WorkspaceReviews {
   private readonly secret = randomBytes(32);
@@ -92,7 +92,7 @@ export class WorkspaceReviews {
     const expected = createHmac("sha256", this.secret).update(body).digest();
     if (extra || !signature || !/^[a-f0-9]{64}$/.test(signature) || !timingSafeEqual(expected, Buffer.from(signature, "hex"))) deny("Review resource substitution refused");
     const decoded: unknown = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    if (!object(decoded) || decoded.scope !== this.scope()) throw new CommandError("stale_runtime", "Session context changed; reopen the review");
+    if (!object(decoded) || decoded.scope !== this.scope()) throw new CommandError("stale_runtime", "Thread context changed; reopen the review");
     const { scope: _scope, ...binding } = decoded;
     return binding as Binding & Partial<Edit> & Partial<ActionReference>;
   }
@@ -100,14 +100,14 @@ export class WorkspaceReviews {
   private async record(context: ResourceContext, workspaceId: string): Promise<Record<string, unknown>> {
     if (!id(workspaceId)) deny("Invalid workspace ID");
     const record = await metadata({ root: context.workspacesRoot, path: this.recordPath(context, workspaceId) }, context.check, { bytes: 0 });
-    if (record.id !== workspaceId || record.version !== 1 || record.kind !== "task") deny("Review requires a task workspace owned by this conversation");
-    const session = await canonical({ root: resolve(context.sessionFile, ".."), path: context.sessionFile }, context.check);
-    if (![record.sourceSessionFile, record.targetSessionFile].includes(context.sessionFile) && ![record.sourceSessionFile, record.targetSessionFile].includes(session)) deny("Workspace belongs to another conversation");
+    if (record.id !== workspaceId || record.version !== 1 || record.kind !== "task") deny("Review requires a task workspace owned by this thread");
+    const thread = await canonical({ root: resolve(context.sessionFile, ".."), path: context.sessionFile }, context.check);
+    if (![record.sourceSessionFile, record.targetSessionFile].includes(context.sessionFile) && ![record.sourceSessionFile, record.targetSessionFile].includes(thread)) deny("Workspace belongs to another thread");
     return record;
   }
   private async binding(context: ResourceContext, workspaceId: string, pin?: { before: string; after: string }): Promise<{ binding: Binding; record: Record<string, unknown> }> {
     const record = pin ? await historicalWorkspaceReview(context, workspaceId, pin.before, pin.after) : await this.record(context, workspaceId);
-    if (record.id !== workspaceId || record.kind !== "task" || ![record.sourceSessionFile, record.targetSessionFile].includes(context.sessionFile)) deny("Review requires this conversation's task workspace");
+    if (record.id !== workspaceId || record.kind !== "task" || ![record.sourceSessionFile, record.targetSessionFile].includes(context.sessionFile)) deny("Review requires this thread's task workspace");
     const review = object(record.integrationReview) ? record.integrationReview : undefined;
     const historical = !!review && (["applied", "none"].includes(String(record.integration)) || record.integration === "failed" && review.applied === true);
     const before = historical ? review!.before : record.baselineCommit;

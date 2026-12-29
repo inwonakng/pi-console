@@ -1,4 +1,4 @@
--- Paired side-conversation splits. Ownership and submissions stay in the frontend.
+-- Paired side-chat splits. Ownership and submissions stay in the frontend.
 local floats = require("nvpi.floats")
 local buffer = require("nvpi.utils.buffer")
 local markdown = require("nvpi.markdown-render")
@@ -9,7 +9,7 @@ local render_state, render_cache = { show_nested_tools = false }, {}
 local function render_context()
 	return { state = render_state, buffer = buffer,
 		ui = { notify = function(...) require("nvpi.logs").notify(...) end },
-		notices = { empty_session = "Send a message to begin." },
+		notices = { empty_thread = "Send a message to begin." },
 		transcript = { metadata_lines = function() return {} end } }
 end
 local transcript_win, input_win, return_win, layout_state
@@ -251,15 +251,15 @@ function M.open(transcript_buf, input_buf, resources, state)
 	for _, buf in ipairs({ transcript_buf, input_buf }) do
 		vim.keymap.set("n", "<leader>?", function()
 			require("nvpi.help").toggle_window(help_state, {
-				name = "nvpi://side-help", title = "Side conversation keys", parent = vim.api.nvim_get_current_win(),
+				name = "nvpi://side-help", title = "Side chat keys", parent = vim.api.nvim_get_current_win(),
 				lines = {
-					"# Side conversation keys", "",
+					"# Side chat keys", "",
 					"- `<C-CR>` or `<C-s>` sends from the input (normal or insert mode).",
 					"- `<C-h/j/k/l>` or `<C-w>h/j/k/l` moves between windows normally.",
 					"- `<leader>w{H,J,K,L}` moves both panes to an edge; `<leader>wT` moves them to a new tab.",
 					"- `<leader>wr` enters resize mode; `h/l` resize width, `j/k` resize height.",
 					"- `<CR>` in the transcript toggles `html source` or an activity, follows a link, or opens output.",
-					"- `q` / `<leader>cs` / `:q` hides both windows, preserving the draft and conversation.",
+					"- `q` / `<leader>cs` / `:q` hides both windows, preserving the draft and thread.",
 					"- `<leader>s` / `:NvpiSides` picks a side chat; Ctrl-x in the picker deletes it.",
 					"- `<leader>cn` / `:NvpiSideNew` starts a new side chat, keeping this chat (normal mode).",
 					"- Switching or creating a chat asks before aborting a running side chat.",
@@ -268,15 +268,15 @@ function M.open(transcript_buf, input_buf, resources, state)
 					"- `q` / `<Esc>` closes this help; `<Esc>` keeps native behavior in the side windows.",
 				},
 			})
-		end, { buffer = buf, desc = "Side conversation help" })
+		end, { buffer = buf, desc = "Side chat help" })
 		for _, direction in ipairs({ "H", "J", "K", "L", "T" }) do
 			vim.keymap.set("n", "<leader>w" .. direction, function() M.move(direction) end,
-				{ buffer = buf, desc = "Move side conversation" })
+				{ buffer = buf, desc = "Move side chat" })
 		end
 		vim.keymap.set("n", "<leader><tab><cr>", function() M.move("T") end,
-			{ buffer = buf, desc = "Move side conversation to a new tab" })
-		vim.keymap.set("n", "<leader>cs", M.hide, { buffer = buf, desc = "Hide side conversation" })
-		vim.keymap.set("n", "q", M.hide, { buffer = buf, silent = true, desc = "Hide side conversation" })
+			{ buffer = buf, desc = "Move side chat to a new tab" })
+		vim.keymap.set("n", "<leader>cs", M.hide, { buffer = buf, desc = "Hide side chat" })
+		vim.keymap.set("n", "q", M.hide, { buffer = buf, silent = true, desc = "Hide side chat" })
 	end
 	if input_view then vim.api.nvim_win_call(input_win, function() vim.fn.winrestview(input_view) end) end
 	if transcript_view then vim.api.nvim_win_call(transcript_win, function() vim.fn.winrestview(transcript_view) end) end
@@ -285,9 +285,9 @@ function M.open(transcript_buf, input_buf, resources, state)
 	return true
 end
 
-function M.render(buf, visible, tools, conversation_id)
-	if render_state.conversation_id ~= conversation_id then
-		render_state = { show_nested_tools = false, transcript_win = transcript_win, conversation_id = conversation_id }
+function M.render(buf, visible, tools, chat_id)
+	if render_state.chat_id ~= chat_id then
+		render_state = { show_nested_tools = false, transcript_win = transcript_win, chat_id = chat_id }
 		render_cache = {}
 	end
 	render_state.transcript_buf = buf

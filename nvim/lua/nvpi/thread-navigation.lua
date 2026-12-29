@@ -1,6 +1,6 @@
 local M = {}
 
--- Both lists navigate selectable project/session rows; details are display-only.
+-- Both lists navigate selectable project/thread rows; details are display-only.
 function M.new(win)
 	local starts = {}
 	local last_row = vim.api.nvim_win_get_cursor(win)[1]

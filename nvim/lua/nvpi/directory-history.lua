@@ -25,17 +25,17 @@ local function recent_directories(paths)
 	return directories
 end
 
-function M.newer_session(row, previous)
-	-- Workers can run in temporary task worktrees, and coordinators in a private directory.
-	return not row.parentSessionId and row.role ~= "coordinator" and not row.archived and (not previous or row.createdAt > previous.createdAt
+function M.newer_thread(row, previous)
+	-- Subagents can run in temporary task worktrees, and coordinators in a private directory.
+	return not row.parentThreadId and row.role ~= "coordinator" and not row.archived and (not previous or row.createdAt > previous.createdAt
 		or row.createdAt == previous.createdAt and row.id < previous.id)
 end
 
 function M.default_cwd(rows, project_id)
 	local newest, matching
 	for _, row in ipairs(rows) do
-		if M.newer_session(row, newest) then newest = row end
-		if row.projectId == project_id and M.newer_session(row, matching) then matching = row end
+		if M.newer_thread(row, newest) then newest = row end
+		if row.projectId == project_id and M.newer_thread(row, matching) then matching = row end
 	end
 	return matching and matching.cwd or newest and newest.cwd or "~/"
 end

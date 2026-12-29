@@ -102,9 +102,9 @@ export class RemoteNotifications {
         if (record.type === "disconnected") { fail(new Error(String(record.message))); return; }
         if (record.type !== "desktop_notification") return;
         const event = record.notification;
-        const sessionId = object(event) ? event.sessionId : undefined;
+        const threadId = object(event) ? event.threadId : undefined;
         if (!identity || !object(event) || event.hostId !== identity.hostId || event.serviceEpoch !== identity.serviceEpoch
-          || !identifier(sessionId) || !validDesktopNotification(event)) {
+          || !identifier(threadId) || !validDesktopNotification(event)) {
           fail(new Error("Invalid origin notification"));
           return;
         }
@@ -115,7 +115,7 @@ export class RemoteNotifications {
         // Separate consumers only; never republish into the owner's origin feed.
         this.onNotification({ id: event.id, kind: event.kind, title: event.title,
           body: `${follower.target.alias}\n${event.body}`, hostId: identity.hostId,
-          serviceEpoch: identity.serviceEpoch, sessionId });
+          serviceEpoch: identity.serviceEpoch, threadId });
       }, follower.abort.signal, this.sourceRoot);
       if (!this.current(follower) || failed) { client.close(); return; }
       follower.client = client;

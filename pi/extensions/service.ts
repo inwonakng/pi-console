@@ -7,7 +7,7 @@ import { startServiceRuntime, stopServiceRuntime } from "./shared/service-ui";
 import { initializeModelReadiness, modelReady, recordModelSelection } from "./shared/model-readiness";
 import { registerFirstModelOutputTimeout } from "./shared/first-model-output";
 
-/** Extra lifecycle status for service-owned RPC workers; ordinary Pi is unchanged. */
+/** Extra lifecycle status for service-owned RPC processes; ordinary Pi is unchanged. */
 export default function serviceExtension(pi: ExtensionAPI): void {
   if (process.env.NVPI_SERVICE !== "1") return;
   registerFirstModelOutputTimeout(pi);
@@ -23,14 +23,14 @@ export default function serviceExtension(pi: ExtensionAPI): void {
   let aborted: boolean | undefined;
   pi.on("agent_settled", event => { aborted = event.aborted; });
   let prepared: { invocationId: string; workspaceId: string; sessionFile: string } | undefined;
-  registerServiceOperation(pi, "session.handoff", async ({ instructions }, ctx, { invocationId }) => {
+  registerServiceOperation(pi, "thread.handoff", async ({ instructions }, ctx, { invocationId }) => {
     prepared = undefined;
     aborted = undefined;
     const result = await createSessionHandoff(pi.sendMessage, ctx, instructions, invocationId, lifetime.signal, () => aborted);
     if (result?.workspaceId) prepared = { invocationId, workspaceId: result.workspaceId, sessionFile: result.sessionFile };
     return result;
   });
-  registerServiceOperation(pi, "session.handoff-finish", async (_payload, ctx, { invocationId }) => {
+  registerServiceOperation(pi, "thread.handoff-finish", async (_payload, ctx, { invocationId }) => {
     const destination = prepared;
     prepared = undefined;
     if (!destination || destination.invocationId !== invocationId || lifetime.signal.aborted || aborted) return;

@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { CommandError, validPromptText, type Controller } from "./session-commands.js";
+import { CommandError, validPromptText, type Controller } from "./thread-commands.js";
 import { object } from "./pi-records.js";
-import { validNative, type NativeOperation } from "./session-operations.js";
-import { validBundled, type BranchCheckout, type BundledOperation } from "./session-bundled.js";
+import { validNative, type NativeOperation } from "./thread-operations.js";
+import { validBundled, type BranchCheckout, type BundledOperation } from "./thread-bundled.js";
 
 export const STARTUP_OPERATIONS = ["access.set", "integration.set", "notifications.set", "model.set", "thinking.set"] as const;
 export type StartupSetting = Extract<NativeOperation | BundledOperation, { operation: typeof STARTUP_OPERATIONS[number] }>;
 export type StartupSettings = { [K in StartupSetting["operation"]]?: Extract<StartupSetting, { operation: K }>["payload"] }
   & { "notifications.set"?: { enabled: boolean } };
 /** A check thread also moves into the commit it checks. Only the service sets this. */
-export type ThreadStartup = StartupSettings & { "workspace.checkout"?: BranchCheckout };
+export type ProjectThreadStartup = StartupSettings & { "workspace.checkout"?: BranchCheckout };
 export function validStartupSettings(value: unknown): value is StartupSettings {
   return object(value) && Object.entries(value).every(([operation, payload]) =>
     (STARTUP_OPERATIONS as readonly string[]).includes(operation) && object(payload)
@@ -25,7 +25,7 @@ export type AcceptedQueueItem = {
   serviceEpoch: string;
   runtimeRevision: number;
   text: string;
-  /** Accepted for this newly allocated session; bound once startup stabilizes. */
+  /** Accepted for this newly allocated thread; bound once startup stabilizes. */
   startup?: StartupSettings;
   status: "queued" | "sending" | "failed";
   error?: { code: string; message: string };

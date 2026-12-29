@@ -37,7 +37,7 @@ export interface ExtensionSettings {
 	"thread-report"?: {
 		"provider-models"?: Record<string, string[]>;
 	};
-	"session-picker"?: {
+	"thread-picker"?: {
 		"archive-after-days"?: number;
 	};
 }

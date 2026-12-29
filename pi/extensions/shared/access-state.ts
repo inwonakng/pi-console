@@ -1,6 +1,6 @@
 export type AccessMode = "readonly" | "ask" | "edit" | "auto" | "full";
-/** Workers never classify: their requests go to the parent, which may. */
-export type WorkerAccessMode = Exclude<AccessMode, "auto">;
+/** Subagents never classify: their requests go to the parent, which may. */
+export type SubagentAccessMode = Exclude<AccessMode, "auto">;
 
 const ACCESS_MODES: AccessMode[] = ["readonly", "ask", "edit", "auto", "full"];
 
@@ -16,7 +16,7 @@ export type AccessChange = "mode" | "grant" | "runtime";
 
 type AccessState = {
   accessMode: AccessMode;
-  workerCeiling?: AccessMode;
+  subagentCeiling?: AccessMode;
   scratchDirectory?: string;
   revision?: number;
   generation?: number;
@@ -35,7 +35,7 @@ const globalAccessState = globalThis as typeof globalThis & Record<symbol, Acces
 // even when their shared imports are evaluated as separate module instances.
 const state = globalAccessState[ACCESS_STATE_KEY] ??= {
   accessMode: process.env.NVPI_SIDE_AGENT === "1" ? "ask" : parseAccessMode(process.env.NVPI_SPAWN_ACCESS_MODE) ?? "ask",
-  workerCeiling: process.env.NVPI_SPAWN_WORKER_ID ? parseAccessMode(process.env.NVPI_SPAWN_ACCESS_MODE) : undefined,
+  subagentCeiling: process.env.NVPI_SPAWN_SUBAGENT_ID ? parseAccessMode(process.env.NVPI_SPAWN_ACCESS_MODE) : undefined,
 };
 
 export function getAccessMode(): AccessMode {
@@ -44,12 +44,12 @@ export function getAccessMode(): AccessMode {
 
 export function setAccessMode(mode: AccessMode): void {
   if (process.env.NVPI_SIDE_AGENT === "1" && mode !== "ask") {
-    throw new Error("Side conversations have fixed ask access mode.");
+    throw new Error("Side chats have fixed ask access mode.");
   }
-  const ceiling = workerAccessCeiling();
-  if ((ceiling && effectiveWorkerMode(mode, ceiling) !== mode)
-    || (state.parentMode && effectiveWorkerMode(mode, state.parentMode) !== mode)) {
-    throw new Error("Worker access mode exceeds its assigned limit or current parent authority.");
+  const ceiling = subagentAccessCeiling();
+  if ((ceiling && effectiveSubagentMode(mode, ceiling) !== mode)
+    || (state.parentMode && effectiveSubagentMode(mode, state.parentMode) !== mode)) {
+    throw new Error("Subagent access mode exceeds its assigned limit or current parent authority.");
   }
   if (state.accessMode === mode) return;
   state.accessMode = mode;
@@ -82,11 +82,11 @@ export function onAccessChanged(observe: (reason: AccessChange) => void): () => 
   return () => state.observers?.delete(observe);
 }
 
-export function workerAccessCeiling(): AccessMode | undefined {
-  return state.workerCeiling;
+export function subagentAccessCeiling(): AccessMode | undefined {
+  return state.subagentCeiling;
 }
 
-export function effectiveWorkerMode(parent: AccessMode, ceiling: AccessMode): WorkerAccessMode {
+export function effectiveSubagentMode(parent: AccessMode, ceiling: AccessMode): SubagentAccessMode {
   const mode = ACCESS_MODES[Math.min(ACCESS_MODES.indexOf(parent), ACCESS_MODES.indexOf(ceiling))];
   return mode === "auto" ? "edit" : mode;
 }
@@ -99,13 +99,13 @@ export function allowsWorkspaceWrites(mode: AccessMode = getAccessMode()): boole
 export function parentAccessRevision(): number | undefined { return state.parentRevision; }
 
 /** Only the addressed private parent protocol calls this, never session history. */
-export function synchronizeWorkerAccess(mode: AccessMode, revision: number, limit: AccessMode): void {
-  if (!workerAccessCeiling() || !Number.isSafeInteger(revision) || revision < 0
-    || state.parentRevision !== undefined && revision < state.parentRevision) throw new Error("Stale worker authority synchronization");
+export function synchronizeSubagentAccess(mode: AccessMode, revision: number, limit: AccessMode): void {
+  if (!subagentAccessCeiling() || !Number.isSafeInteger(revision) || revision < 0
+    || state.parentRevision !== undefined && revision < state.parentRevision) throw new Error("Stale subagent authority synchronization");
   state.parentMode = mode;
   state.parentRevision = revision;
-  state.workerCeiling = limit;
-  const effective = effectiveWorkerMode(mode, limit);
+  state.subagentCeiling = limit;
+  const effective = effectiveSubagentMode(mode, limit);
   if (state.accessMode !== effective) { state.accessMode = effective; invalidateAccessAuthority("mode"); }
 }
 

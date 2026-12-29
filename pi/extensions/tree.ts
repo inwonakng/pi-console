@@ -87,7 +87,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("nvpi-tree-clone", {
-		description: "Copy the branch through a turn without replacing this session",
+		description: "Copy the branch through a turn without replacing this thread",
 		handler: async (args, ctx) => {
 			const [entryId, requestId] = args.trim().split(/\s+/);
 			if (!entryId || !requestId) throw new Error("Usage: /nvpi-tree-clone <entry-id> <request-id>");
@@ -132,7 +132,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			};
 			let moved: boolean;
 			if (location.cwd === executionCwd(ctx)) {
-				if (!ctx.sessionManager.getSessionFile()) throw new Error("Workspace switching requires a persisted session.");
+				if (!ctx.sessionManager.getSessionFile()) throw new Error("Workspace switching requires a persisted thread.");
 				if (!projectTrustReady()) throw new Error("Resolve project trust before switching workspaces");
 				moved = await withBashTransition(async () => {
 					const result = await ctx.navigateTree(entryId, { summarize });
@@ -153,7 +153,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			return moved ? { changed: true, editorText: editorTextForTreeEntry(entry) } : undefined;
 	};
 	registerServiceOperation(pi, "history.navigate", ({ entryId, summarize }, ctx) => jump(`${entryId}${summarize ? " --summary" : ""}`, ctx));
-	pi.registerCommand("nvpi-tree-jump", { description: "Navigate to an entry in the current session tree", handler: async (args, ctx) => { await jump(args, ctx); } });
+	pi.registerCommand("nvpi-tree-jump", { description: "Navigate to an entry in the current thread tree", handler: async (args, ctx) => { await jump(args, ctx); } });
 
 	const deleteTree = async (args: string, ctx: import("@earendil-works/pi-coding-agent").ExtensionCommandContext) => {
 			assertBashTransitionAllowed();
@@ -163,13 +163,13 @@ export default function treeExtension(pi: ExtensionAPI) {
 				return;
 			}
 			if (!ctx.isIdle()) {
-				ctx.ui.notify("Wait for Pi to finish before deleting session history.", "warning");
+				ctx.ui.notify("Wait for Pi to finish before deleting thread history.", "warning");
 				return;
 			}
 
 			const sessionFile = ctx.sessionManager.getSessionFile();
 			if (!sessionFile) {
-				ctx.ui.notify("Cannot delete tree entries from an in-memory session.", "error");
+				ctx.ui.notify("Cannot delete tree entries from an in-memory thread.", "error");
 				return;
 			}
 
@@ -177,7 +177,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			const undoOption = "History + undo work";
 			const options = ["History only"];
 			if (ctx.sessionManager.getBranch().some((entry) => entry.id === entryId)) options.push(undoOption);
-			// History deletion is user-started and does not block the conversation.
+			// History deletion is user-started and does not block the thread.
 			const mode = await serviceUi(ctx).select(JSON.stringify({
 				kind: "nvpi_compact_select", prompt: "Delete subtree (selected turn and all descendants)", notify: false, inline: false,
 			}), options);
@@ -185,14 +185,14 @@ export default function treeExtension(pi: ExtensionAPI) {
 			assertBashTransitionAllowed();
 			if (!runtimeActive || ctx.sessionManager.getSessionFile() !== sessionFile
 				|| ctx.sessionManager.getLeafId() !== selectionLeafId) {
-				ctx.ui.notify("Session history changed; select the subtree again.", "warning");
+				ctx.ui.notify("Thread history changed; select the subtree again.", "warning");
 				return;
 			}
 			if (mode === undoOption) {
 				return revertSubtree(ctx, entryId, () => runtimeActive);
 			}
 			if (!runtimeActive || !ctx.isIdle()) {
-				ctx.ui.notify("Session activity changed; select the subtree again.", "warning");
+				ctx.ui.notify("Thread activity changed; select the subtree again.", "warning");
 				return;
 			}
 
@@ -220,7 +220,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 				const confirmed = await serviceUi(ctx).confirm(
 					JSON.stringify({
 						kind: "nvpi_confirmation",
-						prompt: removedWorkspaces.length > 0 ? "Delete session history and workspaces?" : "Delete session history?",
+						prompt: removedWorkspaces.length > 0 ? "Delete thread history and workspaces?" : "Delete thread history?",
 						notify: false,
 						inline: false,
 					}),
@@ -253,7 +253,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 				&& ctx.sessionManager.getSessionFile() === sessionFile && ctx.sessionManager.getLeafId() === selectionLeafId
 				&& readFileSync(sessionFile, "utf8") === contents;
 			if (!stillCurrent()) {
-				ctx.ui.notify("Session history or activity changed; retry the deletion.", "warning");
+				ctx.ui.notify("Thread history or activity changed; retry the deletion.", "warning");
 				return;
 			}
 			return withBashTransition(async () => {
@@ -264,7 +264,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 					await withFileMutationQueue(sessionFile, async () => {
 						assertBashTransitionAllowed();
 						if (JSON.stringify(readSessionRecords(sessionFile)) !== JSON.stringify(plan.records)) {
-							throw new Error("Session changed after deletion; refusing to overwrite concurrent history.");
+							throw new Error("Thread changed after deletion; refusing to overwrite concurrent history.");
 						}
 						writeJsonlFile(sessionFile, records);
 						const manager = ctx.sessionManager as SessionManager;
@@ -279,7 +279,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 						beforeSwitch: async () => {
 							await withFileMutationQueue(sessionFile, async () => {
 								assertBashTransitionAllowed();
-								if (!stillCurrent()) throw new Error("Session history or activity changed; retry the deletion.");
+								if (!stillCurrent()) throw new Error("Thread history or activity changed; retry the deletion.");
 								writeJsonlFile(sessionFile, plan.records);
 								committed = true;
 							});
@@ -290,7 +290,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 						},
 					});
 					if (!switched) {
-						if (!runtimeActive) throw new Error("Session runtime changed before deletion completed.");
+						if (!runtimeActive) throw new Error("Thread runtime changed before deletion completed.");
 						await restoreOriginal();
 						ctx.ui.notify("Deletion cancelled. Original history was restored; no workspaces were removed.", "warning");
 					}
@@ -317,12 +317,12 @@ export default function treeExtension(pi: ExtensionAPI) {
 	registerServiceOperation(pi, "history.prune", async (_, ctx) => {
 		assertBashTransitionAllowed();
 		if (!ctx.isIdle()) {
-			ctx.ui.notify("Wait for Pi to finish before deleting session history.", "warning");
+			ctx.ui.notify("Wait for Pi to finish before deleting thread history.", "warning");
 			return;
 		}
 		const sessionFile = ctx.sessionManager.getSessionFile();
 		if (!sessionFile) {
-			ctx.ui.notify("Cannot prune history from an in-memory session.", "error");
+			ctx.ui.notify("Cannot prune history from an in-memory thread.", "error");
 			return;
 		}
 		const leafId = ctx.sessionManager.getLeafId();
@@ -344,7 +344,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			}
 		}
 		if (!keep.has(leafId) || unmatched.size !== 0) {
-			ctx.ui.notify("The active branch does not match persisted history. Reload the session before pruning.", "warning");
+			ctx.ui.notify("The active branch does not match persisted history. Reload the thread before pruning.", "warning");
 			return;
 		}
 		if (removedIds.size === 0) {
@@ -361,6 +361,6 @@ export default function treeExtension(pi: ExtensionAPI) {
 		});
 	});
 	registerServiceOperation(pi, "history.delete", ({ entryId }, ctx) => deleteTree(entryId, ctx));
-	pi.registerCommand("nvpi-tree-delete", { description: "Delete an entry and its descendant subtree from the current session",
+	pi.registerCommand("nvpi-tree-delete", { description: "Delete an entry and its descendant subtree from the current thread",
 		handler: async (args, ctx) => { await deleteTree(args, ctx); } });
 }

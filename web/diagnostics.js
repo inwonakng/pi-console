@@ -6,14 +6,14 @@ const integer = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v
 const bool = value => typeof value === "boolean";
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const choice = values => value => values.includes(value);
-const methods = ["hello", "health", "sessions.subscribe", "host.command", "host.status", "service.install", "service.restart", "service.restart.status",
-  "snapshot", "command", "command.status", "resource.read", "session.read", "response.viewed", "grant", "heartbeat", "attach", "unknown"];
+const methods = ["hello", "health", "threads.subscribe", "host.command", "host.status", "service.install", "service.restart", "service.restart.status",
+  "snapshot", "command", "command.status", "resource.read", "thread.read", "response.viewed", "grant", "heartbeat", "attach", "unknown"];
 const causes = ["unspecified", "socket_closed", "socket_error", "connect_timeout", "handshake_failed", "invalid_record", "request_timeout",
   "send_failed", "host_identity_changed", "host_setup_failed", "host_registration_changed", "server_identity_refresh",
-  "pagehide", "stream_changed", "session_reconnect", "session_disposed", "session_attach_failed", "probe_timeout", "probe_failed"];
+  "pagehide", "stream_changed", "thread_reconnect", "thread_disposed", "thread_attach_failed", "probe_timeout", "probe_failed"];
 const serviceCodes = ["heartbeat_timeout", "handshake_timeout", "service_connection_error", "transport_error", "output_error",
   "discovery_error", "service_disconnected", "websocket_closed", "bridge_error", "attachment_closed", "ECONNRESET", "EPIPE", "unknown"];
-const connection = { connection: integer, hostGroup: integer, role: choice(["host", "session", "unknown"]) };
+const connection = { connection: integer, hostGroup: integer, role: choice(["host", "thread", "unknown"]) };
 const schemas = {
   page_load: { standalone: bool, online: bool, visibility: choice(["visible", "hidden", "unknown"]) },
   visibility: { visibility: choice(["visible", "hidden", "unknown"]) },
@@ -29,7 +29,7 @@ const schemas = {
   recovery: { ...connection, outcome: choice(["retry", "recovered", "blocked"]), attempt: value => integer(value, 10), delay: value => integer(value, 30000) },
 };
 const started = performance.now();
-// Random page identity only, unrelated to any host, session or installation.
+// Random page identity only, unrelated to any host, thread or installation.
 const page = Array.from({ length: 2 }, () => Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, "0")).join("");
 let nextConnection = 0;
 let events = [];
@@ -67,7 +67,7 @@ export function recordDiagnostic(event, fields = {}) {
   } catch { /* Diagnostics must never interrupt connection handling. */ }
 }
 export function diagnosticConnection(role, hostGroup) {
-  return { connection: ++nextConnection, role: ["host", "session"].includes(role) ? role : "unknown", hostGroup: integer(hostGroup) ? hostGroup : 0 };
+  return { connection: ++nextConnection, role: ["host", "thread"].includes(role) ? role : "unknown", hostGroup: integer(hostGroup) ? hostGroup : 0 };
 }
 export const diagnosticMethod = method => methods.includes(method) ? method : "unknown";
 export const diagnosticCause = cause => causes.includes(cause) ? cause : "unspecified";

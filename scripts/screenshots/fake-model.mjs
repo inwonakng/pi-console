@@ -27,29 +27,29 @@ async function stream(res, body) {
 	const messages = body.messages ?? [];
 	const instructions = messages.filter((m) => m.role === "system" || m.role === "developer").map((m) => text(m.content)).join("\n");
 	const conversation = messages.filter((m) => m.role === "user").map((m) => text(m.content)).join("\n");
-	const session = [...scenario.sessions, scenario.coordinator].find((s) => conversation.includes(s.prompt));
+	const thread = [...scenario.threads, scenario.coordinator].find((s) => conversation.includes(s.prompt));
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
 	chunk(res, { role: "assistant", content: "" });
 
-	if (instructions.includes("conversation labels")) {
-		chunk(res, { content: JSON.stringify({ title: session?.title ?? "Demo conversation", slug: session?.slug ?? "demo" }) });
+	if (instructions.includes("thread labels")) {
+		chunk(res, { content: JSON.stringify({ title: thread?.title ?? "Demo thread", slug: thread?.slug ?? "demo" }) });
 		return finish(res, "stop");
 	}
-	if (!session) {
+	if (!thread) {
 		chunk(res, { content: "Done." });
 		return finish(res, "stop");
 	}
 	const toolResults = messages.filter((m) => m.role === "tool").length;
-	if (session.reasoning) {
-		for (const word of session.reasoning.split(/(?<= )/)) { chunk(res, { reasoning_content: word }); await sleep(5); }
+	if (thread.reasoning) {
+		for (const word of thread.reasoning.split(/(?<= )/)) { chunk(res, { reasoning_content: word }); await sleep(5); }
 	}
-	if (session.turn === "working") return; // Keep the request open so the session stays busy.
-	if (session.tool && toolResults === 0) {
+	if (thread.turn === "working") return; // Keep the request open so the session stays busy.
+	if (thread.tool && toolResults === 0) {
 		chunk(res, { tool_calls: [{ index: 0, id: "call_demo", type: "function",
-			function: { name: session.tool.name, arguments: JSON.stringify(session.tool.arguments) } }] });
+			function: { name: thread.tool.name, arguments: JSON.stringify(thread.tool.arguments) } }] });
 		return finish(res, "tool_calls");
 	}
-	for (const word of (session.reply ?? "Done.").split(/(?<= )/)) { chunk(res, { content: word }); await sleep(5); }
+	for (const word of (thread.reply ?? "Done.").split(/(?<= )/)) { chunk(res, { content: word }); await sleep(5); }
 	finish(res, "stop");
 }
 

@@ -1,4 +1,4 @@
--- Project actions for the lists and the session view. The hub stores projects;
+-- Project actions for the lists and the thread view. The hub stores projects;
 -- edits quote the revision they are based on.
 local hosts = require("nvpi.service-hosts")
 local drafts = require("nvpi.service-drafts")
@@ -33,10 +33,10 @@ local function editable(id)
 	else return project end
 end
 
--- Move a session to a project or to none.
+-- Move a thread to a project or to none.
 function M.move(entry)
-	if not entry then return notify("Select a conversation first") end
-	if not entry.session_id then return notify("Wait for the session to be created first") end
+	if not entry then return notify("Select a thread first") end
+	if not entry.thread_id then return notify("Wait for the thread to be created first") end
 	local projects = hosts.projects()
 	if not projects then return notify("No connected host is a projects hub. Choose a local project hub in :NvpiHosts and restart its server.") end
 	local choices, known = { { name = "No project" } }, hosts.project(entry.project_id) ~= nil
@@ -44,7 +44,7 @@ function M.move(entry)
 		if not project.archived and not project.error then table.insert(choices, project) end
 	end
 	vim.ui.select(choices, {
-		prompt = "Move session to project",
+		prompt = "Move thread to project",
 		format_item = function(choice)
 			local current = choice.id and choice.id == entry.project_id or not choice.id and not known
 			return clean(choice.name) .. (current and " (current)" or "")
@@ -376,7 +376,7 @@ function M.cancel_start(id, start)
 	vim.ui.select({ label, "Keep" }, { prompt = clean(start.error and "Dismiss " .. start.name .. "? It failed on " .. start.hostAlias .. ": " .. start.error
 		or "Cancel " .. start.name .. ", which is waiting " .. M.waits_for(hosts.project(id), start) .. "?") }, function(choice)
 		if choice ~= label then return end
-		hosts.hub_request("thread.cancel", { projectId = id, threadId = start.threadId }, function(ok, result)
+		hosts.hub_request("project.thread.cancel", { projectId = id, threadId = start.threadId }, function(ok, result)
 			if not ok then notify(result.message) end
 		end)
 	end)
@@ -398,12 +398,12 @@ function M.show_details(title, lines)
 end
 
 -- Summarize what is new in a thread for its project now.
-function M.report_thread(identity, session_id)
+function M.report_thread(identity, thread_id)
 	local host = hosts.find(identity)
 	if not host or not host.connected then return notify("Host disconnected; nothing was reported") end
 	if not hosts.supports(host, "projects") then return notify(host.alias .. " does not support projects") end
 	notify("Reporting this thread to its project…", vim.log.levels.INFO)
-	host.connection.request("thread.report", { sessionId = session_id }, function(ok, result)
+	host.connection.request("project.thread.report", { threadId = thread_id }, function(ok, result)
 		if not ok then notify("Not reported: " .. result.message)
 		elseif result.status == "stored" then notify("Thread reported to its project", vim.log.levels.INFO)
 		elseif result.status == "nothing" then notify("Nothing new to report", vim.log.levels.INFO)

@@ -90,7 +90,7 @@ function M.open(options)
 			local choices = vim.deepcopy(result.jobs or {})
 			if result.nextOffset and result.nextOffset ~= vim.NIL then table.insert(choices, { page = result.nextOffset, label = "Next jobs…" }) end
 			if offset > 0 then table.insert(choices, { page = 0, label = "First jobs…" }) end
-			if #choices == 0 then options.notify("No Bash jobs in this session."); return end
+			if #choices == 0 then options.notify("No Bash jobs in this thread."); return end
 			vim.ui.select(choices, { prompt = "Bash jobs (observational)", format_item = function(item)
 				return item.label or (item.state .. " · " .. item.jobId .. " · " .. clean(item.command))
 			end }, function(choice)

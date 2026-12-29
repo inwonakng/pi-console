@@ -10,7 +10,7 @@ export async function runRemoteBash(ctx: ExtensionContext, params: Record<string
   const generation = accessGeneration();
   const available = () => runtimeId && serviceRuntimeId(ctx) === runtimeId && !process.env.NVPI_SPAWN_AGENT
     && !process.env.NVPI_SIDE_AGENT && !process.env[PROJECT_ROLE] && getAccessMode() === "full" && accessGeneration() === generation;
-  if (!available()) throw new Error("Remote Bash requires an eligible service-managed session in full access mode");
+  if (!available()) throw new Error("Remote Bash requires an eligible service-managed thread in full access mode");
   const { host, command, timeout = REMOTE_BASH_TIMEOUT } = params;
   if (Object.keys(params).some(key => !["host", "command", "timeout", "background"].includes(key))
     || (params.background !== undefined && params.background !== false)) {

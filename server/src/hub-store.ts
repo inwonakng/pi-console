@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
-import { CommandError } from "./session-commands.js";
-import type { ReportSource, ThreadMessage, ThreadReport, ThreadStart } from "./thread-requests.js";
+import { CommandError } from "./thread-commands.js";
+import type { ReportSource, ProjectThreadMessage, ProjectThreadReport, ProjectThreadStart } from "./project-thread-requests.js";
 
 const MAX_QUEUED = 256;
 const QUEUE_FULL = `The hub already has ${MAX_QUEUED} thread requests waiting for hosts`;
@@ -15,8 +15,8 @@ const READ_REPORTS = 5;
 type Target = { projectId: string; hostId: string; hostAlias: string };
 type RequestKey = { id: string; threadId: string; kind: "start" | "message" } & Target;
 export type HubRequest = { id: string; threadId: string } & Target & (
-  | { kind: "start"; request: ThreadStart }
-  | { kind: "message"; request: ThreadMessage }
+  | { kind: "start"; request: ProjectThreadStart }
+  | { kind: "message"; request: ProjectThreadMessage }
 );
 /** `sent`: the host may hold it already, although its receipt never arrived. */
 export type QueuedRequest = HubRequest & { sent: boolean };
@@ -26,7 +26,7 @@ export type WaitingStart = { threadId: string; name: string; error?: string;
   /** A check, and the thread that asked for it. */
   check?: true; requestedBy?: string } & Target;
 export type StartState = Target & { name: string; state: "queued" | "accepted" | "started" | "failed" | "cancelled" | "dismissed" };
-export type HubReport = ThreadReport & { hostId: string; hostAlias: string };
+export type HubReport = ProjectThreadReport & { hostId: string; hostAlias: string };
 
 /** The hub's side of projects.sqlite: requests for thread hosts and reports for coordinators.
  *
@@ -70,7 +70,7 @@ export class HubStore {
 
   /** Store the start of a check, or tell its thread at once why nothing will run. The thread's host repeats a request until it
    * is acknowledged, so one that is known was handled before. */
-  enqueueCheck(requester: Requester, { id, projectId, hostId, hostAlias, name, request, error }: Target & { id: string; name: string; request?: ThreadStart; error?: string }): void {
+  enqueueCheck(requester: Requester, { id, projectId, hostId, hostAlias, name, request, error }: Target & { id: string; name: string; request?: ProjectThreadStart; error?: string }): void {
     this.change((db) => {
       error ??= this.full(db) ? QUEUE_FULL : undefined;
       if (!changed(db.prepare(`INSERT OR IGNORE INTO hub_requests(id,kind,thread_id,project_id,host_id,host_alias,name,fingerprint,state,request,requester)
@@ -90,7 +90,7 @@ export class HubStore {
   private answer(db: DatabaseSync, id: string, projectId: string, { threadId, hostId, hostAlias }: Requester, report: ReportSource, text: string): void {
     // Its host would refuse a text without content or with a NUL, and nobody would be told.
     const content = text.replaceAll("\0", "");
-    const request: ThreadMessage = { messageId: id, threadId, text: content.trim() ? content : "(no text)", report };
+    const request: ProjectThreadMessage = { messageId: id, threadId, text: content.trim() ? content : "(no text)", report };
     db.prepare(`INSERT INTO hub_requests(id,kind,thread_id,project_id,host_id,host_alias,fingerprint,state,request)
       VALUES(?,'message',?,?,?,?,'','queued',?)`).run(id, threadId, projectId, hostId, hostAlias, JSON.stringify(request));
   }
@@ -146,7 +146,7 @@ export class HubStore {
   }
 
   /** A report about a request that no thread will answer. */
-  private insertOwnReport(db: DatabaseSync, { projectId, threadId, hostId, hostAlias }: Omit<RequestKey, "id" | "kind">, outcome: ThreadReport["outcome"], text: string): void {
+  private insertOwnReport(db: DatabaseSync, { projectId, threadId, hostId, hostAlias }: Omit<RequestKey, "id" | "kind">, outcome: ProjectThreadReport["outcome"], text: string): void {
     this.insertReport(db, { id: randomUUID(), projectId, threadId, outcome, text, time: new Date().toISOString() }, { hostId, hostAlias }, true);
   }
 
@@ -221,7 +221,7 @@ export class HubStore {
   /** Store reports before acknowledging them to their host. One already stored is left alone. The result of a check goes to
    * the thread that asked; the coordinator can only read it. If the receipt of a start was lost, its failure can arrive twice:
    * as the refusal of the repeated start and as a report. */
-  receive(reports: ThreadReport[], host: Pick<Target, "hostId" | "hostAlias">): void {
+  receive(reports: ProjectThreadReport[], host: Pick<Target, "hostId" | "hostAlias">): void {
     this.change((db) => {
       for (const report of reports) {
         const check = report.summary ? undefined : this.requester(db, report.threadId);
@@ -235,7 +235,7 @@ export class HubStore {
   }
 
   /** False if it was stored before. */
-  private insertReport(db: DatabaseSync, report: ThreadReport, host: Pick<Target, "hostId" | "hostAlias">, acknowledged: boolean, state: "waiting" | "delivered" = "waiting"): boolean {
+  private insertReport(db: DatabaseSync, report: ProjectThreadReport, host: Pick<Target, "hostId" | "hostAlias">, acknowledged: boolean, state: "waiting" | "delivered" = "waiting"): boolean {
     if (!changed(db.prepare(`INSERT OR IGNORE INTO hub_reports(id,host_id,host_alias,project_id,thread_id,state,acknowledged,report)
       VALUES(?,?,?,?,?,?,?,?)`).run(report.id, host.hostId, host.hostAlias, report.projectId, report.threadId, state, acknowledged ? 1 : 0, JSON.stringify(report)))) return false;
     // Only an archived or deleted project collects this many.
@@ -301,5 +301,5 @@ function waitingStart(row: Record<string, unknown>): WaitingStart {
 }
 
 function hubReport(row: Record<string, unknown>): HubReport {
-  return { ...JSON.parse(String(row.report)) as ThreadReport, hostId: String(row.host_id), hostAlias: String(row.host_alias) };
+  return { ...JSON.parse(String(row.report)) as ProjectThreadReport, hostId: String(row.host_id), hostAlias: String(row.host_alias) };
 }

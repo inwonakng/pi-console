@@ -45,7 +45,7 @@ type Manifest = {
 
 /** Prepare host-owned resources only: never call with an environment supplied by a client.
  * Pin resolved paths, not mutable launcher links such as `current`. Existing running
- * workers are not stopped when a change is detected; the caller fences new launches. */
+ * processes are not stopped when a change is detected; the caller fences new launches. */
 export async function prepareHostResources(options: HostResourcesOptions): Promise<HostResources> {
   const environment = hostEnvironment(options.environment ?? process.env);
   const appRoot = await realpath(resolve(options.appRoot));
@@ -83,7 +83,7 @@ function hostEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (/^(?:NVIM|VIM|TMUX|REX_)/.test(key) || key === "OSC7577_TOKEN"
       || /^(?:ITERM|KITTY)_/.test(key)
       || /^NVPI_(?!(?:NOTIFICATION|COMPLETION|PERMISSION|ERROR)_)/.test(key)
-      || ["PI_BINARY", "PI_SESSION_DIR", "PI_INTERACTION_MODE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "WINDOWID"].includes(key)) continue;
+      || ["PI_BINARY", "PI_THREAD_DIR", "PI_INTERACTION_MODE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "WINDOWID"].includes(key)) continue;
     environment[key] = value;
   }
   const home = environment.HOME || homedir();
@@ -117,7 +117,7 @@ function missing(error: unknown): boolean {
 }
 
 /** Resolve the installer's launcher without executing shell code or retaining its
- * mutable version selector. Workers must execute and fingerprint the same release. */
+ * mutable version selector. Processes must execute and fingerprint the same release. */
 async function resolveManagedLauncher(binary: string, environment: NodeJS.ProcessEnv): Promise<string> {
   if (basename(binary) !== "pi" || basename(dirname(binary)) !== "bin") return binary;
   const root = join(dirname(dirname(binary)), "install");

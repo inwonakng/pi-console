@@ -31,50 +31,50 @@
   <div id="notice" class="notice" role="alert" hidden></div>
   <div id="stop-notices" aria-label="Notifications"></div>
   <main id="panels">
-    <section id="overview" aria-label="Session overview" tabindex="-1">
+    <section id="overview" aria-label="Thread overview" tabindex="-1">
       <div class="overview-heading">
         <h1><button id="refresh-app" class="brand" type="button" aria-label="nvpi: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">nvpi</button></h1>
         <div class="actions">
-          <button id="history" class="button icon-button" type="button" aria-label="Session history" title="Session history" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/></svg></button>
+          <button id="history" class="button icon-button" type="button" aria-label="Thread history" title="Thread history" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/></svg></button>
           <button id="settings" class="button icon-button" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.6 2.7 2 .9L19 4.2 21.8 7l-1.4 2.4.9 2L24 12l-2.7.6-.9 2 1.4 2.4-2.8 2.8-2.4-1.4-2 .9L14 22h-4l-.6-2.7-2-.9L5 19.8 2.2 17l1.4-2.4-.9-2L0 12l2.7-.6.9-2L2.2 7 5 4.2l2.4 1.4 2-.9L10 2Z" transform="translate(1.2 1.2) scale(.9)"/><circle cx="12" cy="12" r="3"/></svg></button>
-          <button id="new-session" class="button primary" type="button" aria-label="New session" title="New session" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New</button>
+          <button id="new-thread" class="button primary" type="button" aria-label="New thread" title="New thread" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New</button>
         </div>
       </div>
       <div class="filters overview-filters">
-        <label class="sr-only" for="search">Filter sessions</label>
+        <label class="sr-only" for="search">Filter threads</label>
         <input id="search" type="search" placeholder="Search" autocomplete="off">
         <label class="sr-only" for="host-filter">Filter by host</label>
         <select id="host-filter"><option value="">All hosts</option></select>
         <button id="new-project" class="button icon-button" type="button" aria-label="New project" title="New project"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 4v7m-3.5-3.5h7"/></svg></button>
       </div>
-      <p id="reorder-help" class="sr-only">Drag a session row to reorder it within its project. On touchscreens, press and hold first; swipe vertically to scroll. Swipe left on a running session to reveal Stop; swipe farther and release to stop. Active work will be interrupted; history is kept. Undo is available for five seconds before stopping. You can also focus the session row and use up and down arrow keys to reorder, or left to reveal Stop. Escape closes it.</p>
+      <p id="reorder-help" class="sr-only">Drag a thread row to reorder it within its project. On touchscreens, press and hold first; swipe vertically to scroll. Swipe left on a running thread to reveal Stop; swipe farther and release to stop. Active work will be interrupted; history is kept. Undo is available for five seconds before stopping. You can also focus the thread row and use up and down arrow keys to reorder, or left to reveal Stop. Escape closes it.</p>
       <p id="reorder-status" class="sr-only" role="status"></p>
       <p id="hub-status" class="hub-status" role="status"></p>
-      <nav id="session-list" aria-label="Projects with live and pinned sessions"><p class="empty">Connect to see sessions across registered hosts.</p></nav>
+      <nav id="thread-list" aria-label="Projects with live and pinned threads"><p class="empty">Connect to see threads across registered hosts.</p></nav>
     </section>
   </main>
   <template id="menu-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg></template>
   <template id="bookmark-icon">
-    <svg class="session-bookmark" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" role="img">
+    <svg class="thread-bookmark" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" role="img">
       <title></title>
       <path class="bookmark-filled" d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2Z"/>
       <path class="bookmark-outline" fill-rule="evenodd" d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2Zm0 2v13l-5-2.18L7 18V5Z"/>
     </svg>
   </template>
   <template id="bell-icon">
-    <svg class="session-bell" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" role="img">
+    <svg class="thread-bell" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" role="img">
       <title></title>
       <path class="bell-on" d="M21 19v1H3v-1l2-2v-6c0-3.1 2.03-5.83 5-6.71V4a2 2 0 0 1 4 0v.29c2.97.88 5 3.61 5 6.71v6l2 2m-7 2a2 2 0 0 1-4 0m5.75-17.81-1.42 1.42A10.4 10.4 0 0 1 21 11h2c0-2.93-1.16-5.75-3.25-7.81M1 11h2c0-2.4.96-4.7 2.67-6.39L4.25 3.19A10.9 10.9 0 0 0 1 11Z"/>
       <path class="bell-off" d="M20.84 22.73 18.11 20H3v-1l2-2v-6c0-1.14.29-2.27.83-3.28L1.11 3l1.28-1.27 19.72 19.73-1.27 1.27M19 15.8V11c0-3.1-2.03-5.83-5-6.71V4a2 2 0 0 0-4 0v.29c-.61.18-1.15.45-1.64.79L19 15.8M12 23a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2Z"/>
     </svg>
   </template>
-  <template id="conversation-template">
-    <section class="conversation" aria-label="Session" hidden>
+  <template id="thread-view-template">
+    <section class="thread-view" aria-label="Thread" hidden>
       <div data-id="notice" class="notice" role="alert" hidden></div>
       <section data-id="team-screen" class="chat-screen" tabindex="-1" aria-label="Team" hidden>
         <header class="screen-header">
           <button data-id="team-parent" class="button soft" type="button">Back</button>
-          <div class="session-heading"><h2>Team board</h2><div class="session-meta" data-id="team-state"></div></div>
+          <div class="thread-heading"><h2>Team board</h2><div class="thread-meta" data-id="team-state"></div></div>
         </header>
         <div class="team-tools">
           <select data-id="team-filter" aria-label="Filter by member"></select>
@@ -83,24 +83,24 @@
         <div class="transcript" data-id="team-log" tabindex="0"><div data-id="team-items"></div></div>
 
       </section>
-      <section data-id="chat-screen" class="chat-screen" aria-label="Conversation" tabindex="-1">
+      <section data-id="chat-screen" class="chat-screen" aria-label="Thread" tabindex="-1">
         <header class="screen-header">
           <button data-id="back" class="button icon-button" type="button" aria-label="Back to overview">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
           </button>
-          <div class="session-heading">
-            <div class="session-title-row"><h2 data-id="session-title"></h2><button data-id="session-project" class="session-project-label" type="button"></button></div>
-            <div data-id="session-meta" class="session-meta"><span data-id="session-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Session controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
+          <div class="thread-heading">
+            <div class="thread-title-row"><h2 data-id="thread-title"></h2><button data-id="thread-project" class="thread-project-label" type="button"></button></div>
+            <div data-id="thread-meta" class="thread-meta"><span data-id="thread-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Thread controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
           </div>
-          <dialog data-id="quick-panel" class="quick-panel" aria-label="Session controls" autofocus>
+          <dialog data-id="quick-panel" class="quick-panel" aria-label="Thread controls" autofocus>
             <div data-id="quick-fields"></div>
             <div class="quick-row quick-notify"><span aria-hidden="true">Notify</span><button data-id="quick-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" disabled></button></div>
             <p data-id="quick-notification-status" class="muted notification-hint quick-notification-hint" role="status"></p>
             <div class="quick-footer"><span data-id="quick-hint" class="muted" role="status"></span><button data-id="quick-control" class="button soft" type="button" hidden>Take control</button></div>
           </dialog>
           <button data-id="team" class="button soft" type="button" hidden>Team</button>
-          <button data-id="history" class="button icon-button" type="button" aria-label="Conversation history" title="Conversation history"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/></svg></button>
-          <button data-id="options" class="button icon-button" type="button" aria-label="Session settings" title="Session settings">
+          <button data-id="history" class="button icon-button" type="button" aria-label="Thread history" title="Thread history"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/></svg></button>
+          <button data-id="options" class="button icon-button" type="button" aria-label="Thread settings" title="Thread settings">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
               <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"/>
               <circle cx="7.5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="16.5" cy="12" r="1.25"/>
@@ -108,7 +108,7 @@
           </button>
         </header>
         <div class="transcript-area">
-          <div data-id="transcript" class="transcript" tabindex="0" aria-label="Conversation transcript">
+          <div data-id="transcript" class="transcript" tabindex="0" aria-label="Thread transcript">
             <div data-id="messages"></div>
             <section data-id="interactions" class="interactions" aria-label="Questions and approvals" hidden>
               <h3 data-id="interaction-summary">Questions and approvals</h3>
@@ -121,8 +121,8 @@
           <button data-id="abort" class="button danger stop-response" type="button" title="Stop response" disabled hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>Stop</button>
         </div>
         <div class="team-tools" data-id="team-actions" hidden>
-          <span class="muted">Managed by orchestrator</span>
-          <button class="button soft" data-id="worker-parent" type="button">Parent</button>
+          <span class="muted">Managed by parent thread</span>
+          <button class="button soft" data-id="subagent-parent" type="button">Parent</button>
         </div>
         <form data-id="composer" class="composer">
           <label data-id="prompt-label" class="sr-only">Prompt</label>
@@ -136,17 +136,17 @@
           </div>
         </form>
       </section>
-      <section data-id="options-screen" class="options-screen" aria-label="Session settings" tabindex="-1" hidden>
+      <section data-id="options-screen" class="options-screen" aria-label="Thread settings" tabindex="-1" hidden>
         <header class="screen-header">
-          <button data-id="options-back" class="button icon-button" type="button" aria-label="Back to conversation">
+          <button data-id="options-back" class="button icon-button" type="button" aria-label="Back to thread">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
           </button>
-          <h2>Session settings</h2>
+          <h2>Thread settings</h2>
         </header>
         <div class="options-content">
           <section class="option-section">
-            <h3 data-id="options-title"></h3><p data-id="session-directory" class="muted"></p>
-            <div class="session-id-row"><code data-id="session-id" class="session-id"></code><button data-id="copy-session-id" class="button" type="button" aria-label="Copy session ID" aria-live="polite">Copy</button></div>
+            <h3 data-id="options-title"></h3><p data-id="thread-directory" class="muted"></p>
+            <div class="thread-id-row"><code data-id="thread-id" class="thread-id"></code><button data-id="copy-thread-id" class="button" type="button" aria-label="Copy thread ID" aria-live="polite">Copy</button></div>
             <div class="control-bar"><span data-id="controller" role="status">Read only</span><button data-id="control" class="button soft" disabled>Take control</button><button data-id="reconnect" class="button" hidden>Reconnect</button></div>
           </section>
           <section class="option-section">
@@ -159,16 +159,16 @@
             <div data-id="permission-fields" class="settings-fields"></div>
           </section>
           <section class="option-section" aria-label="Notifications">
-            <div class="setting-switch"><span>Notify on this device</span><button data-id="session-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" disabled></button></div>
-            <p data-id="session-notification-status" class="muted notification-hint" role="status"></p>
+            <div class="setting-switch"><span>Notify on this device</span><button data-id="thread-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" disabled></button></div>
+            <p data-id="thread-notification-status" class="muted notification-hint" role="status"></p>
           </section>
           <section data-id="organization" class="option-section" aria-label="Organization">
             <div class="settings-fields">
-              <div class="setting-switch"><span>Pinned</span><button data-id="session-pin" class="switch" type="button" role="switch" aria-checked="false" aria-label="Pin session" disabled></button></div>
-              <label>Project<select data-id="session-project-select" disabled></select></label>
+              <div class="setting-switch"><span>Pinned</span><button data-id="thread-pin" class="switch" type="button" role="switch" aria-checked="false" aria-label="Pin thread" disabled></button></div>
+              <label>Project<select data-id="thread-project-select" disabled></select></label>
             </div>
             <p data-id="organization-status" class="muted notification-hint" role="status"></p>
-            <div data-id="project-actions" class="session-actions">
+            <div data-id="project-actions" class="thread-actions">
               <button data-id="open-coordinator" class="button" type="button">Open project coordinator</button>
               <button data-id="report-thread" class="button" type="button">Report to project now</button>
             </div>
@@ -176,21 +176,21 @@
           </section>
           <details data-id="queue-panel" class="queue-panel" hidden><summary data-id="queue-summary">Queued prompts</summary><div data-id="queue"></div></details>
           <details class="option-details">
-            <summary>Session actions</summary>
+            <summary>Thread actions</summary>
             <div class="command-list">
-              <button data-id="new-session" class="button" type="button">New session in this directory</button>
-              <button data-id="choose-directory" class="button" type="button">New session in another directory</button>
+              <button data-id="new-thread" class="button" type="button">New thread in this directory</button>
+              <button data-id="choose-directory" class="button" type="button">New thread in another directory</button>
               <button data-id="retry-turn" class="button" disabled>Retry interrupted turn</button>
               <button data-id="schedules" class="button" disabled>Scheduled actions</button>
-              <button data-id="rename" class="button" disabled>Rename session</button>
+              <button data-id="rename" class="button" disabled>Rename thread</button>
               <button data-id="handoff" class="button" type="button" aria-haspopup="dialog" disabled>Handoff</button>
-              <button data-id="detach" class="button">Disconnect from session</button>
-              <button data-id="stop" class="button danger" disabled>Stop session</button>
+              <button data-id="detach" class="button">Disconnect from thread</button>
+              <button data-id="stop" class="button danger" disabled>Stop thread</button>
             </div>
           </details>
           <details data-id="connection-diagnostics" class="option-details connection-diagnostics">
             <summary>Diagnostics</summary>
-            <div class="session-actions"><button data-id="export-diagnostics" class="button" type="button">Export diagnostics</button><button data-id="clear-diagnostics" class="button" type="button">Clear diagnostics</button><button data-id="layout-diagnostics" class="button" type="button">Toggle layout diagnostics</button></div>
+            <div class="thread-actions"><button data-id="export-diagnostics" class="button" type="button">Export diagnostics</button><button data-id="clear-diagnostics" class="button" type="button">Clear diagnostics</button><button data-id="layout-diagnostics" class="button" type="button">Toggle layout diagnostics</button></div>
             <p class="muted">Last 300 connection and page events, kept in this tab across reloads until cleared or the tab closes when browser storage is available; otherwise memory only. No messages, names, URLs or credentials. Export saves or shares a local JSON file; nothing is uploaded automatically.</p>
             <p data-id="diagnostics-status" role="status"></p>
           </details>
@@ -205,12 +205,12 @@
           <div class="dialog-actions"><button data-id="handoff-cancel" class="button quiet" type="button">Cancel</button><button class="button primary" type="submit">Start handoff</button></div>
         </form>
       </dialog>
-      <section data-id="history-screen" class="history-screen" aria-label="Conversation history" tabindex="-1" hidden>
+      <section data-id="history-screen" class="history-screen" aria-label="Thread history" tabindex="-1" hidden>
         <header class="screen-header">
-          <button data-id="history-back" class="button icon-button" type="button" aria-label="Back to conversation">
+          <button data-id="history-back" class="button icon-button" type="button" aria-label="Back to thread">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg>
           </button>
-          <h2>Conversation history</h2>
+          <h2>Thread history</h2>
           <button data-id="history-refresh" class="button icon-button" type="button" aria-label="Refresh history" title="Refresh history"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7a9 9 0 1 0 .6 9M20 3v5h-5"/></svg></button>
         </header>
         <div class="history-content">
@@ -258,7 +258,7 @@
         <h3 id="notifications-title">Notifications</h3>
         <div class="notification-control"><span id="notification-label">Notifications on this device</span><button id="notification-toggle" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="notification-label" aria-describedby="notification-status" disabled></button></div>
         <p id="notification-status" class="muted" role="status"></p>
-        <p class="muted">Alerts may show session names and directories on your Lock Screen. Delivery depends on connectivity and iOS notification settings.</p>
+        <p class="muted">Alerts may show thread names and directories on your Lock Screen. Delivery depends on connectivity and iOS notification settings.</p>
       </section>
       <section class="app-setting" aria-labelledby="hosts-title">
         <h3 id="hosts-title">Hosts <span id="connection-state" role="status">Disconnected</span></h3>
@@ -268,29 +268,29 @@
       </section>
       <details id="overview-diagnostics" class="app-setting connection-diagnostics">
         <summary>Diagnostics</summary>
-        <div class="session-actions"><button data-id="export-diagnostics" class="button" type="button">Export diagnostics</button><button data-id="clear-diagnostics" class="button" type="button">Clear diagnostics</button></div>
+        <div class="thread-actions"><button data-id="export-diagnostics" class="button" type="button">Export diagnostics</button><button data-id="clear-diagnostics" class="button" type="button">Clear diagnostics</button></div>
         <p class="muted">Last 300 connection and page events, kept in this tab across reloads until cleared or the tab closes when browser storage is available; otherwise memory only. No messages, names, URLs or credentials. Export saves or shares a local JSON file; nothing is uploaded automatically.</p>
         <p data-id="diagnostics-status" role="status"></p>
       </details>
     </div>
   </dialog>
-  <dialog class="action-dialog" id="session-actions-dialog" aria-labelledby="session-actions-title">
-    <header class="dialog-heading"><h2 id="session-actions-title">Session actions</h2><button id="session-actions-close" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-    <h3 id="session-actions-name"></h3>
-    <p id="session-actions-directory" class="muted"></p>
-    <div id="session-actions-extra"></div>
-    <p id="session-actions-status" class="muted" role="status"></p>
+  <dialog class="action-dialog" id="thread-actions-dialog" aria-labelledby="thread-actions-title">
+    <header class="dialog-heading"><h2 id="thread-actions-title">Thread actions</h2><button id="thread-actions-close" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <h3 id="thread-actions-name"></h3>
+    <p id="thread-actions-directory" class="muted"></p>
+    <div id="thread-actions-extra"></div>
+    <p id="thread-actions-status" class="muted" role="status"></p>
     <div class="command-list">
-      <div class="setting-switch"><span>Notify on this device</span><button id="session-actions-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" aria-describedby="session-actions-notification-status" disabled></button></div>
-      <p id="session-actions-notification-status" class="muted notification-hint" role="status"></p>
-      <button id="session-actions-pin" class="button" type="button">Pin session</button>
+      <div class="setting-switch"><span>Notify on this device</span><button id="thread-actions-notifications" class="switch" type="button" role="switch" aria-checked="false" aria-label="Notify on this device" aria-describedby="thread-actions-notification-status" disabled></button></div>
+      <p id="thread-actions-notification-status" class="muted notification-hint" role="status"></p>
+      <button id="thread-actions-pin" class="button" type="button">Pin thread</button>
       <details class="move-to-project">
-        <summary><span>Move to project</span><span id="session-actions-current-project" class="muted"></span></summary>
-        <div class="move-controls"><label class="sr-only" for="session-actions-project">Destination project</label><select id="session-actions-project"></select><button id="session-actions-move" class="button" type="button">Move</button></div>
-        <p id="session-actions-project-status" class="muted notification-hint" role="status"></p>
+        <summary><span>Move to project</span><span id="thread-actions-current-project" class="muted"></span></summary>
+        <div class="move-controls"><label class="sr-only" for="thread-actions-project">Destination project</label><select id="thread-actions-project"></select><button id="thread-actions-move" class="button" type="button">Move</button></div>
+        <p id="thread-actions-project-status" class="muted notification-hint" role="status"></p>
       </details>
-      <button id="session-actions-create" class="button" type="button">New session in this directory</button>
-      <button id="session-actions-stop" class="button danger" type="button" disabled>Stop session</button>
+      <button id="thread-actions-create" class="button" type="button">New thread in this directory</button>
+      <button id="thread-actions-stop" class="button danger" type="button" disabled>Stop thread</button>
     </div>
   </dialog>
   <dialog class="action-dialog" id="project-actions-dialog" aria-labelledby="project-actions-title">
@@ -335,7 +335,7 @@
         </div>
         <textarea id="project-yaml" rows="16" autocapitalize="off" spellcheck="false" hidden></textarea>
       </fieldset>
-      <div id="project-editor-text-field"><label for="project-editor-text">Instructions for every session of the project</label><textarea id="project-editor-text" rows="12"></textarea></div>
+      <div id="project-editor-text-field"><label for="project-editor-text">Instructions for every thread of the project</label><textarea id="project-editor-text" rows="12"></textarea></div>
       <p id="project-editor-status" class="dialog-status" role="status"></p>
       <section id="project-editor-current" class="project-editor-current" aria-labelledby="project-editor-current-title" hidden>
         <h3 id="project-editor-current-title">Current version on the hub</h3>
@@ -346,7 +346,7 @@
   </dialog>
   <dialog id="create-dialog" aria-labelledby="create-title">
     <form id="create-form">
-      <h2 id="create-title" tabindex="-1" autofocus>New session</h2>
+      <h2 id="create-title" tabindex="-1" autofocus>New thread</h2>
       <label for="create-host">Execution host</label><select id="create-host" required></select>
       <label for="create-project">Project</label><select id="create-project" aria-describedby="create-project-status"></select>
       <p id="create-project-status" class="muted notification-hint" role="status"></p>
@@ -359,13 +359,13 @@
       <p id="cwd-help" class="muted">Use the execution host's path, not this device's. ~ expands to its home directory.</p>
       </div>
       <p id="create-status" class="dialog-status" role="status"></p>
-      <div class="dialog-actions"><button id="cancel-create" class="button quiet" type="button">Cancel</button><button class="button primary" id="create-submit" type="submit">Create session</button></div>
+      <div class="dialog-actions"><button id="cancel-create" class="button quiet" type="button">Cancel</button><button class="button primary" id="create-submit" type="submit">Create thread</button></div>
     </form>
   </dialog>
   <dialog id="history-dialog">
-    <header class="dialog-heading"><h2>Session history</h2><button id="close-history" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <header class="dialog-heading"><h2>Thread history</h2><button id="close-history" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
     <div class="filters"><label for="history-search">Filter history<input id="history-search" type="search" autocomplete="off"></label><label for="history-host">Host<select id="history-host"><option value="">All hosts</option></select></label></div>
-    <p class="muted">Stopped sessions stay here until you explicitly resume them.</p>
+    <p class="muted">Stopped threads stay here until you explicitly resume them.</p>
     <div id="history-list"></div>
   </dialog>
   <noscript>This frontend needs JavaScript to connect to nvpi.</noscript>

@@ -23,7 +23,7 @@ import { SideRpc, updateSidePartial, type SideRpcEvent } from "./shared/side-rpc
 import { notifyNeedsInput, notifyOutcome } from "./shared/notifications";
 import { deterministicTitle, modelTitle } from "./auto-title";
 
-const JOURNAL = "nvpi-side-conversation";
+const JOURNAL = "nvpi-side-chat";
 const BOUNDARY = "nvpi-side-context-boundary";
 
 type Source = {
@@ -135,10 +135,10 @@ function reference(ctx: ExtensionContext, pi: ExtensionAPI): Reference {
 
 function materialize(ctx: ExtensionContext, ref: Reference, sessionId: string): Seed {
   const { source } = ref;
-  if (source.leafId && !ctx.sessionManager.getEntry(source.leafId)) throw new Error("Side context was deleted; start a new side conversation.");
+  if (source.leafId && !ctx.sessionManager.getEntry(source.leafId)) throw new Error("Side context was deleted; start a new side chat.");
   const manager = SessionManager.inMemory(source.cwd, { parentSession: ctx.sessionManager.getSessionFile() });
   // Reconstruct the captured branch, not today's active branch. Context edits
-  // after the reference point must not change an existing side conversation.
+  // after the reference point must not change an existing side chat.
   const branch = source.leafId ? ctx.sessionManager.getBranch(source.leafId) : [];
   for (const message of structuredClone(buildSessionProjection(branch, source.leafId).messages)) {
     if (message.role === "compactionSummary") manager.appendCompaction(message.summary, null, message.tokensBefore);
@@ -149,7 +149,7 @@ function materialize(ctx: ExtensionContext, ref: Reference, sessionId: string): 
   manager.appendThinkingLevelChange(source.thinkingLevel);
   manager.appendCustomEntry(BOUNDARY, { capturedAt: source.capturedAt });
   const generated = manager.getEntries();
-  if (ref.inheritedIds && ref.inheritedIds.length !== generated.length) throw new Error("Side context changed; start a new side conversation.");
+  if (ref.inheritedIds && ref.inheritedIds.length !== generated.length) throw new Error("Side context changed; start a new side chat.");
   // Compactions and context edits in the side can refer into inherited context.
   // Keep those IDs stable too, not just the boundary. Legacy seeds retain only
   // their ID list; new references derive IDs without storing main content.
@@ -198,14 +198,14 @@ function refreshMessages(g: Generation): void {
 export default function sideExtension(pi: ExtensionAPI) {
   if (process.env.NVPI_SIDE_AGENT === "1" || process.env.NVPI_SPAWN_AGENT === "1") return;
   let current: Generation | undefined;
-  let conversations = new Map<string, Generation>();
+  let chats = new Map<string, Generation>();
   let transition: Promise<void> | undefined;
   let shuttingDown = false;
   let storageError: string | undefined;
   let titles = new AbortController();
 
   function latest(): Generation[] {
-    return [...conversations.values()].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)
+    return [...chats.values()].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)
       || Number(b === current) - Number(a === current));
   }
 
@@ -217,12 +217,12 @@ export default function sideExtension(pi: ExtensionAPI) {
     state(g);
     const signal = titles.signal;
     void modelTitle(prompt, g.ctx, signal).then(label => {
-      if (signal.aborted || conversations.get(g.id) !== g || !owns(g)) return;
+      if (signal.aborted || chats.get(g.id) !== g || !owns(g)) return;
       g.title = label.title;
       state(g);
       if (current) publish(current);
     }).catch(error => {
-      if (!signal.aborted && conversations.get(g.id) === g) {
+      if (!signal.aborted && chats.get(g.id) === g) {
         g.ctx.ui.notify(`Could not generate side chat title: ${String(error)}`, "warning");
       }
     });
@@ -233,18 +233,18 @@ export default function sideExtension(pi: ExtensionAPI) {
   }
 
   function state(g: Generation): void {
-    if (storageError || !current || conversations.get(g.id) !== g || !owns(g)
+    if (storageError || !current || chats.get(g.id) !== g || !owns(g)
       || !g.parentSessionFile || !existsSync(g.parentSessionFile)) return;
     const path = `${g.parentSessionFile}.side.json`;
     const temporary = `${path}.${randomUUID()}.tmp`;
     try {
-      const saved: SavedGeneration[] = [...conversations.values()].map(chat => ({
+      const saved: SavedGeneration[] = [...chats.values()].map(chat => ({
         id: chat.id, title: chat.title, createdAt: chat.createdAt, lastUsedAt: chat.lastUsedAt,
         reference: chat.reference, entries: chat.entries, leafId: chat.leafId, draft: chat.draft,
         running: chat.running, error: chat.error, pendingPrompt: chat.pendingPrompt, pendingAfter: chat.pendingAfter,
       }));
       writeFileSync(temporary, JSON.stringify({ version: 3, parentSessionFile: g.parentSessionFile,
-        parentSessionId: g.parentSessionId, currentId: current.id, conversations: saved }),
+        parentSessionId: g.parentSessionId, currentId: current.id, chats: saved }),
         { mode: 0o600, flag: "wx" });
       renameSync(temporary, path);
       g.persisted = true;
@@ -264,13 +264,13 @@ export default function sideExtension(pi: ExtensionAPI) {
     if (!g.running) {
       for (const tool of g.tools) if (tool.state === "running") tool.state = "interrupted";
       permissions.items = permissions.items.map(item => item.state === "pending"
-        ? { ...item, state: "cancelled", reason: "Side conversation stopped without a recorded permission decision." } : item);
+        ? { ...item, state: "cancelled", reason: "Side chat stopped without a recorded permission decision." } : item);
     }
     g.ctx.ui.setStatus("nvpi-side", JSON.stringify({
       parentSessionFile: g.parentSessionFile,
       id: g.id,
       title: g.title,
-      conversations: latest().map(chat => ({ id: chat.id, title: chat.title || "New side chat",
+      chats: latest().map(chat => ({ id: chat.id, title: chat.title || "New side chat",
         createdAt: chat.createdAt, lastUsedAt: chat.lastUsedAt, running: chat.running, preview: preview(chat) })),
       capturedAt: g.reference?.source.capturedAt,
       messages: g.messages.map(message => sideDisplay(message)),
@@ -374,7 +374,7 @@ export default function sideExtension(pi: ExtensionAPI) {
     }
     // The child cannot publish desktop notifications (NVPI_SPAWN_AGENT), so the parent
     // notifies here. notify:false keeps the generic prompt handler from adding another.
-    const taggedTitle = JSON.stringify({ ...title, notify: false, sideDialogId: dialogId, sideConversationId: g.id });
+    const taggedTitle = JSON.stringify({ ...title, notify: false, sideDialogId: dialogId, sideChatId: g.id });
     g.dialogIds.add(dialogId);
     publish(g);
     notifyNeedsInput(g.ctx, title.kind === "nvpi_approval_preview" ? "nvpi side chat: Tool Approval" : "nvpi side chat needs input");
@@ -505,7 +505,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       g.file = join(g.directory, "session.jsonl");
       writeFileSync(g.file, [seed.header, ...seed.entries, ...g.entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 });
       const promptFile = join(g.directory, "system-prompt.md");
-      writeFileSync(promptFile, `${g.reference.source.systemPrompt}\n\nYou are answering an independent side conversation. The earlier conversation is a fixed snapshot for reference. Do not resume its task or assume its tools are available: use only your currently declared tools. Act only on requests in this side conversation. Your access mode is fixed to ask; request approval for writes and additional shell capabilities. Side answers are not sent to the main agent.\n`, { mode: 0o600 });
+      writeFileSync(promptFile, `${g.reference.source.systemPrompt}\n\nYou are answering an independent side chat. The earlier thread is a fixed snapshot for reference. Do not resume its task or assume its tools are available: use only your currently declared tools. Act only on requests in this side chat. Your access mode is fixed to ask; request approval for writes and additional shell capabilities. Side answers are not sent to the main agent.\n`, { mode: 0o600 });
       const args = ["--mode", "rpc", "--session", g.file, "--no-approve", "--no-context-files", "--system-prompt", promptFile,
         "-e", join(dirname(fileURLToPath(import.meta.url)), "access-mode.ts"),
         "-e", join(dirname(fileURLToPath(import.meta.url)), "service.ts"),
@@ -601,14 +601,14 @@ export default function sideExtension(pi: ExtensionAPI) {
     if (path && existsSync(path)) {
       try {
         const saved = JSON.parse(readFileSync(path, "utf8")) as SavedGeneration & {
-          version: number; parentSessionId: string; parentSessionFile: string; currentId?: string; conversations?: SavedGeneration[];
+          version: number; parentSessionId: string; parentSessionFile: string; currentId?: string; chats?: SavedGeneration[];
         };
         if (![2, 3].includes(saved.version) || saved.parentSessionId !== g.parentSessionId || saved.parentSessionFile !== g.parentSessionFile
-          || saved.version === 3 && (!Array.isArray(saved.conversations) || !saved.conversations.length)) {
-          throw new Error("Invalid side conversation state");
+          || saved.version === 3 && (!Array.isArray(saved.chats) || !saved.chats.length)) {
+          throw new Error("Invalid side chat state");
         }
         const restored = new Map<string, Generation>();
-        for (const item of saved.version === 2 ? [saved] : saved.conversations!) {
+        for (const item of saved.version === 2 ? [saved] : saved.chats!) {
           if (!item || typeof item.id !== "string" || !/^[\w-]{1,128}$/.test(item.id) || restored.has(item.id)
             || !Array.isArray(item.entries) || typeof item.draft !== "string"
             || item.entries.some(entry => !entry || typeof entry.id !== "string")
@@ -624,13 +624,13 @@ export default function sideExtension(pi: ExtensionAPI) {
           const chat = { ...fresh(ctx), id: item.id, title: item.title, createdAt,
             lastUsedAt: typeof item.lastUsedAt === "string" ? item.lastUsedAt : createdAt,
             reference: item.reference, entries: item.entries, leafId: item.leafId, draft: item.draft,
-            running: false, error: item.running ? "Side conversation was interrupted; no prompt was replayed." : item.error,
+            running: false, error: item.running ? "Side chat was interrupted; no prompt was replayed." : item.error,
             pendingPrompt: item.pendingPrompt, pendingAfter: item.pendingAfter, persisted: true };
           refreshMessages(chat);
           restored.set(chat.id, chat);
         }
-        conversations = restored;
-        g = conversations.get(saved.version === 2 ? saved.id : saved.currentId ?? "") ?? latest()[0];
+        chats = restored;
+        g = chats.get(saved.version === 2 ? saved.id : saved.currentId ?? "") ?? latest()[0];
       } catch (error) {
         storageError = `Unable to restore side chats: ${String(error)}. Saved state was left unchanged: ${path}`;
         g.error = storageError;
@@ -674,10 +674,10 @@ export default function sideExtension(pi: ExtensionAPI) {
     }
     if (g.running) {
       g.running = false;
-      g.error = "Side conversation was interrupted. Its finalized transcript was restored; no prompt was replayed.";
+      g.error = "Side chat was interrupted. Its finalized transcript was restored; no prompt was replayed.";
     }
     refreshMessages(g);
-    conversations.set(g.id, g);
+    chats.set(g.id, g);
     return g;
   }
 
@@ -685,7 +685,7 @@ export default function sideExtension(pi: ExtensionAPI) {
     if (current) cancelPublish(current);
     shuttingDown = false;
     storageError = undefined;
-    conversations.clear();
+    chats.clear();
     titles = new AbortController();
     current = restore(ctx);
     if (current.persisted || current.reference) state(current);
@@ -714,7 +714,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       if (storageError) { reject(storageError); return; }
       const g = current ??= restore(ctx);
       g.ctx = ctx;
-      if (transition) { reject("Side conversation is stopping or switching chats."); return; }
+      if (transition) { reject("Side chat is stopping or switching chats."); return; }
       if (request.action === "open") {
         g.lastUsedAt = new Date().toISOString();
         state(g);
@@ -727,15 +727,15 @@ export default function sideExtension(pi: ExtensionAPI) {
         reject("The side chat changed; the action was not applied."); return;
       }
       if (request.action === "delete") {
-        const target = request.id && conversations.get(request.id);
+        const target = request.id && chats.get(request.id);
         if (!target) { reject("Side chat no longer exists."); return; }
         if (target.running) { reject("Abort the side chat before deleting it."); return; }
         transition = (async () => {
           await retire(target);
-          conversations.delete(target.id);
+          chats.delete(target.id);
           if (current === target) {
             current = latest()[0] ?? fresh(ctx);
-            conversations.set(current.id, current);
+            chats.set(current.id, current);
           }
           state(current!);
           publish(current!);
@@ -746,8 +746,8 @@ export default function sideExtension(pi: ExtensionAPI) {
       if (request.action === "reset" || request.action === "select") {
         if (request.action === "select" && request.id === g.id) return accept();
         if (g.running && request.abort !== true) { reject("Confirm aborting the running side chat before moving."); return; }
-        if (!existsSync(g.parentSessionFile)) { reject("Send a main prompt first so side chats have a saved parent session."); return; }
-        const next = request.action === "reset" ? fresh(ctx, reference(ctx, pi)) : request.id && conversations.get(request.id);
+        if (!existsSync(g.parentSessionFile)) { reject("Send a main prompt first so side chats have a saved parent thread."); return; }
+        const next = request.action === "reset" ? fresh(ctx, reference(ctx, pi)) : request.id && chats.get(request.id);
         if (!next) { reject("Side chat no longer exists."); return; }
         // Capture a new chat's main context before waiting for child shutdown.
         transition = (async () => {
@@ -756,7 +756,7 @@ export default function sideExtension(pi: ExtensionAPI) {
           current = next;
           next.ctx = ctx;
           next.lastUsedAt = new Date().toISOString();
-          conversations.set(next.id, next);
+          chats.set(next.id, next);
           state(next);
           generateTitle(next);
           publish(next);
@@ -776,11 +776,11 @@ export default function sideExtension(pi: ExtensionAPI) {
         return accept();
       }
       if (!existsSync(g.parentSessionFile)) {
-        reject("Send a main prompt first so the side conversation has a saved parent session.");
+        reject("Send a main prompt first so the side chat has a saved parent thread.");
         return;
       }
       if (request.action === "abort") {
-        g.activity = "Stopping side conversation";
+        g.activity = "Stopping side chat";
         publish(g);
         transition = abort(g).catch((error) => failure(g, error)).finally(() => { transition = undefined; });
         return accept();
@@ -788,7 +788,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       if (g.reference?.source.leafId && !ctx.sessionManager.getEntry(g.reference.source.leafId)) {
         reject("This side chat's main context was deleted. Start a new side chat; its history is still available here."); return;
       }
-      if (g.running) { reject("Side conversation is busy; the prompt was not queued."); return; }
+      if (g.running) { reject("Side chat is busy; the prompt was not queued."); return; }
       if (g.pendingPrompt || g.child?.stopped) {
         reject("The previous side request was interrupted or could not start. Use :NvpiSideNew before sending another prompt.");
         return;
@@ -800,7 +800,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       g.dialogs = new AbortController();
       g.error = undefined;
       g.running = true;
-      g.activity = "Starting side conversation";
+      g.activity = "Starting side chat";
       g.draft = "";
       g.pendingPrompt = message;
       g.pendingAfter = g.entries.at(-1)?.id ?? g.reference?.boundary;

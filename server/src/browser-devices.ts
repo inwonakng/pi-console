@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { privateJson, replacePrivateJson } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
-import { CommandError } from "./session-commands.js";
+import { CommandError } from "./thread-commands.js";
 
 const MAX_PENDING = 8;
 const MAX_MISSES = 5;

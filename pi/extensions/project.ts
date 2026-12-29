@@ -29,7 +29,7 @@ const reads = { ...changes, readOnlyHint: true };
 function registerCoordinatorTools(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "thread_start", label: "Start thread", executionMode: "sequential", annotations: changes,
-    description: "Start a thread: a separate session that does one piece of work. Returns its ID at once. Its report arrives later as a message, so end your turn when nothing else is left to do. Do not poll with thread_read or thread_list. If the host is offline, the thread starts when it returns.",
+    description: "Start a thread that does one piece of work, separate from this conversation. Returns its ID at once. Its report arrives later as a message, so end your turn when nothing else is left to do. Do not poll with thread_read or thread_list. If the host is offline, the thread starts when it returns.",
     parameters: Type.Object({
       name: Type.String({ description: "Short name for the thread, at most 128 bytes" }),
       repo: Type.Union([Type.String(), Type.Null()], { description: "Remote of one of the project's repositories, exactly as listed, or null for work without a checkout" }),
@@ -86,7 +86,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "project_memory", label: "Project memory", executionMode: "sequential", annotations: { ...changes, destructiveHint: true },
-    description: "Read, write or delete one project memory. Every session of the project sees the first line of each memory and can open the rest. Writing replaces the whole memory, so read it first when changing one. If a write is refused because of a limit, merge or delete memories first.",
+    description: "Read, write or delete one project memory. Every thread of the project sees the first line of each memory and can open the rest. Writing replaces the whole memory, so read it first when changing one. If a write is refused because of a limit, merge or delete memories first.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("read"), Type.Literal("write"), Type.Literal("delete")]),
       name: Type.String({ description: "Lowercase words joined by hyphens" }),
@@ -111,7 +111,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
       if (instructions === current.instructions) return text("The instructions already have this text.");
       const preview = { text: generateUnifiedPatch("INSTRUCTIONS.md", current.instructions, instructions), filetype: "diff" };
       const approval = await requestPermission({ ...ctx, signal }, { kind: "tool", scope: "project_instructions" }, "project_instructions", preview, () => {}, false,
-        { modelPreview: preview, question: `Change the instructions of project ${current.name}? They apply to every session of the project.` });
+        { modelPreview: preview, question: `Change the instructions of project ${current.name}? They apply to every thread of the project.` });
       await approval.validate();
       const { revision: next } = await request<Current>(ctx, "project_instructions", { instructions, revision }, undefined, signal);
       return text(`The user approved the change. New revision: ${next}`);

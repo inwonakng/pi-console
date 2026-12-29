@@ -49,7 +49,7 @@ export function locationForEntry(ctx: { sessionManager: Pick<ExtensionContext["s
         throw new Error(`Workspace ${data.workspaceId} is no longer available. Its history can be viewed, but not resumed there.`);
       }
       if (workspace.kind === "task" && !sameSessionFile(workspace.sourceSessionFile, ctx.sessionManager.getSessionFile())) {
-        throw new Error(`Workspace ${workspace.id} belongs to another session. Its history can be viewed, but not resumed there.`);
+        throw new Error(`Workspace ${workspace.id} belongs to another thread. Its history can be viewed, but not resumed there.`);
       }
       return { cwd: workspace.workspaceCwd, workspace };
     }
@@ -107,14 +107,14 @@ export async function moveToLocation(
 ): Promise<boolean> {
   assertBashTransitionAllowed();
   const file = ctx.sessionManager.getSessionFile();
-  if (!file) throw new Error("Workspace switching requires a persisted session.");
+  if (!file) throw new Error("Workspace switching requires a persisted thread.");
   const pendingWorkspaceId = getPendingWorkspaceId();
   const previousCwd = executionCwd(ctx);
   const ownsPending = (previousCwd !== cwd || options.reload === true) && !pendingWorkspaceId;
   const inPlace = !process.env.NVPI_SPAWN_AGENT && ctx.mode === "rpc" && ctx.cwd === ctx.sessionManager.getHeader()?.cwd;
   const target = workspaceForContext(cwd, file);
   const resourceCwd = target?.externalProject || process.env.NVPI_SPAWN_EXECUTION_CWD ? ctx.sessionManager.getHeader()?.cwd : cwd;
-  if (!resourceCwd) throw new Error("Missing session home directory.");
+  if (!resourceCwd) throw new Error("Missing thread home directory.");
   const continuation = options.continueWith ? getWorkspaceContinuation(file) ?? beginWorkspaceContinuation(file) : undefined;
   let currentCtx = ctx;
   let continueArrival: (() => Promise<void>) | undefined;
@@ -163,7 +163,7 @@ export async function moveToLocation(
       return;
     }
     if (options.continueWith && continuation) {
-      if (!sendMessage) throw new Error("The switched session cannot resume the agent.");
+      if (!sendMessage) throw new Error("The switched thread cannot resume the agent.");
       continuation.phase = "starting";
       publishWorkspaceState(nextCtx);
       const content = `${options.continueWith}\n${workspaceCwdNotice(nextCtx)}`;
@@ -186,7 +186,7 @@ export async function moveToLocation(
     if (options.restore && (options.reload || options.navigateTo || options.markLocation
       || file !== ctx.sessionManager.getSessionFile()
       || leafId !== ctx.sessionManager.getLeafId() || cwd !== activeLocation(ctx).cwd)) {
-      throw new Error("Workspace restore must preserve the current session, leaf, and recorded workspace.");
+      throw new Error("Workspace restore must preserve the current thread, leaf, and recorded workspace.");
     }
   };
   try {
@@ -223,7 +223,7 @@ export async function moveToLocation(
           const manager = ctx.sessionManager as SessionManager;
           await options.beforeSwitch?.();
           manager.setSessionFile(file);
-          if (!leafId || manager.getLeafId() !== leafId) throw new Error("Session changed during deletion.");
+          if (!leafId || manager.getLeafId() !== leafId) throw new Error("Thread changed during deletion.");
           // Navigation to the current leaf is a no-op. Step back from the new
           // marker so Pi rebuilds both the model context and active tools.
           const parent = manager.getEntry(leafId)!.parentId;
@@ -270,7 +270,7 @@ export async function moveToLocation(
       if (result.cancelled) {
         if (ownsPending) setPendingWorkspace(undefined);
         releaseContinuation();
-        setWorkspaceTransitionError(file, "Workspace switch was cancelled. Resolve the cause, then restart the session to retry.");
+        setWorkspaceTransitionError(file, "Workspace switch was cancelled. Resolve the cause, then restart the thread to retry.");
         publishWorkspaceState(ctx);
       }
       return !result.cancelled;
@@ -283,7 +283,7 @@ export async function moveToLocation(
     const pendingContinuation = getWorkspaceContinuation(file);
     if (!pendingContinuation || pendingContinuation === continuation) {
       if ((ownsPending && !arrived) || getPendingWorkspaceId() === pendingWorkspaceId) setPendingWorkspace(undefined);
-      setWorkspaceTransitionError(file, `Workspace switch failed: ${error instanceof Error ? error.message : String(error)} Resolve the cause, then restart the session to retry.`);
+      setWorkspaceTransitionError(file, `Workspace switch failed: ${error instanceof Error ? error.message : String(error)} Resolve the cause, then restart the thread to retry.`);
       try {
         releaseContinuation();
         publishWorkspaceState(currentCtx);

@@ -16,14 +16,14 @@ local side_view = require("nvpi.side")
 local mux = require("nvpi.mux")
 local feedback = {}
 state.show_nested_tools = false
-local session_id, attachment, snapshot, hello, grant, job
+local thread_id, attachment, snapshot, hello, grant, job
 local authority
-local session_status, session_error, selection_intent
+local thread_status, thread_error, selection_intent
 local control_loss_generation = 0
 local callbacks, unresolved, offers, drafts = {}, {}, {}, {}
 local outcomes = {}
 local kill_pending
-local pending_new_session, sync_new_session
+local pending_new_thread, sync_new_thread
 local pending_host, pending_host_select, after_host_settled
 local generation, counter, refresh_scheduled, refreshing, dirty = 0, 0, false, false, false
 local refresh_timer, refresh_due, refresh_urgent, refresh_ticket
@@ -57,7 +57,7 @@ local viewed_response
 local action_connection, close_bridge
 local reconnect_enabled, reconnect_ticket, reconnect_attempts = false, nil, 0
 -- Set when a disconnect released an unused new window; the reconnect opens a
--- fresh one instead of reattaching to the discarded session.
+-- fresh one instead of reattaching to the discarded thread.
 local reopen_window = false
 local load_metrics
 local function status_data(key)
@@ -70,7 +70,7 @@ local function dialog_description(value)
 	if not ok or type(data) ~= "table" then return end
 	if data.kind == "nvpi_service_dialog" or data.kind == "nvpi_side_dialog" then
 		local description = dialog_description(data.title) or { title = data.title }
-		description.sideConversationId = data.sideConversationId or description.sideConversationId
+		description.sideChatId = data.sideChatId or description.sideChatId
 		return description
 	end
 	if data.kind == "nvpi_input" or data.kind == "nvpi_confirmation" or data.kind == "nvpi_compact_select"
@@ -81,12 +81,12 @@ local function publish_attachment(heartbeat_only)
 	local muxed = mux.available()
 	local restore
 	if muxed then
-		-- The server discards an unused window's session once this frontend exits,
+		-- The server discards an unused window's thread once this frontend exits,
 		-- so restore opens a fresh window in the same directory instead.
 		local unused_window = ctx.ui.window_id and not ctx.ui.window_submission
-		restore = mux.restore_argv(M.config, not unused_window and session_id or nil, selected_cwd)
+		restore = mux.restore_argv(M.config, not unused_window and thread_id or nil, selected_cwd)
 	end
-	if M.config.role ~= "conversation" then
+	if M.config.role ~= "thread" then
 		require("nvpi.terminal-title").set(M.config.role)
 		if muxed then
 			mux.publish({ role = M.config.role, restore = restore,
@@ -95,8 +95,8 @@ local function publish_attachment(heartbeat_only)
 		return
 	end
 	local pi_state = snapshot and snapshot.piState or {}
-	local name = pi_state.sessionName ~= "" and pi_state.sessionName or "New Session"
-	local label = status_data("nvpi-session-label")
+	local name = pi_state.sessionName ~= "" and pi_state.sessionName or "New Thread"
+	local label = status_data("nvpi-thread-label")
 	local slug = type(label) == "table" and label.sessionFile == pi_state.sessionFile and label.title == pi_state.sessionName
 		and type(label.slug) == "string" and label.slug ~= "" and label.slug or name
 	-- Every project's coordinator has the same name, and a tab shows nothing else.
@@ -109,14 +109,14 @@ local function publish_attachment(heartbeat_only)
 	if action_connection and action_connection.status then status = action_connection.status
 	elseif not job then status = state.finding_rex_host and "Connecting" or "Disconnected"
 	elseif not hello then status = "Connecting"
-	elseif not session_id then status = starting and "Starting" or "Unstarted"
-	elseif not attachment then status = session_status or "Unattached"
+	elseif not thread_id then status = starting and "Starting" or "Unstarted"
+	elseif not attachment then status = thread_status or "Unattached"
 	elseif snapshot then
 		status = snapshot.phase == "stopped" and "Stopped" or snapshot.status
 	end
 	local local_activity = require("nvpi.local-activity")
 	status = local_activity.display_status(status)
-	-- Tab-only: the session status stays main-chat activity, which the footer and
+	-- Tab-only: the thread status stays main-chat activity, which the footer and
 	-- abort rely on, but a generating side chat should not look idle in the tab.
 	local side_working = state.side_activity_label and (status == "Idle" or status == "Done")
 	if side_working then status = "Working" end
@@ -143,13 +143,13 @@ local function publish_attachment(heartbeat_only)
 	end
 	if type(status_message) == "string" then status_message = status_message:gsub("^%l", string.upper)
 	else status_message = nil end
-	if status == "Stopped" then name, slug = "Stopped session", "Stopped session" end
+	if status == "Stopped" then name, slug = "Stopped thread", "Stopped thread" end
 	require("nvpi.terminal-title").set(slug)
 	if not muxed then return end
-	mux.publish({ role = "conversation", restore = restore, frontend_attachment = true, host_id = identity, session_id = session_id,
+	mux.publish({ role = "thread", restore = restore, frontend_attachment = true, host_id = identity, thread_id = thread_id,
 		server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
-		cwd = not session_id and selected_cwd or state.session_cwd or selected_cwd,
-		title = name, slug = slug, intended_project = not session_id and state.new_session_project or nil,
+		cwd = not thread_id and selected_cwd or state.thread_cwd or selected_cwd,
+		title = name, slug = slug, intended_project = not thread_id and state.new_thread_project or nil,
 		status = status, waiting_kind = waiting_kind, status_message = status_message, last_focused_at = state.last_focused_at,
 		service_epoch = snapshot and snapshot.serviceEpoch, runtime_revision = snapshot and snapshot.runtimeRevision }, heartbeat_only)
 end
@@ -163,16 +163,16 @@ local function current_owner_label()
 end
 
 local function log(text, level)
-	logs.add(level, text, nil, { host = owner_key(), host_label = current_owner_label(), session = session_id })
+	logs.add(level, text, nil, { host = owner_key(), host_label = current_owner_label(), thread = thread_id })
 end
 local function notify(text, level)
-	logs.notify(text, level, { host = owner_key(), host_label = current_owner_label(), session = session_id })
+	logs.notify(text, level, { host = owner_key(), host_label = current_owner_label(), thread = thread_id })
 end
-local function cancel_new_session(message)
-	if not pending_new_session then return end
-	pending_new_session.timer:stop()
-	pending_new_session.timer:close()
-	pending_new_session = nil
+local function cancel_new_thread(message)
+	if not pending_new_thread then return end
+	pending_new_thread.timer:stop()
+	pending_new_thread.timer:close()
+	pending_new_thread = nil
 	if message then notify(message, vim.log.levels.WARN) end
 end
 local function valid(buf) return buf and vim.api.nvim_buf_is_valid(buf) end
@@ -206,7 +206,7 @@ local function operation_summary(envelope, receipt)
 	local lines = { "# Action details", "" }
 	fields(lines, envelope, { { "operation", "Operation" } })
 	fields(lines, envelope and envelope.payload, {
-		{ "text", "Submitted text" }, { "title", "Session name" },
+		{ "text", "Submitted text" }, { "title", "Thread name" },
 		{ "cwd", "Directory" }, { "path", "Path" }, { "instructions", "Instructions" },
 		{ "mode", "Mode" }, { "provider", "Provider" }, { "modelId", "Model" },
 		{ "level", "Thinking level" },
@@ -218,14 +218,14 @@ local function operation_summary(envelope, receipt)
 	fields(lines, receipt and receipt.error, { { "code", "Error" }, { "message", "Details" } })
 	local result = receipt and receipt.result
 	fields(lines, result, {
-		{ "title", "Session name" }, { "status", "Result" }, { "disposition", "Disposition" },
+		{ "title", "Thread name" }, { "status", "Result" }, { "disposition", "Disposition" },
 		{ "delivery", "Delivery" }, { "mode", "Mode" }, { "enabled", "Enabled" },
 		{ "changed", "Changed" }, { "lifecycle", "Workspace status" }, { "integration", "Integration" },
 		{ "cancelled", "Cancelled" }, { "idle", "Idle" },
 		{ "resourcePath", "File" }, { "submittedText", "Submitted text" },
 		{ "queueItemText", "Queue text" }, { "editorText", "Recovered editor text" },
 	})
-	if result and result.sessionId then table.insert(lines, "Session available; select it in :NvpiSessions.") end
+	if result and result.threadId then table.insert(lines, "Thread available; select it in :NvpiThreads.") end
 	if result and result.resourceId then table.insert(lines, "File version saved.") end
 	for _, kind in ipairs({ "steering", "followUp" }) do
 		for _, value in ipairs(result and result.cleared and result.cleared[kind] or {}) do
@@ -293,19 +293,19 @@ local function control_current()
 	return job and attachment and grant and controller
 		and controller.attachmentId == attachment and controller.grantId == grant.grantId
 end
-local function can_kill_session()
+local function can_kill_thread()
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
-	return control_current() and owner and not owner.parentSessionId and not owner.provisional and owner.phase ~= "stopped" and owner.phase ~= "failed"
-		and owner.phase ~= "stopping" and hello and vim.tbl_contains(hello.capabilities or {}, "session.kill")
+	return control_current() and owner and not owner.parentThreadId and not owner.provisional and owner.phase ~= "stopped" and owner.phase ~= "failed"
+		and owner.phase ~= "stopping" and hello and vim.tbl_contains(hello.capabilities or {}, "thread.kill")
 end
 local function stamp()
 	return { generation = generation, attachment = attachment, token = grant and grant.token, epoch = snapshot and snapshot.serviceEpoch,
-		controller = current_controller() and current_controller().grantId, revision = current_revision(), session = session_id, selection = selection }
+		controller = current_controller() and current_controller().grantId, revision = current_revision(), thread = thread_id, selection = selection }
 end
 local function same_selection(s)
-	return s.generation == generation and s.selection == selection and s.attachment == attachment and s.session == session_id
+	return s.generation == generation and s.selection == selection and s.attachment == attachment and s.thread == thread_id
 end
--- Unlike same_selection, attaching or reconnecting the same conversation is not a change.
+-- Unlike same_selection, attaching or reconnecting the same thread is not a change.
 function M.selection_check()
 	local switches = state.switches
 	return function() return state.switches == switches end
@@ -350,7 +350,7 @@ local function request(method, payload, callback, background)
 	return id
 end
 local function acknowledge_viewed_response()
-	if M.config.role ~= "conversation" or not frontend_focused or not state.frontend_visible or not control_current()
+	if M.config.role ~= "thread" or not frontend_focused or not state.frontend_visible or not control_current()
 		or not snapshot or snapshot.runtimeRevision ~= current_revision() or snapshot.status ~= "Done"
 		or not snapshot.conversation.hydrated or not rendered_transcript or not transcript.is_at_bottom(ctx) then return end
 	if vim.api.nvim_win_get_tabpage(state.transcript_win) ~= vim.api.nvim_get_current_tabpage() then return end
@@ -371,10 +371,10 @@ local action_names = {
 	["followUp.submit"] = "Send follow-up",
 	["side.prompt"] = "Send side message", ["model.set"] = "Change model",
 	["thinking.set"] = "Change thinking level", ["turn.abort"] = "Stop generation",
-	["resource.read"] = "Read resource", ["session.read"] = "Read session data",
-	["snapshot"] = "Refresh session", ["command.status"] = "Check action status", ["heartbeat"] = "Renew control",
-	["session.restart"] = "Restart conversation worker", ["session.kill"] = "Stop session",
-	["host.create"] = "Create session", ["host.resume"] = "Resume session", ["host.recover"] = "Recover session",
+	["resource.read"] = "Read resource", ["thread.read"] = "Read thread data",
+	["snapshot"] = "Refresh thread", ["command.status"] = "Check action status", ["heartbeat"] = "Renew control",
+	["thread.restart"] = "Restart thread process", ["thread.kill"] = "Stop thread",
+	["host.create"] = "Create thread", ["host.resume"] = "Resume thread", ["host.recover"] = "Recover thread",
 	["history.navigate"] = "Navigate history", ["workspace.enter"] = "Enter workspace",
 	["workspace.integrate"] = "Integrate workspace", ["workspace.discard"] = "Discard workspace",
 }
@@ -383,7 +383,7 @@ local function action_name(operation)
 end
 local function failure_reason(error)
 	if error and error.code == "stale_runtime" then
-		return "This request is out of date after a session restart, workspace switch, or conversation history change. Check the result before retrying."
+		return "This request is out of date after a thread restart, workspace switch, or thread history change. Check the result before retrying."
 	end
 	return error and error.message or "The server did not confirm the outcome."
 end
@@ -391,7 +391,7 @@ record_command = function(receipt, envelope, live)
 	local id = receipt.id or envelope and envelope.id
 	local epoch = receipt.serviceEpoch or envelope and envelope.serviceEpoch
 	local host_action = envelope and envelope.operation:match("^host%.")
-	local target = host_action and (envelope.payload.sessionId or "host") or receipt.sessionId or envelope and envelope.sessionId or session_id
+	local target = host_action and (envelope.payload.threadId or "host") or receipt.threadId or envelope and envelope.threadId or thread_id
 	if not id or not epoch then return end
 	local host = owner_key()
 	local key = table.concat({ host, target or "", epoch, id }, "/")
@@ -434,10 +434,10 @@ record_command = function(receipt, envelope, live)
 		if status == old_status and receipt.recoveryAvailable and previous.receipt and not previous.receipt.recoveryAvailable then receipt = previous.receipt end
 	end
 	local entry = logs.add(failed and "warn" or "info", message, operation_summary(envelope, receipt), {
-		key = key, session = target, host = host, host_label = current_owner_label(),
+		key = key, thread = target, host = host, host_label = current_owner_label(),
 		inspect = function()
-			if not job or not hello or owner_key() ~= host or not host_action and session_id ~= target then
-				logs.detail(operation_summary(envelope, receipt) .. "\n\nReconnect to the original host/session to refresh this outcome.")
+			if not job or not hello or owner_key() ~= host or not host_action and thread_id ~= target then
+				logs.detail(operation_summary(envelope, receipt) .. "\n\nReconnect to the original host/thread to refresh this outcome.")
 				return
 			end
 			local origin = vim.api.nvim_get_current_win()
@@ -452,13 +452,13 @@ record_command = function(receipt, envelope, live)
 	if live and failed and status ~= old_status then logs.display(message, "warn") end
 end
 local function record_queue(item)
-	local key = table.concat({ owner_key(), session_id, "queue", item.id }, "/")
+	local key = table.concat({ owner_key(), thread_id, "queue", item.id }, "/")
 	local entry = logs.get(key)
 	if item.error or entry then
 		local message = "Send message: " .. item.status
 		if item.error then message = "Message delivery failed or interrupted. Reason: " .. failure_reason(item.error) end
 		local _, changed = logs.add(item.error and "warn" or "info", message, queue_summary(item),
-			{ key = key, session = session_id, host = owner_key(), host_label = current_owner_label() })
+			{ key = key, thread = thread_id, host = owner_key(), host_label = current_owner_label() })
 		if changed and item.error then logs.display(message, "warn") end
 	end
 end
@@ -466,7 +466,7 @@ local function resource_options()
 	return { request = request, stamp = stamp, current = function(s) return job and attachment and same_context(s) end, notify = notify, state = state,
 		label = current_owner_label(),
 		key = table.concat({ tostring(hello and hello.hostId or owner_key()),
-			tostring(snapshot and snapshot.serviceEpoch), tostring(session_id), tostring(current_revision()),
+			tostring(snapshot and snapshot.serviceEpoch), tostring(thread_id), tostring(current_revision()),
 			tostring(snapshot and snapshot.interactions.runtime and snapshot.interactions.runtime.cwd) }, "/") }
 end
 local open_workspace_review, open_owner_file
@@ -477,7 +477,7 @@ local function owner_resources()
 	return resource
 end
 function M.complete_files(prefix, callback)
-	if session_id then
+	if thread_id then
 		if not job or not snapshot or not attachment then callback({ entries = {} }); return end
 		return resources.complete(resource_options(), prefix, callback)
 	end
@@ -489,7 +489,7 @@ function M.complete_files(prefix, callback)
 	local options = resource_options()
 	options.key = table.concat({ "host", hello.hostId, epoch, cwd }, "/")
 	options.current = function(captured)
-		return job == connection and hello and not session_id and not attachment and same_selection(captured)
+		return job == connection and hello and not thread_id and not attachment and same_selection(captured)
 			and hello.serviceEpoch == epoch and selected_cwd == cwd
 	end
 	options.request = function(_, query, done)
@@ -500,7 +500,7 @@ function M.complete_files(prefix, callback)
 	return resources.complete(options, prefix, callback)
 end
 local function command(operation, payload, callback, captured, terminal, submission)
-	if not snapshot or not attachment then notify("Attach to a live session first."); return end
+	if not snapshot or not attachment then notify("Attach to a live thread first."); return end
 	if not hello or not vim.tbl_contains(hello.capabilities or {}, operation) then unavailable(operation); return end
 	if captured and not current(captured) then notify("Stale editor/dialog; its text remains a local draft.", vim.log.levels.WARN); return end
 	if not operation:match("^control%.") and not control_current() then notify("Viewer: use :NvpiControl first.", vim.log.levels.WARN); return end
@@ -508,21 +508,21 @@ local function command(operation, payload, callback, captured, terminal, submiss
 	local input_buf = submission and submission.input_buf
 	local input_tick = valid(input_buf) and vim.api.nvim_buf_get_changedtick(input_buf)
 	local sent_selection = stamp()
-	local envelope = { version = 1, id = uid(), sessionId = session_id, serviceEpoch = snapshot.serviceEpoch,
+	local envelope = { version = 1, id = uid(), threadId = thread_id, serviceEpoch = snapshot.serviceEpoch,
 		runtimeRevision = current_revision(), operation = operation, payload = object_payload(payload) }
 	if operation ~= "control.acquire" and operation ~= "control.takeover" then envelope.controlToken = grant and grant.token end
 	unresolved[envelope.id] = envelope -- Diagnostic identity only, never replayed.
 	record_command({ id = envelope.id, status = "sending" }, envelope)
 	-- Local record for mutation gating and held sends; the server reports Busy.
-	if operation:match("^history%.") or operation == "session.handoff" then state.history_operation = { id = envelope.id } end
-	if terminal then outcomes[envelope.id] = { callback = terminal, captured = captured or stamp(), lifecycle = operation == "session.kill", transition = operation == "history.navigate", history_refresh = operation == "history.delete" or operation == "history.prune" } end
+	if operation:match("^history%.") or operation == "thread.handoff" then state.history_operation = { id = envelope.id } end
+	if terminal then outcomes[envelope.id] = { callback = terminal, captured = captured or stamp(), lifecycle = operation == "thread.kill", transition = operation == "history.navigate", history_refresh = operation == "history.delete" or operation == "history.prune" } end
 	if feedback_ui.tracks(operation) then
 		local entry = submission and submission.entry
 		local side = operation == "side.prompt" and status_data("nvpi-side")
-		entry = entry or feedback_ui.add(feedback, envelope.id, operation, envelope.payload, session_id,
+		entry = entry or feedback_ui.add(feedback, envelope.id, operation, envelope.payload, thread_id,
 			snapshot.serviceEpoch, current_revision(), side and { conversation = side } or snapshot)
-		if side then entry.sideConversationId = side.id end
-		entry.id, entry.sessionId, entry.serviceEpoch, entry.runtimeRevision = envelope.id, session_id, snapshot.serviceEpoch, current_revision()
+		if side then entry.sideChatId = side.id end
+		entry.id, entry.threadId, entry.serviceEpoch, entry.runtimeRevision = envelope.id, thread_id, snapshot.serviceEpoch, current_revision()
 		entry.status, entry.sent = "Sending", true
 		if valid(input_buf) and operation ~= "side.prompt" and operation ~= "prompt.submit" then
 			layout.set_buffer_lines(ctx, input_buf, { "" }, true)
@@ -599,12 +599,12 @@ local function recovered_draft(draft)
 	local buf = draft_buffer(scratch_name("recovered"), draft.text)
 	if draft.endofline ~= nil then vim.bo[buf].endofline, vim.bo[buf].fixendofline = draft.endofline, false end
 	vim.b[buf].nvpi_review_command_id, vim.b[buf].nvpi_review_command_epoch = draft.review_command_id, draft.review_command_epoch
-	vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_session = draft.review_host, draft.review_session
+	vim.b[buf].nvpi_review_host, vim.b[buf].nvpi_review_thread = draft.review_host, draft.review_thread
 	if draft.review_command_id and draft.review_command_epoch then
 		vim.keymap.set("n", "gS", function()
-			if not draft.review_host or not draft.review_session or session_id ~= draft.review_session or not hello
+			if not draft.review_host or not draft.review_thread or thread_id ~= draft.review_thread or not hello
 				or hello.hostId ~= draft.review_host then
-				notify("Attach to the original review session on " .. owner_label(draft.review_host) .. " before status lookup."); return
+				notify("Attach to the original review thread on " .. owner_label(draft.review_host) .. " before status lookup."); return
 			end
 			request("command.status", { serviceEpoch = draft.review_command_epoch, commandId = draft.review_command_id }, function(ok, result)
 				if ok then draft_buffer(scratch_name("review-save-receipt"), operation_summary(nil, result)) else notify(result.message or "Save status unavailable.") end
@@ -616,11 +616,11 @@ end
 local function local_snapshot()
 	local saved_drafts = {}
 	for buf, name in pairs(drafts) do if valid(buf) then table.insert(saved_drafts, { name = name, text = text(buf), endofline = vim.bo[buf].endofline, review_command_id = vim.b[buf].nvpi_review_command_id, review_command_epoch = vim.b[buf].nvpi_review_command_epoch,
-			review_host = vim.b[buf].nvpi_review_host, review_session = vim.b[buf].nvpi_review_session }) end end
-	return { cwd = vim.fn.getcwd(), service_session = session_id, service_root = M.config.service_root,
+			review_host = vim.b[buf].nvpi_review_host, review_thread = vim.b[buf].nvpi_review_thread }) end end
+	return { cwd = vim.fn.getcwd(), service_thread = thread_id, service_root = M.config.service_root,
 		service_remote = M.config.service_remote,
 		expected_host = M.config.expected_host, owner_states = owner_states,
-		selected_cwd = selected_cwd, new_session_project = state.new_session_project, pending_settings = pending_settings, feedback = feedback,
+		selected_cwd = selected_cwd, new_thread_project = state.new_thread_project, pending_settings = pending_settings, feedback = feedback,
 		role = M.config.role,
 		host = hello and hello.hostId, saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		input_lines = valid(state.input_buf) and vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false) or { "" },
@@ -645,13 +645,13 @@ local function can_close_frontend()
 end
 ctx = { state = state, config = M.config,
 	ui = { notify = notify }, logs = { add = function(level, message, details)
-		logs.add(level, message, details, { session = session_id, host = owner_key(), host_label = current_owner_label() })
+		logs.add(level, message, details, { thread = thread_id, host = owner_key(), host_label = current_owner_label() })
 		logs.display(message, level)
 	end },
-	notices = { empty_session = "Send a message to begin." },
+	notices = { empty_thread = "Send a message to begin." },
 	buffer = { valid = valid, set_modifiable = function(buf, value) vim.bo[buf].modifiable = value end },
-	session = { setup_keymaps = function() end }, transcript = {} }
-ctx.ui.worker_messageable = function()
+	thread = { setup_keymaps = function() end }, transcript = {} }
+ctx.ui.subagent_messageable = function()
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 	return owner and owner.teamMessageable == true
 end
@@ -684,24 +684,24 @@ ctx.transcript.refresh_ui = function()
 	if sync_pending then vim.schedule(sync_pending) end
 end
 -- Pins live in host summaries, not the conversation snapshot.
-local function session_pinned()
-	if not session_id then return nil end
+local function thread_pinned()
+	if not thread_id then return nil end
 	local host = require("nvpi.service-hosts").find(M.config.expected_host)
 	for _, row in ipairs(host and host.rows or {}) do
-		if row.id == session_id then return row.pinned == true end
+		if row.id == thread_id then return row.pinned == true end
 	end
 	return false
 end
--- This session's row; with `organization`, the row that owns its project,
--- which for a worker is its orchestrator's.
-local function session_row(rows, organization)
+-- This thread's row; with `organization`, the row that owns its project,
+-- which for a subagent is its parent thread's.
+local function thread_row(rows, organization)
 	local row
 	for _, item in ipairs(rows or {}) do
-		if item.id == session_id then row = item break end
+		if item.id == thread_id then row = item break end
 	end
-	if not (organization and row and row.parentSessionId) then return row end
+	if not (organization and row and row.parentThreadId) then return row end
 	for _, item in ipairs(rows) do
-		if item.id == row.parentSessionId then return item end
+		if item.id == row.parentThreadId then return item end
 	end
 	return row
 end
@@ -711,23 +711,23 @@ ctx.ui.refused_by_coordinator = function(action)
 	notify("A project's coordinator can't be " .. action .. ".")
 	return true
 end
--- The session's project as the hub shows it; the statusline redraws when it changes.
-local function session_project_display()
-	if not session_id then return nil end
+-- The thread's project as the hub shows it; the statusline redraws when it changes.
+local function thread_project_display()
+	if not thread_id then return nil end
 	local hosts = require("nvpi.service-hosts")
 	local host = hosts.find(M.config.expected_host)
-	local row = session_row(host and host.rows, true)
+	local row = thread_row(host and host.rows, true)
 	if not row then return nil end
 	local project = hosts.project(row.projectId)
 	return project and { id = project.id, name = project.name or project.id, color = project.color, role = row.role } or { role = row.role }
 end
 local function notification_status()
-	return require("nvpi.service-hosts").notification_status(M.config.expected_host, session_id)
+	return require("nvpi.service-hosts").notification_status(M.config.expected_host, thread_id)
 end
 -- Team member names label message headers; colors tint them. Returns whether
 -- names changed, which requires rebuilding the transcript text.
 function M.update_team_members()
-	local members = hello and session_id and require("nvpi.service-hosts").team_members(hello.hostId, state.parent_session_id or session_id) or {}
+	local members = hello and thread_id and require("nvpi.service-hosts").team_members(hello.hostId, state.parent_thread_id or thread_id) or {}
 	local labels, colors = {}, {}
 	for _, member in ipairs(members) do
 		labels[member.runId] = member.slug
@@ -741,7 +741,7 @@ end
 function M.host_rows_changed(identity, desktop_changed)
 	if identity == M.config.expected_host and M.update_team_members() and state.frontend_visible then refresh(true) end
 	if identity ~= M.config.expected_host and not desktop_changed and not require("nvpi.service-hosts").is_hub(identity) then return end
-	local pinned, notifications, project = session_pinned(), notification_status(), session_project_display()
+	local pinned, notifications, project = thread_pinned(), notification_status(), thread_project_display()
 	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project) then return end
 	state.pinned, state.notification_status, state.project = pinned, notifications, project
 	if state.frontend_visible then statusline.update(ctx) end
@@ -752,38 +752,38 @@ local function update_status_state()
 	end
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 	local queue = authority and authority.queue_view and authority.queue_view.data or snapshot and snapshot.acceptedQueue
-	local initial = session_id and startup_status and startup_status.session_id == session_id and startup_status or nil
-	local defaults = initial or not session_id and startup_options and startup_options.defaults or {}
+	local initial = thread_id and startup_status and startup_status.thread_id == thread_id and startup_status or nil
+	local defaults = initial or not thread_id and startup_options and startup_options.defaults or {}
 	local conversation = snapshot and snapshot.conversation
 	local statuses = conversation and conversation.statuses or {}
 	local pi_state = owner and owner.piState or {}
-	state.session_name = pi_state.sessionName ~= "" and pi_state.sessionName or nil
-	state.session_id = session_id
-	local parent_id = owner and owner.parentSessionId
-	if owner then state.parent_session_id = parent_id end
+	state.thread_name = pi_state.sessionName ~= "" and pi_state.sessionName or nil
+	state.thread_id = thread_id
+	local parent_id = owner and owner.parentThreadId
+	if owner then state.parent_thread_id = parent_id end
 	M.update_team_members()
-	state.session_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
+	state.thread_cwd = owner and owner.interactions.runtime and owner.interactions.runtime.cwd or selected_cwd
 	state.host_name = current_owner_label()
-	state.pinned = session_pinned()
-	state.project = session_project_display()
+	state.pinned = thread_pinned()
+	state.project = thread_project_display()
 	state.connection_status = job and (hello and "connected" or "connecting") or state.finding_rex_host and "connecting" or "disconnected"
-	local status_error = owner and owner.error or not attachment and session_error or nil
+	local status_error = owner and owner.error or not attachment and thread_error or nil
 	if status_error and state.status_error ~= status_error then notify(status_error, vim.log.levels.ERROR) end
 	state.status_error = status_error
 	local terminal = owner and (owner.phase == "stopped" or owner.phase == "failed") and owner.phase
-	state.client_status = attachment and (terminal and ("session " .. terminal) or control_current() and "active"
+	state.client_status = attachment and (terminal and ("thread " .. terminal) or control_current() and "active"
 		or owner and owner.phase == "initializing" and "starting" or "view only")
-		or (session_id and ("session " .. (session_status or "unattached"):lower()) or starting and "starting" or "unstarted")
+		or (thread_id and ("thread " .. (thread_status or "unattached"):lower()) or starting and "starting" or "unstarted")
 	if action_connection and action_connection.status then state.client_status = action_connection.status:lower() end
 	if kill_pending and kill_pending.status == "stopping" then state.client_status = "stopping"
 	elseif kill_pending and kill_pending.status == "unknown" then state.client_status = "stop outcome unknown" end
-	state.can_kill_session = not kill_pending and not not can_kill_session()
+	state.can_kill_thread = not kill_pending and not not can_kill_thread()
 	require("nvpi.keymaps").update_kill({ state = state, actions = M, buffer = ctx.buffer })
 	state.access_mode = (statuses["nvpi-access-mode"] or ""):match("^Mode: (%w+)$") or defaults.accessMode
 	state.integration_mode = (statuses["nvpi-integration-mode"] or ""):match("^Integration: ([%w-]+)$") or defaults.integrationMode
 	state.notification_status = notification_status()
-	state.workspace = owner and owner.workspace or (not session_id and { localCheckout = true, cwd = selected_cwd } or nil)
-	local stats_key = state.workspace and state.workspace.id and table.concat({ tostring(session_id), tostring(current_revision()), state.workspace.id }, "/")
+	state.workspace = owner and owner.workspace or (not thread_id and { localCheckout = true, cwd = selected_cwd } or nil)
+	local stats_key = state.workspace and state.workspace.id and table.concat({ tostring(thread_id), tostring(current_revision()), state.workspace.id }, "/")
 	if stats_key ~= workspace_stats.key then
 		state.workspace_diff, workspace_stats.key, workspace_stats.due = nil, stats_key, 0
 	end
@@ -792,7 +792,7 @@ local function update_status_state()
 	state.model_id = model and model.id
 	state.thinking_level = pi_state.thinkingLevel or defaults.thinkingLevel
 	state.model_status = statuses["nvpi-model-readiness"] == "unavailable" and "unavailable"
-		or (not session_id or initial) and (defaults.modelStatus or (not startup_options and "loading" or nil)) or nil
+		or (not thread_id or initial) and (defaults.modelStatus or (not startup_options and "loading" or nil)) or nil
 	if state.model_status == "unavailable" then state.provider, state.model_id = nil, nil end
 	local context_window = defaults.contextWindow
 	if pending_settings["access.set"] then state.access_mode = pending_settings["access.set"].mode end
@@ -811,11 +811,11 @@ local function update_status_state()
 		end
 	end
 	if pending_settings["thinking.set"] then state.thinking_level = pending_settings["thinking.set"].level end
-	state.session_stats = conversation and conversation.stats or initial and initial.sessionStats
+	state.thread_stats = conversation and conversation.stats or initial and initial.threadStats
 	local partial = conversation and conversation.partialAssistant
 	state.streaming_usage = partial and not partial.interrupted and partial.message.usage or nil
-	if not session_id then
-		state.session_stats = { tokens = { input = 0, output = 0 }, cost = 0,
+	if not thread_id then
+		state.thread_stats = { tokens = { input = 0, output = 0 }, cost = 0,
 			contextUsage = { tokens = 0, contextWindow = context_window or vim.NIL } }
 	end
 	-- Retire each startup fallback once its owner value has arrived.
@@ -825,7 +825,7 @@ local function update_status_state()
 		if pi_state.model then initial.model, initial.modelStatus = nil, nil end
 		if statuses["nvpi-model-readiness"] == "unavailable" then initial.model, initial.modelStatus = nil, nil end
 		if pi_state.thinkingLevel then initial.thinkingLevel = nil end
-		if conversation and conversation.stats then initial.sessionStats = nil end
+		if conversation and conversation.stats then initial.threadStats = nil end
 	end
 	state.bash_running_count = tonumber(owner and owner.runningCommands) or 0
 	state.bash_unresolved_count = tonumber(owner and owner.unresolvedCommands) or 0
@@ -833,21 +833,21 @@ local function update_status_state()
 	for _, run in ipairs(owner and owner.subagentRuns or {}) do
 		if run.status == "running" then state.spawn_running_count = state.spawn_running_count + 1 end
 	end
-	state.session_activity = attachment and owner and owner.status or nil
+	state.thread_activity = attachment and owner and owner.status or nil
 	local initializing = attachment ~= nil and owner and owner.phase == "initializing"
 	local acquiring = attachment ~= nil and not terminal and ctx.ui.control_acquiring()
-	state.is_loading = state.finding_rex_host or job ~= nil and (not hello or session_status == "checking" or session_status == "attaching"
-		or session_status == "restoring" or initializing or acquiring)
-	local stages = { checking = "checking session", attaching = "receiving session", restoring = "starting worker" }
-	state.loading_stage = state.is_loading and (not hello and "connecting" or stages[session_status]
+	state.is_loading = state.finding_rex_host or job ~= nil and (not hello or thread_status == "checking" or thread_status == "attaching"
+		or thread_status == "restoring" or initializing or acquiring)
+	local stages = { checking = "checking thread", attaching = "receiving thread", restoring = "starting process" }
+	state.loading_stage = state.is_loading and (not hello and "connecting" or stages[thread_status]
 		or owner and owner.trust and owner.trust.state == "pending" and "waiting for trust"
-		or initializing and "initializing worker" or "acquiring control") or nil
-	state.is_agent_running = state.session_activity == "Working" or state.session_activity == "Compacting"
+		or initializing and "initializing process" or "acquiring control") or nil
+	state.is_agent_running = state.thread_activity == "Working" or state.thread_activity == "Compacting"
 	state.is_streaming = attachment ~= nil and pi_state.isStreaming == true
-	state.is_retrying = state.session_activity == "Retrying"
-	state.busy_label = state.session_activity == "Busy"
+	state.is_retrying = state.thread_activity == "Retrying"
+	state.busy_label = state.thread_activity == "Busy"
 		and (statuses["nvpi-history-revert"] == "pending" and "reverting files" or owner.busyLabel or "working") or nil
-	require("nvpi.local-activity").set("session-load", state.is_loading and state.loading_stage or nil)
+	require("nvpi.local-activity").set("thread-load", state.is_loading and state.loading_stage or nil)
 	local side_raw = statuses["nvpi-side"]
 	if side_raw ~= side_actions.status_raw then
 		side_actions.status_raw, side_actions.status = side_raw, status_data("nvpi-side")
@@ -857,7 +857,7 @@ local function update_status_state()
 	state.side_activity_label = not terminal and side and side.running
 		and (type(side_activity) == "string" and side_activity ~= "" and side_activity:gsub("[%c]", " ") or "Working") or nil
 	state.pending_user_messages = queue and queue.items or {}
-	state.submission_sending = feedback_ui.sending(feedback, session_id)
+	state.submission_sending = feedback_ui.sending(feedback, thread_id)
 	state.queue_edit_item = queue and queue.reservation and queue.reservation.itemId
 	local previous = state.pending_ui_requests
 	state.pending_ui_requests, state.active_ui_request_id = {}, nil
@@ -874,7 +874,7 @@ ctx.transcript.metadata_lines = function() return transcript.metadata_lines(ctx)
 render = function(metadata_only)
 	if frontend_leaving then return end
 	-- A pending open may detach this frontend. Finish the current state update first.
-	if pending_new_session then vim.schedule(function() sync_new_session() end) end
+	if pending_new_thread then vim.schedule(function() sync_new_thread() end) end
 	if not valid(state.transcript_buf) then return end
 	local conversation = snapshot and snapshot.conversation
 	local display_snapshot = snapshot
@@ -905,7 +905,7 @@ render = function(metadata_only)
 	local body_changed = not (metadata_only and rendered_transcript) and not vim.deep_equal(inputs, rendered_transcript)
 	local metadata_changed = not vim.deep_equal(metadata, rendered_metadata)
 	if body_changed then
-		local visible, unplaced = feedback_ui.timeline_messages(previewing and {} or feedback, session_id, display_snapshot)
+		local visible, unplaced = feedback_ui.timeline_messages(previewing and {} or feedback, thread_id, display_snapshot)
 		if #unplaced > 0 and state.unplaced_submissions ~= #unplaced then
 			notify(tostring(#unplaced) .. " unpositioned submissions (:NvpiLogs)", vim.log.levels.WARN)
 		end
@@ -932,7 +932,7 @@ render = function(metadata_only)
 	rendered_metadata = metadata
 	local side_feedback = {}
 	for _, entry in ipairs(feedback) do
-		if entry.operation == "side.prompt" and entry.sessionId == session_id then table.insert(side_feedback, entry) end
+		if entry.operation == "side.prompt" and entry.threadId == thread_id then table.insert(side_feedback, entry) end
 	end
 	local side_raw = side_actions.status_raw
 	if valid(side_buf) and (side_buf ~= rendered_side_buf or side_raw ~= rendered_side
@@ -950,7 +950,7 @@ render = function(metadata_only)
 			side_after_draft = nil
 			side_id = side.id
 		end
-		local visible = feedback_ui.side_timeline_messages(feedback, session_id, side)
+		local visible = feedback_ui.side_timeline_messages(feedback, thread_id, side)
 		side_view.render(side_buf, visible, side and side.tools, side and side.id)
 		side_view.set_title(side and side.title)
 	end
@@ -990,12 +990,12 @@ local function refresh_workspace_stats()
 	end)
 end
 local function apply_snapshot(value)
-	if value.sessionId ~= session_id then return end
+	if value.threadId ~= thread_id then return end
 	observe_authority(value, true)
 	local previous = snapshot
 	if snapshot and value.serviceEpoch == snapshot.serviceEpoch and value.sequence < snapshot.sequence then return end
 	snapshot = snapshots.merge(snapshot, value)
-	logs.worker_state(owner_key(), current_owner_label(), session_id, snapshot)
+	logs.thread_state(owner_key(), current_owner_label(), thread_id, snapshot)
 	local same_runtime = previous and previous.serviceEpoch == snapshot.serviceEpoch
 		and previous.runtimeRevision == snapshot.runtimeRevision
 	if not same_runtime then
@@ -1026,16 +1026,16 @@ local function apply_snapshot(value)
 		load_metrics.renderMs = (load_metrics.renderMs or 0) + vim.uv.hrtime() / 1e6 - render_started
 		if snapshot.phase == "ready" and snapshot.conversation.hydrated then
 			local details = vim.tbl_extend("force", {}, load_metrics, { elapsedMs = vim.uv.hrtime() / 1e6 - load_metrics.started,
-				worker = snapshot.startupTimings, messages = #snapshot.conversation.messages })
+				subagent = snapshot.startupTimings, messages = #snapshot.conversation.messages })
 			details.started = nil
-			logs.add("info", "Session loading timings", details,
-				{ session = session_id, host = owner_key(), host_label = current_owner_label(), key = "load:" .. generation .. ":" .. selection })
+			logs.add("info", "Thread loading timings", details,
+				{ thread = thread_id, host = owner_key(), host_label = current_owner_label(), key = "load:" .. generation .. ":" .. selection })
 			load_metrics = nil
 		end
 	end
 	if auto_control_selection then
 		local runtime, trust, pi_state = snapshot.interactions.runtime, snapshot.trust, snapshot.piState
-		-- First launch can block on trust before Pi publishes its session state.
+		-- First launch can block on trust before Pi publishes its thread state.
 		local trust_dialog = snapshot.phase == "initializing" and trust and trust.state == "pending"
 			and runtime and trust.cwd == runtime.cwd and trust.sessionFile == runtime.sessionFile
 			and #snapshot.interactions.pending > 0
@@ -1071,11 +1071,11 @@ refresh = function(immediate, callback)
 	refresh_timer = refresh_timer or vim.uv.new_timer()
 	refresh_timer:stop()
 	refresh_scheduled, refresh_due = true, due
-	local gen, target, selected, selected_selection = generation, attachment, session_id, selection
+	local gen, target, selected, selected_selection = generation, attachment, thread_id, selection
 	local ticket = {}
 	refresh_ticket = ticket
 	refresh_timer:start(math.ceil(delay), 0, vim.schedule_wrap(function()
-		if ticket ~= refresh_ticket or gen ~= generation or target ~= attachment or selected ~= session_id or selected_selection ~= selection then return end
+		if ticket ~= refresh_ticket or gen ~= generation or target ~= attachment or selected ~= thread_id or selected_selection ~= selection then return end
 		refresh_scheduled, refresh_due = false, nil
 		local flight, completed = {}, refresh_callbacks
 		refresh_callbacks = {}
@@ -1084,9 +1084,9 @@ refresh = function(immediate, callback)
 		request("snapshot", snapshots.query(snapshot, hello), function(ok, value)
 			if refreshing ~= flight then return end
 			refreshing = false
-			if gen == generation and target == attachment and selected == session_id and selected_selection == selection then
+			if gen == generation and target == attachment and selected == thread_id and selected_selection == selection then
 				if ok then apply_snapshot(value)
-				else cancel_new_session("Could not load session directory: " .. (value.message or "Snapshot request failed.")) end
+				else cancel_new_thread("Could not load thread directory: " .. (value.message or "Snapshot request failed.")) end
 				for _, done in ipairs(completed) do done(ok, value) end
 			end
 			if dirty then refresh() end
@@ -1115,9 +1115,9 @@ local function disconnected(reason, details, intentional)
 			vim.tbl_extend("force", { host = current_owner_label(), endpoint = M.config.service_remote or M.config.service_root or "local",
 				host_id = M.config.expected_host, service_epoch = hello and hello.serviceEpoch, connection_id = hello and hello.connectionId,
 				attachment = attachment, generation = generation }, details or {}),
-			{ session = session_id, host = owner_key(), host_label = current_owner_label(), key = "connection:" .. generation })
+			{ thread = thread_id, host = owner_key(), host_label = current_owner_label(), key = "connection:" .. generation })
 	end
-	cancel_new_session("Connection lost while loading session directory. No new frontend was opened.")
+	cancel_new_thread("Connection lost while loading thread directory. No new frontend was opened.")
 	if action_connection then
 		action_connection.disconnected()
 		action_connection.cancel()
@@ -1137,10 +1137,10 @@ local function disconnected(reason, details, intentional)
 	job, attachment, grant, authority, hello, startup_options, startup_status = nil, nil, nil, nil, nil, nil, nil
 	startup_options_context, startup_options_pending = nil, nil
 	workspace_stats.pending, workspace_stats.key, workspace_stats.due, state.workspace_diff = nil, nil, 0, nil
-	session_status, session_error, selection_intent, after_host_settled = "unattached", nil, nil, nil
+	thread_status, thread_error, selection_intent, after_host_settled = "unattached", nil, nil, nil
 	-- The server discards an unused window once its last viewer detaches.
-	if ctx.ui.window_id and session_id and not ctx.ui.window_submission and not pending_host then
-		session_id, reopen_window = nil, true
+	if ctx.ui.window_id and thread_id and not ctx.ui.window_submission and not pending_host then
+		thread_id, reopen_window = nil, true
 	end
 	feedback_ui.interrupt(feedback)
 	callbacks, outcomes, auto_control_selection, starting, resume_check = {}, {}, nil, waiting_start, nil
@@ -1151,7 +1151,7 @@ local function disconnected(reason, details, intentional)
 	reset_refresh(true, true)
 	close_approval()
 	render()
-	if reconnect_enabled and M.config.role == "conversation" then
+	if reconnect_enabled and M.config.role == "thread" then
 		reconnect_attempts = reconnect_attempts + 1
 		local ticket = {}
 		reconnect_ticket = ticket
@@ -1165,7 +1165,7 @@ end
 attach = function(id, initial)
 	if not job then return end
 	if not initial then ctx.ui.window_id = nil end
-	if pending_new_session and pending_new_session.session ~= id then cancel_new_session() end
+	if pending_new_thread and pending_new_thread.thread ~= id then cancel_new_thread() end
 	auto_control_selection = nil
 	tree.close(tree_ctx)
 	state.history_operation, state.history_send = nil, nil
@@ -1178,31 +1178,31 @@ attach = function(id, initial)
 	if not load_metrics then load_metrics = { started = vim.uv.hrtime() / 1e6 } end
 	local gen, selected = generation, selection
 	-- Reattaching to the snapshot still on screen fetches only what changed, not the full history.
-	local base = not initial and snapshot and snapshot.sessionId == id and snapshot.conversation
+	local base = not initial and snapshot and snapshot.threadId == id and snapshot.conversation
 		and hello and vim.tbl_contains(hello.capabilities, "snapshot.resume") and snapshot or nil
 	local known = base and snapshots.query(base, hello).known
 	if not known then base = nil end
-	session_status, session_error, state.control_loss_reason = "attaching", nil, nil
+	thread_status, thread_error, state.control_loss_reason = "attaching", nil, nil
 	render(true)
 	local function attached(ok, value)
 		if gen ~= generation or selected ~= selection then return end
 		if not ok then
 			fail_start("Startup attachment failed; submitted text remains in :NvpiDrafts.")
-			session_status, session_error = "unavailable", value.message .. " Use :NvpiReconnect to retry or :NvpiSessions to explicitly reopen."
+			thread_status, thread_error = "unavailable", value.message .. " Use :NvpiReconnect to retry or :NvpiThreads to explicitly reopen."
 			render()
 			return
 		end
-		session_status, session_error = nil, nil
+		thread_status, thread_error = nil, nil
 		close_approval()
 		-- The server answers a known snapshot with changed sections only, relative to base.
 		local resumed = base ~= nil and value.snapshot.conversation == nil
 		reset_refresh(false, resumed)
-		session_id, attachment, grant, snapshot, authority = id, value.attachmentId, nil, resumed and base or nil, nil
+		thread_id, attachment, grant, snapshot, authority = id, value.attachmentId, nil, resumed and base or nil, nil
 		local initial_draft = state.initial_draft
 		if initial_draft then
 			state.initial_draft = nil
 			local buf = state.input_buf
-			if id == initial_draft.session_id and buf == initial_draft.buf and valid(buf)
+			if id == initial_draft.thread_id and buf == initial_draft.buf and valid(buf)
 				and vim.api.nvim_buf_get_changedtick(buf) == initial_draft.tick and text(buf) == "" then
 				local read, lines = pcall(vim.fn.readfile, initial_draft.path, "b")
 				if read then layout.set_buffer_lines(ctx, buf, lines, true)
@@ -1214,7 +1214,7 @@ attach = function(id, initial)
 		apply_snapshot(value.snapshot)
 		local lookups, seen = {}, {}
 		for command_id, envelope in pairs(unresolved) do
-			if envelope.sessionId == id then
+			if envelope.threadId == id then
 				table.insert(lookups, { id = command_id, epoch = envelope.serviceEpoch })
 				seen[command_id] = true
 			end
@@ -1223,7 +1223,7 @@ attach = function(id, initial)
 		-- window. Recover every retained send by its original identity, even
 		-- when its admission acknowledgment already cleared `unresolved`.
 		for _, entry in ipairs(feedback) do
-			if entry.sessionId == id and entry.sent and not seen[entry.id] then
+			if entry.threadId == id and entry.sent and not seen[entry.id] then
 				table.insert(lookups, { id = entry.id, epoch = entry.serviceEpoch })
 				seen[entry.id] = true
 			end
@@ -1250,7 +1250,7 @@ attach = function(id, initial)
 		for _ = 1, 4 do lookup_next() end
 	end
 	if initial then attached(true, initial)
-	else request("attach", { sessionId = id, label = "neovim@" .. vim.fn.hostname(), known = known }, attached) end
+	else request("attach", { threadId = id, label = "neovim@" .. vim.fn.hostname(), known = known }, attached) end
 end
 do
 local check_selection
@@ -1260,25 +1260,25 @@ local function settle_host(envelope, receipt, captured, recovery)
 	pending_host, pending_host_select, after_host_settled = nil, nil, nil
 	if continuation then continuation(); return true end
 	if not receipt then
-		if session_id and not attachment then check_selection()
-		else session_status, session_error = nil, nil; render() end
+		if thread_id and not attachment then check_selection()
+		else thread_status, thread_error = nil, nil; render() end
 		return true
 	end
 	if not select_result or not same_selection(captured) then return true end
 	if receipt.result then
-		session_id = receipt.result.sessionId
-		if envelope.operation == "host.create" and startup_status then startup_status.session_id = session_id end
-		feedback_ui.bind(feedback, envelope.id, session_id)
+		thread_id = receipt.result.threadId
+		if envelope.operation == "host.create" and startup_status then startup_status.thread_id = thread_id end
+		feedback_ui.bind(feedback, envelope.id, thread_id)
 		if recovery then
 			check_selection(recovery)
 		else
 			backup()
-			attach(session_id, receipt.attachmentId and receipt or nil)
+			attach(thread_id, receipt.attachmentId and receipt or nil)
 		end
 	else
 		fail_start("Startup failed; submitted text remains in :NvpiDrafts.")
 		local message = receipt.error and receipt.error.message or "Host request failed."
-		session_status, session_error = "unavailable", message .. " Use :NvpiReconnect to retry or :NvpiSessions to explicitly reopen."
+		thread_status, thread_error = "unavailable", message .. " Use :NvpiReconnect to retry or :NvpiThreads to explicitly reopen."
 		render()
 	end
 	return true
@@ -1290,13 +1290,13 @@ local function host_operation(operation, payload)
 	local envelope = { id = uid(), serviceEpoch = hello.serviceEpoch, operation = operation, payload = payload }
 	pending_host, pending_host_select = envelope, true
 	if starting and starting.entry then starting.entry.hostRequest = envelope.id end
-	session_status, session_error = "restoring", nil
+	thread_status, thread_error = "restoring", nil
 	render()
 	vim.cmd("redraw")
 	if not backup() then
 		pending_host, pending_host_select = nil, nil
-		session_status, session_error = "unavailable", "Startup was not sent because local recovery could not be saved."
-		fail_start(session_error)
+		thread_status, thread_error = "unavailable", "Startup was not sent because local recovery could not be saved."
+		fail_start(thread_error)
 		render()
 		return
 	end
@@ -1309,13 +1309,13 @@ local function host_operation(operation, payload)
 		local outcome = ok and receipt or { id = envelope.id, status = (refused or receipt.delivery == "not_sent") and "failed" or "unknown", error = receipt }
 		record_command(outcome, envelope, true)
 		if refused and pending_host == envelope and same_selection(captured) then
-			pending_host, pending_host_select, state.new_session_project = nil, nil, nil
+			pending_host, pending_host_select, state.new_thread_project = nil, nil, nil
 			local submission = ctx.ui.window_submission
 			if submission then
 				submission.refused, submission.status, submission.sent = true, "Not sent", false
 				ctx.ui.window_submission, unresolved[submission.id] = nil, nil
 			end
-			notify(receipt.message .. ". The conversation starts without a project." .. (submission and " Send your message again." or ""), vim.log.levels.WARN)
+			notify(receipt.message .. ". The thread starts without a project." .. (submission and " Send your message again." or ""), vim.log.levels.WARN)
 			local without_project = vim.deepcopy(payload)
 			without_project.projectId = nil
 			return host_operation(operation, without_project)
@@ -1323,67 +1323,67 @@ local function host_operation(operation, payload)
 		if settle_host(envelope, outcome, captured) then return end
 		if pending_host == envelope and same_selection(captured) then
 			fail_start("Startup did not complete; submitted text remains in :NvpiDrafts. Inspect :NvpiHostRequest before retrying.")
-			session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :NvpiHostRequest."
+			thread_status, thread_error = "unavailable", "Host request outcome unresolved. Inspect :NvpiHostRequest."
 			render()
 		end
 	end)
 end
 ctx.ui.create_payload = function(provisional)
-	local project = ctx.ui.startable_project(state.new_session_project)
+	local project = ctx.ui.startable_project(state.new_thread_project)
 	if project and not vim.tbl_contains(hello.capabilities or {}, "projects") then
-		notify("This host does not support projects; the conversation starts without one.", vim.log.levels.WARN)
+		notify("This host does not support projects; the thread starts without one.", vim.log.levels.WARN)
 		project = nil
 	end
-	state.new_session_project = project
+	state.new_thread_project = project
 	return { cwd = selected_cwd, provisional = provisional, projectId = project }
 end
 ctx.ui.open_window = function()
-	if session_id or pending_host or not selected_cwd or not hello or not job then return end
+	if thread_id or pending_host or not selected_cwd or not hello or not job then return end
 	if not vim.tbl_contains(hello.capabilities or {}, "window.open") or not vim.tbl_contains(hello.capabilities or {}, "window.submit") then
-		notify("This server needs an upgrade to start conversation windows eagerly.", vim.log.levels.WARN); return
+		notify("This server needs an upgrade to start thread windows eagerly.", vim.log.levels.WARN); return
 	end
 	host_operation("host.create", ctx.ui.create_payload(true))
 end
 check_selection = function(intent)
 	local captured, continuation = stamp(), after_host_settled
-	session_status, session_error = "checking", nil
+	thread_status, thread_error = "checking", nil
 	render()
-	return request("sessions", {}, function(ok, value)
+	return request("threads", {}, function(ok, value)
 		-- Settlement may already have started a fresh check for this selection.
-		if not same_selection(captured) or session_status ~= "checking" or continuation ~= after_host_settled then return end
+		if not same_selection(captured) or thread_status ~= "checking" or continuation ~= after_host_settled then return end
 		if not ok then
-			session_status, session_error = "unavailable", value.message .. " Use :NvpiReconnect to retry."
+			thread_status, thread_error = "unavailable", value.message .. " Use :NvpiReconnect to retry."
 		else
 			local row
-			for _, entry in ipairs(value.sessions or {}) do if entry.id == session_id then row = entry; break end end
+			for _, entry in ipairs(value.threads or {}) do if entry.id == thread_id then row = entry; break end end
 			if row and not row.archived and not row.deleted then
-				if row.parentSessionId and not row.live then attach(session_id); return end
+				if row.parentThreadId and not row.live then attach(thread_id); return end
 				if row.live then
 					-- An active attachment keeps its grant across startup phases. A stopped
-					-- owner can be replaced before the next worker advances the revision.
+					-- owner can be replaced before the next subagent advances the revision.
 					local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 					if not attachment or not owner or owner.serviceEpoch ~= hello.serviceEpoch
 						or current_revision() ~= row.live.runtimeRevision or owner.phase == "stopped" or owner.phase == "failed" then
-						attach(session_id); return
+						attach(thread_id); return
 					end
-					session_status = nil
+					thread_status = nil
 					render()
 					refresh(true)
 					return
 				end
 				if pending_host then
-					session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :NvpiHostRequest."
+					thread_status, thread_error = "unavailable", "Host request outcome unresolved. Inspect :NvpiHostRequest."
 					render()
 					return
 				else
-					if intent == "resume" then host_operation("host.resume", { sessionId = session_id }); return end
+					if intent == "resume" then host_operation("host.resume", { threadId = thread_id }); return end
 					if intent == "recover" and row.stopReason == "service_shutdown" and vim.tbl_contains(hello.capabilities, "host.recover") then
-						host_operation("host.recover", { sessionId = session_id }); return
+						host_operation("host.recover", { threadId = thread_id }); return
 					end
 				end
 			end
-			session_status = not row and "unavailable" or row.archived and "archived" or row.deleted and "deleted" or "Stopped"
-			session_error = "Session " .. session_status .. ". Use :NvpiSessions to inspect or explicitly reopen it."
+			thread_status = not row and "unavailable" or row.archived and "archived" or row.deleted and "deleted" or "Stopped"
+			thread_error = "Thread " .. thread_status .. ". Use :NvpiThreads to inspect or explicitly reopen it."
 		end
 		render()
 	end)
@@ -1395,11 +1395,11 @@ local function recover_host(intent)
 		-- A receipt can settle via lookup or its original delivery. Only continue B's current view.
 		after_host_settled = function()
 			if not same_selection(captured) then return end
-			if session_id then check_selection(intent)
-			else session_status, session_error = nil, nil; render() end
+			if thread_id then check_selection(intent)
+			else thread_status, thread_error = nil, nil; render() end
 		end
 	end
-	session_status, session_error = "checking", nil
+	thread_status, thread_error = "checking", nil
 	render()
 	request("host.status", { serviceEpoch = envelope.serviceEpoch, commandId = envelope.id }, function(ok, receipt)
 		if pending_host ~= envelope then return end
@@ -1409,13 +1409,13 @@ local function recover_host(intent)
 		end
 		if not same_selection(captured) then return end
 		if not ok or receipt.status ~= "accepted" then
-			fail_start("Session creation could not be confirmed; submitted text remains in :NvpiDrafts. Inspect :NvpiHostRequest before retrying.")
+			fail_start("Thread creation could not be confirmed; submitted text remains in :NvpiDrafts. Inspect :NvpiHostRequest before retrying.")
 			notify("Host request outcome unresolved. Inspect :NvpiHostRequest before creating or resuming.", vim.log.levels.WARN)
 		end
-		if not pending_host_select and session_id then
+		if not pending_host_select and thread_id then
 			check_selection() -- An unresolved host request only blocks mutations.
 		else
-			session_status, session_error = "unavailable", "Host request outcome unresolved. Inspect :NvpiHostRequest."
+			thread_status, thread_error = "unavailable", "Host request outcome unresolved. Inspect :NvpiHostRequest."
 			render()
 		end
 	end)
@@ -1425,7 +1425,7 @@ local function open_selection()
 	local intent = selection_intent
 	selection_intent = nil
 	if recover_host(intent) then return true end
-	if not session_id then return false end
+	if not thread_id then return false end
 	check_selection(intent)
 	return true
 end
@@ -1464,7 +1464,7 @@ connect = function(automatic)
 	if job then notify("Already connected."); return end
 	reconnect_enabled, reconnect_ticket = true, nil
 	if automatic then
-		-- Reconnect can acquire unclaimed control but never replays prompts or restores sessions.
+		-- Reconnect can acquire unclaimed control but never replays prompts or restores threads.
 		selection_intent = nil
 		fail_start("Connection lost during startup; submitted text remains in :NvpiDrafts. Submit it explicitly after reconnecting.")
 	end
@@ -1482,14 +1482,14 @@ connect = function(automatic)
 		disconnect_entry = disconnect_entry or logs.get("connection:" .. gen)
 		if disconnect_entry then
 			logs.add(disconnect_entry.level, disconnect_entry.message, vim.tbl_extend("force", disconnect_entry.details, details),
-				{ session = disconnect_entry.session, host = disconnect_entry.host, host_label = disconnect_entry.host_label, key = disconnect_entry.key })
+				{ thread = disconnect_entry.thread, host = disconnect_entry.host, host_label = disconnect_entry.host_label, key = disconnect_entry.key })
 		end
 	end
 	local function record(value, frame)
 		if gen ~= generation then return end
 		if value.type == "hello" then
 			local result = value.result
-			if type(result) ~= "table" or result.version ~= 1
+			if type(result) ~= "table" or result.version ~= 2
 				or type(result.hostId) ~= "string" or type(result.capabilities) ~= "table"
 				or not vim.tbl_contains(result.capabilities, "snapshot") or not vim.tbl_contains(result.capabilities, "updates")
 				or (M.config.service_remote and result.transport ~= "ws") then
@@ -1515,16 +1515,16 @@ connect = function(automatic)
 			if value.success == false and not (pending and (pending.method == "command" or pending.method == "host.command" or pending.method == "window.open" or pending.method == "window.submit")) then
 				-- Reads admitted just before a handoff can still race the transition.
 				local transition = pending and pending.background
-					and (value.error.code == "session_unavailable" or value.error.code == "stale_runtime")
+					and (value.error.code == "thread_unavailable" or value.error.code == "stale_runtime")
 				local report = pending and (pending.quiet or transition) and log or notify
 				local message = value.error.code .. ": " .. value.error.message
-				if value.error.code == "stale_runtime" then message = "Action " .. action_name(pending and pending.method or "Session request") .. " not completed. Reason: " .. failure_reason(value.error) end
+				if value.error.code == "stale_runtime" then message = "Action " .. action_name(pending and pending.method or "Thread request") .. " not completed. Reason: " .. failure_reason(value.error) end
 				report(message, vim.log.levels.WARN)
 			end
 			if value.success and pending and pending.method == "command.status" then record_command(value.result) end
 			if pending then pending.callback(value.success, value.success and value.result or value.error) end
 		elseif value.type == "update" then
-			if not attachment or value.update.sessionId ~= session_id then return end
+			if not attachment or value.update.threadId ~= thread_id then return end
 			local close = value.update.closeFrontend
 			if close and close.attachmentId == attachment and hello and value.update.serviceEpoch == hello.serviceEpoch then
 				if backup() and can_close_frontend() then
@@ -1546,7 +1546,7 @@ connect = function(automatic)
 				if outcome_current(outcome, receipt) then outcome.callback(receipt) end
 			end
 			if authority_updated and value.update.owner then
-				logs.worker_state(owner_key(), current_owner_label(), session_id, value.update.owner)
+				logs.thread_state(owner_key(), current_owner_label(), thread_id, value.update.owner)
 				-- Snapshots can overtake queued updates. Only accepted authority may
 				-- revoke local callbacks before the coalesced read.
 				if grant and not control_current() then
@@ -1592,7 +1592,7 @@ connect = function(automatic)
 				or change and not streaming and change.type ~= "status" and change.type ~= "widget"
 			refresh(not not immediate)
 		elseif value.type == "control_lost" then
-			if value.sessionId == session_id and hello and value.serviceEpoch == hello.serviceEpoch
+			if value.threadId == thread_id and hello and value.serviceEpoch == hello.serviceEpoch
 				and value.attachmentId == attachment and (not grant or value.grantId == grant.grantId) then
 				grant = nil
 				control_loss_generation = control_loss_generation + 1
@@ -1634,10 +1634,10 @@ end
 close_bridge = function(reason, intentional)
 	local old = job
 	disconnected(reason, nil, intentional)
-	if old then vim.fn.jobstop(old) end -- Only the relay, never a Pi worker.
+	if old then vim.fn.jobstop(old) end -- Only the relay, never a Pi subagent.
 end
 function M.detach(reason)
-	cancel_new_session()
+	cancel_new_thread()
 	action_connection.cancel()
 	fail_start("Startup cancelled; submitted text remains in :NvpiDrafts.")
 	close_bridge(type(reason) == "string" and reason or nil, true)
@@ -1657,7 +1657,7 @@ function M.host_disabled(identity, target, reason)
 end
 local function detach_selection()
 	-- Keep delivery callbacks alive; only their original selection may act.
-	cancel_new_session()
+	cancel_new_thread()
 	action_connection.cancel()
 	fail_start("Startup cancelled; submitted text remains in :NvpiDrafts.")
 	request("detach", {})
@@ -1672,15 +1672,15 @@ local function detach_selection()
 	startup_options, startup_status, startup_options_context, startup_options_pending = nil, nil, nil, nil
 	workspace_stats.pending, workspace_stats.key, workspace_stats.due, state.workspace_diff = nil, nil, 0, nil
 	kill_pending, resume_check = nil, nil
-	session_status, session_error, after_host_settled = nil, nil, nil
+	thread_status, thread_error, after_host_settled = nil, nil, nil
 	reset_refresh(false)
 end
 function M.select_owner(target, id, resume, cwd, project_id)
-	assert(M.config.role == "conversation", "Only conversation frontends can select a host")
+	assert(M.config.role == "thread", "Only thread frontends can select a host")
 	local host_changed = target.expected_host ~= M.config.expected_host or target.service_root ~= M.config.service_root
 		or target.service_remote ~= M.config.service_remote
-	local settings = not host_changed and (not session_id or ctx.ui.window_id) and not id and pending_settings or {}
-	local switching = host_changed or id ~= session_id or cwd ~= nil or resume
+	local settings = not host_changed and (not thread_id or ctx.ui.window_id) and not id and pending_settings or {}
+	local switching = host_changed or id ~= thread_id or cwd ~= nil or resume
 	if switching then
 		if not backup() then return end
 		side_view.hide()
@@ -1700,9 +1700,9 @@ function M.select_owner(target, id, resume, cwd, project_id)
 		local saved = owner_states[owner_key()] or {}
 		unresolved, feedback = saved.unresolved or {}, saved.feedback or {}
 		pending_host, pending_host_select = saved.pending_host, false
-		state.parent_session_id = nil
-		session_id, selected_cwd, selection_intent = id, cwd, resume and "resume" or nil
-		state.new_session_project = project_id
+		state.parent_thread_id = nil
+		thread_id, selected_cwd, selection_intent = id, cwd, resume and "resume" or nil
+		state.new_thread_project = project_id
 		snapshot, pending_settings = nil, settings
 		if host_changed then hello = nil end
 		load_metrics = { started = vim.uv.hrtime() / 1e6, reusedBridge = not host_changed and job ~= nil }
@@ -1722,29 +1722,29 @@ function M.select_owner(target, id, resume, cwd, project_id)
 		end
 	end
 	if not job then connect()
-	elseif hello and not attachment and session_status ~= "checking" and session_status ~= "attaching"
+	elseif hello and not attachment and thread_status ~= "checking" and thread_status ~= "attaching"
 		and not open_selection() then ctx.ui.open_window() end
 end
 -- Resume into the existing view without clearing its drafts or changing selection.
-function M.resume_selected(expected_pid, expected_host, expected_session)
-	if M.config.role ~= "conversation" or vim.uv.os_getpid() ~= expected_pid
+function M.resume_selected(expected_pid, expected_host, expected_thread)
+	if M.config.role ~= "thread" or vim.uv.os_getpid() ~= expected_pid
 		or type(expected_host) ~= "string" or M.config.expected_host ~= expected_host
-		or type(expected_session) ~= "string" or session_id ~= expected_session then
-		return nil, "Frontend changed; select the session again"
+		or type(expected_thread) ~= "string" or thread_id ~= expected_thread then
+		return nil, "Frontend changed; select the thread again"
 	end
-	if (job and not hello) or resume_check or session_status == "checking" or session_status == "attaching"
-		or session_status == "restoring" then
+	if (job and not hello) or resume_check or thread_status == "checking" or thread_status == "attaching"
+		or thread_status == "restoring" then
 		return nil, "Frontend is busy; try again", "busy"
 	end
 	if pending_host then return nil, "Frontend has an unresolved host request; inspect :NvpiHostRequest first" end
 	if job then
 		if check_selection("resume") then return true end
-		return nil, "Could not check the session; try again"
+		return nil, "Could not check the thread; try again"
 	end
 	selection_intent = "resume"
 	if connect() then return true end
 	selection_intent = nil
-	return nil, "Could not connect to the session; try again"
+	return nil, "Could not connect to the thread; try again"
 end
 function M.show_host_request()
 	if not pending_host then notify("No unresolved host request."); return end
@@ -1756,7 +1756,7 @@ function M.show_host_request()
 			record_command(receipt, envelope)
 			if settle_host(envelope, receipt, captured, "attach") then return end
 		end
-		vim.ui.select({ "Allow a new host request", "Keep protected" }, { prompt = "Existing request may already have created/resumed a session; review its outcome first." }, function(choice)
+		vim.ui.select({ "Allow a new host request", "Keep protected" }, { prompt = "Existing request may already have created/resumed a thread; review its outcome first." }, function(choice)
 			if choice == "Allow a new host request" and captured.generation == generation then settle_host(envelope) end
 		end)
 	end)
@@ -1764,7 +1764,7 @@ end
 end
 function M.pick_hosts()
 	local hosts = require("nvpi.service-hosts")
-	if M.config.role ~= "conversation" then hosts.picker(); return end
+	if M.config.role ~= "thread" then hosts.picker(); return end
 	local captured = stamp()
 	hosts.picker(function(host)
 		if not same_selection(captured) then return end
@@ -1775,7 +1775,7 @@ function M.pick_hosts()
 end
 acquire_control = function(takeover, captured)
 	if not same_context(captured) or captured.controller ~= (current_controller() and current_controller().grantId) then
-		notify("Attachment/controller changed; request control again for this session."); return
+		notify("Attachment/controller changed; request control again for this thread."); return
 	end
 	ctx.ui.control_acquisition = captured
 	local function settle()
@@ -1794,7 +1794,7 @@ acquire_control = function(takeover, captured)
 		refresh(true, function(synced)
 			if not synced or not same_context(captured) then failed("Control synchronization failed."); return end
 			local controller = current_controller()
-			if not controller or controller.attachmentId ~= attachment then failed("Session control changed during acquisition."); return end
+			if not controller or controller.attachmentId ~= attachment then failed("Thread control changed during acquisition."); return end
 			local loss_generation = control_loss_generation
 			request("grant", {}, function(found, value)
 				local owner = current_controller()
@@ -1813,9 +1813,9 @@ acquire_control = function(takeover, captured)
 	end)
 end
 ctx.ui.take_control = function()
-	if not job or not snapshot or not attachment then notify("Attach to a live session first."); return end
+	if not job or not snapshot or not attachment then notify("Attach to a live thread first."); return end
 	if control_current() then return end
-	if state.parent_session_id and not ctx.ui.worker_messageable() then return notify("This worker cannot receive messages right now.") end
+	if state.parent_thread_id and not ctx.ui.subagent_messageable() then return notify("This subagent cannot receive messages right now.") end
 	local captured = stamp()
 	local controller = current_controller()
 	if controller then
@@ -1845,7 +1845,7 @@ advance_start = function()
 		fail_start("Startup failed; submitted text and unapplied settings remain local in :NvpiDrafts."); return
 	end
 	if start.context and not current(start.context) then
-		fail_start("Startup context changed; submitted text remains in :NvpiDrafts. Review the session before resending."); return
+		fail_start("Startup context changed; submitted text remains in :NvpiDrafts. Review the thread before resending."); return
 	end
 	if not control_current() then
 		local controller = current_controller()
@@ -1886,9 +1886,9 @@ end
 ctx.ui.submit_window = function(original)
 	if ctx.ui.window_submission then notify("First message delivery is pending; input remains local. Inspect :NvpiLogs before resubmitting."); return end
 	local id, create_id = uid(), ctx.ui.window_id
-	local envelope = { id = id, operation = "prompt.submit", payload = { text = original }, sessionId = session_id,
+	local envelope = { id = id, operation = "prompt.submit", payload = { text = original }, threadId = thread_id,
 		serviceEpoch = hello.serviceEpoch, runtimeRevision = current_revision() }
-	local entry = feedback_ui.add(feedback, id, "prompt.submit", envelope.payload, session_id, hello.serviceEpoch, current_revision(), snapshot)
+	local entry = feedback_ui.add(feedback, id, "prompt.submit", envelope.payload, thread_id, hello.serviceEpoch, current_revision(), snapshot)
 	entry.hostRequest, entry.status, entry.sent = create_id, "Sending", true
 	ctx.ui.window_submission, unresolved[id] = entry, envelope
 	local input_buf = text(state.input_buf) == original and state.input_buf or nil
@@ -1905,7 +1905,7 @@ ctx.ui.submit_window = function(original)
 	request("window.submit", { id = id, serviceEpoch = hello.serviceEpoch, createId = create_id,
 		text = original, settings = object_payload(settings) }, function(ok, receipt)
 		if entry.refused then receipt.delivery = "not_sent" end
-		if ok then envelope.sessionId = receipt.sessionId; entry.sessionId = receipt.sessionId end
+		if ok then envelope.threadId = receipt.threadId; entry.threadId = receipt.threadId end
 		record_command(ok and receipt or { id = id, status = receipt.delivery == "not_sent" and "failed" or "unknown", error = receipt }, envelope, true)
 		feedback_ui.receipt(feedback, id, ok, receipt)
 		if ok and (receipt.status == "accepted" or receipt.status == "completed")
@@ -1948,14 +1948,14 @@ ctx.ui.resume_history_send = function()
 end
 function M.submit_prompt(original)
 	original = original or text(state.input_buf)
-	-- A worker's prompt reaches only that worker, as an ordinary user message.
-	if state.parent_session_id then
+	-- A subagent's prompt reaches only that subagent, as an ordinary user message.
+	if state.parent_thread_id then
 		if vim.trim(original) == "" then return end
-		if not ctx.ui.worker_messageable() then return notify("This worker cannot receive messages right now; draft kept in the input.") end
-		if not control_current() then return notify("Use :NvpiControl before messaging this worker.") end
+		if not ctx.ui.subagent_messageable() then return notify("This subagent cannot receive messages right now; draft kept in the input.") end
+		if not control_current() then return notify("Use :NvpiControl before messaging this subagent.") end
 		local buf, captured = state.input_buf, stamp()
 		local tick = valid(buf) and vim.api.nvim_buf_get_changedtick(buf)
-		command("team.message", { id = session_id, message = original }, function(ok)
+		command("team.message", { id = thread_id, message = original }, function(ok)
 			if ok and current(captured) and valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick and text(buf) == original then
 				layout.set_buffer_lines(ctx, buf, { "" }, true)
 				vim.bo[buf].modified = false
@@ -1983,13 +1983,13 @@ function M.submit_prompt(original)
 	-- A runtime change defers history reload until the turn settles; the service
 	-- still queues prompts during the running turn, so only idle sends need history.
 	local conversation = snapshot and snapshot.conversation
-	if session_id and (not snapshot or snapshot.phase ~= "ready"
+	if thread_id and (not snapshot or snapshot.phase ~= "ready"
 		or not (conversation.hydrated or conversation.execution and conversation.execution.running)
 		or snapshot.runtimeRevision ~= current_revision()) then
-		notify("Session is not ready; input remains local."); return
+		notify("Thread is not ready; input remains local."); return
 	end
-	if starting then notify("Session startup is already pending; input remains local."); return end
-	if not session_id then
+	if starting then notify("Thread startup is already pending; input remains local."); return end
+	if not thread_id then
 		if not hello or not job then notify("Connect to a host before submitting."); return end
 		if not selected_cwd then notify("Choose a directory with :NvpiCd before submitting."); return end
 		if pending_host then notify("Host request unresolved; inspect :NvpiHostRequest before submitting."); return end
@@ -1999,14 +1999,14 @@ function M.submit_prompt(original)
 	elseif next(pending_settings) then
 		if not control_current() then notify("Use :NvpiControl before applying pending settings and submitting."); return end
 	else submit_input(original); return end
-	if not session_id then
+	if not thread_id then
 		-- Preserve the displayed selection across allocation and partial snapshots.
 		startup_status = { accessMode = state.access_mode, integrationMode = state.integration_mode,
 			model = state.model_id and { provider = state.provider, id = state.model_id },
-			modelStatus = state.model_status, thinkingLevel = state.thinking_level, sessionStats = state.session_stats }
+			modelStatus = state.model_status, thinkingLevel = state.thinking_level, threadStats = state.thread_stats }
 	end
-	local entry = feedback_ui.add(feedback, uid(), "prompt.submit", { text = original }, session_id, hello.serviceEpoch, current_revision(), snapshot)
-	entry.status = "Creating session"
+	local entry = feedback_ui.add(feedback, uid(), "prompt.submit", { text = original }, thread_id, hello.serviceEpoch, current_revision(), snapshot)
+	entry.status = "Creating thread"
 	starting = { input = original, entry = entry }
 	if text(state.input_buf) == original then
 		layout.set_buffer_lines(ctx, state.input_buf, { "" }, true)
@@ -2016,15 +2016,15 @@ function M.submit_prompt(original)
 	transcript.scroll_to_bottom_unless_focused(ctx)
 	vim.cmd("redraw")
 	if not backup() then fail_start("Startup was not sent because local recovery could not be saved."); return end
-	if not session_id then host_operation("host.create", ctx.ui.create_payload()) else advance_start() end
+	if not thread_id then host_operation("host.create", ctx.ui.create_payload()) else advance_start() end
 end
 function M.abort() command("turn.abort", {}) end
 function M.retry_turn() command("prompt.submit", { text = "/retry" }) end
 function M.manage_schedules() command("prompt.submit", { text = "/schedules" }) end
-function M.rename_session()
+function M.rename_thread()
 	if ctx.ui.refused_by_coordinator("renamed") then return end
 	local captured = stamp()
-	vim.ui.input({ prompt = "Session name: " }, function(title) if title then command("session.rename", { title = title }, nil, captured) end end)
+	vim.ui.input({ prompt = "Thread name: " }, function(title) if title then command("thread.rename", { title = title }, nil, captured) end end)
 end
 function M.pick_queue()
 	if not snapshot then return end
@@ -2086,10 +2086,10 @@ local function dialog_preview(value, lines, label)
 	local data = dialog_description(value)
 	if not data then fields(lines, { text = value }, { { "text", label } }); return end
 	local origin = type(data.provenance) == "table" and data.provenance or {}
-	if origin.workerId then
-		fields(lines, { worker = origin.workerId, assignment = origin.assignmentId,
+	if origin.subagentId then
+		fields(lines, { subagent = origin.subagentId, assignment = origin.assignmentId,
 			workspace = origin.workspaceId or "(none)", request = origin.requestId },
-			{ { "worker", "Worker" }, { "assignment", "Assignment" }, { "workspace", "Workspace" }, { "request", "Request ID" } })
+			{ { "subagent", "Subagent" }, { "assignment", "Assignment" }, { "workspace", "Workspace" }, { "request", "Request ID" } })
 	end
 	fields(lines, data, { { "title", "Title" }, { "prompt", "Prompt" }, { "tool", "Tool" },
 		{ "request", "Request" }, { "summary", "Summary" }, { "path", "Access scope" },
@@ -2155,9 +2155,9 @@ local function open_pending(item)
 		expires = remaining and (vim.uv.now() + remaining) or nil }
 	state.active_ui_request_id = id
 	local description = dialog_description(request_data.title)
-	state.pending_ui_requests[id].side = description and description.sideConversationId ~= nil
+	state.pending_ui_requests[id].side = description and description.sideChatId ~= nil
 	if state.pending_ui_requests[id].side then
-		if not ctx.session.open_side() then close_approval(); return end
+		if not ctx.thread.open_side() then close_approval(); return end
 	else
 		side_view.hide()
 	end
@@ -2200,7 +2200,7 @@ end
 function M.show_pending_request()
 	if not snapshot then return end
 	if control_current() then
-		if not dialogs_ready() then notify("Waiting for the current session state."); refresh(); return end
+		if not dialogs_ready() then notify("Waiting for the current thread state."); refresh(); return end
 		if approval_request then
 			pending_picker.focus(ctx)
 			return
@@ -2245,75 +2245,75 @@ function M.show_offers()
 		end)
 	end)
 end
-function M.pick_session()
+function M.pick_thread()
 	require("nvpi.service-hosts").history_picker()
 end
-local function new_session_cwd()
+local function new_thread_cwd()
 	local cwd
-	if session_id then
-		-- New conversations must not inherit another session's task worktree.
+	if thread_id then
+		-- New threads must not inherit another thread's task worktree.
 		cwd = snapshot and snapshot.workspace and snapshot.workspace.directory
 	else
 		cwd = selected_cwd
 	end
 	if type(cwd) == "string" and cwd ~= "" then return cwd end
 end
-sync_new_session = function()
-	local pending = pending_new_session
+sync_new_thread = function()
+	local pending = pending_new_thread
 	if not pending then return end
 	-- Attachment startup changes the attachment/selection stamps, but keeps this target.
-	if pending.generation ~= generation or pending.session ~= session_id then cancel_new_session(); return end
+	if pending.generation ~= generation or pending.thread ~= thread_id then cancel_new_thread(); return end
 	local failure = snapshot and (snapshot.error
-		or (snapshot.phase == "failed" or snapshot.phase == "stopped" or snapshot.phase == "stopping") and "Session is " .. snapshot.phase)
-		or not attachment and session_error
-	if failure then cancel_new_session("Could not load session directory: " .. failure); return end
-	local cwd = new_session_cwd()
+		or (snapshot.phase == "failed" or snapshot.phase == "stopped" or snapshot.phase == "stopping") and "Thread is " .. snapshot.phase)
+		or not attachment and thread_error
+	if failure then cancel_new_thread("Could not load thread directory: " .. failure); return end
+	local cwd = new_thread_cwd()
 	if not cwd then return end
-	cancel_new_session()
+	cancel_new_thread()
 	pending.open(cwd)
 end
-local function session_project(rows)
-	local row = session_row(rows, true)
+local function thread_project(rows)
+	local row = thread_row(rows, true)
 	if row then return row.projectId end
-	return state.new_session_project
+	return state.new_thread_project
 end
-local function with_new_session_cwd(open_in_project)
-	if pending_new_session then return end
+local function with_new_thread_cwd(open_in_project)
+	if pending_new_thread then return end
 	local function open(cwd)
-		if not session_id then return open_in_project(cwd, state.new_session_project) end
+		if not thread_id then return open_in_project(cwd, state.new_thread_project) end
 		if not hello or not job then
 			local host = require("nvpi.service-hosts").find(M.config.expected_host)
-			return open_in_project(cwd, session_project(host and host.rows))
+			return open_in_project(cwd, thread_project(host and host.rows))
 		end
 		local captured = stamp()
-		request("sessions", {}, function(ok, result)
+		request("threads", {}, function(ok, result)
 			if not same_selection(captured) then return end
-			if ok then open_in_project(cwd, session_project(result.sessions))
+			if ok then open_in_project(cwd, thread_project(result.threads))
 			else notify(result.message, vim.log.levels.WARN) end
 		end)
 	end
-	local cwd = new_session_cwd()
+	local cwd = new_thread_cwd()
 	if cwd then open(cwd); return end
-	if not session_id then notify("Choose a directory with :NvpiCd first."); return end
-	if not job then notify("Connect to the session host before loading its directory."); return end
-	local pending = { open = open, generation = generation, session = session_id, timer = vim.uv.new_timer() }
-	pending_new_session = pending
-	sync_new_session()
-	if pending_new_session ~= pending then return end
-	notify("Loading session directory...")
+	if not thread_id then notify("Choose a directory with :NvpiCd first."); return end
+	if not job then notify("Connect to the thread host before loading its directory."); return end
+	local pending = { open = open, generation = generation, thread = thread_id, timer = vim.uv.new_timer() }
+	pending_new_thread = pending
+	sync_new_thread()
+	if pending_new_thread ~= pending then return end
+	notify("Loading thread directory...")
 	pending.timer:start(15000, 0, vim.schedule_wrap(function()
-		if pending_new_session == pending then
-			cancel_new_session("Timed out loading session directory. No new frontend was opened; try again after the session is ready.")
+		if pending_new_thread == pending then
+			cancel_new_thread("Timed out loading thread directory. No new frontend was opened; try again after the thread is ready.")
 		end
 	end))
 	refresh(true)
 end
 function M.restart()
-	if not session_id then notify("Connection ready; no conversation worker exists yet."); return end
-	local captured, label = stamp(), "Restart conversation worker"
+	if not thread_id then notify("Connection ready; no thread process exists yet."); return end
+	local captured, label = stamp(), "Restart thread process"
 	vim.ui.select({ label, "Cancel" }, { prompt = label .. " using the running server build? Active work is interrupted; history/workspaces and recovery text remain." }, function(choice)
 		if choice ~= label then return end
-		command("session.restart", { confirmed = true }, function(ok, result)
+		command("thread.restart", { confirmed = true }, function(ok, result)
 			if not ok or (result.status ~= "accepted" and result.status ~= "completed") then return end
 			captured.restart_revision = captured.revision
 			auto_control_selection = captured
@@ -2326,34 +2326,34 @@ function M.detach_frontend()
 	vim.cmd("qall!")
 end
 function M.close_unstarted(expected_pid)
-	if expected_pid ~= vim.uv.os_getpid() or M.config.role ~= "conversation" then return false, "Frontend changed; select the action again" end
-	if session_id then return false, "Frontend now has a session; select the action again" end
+	if expected_pid ~= vim.uv.os_getpid() or M.config.role ~= "thread" then return false, "Frontend changed; select the action again" end
+	if thread_id then return false, "Frontend now has a thread; select the action again" end
 	if not can_close_frontend() then return false, "Save unrelated modified buffers before closing the frontend" end
 	if not backup() then return false, "Could not preserve local drafts; frontend left open" end
 	-- Reply to the overview before exiting, and recheck after yielding to input.
 	vim.schedule(function()
-		if session_id then notify("Frontend now has a session; select the action again."); return end
+		if thread_id then notify("Frontend now has a thread; select the action again."); return end
 		M.detach_frontend()
 	end)
 	return true
 end
-local function kill_session(confirmed, on_stopped)
+local function kill_thread(confirmed, on_stopped)
 	if kill_pending then notify("Stop already pending; no duplicate request sent."); return end
-	if not can_kill_session() then notify("Stop requires control of a started, live session (:NvpiControl). Use Detach for a new frontend."); return end
+	if not can_kill_thread() then notify("Stop requires control of a started, live thread (:NvpiControl). Use Detach for a new frontend."); return end
 	if not on_stopped and not can_close_frontend() then return end
-	local captured, label = stamp(), "Stop session"
+	local captured, label = stamp(), "Stop thread"
 	kill_pending = captured
 	captured.status = "confirming"
 	local function stop(choice)
 		if kill_pending ~= captured then return end
-		if choice ~= label or not current(captured) or not can_kill_session() or not on_stopped and not can_close_frontend() then
+		if choice ~= label or not current(captured) or not can_kill_thread() or not on_stopped and not can_close_frontend() then
 			kill_pending = nil
 			render()
 			return
 		end
 		captured.status = "stopping"
 		render()
-		local sent = command("session.kill", { confirmed = true }, function(ok, result)
+		local sent = command("thread.kill", { confirmed = true }, function(ok, result)
 			if kill_pending ~= captured or not same_selection(captured) or ok then return end
 			if result.delivery == "not_sent" then kill_pending = nil
 			else
@@ -2372,74 +2372,74 @@ local function kill_session(confirmed, on_stopped)
 				end
 			else render() end
 		end)
-		if sent then notify("Stopping session...")
+		if sent then notify("Stopping thread...")
 		else kill_pending = nil; render() end
 	end
 	if confirmed then stop(label)
-	else vim.ui.select({ label, "Cancel" }, { prompt = "Stop session and close its controller?" }, stop) end
+	else vim.ui.select({ label, "Cancel" }, { prompt = "Stop thread and close its controller?" }, stop) end
 end
-function M.controls_session(entry)
+function M.controls_thread(entry)
 	return control_current() and hello and hello.hostId == entry.host_id and hello.serviceEpoch == entry.service_epoch
-		and session_id == entry.session_id and entry.controller and entry.controller.attachmentId == attachment
+		and thread_id == entry.thread_id and entry.controller and entry.controller.attachmentId == attachment
 		and entry.controller.grantId == grant.grantId
 end
-function M.kill_session()
-	kill_session(false)
+function M.kill_thread()
+	kill_thread(false)
 end
 ctx.ui.startable_project = function(id)
 	local project, problem = require("nvpi.service-hosts").startable_project(id)
-	if problem then notify(problem .. "; the conversation starts without a project.", vim.log.levels.WARN) end
+	if problem then notify(problem .. "; the thread starts without a project.", vim.log.levels.WARN) end
 	return project
 end
 -- A coordinator's own directory is not where its threads work, so ask like the lists do.
 ctx.ui.new_coordinator_thread = function()
-	if not (session_id and state.project and state.project.role == "coordinator" and state.project.id) then return false end
-	require("nvpi.service-hosts").new_conversation(state.project.id)
+	if not (thread_id and state.project and state.project.role == "coordinator" and state.project.id) then return false end
+	require("nvpi.service-hosts").new_thread(state.project.id)
 	return true
 end
-function M.new_session()
-	if M.config.role ~= "conversation" then return require("nvpi.service-hosts").new_conversation() end
+function M.new_thread()
+	if M.config.role ~= "thread" then return require("nvpi.service-hosts").new_thread() end
 	if ctx.ui.new_coordinator_thread() then return end
-	with_new_session_cwd(function(cwd, project_id)
+	with_new_thread_cwd(function(cwd, project_id)
 		local captured = stamp()
 		local function open() M.select_owner(M.config, nil, false, cwd, project_id) end
-		-- Unused, eagerly allocated windows do not have a conversation to leave.
-		if not session_id or ctx.ui.window_id and not ctx.ui.window_submission then open(); return end
+		-- Unused, eagerly allocated windows do not have a thread to leave.
+		if not thread_id or ctx.ui.window_id and not ctx.ui.window_submission then open(); return end
 		local choices = { "Detach and start new", "Cancel" }
-		if can_kill_session() then table.insert(choices, 1, "Stop and start new") end
-		vim.ui.select(choices, { prompt = "Start a new conversation (Stop ends the current session):" }, function(choice)
+		if can_kill_thread() then table.insert(choices, 1, "Stop and start new") end
+		vim.ui.select(choices, { prompt = "Start a new thread (Stop ends the current thread):" }, function(choice)
 			if not same_selection(captured) then return end
 			if choice == "Stop and start new" then
-				if backup() then kill_session(true, open) end
+				if backup() then kill_thread(true, open) end
 			elseif choice == "Detach and start new" then open() end
 		end)
 	end)
 end
 do
--- This session's row in its host's summaries, or nil with a notice.
+-- This thread's row in its host's summaries, or nil with a notice.
 local function project_row(action)
-	if not session_id then return notify("Wait for the session to be created first", vim.log.levels.WARN) end
-	if state.parent_session_id then return notify(action .. " on the orchestrator session.") end
+	if not thread_id then return notify("Wait for the thread to be created first", vim.log.levels.WARN) end
+	if state.parent_thread_id then return notify(action .. " on the parent thread.") end
 	local host = require("nvpi.service-hosts").find(M.config.expected_host)
-	local row = session_row(host and host.rows)
-	if not row then notify("Session is not in the host summary yet", vim.log.levels.WARN) end
+	local row = thread_row(host and host.rows)
+	if not row then notify("Thread is not in the host summary yet", vim.log.levels.WARN) end
 	return row
 end
 function M.move_to_project()
 	local row = project_row("Change the project")
 	if not row then return end
 	if ctx.ui.refused_by_coordinator("moved to another project") then return end
-	require("nvpi.projects").move({ host_id = M.config.expected_host, session_id = session_id, project_id = row.projectId })
+	require("nvpi.projects").move({ host_id = M.config.expected_host, thread_id = thread_id, project_id = row.projectId })
 end
-function M.pick_project_session()
+function M.pick_project_thread()
 	local host = require("nvpi.service-hosts").find(M.config.expected_host)
 	require("nvpi.service-hosts").history_picker(nil, { all_hosts = true,
-		project_id = session_project(host and host.rows) or require("nvpi.project-layout").NONE })
+		project_id = thread_project(host and host.rows) or require("nvpi.project-layout").NONE })
 end
 function M.open_project()
 	local host = require("nvpi.service-hosts").find(M.config.expected_host)
-	local project_id = session_project(host and host.rows)
-	if not project_id then return notify("This session has no project.") end
+	local project_id = thread_project(host and host.rows)
+	if not project_id then return notify("This thread has no project.") end
 	if state.project and state.project.role == "coordinator" then return notify("This is the project's coordinator.") end
 	local ok, err = require("nvpi.service-hosts").open_project(project_id)
 	if not ok then notify(err) end
@@ -2448,18 +2448,18 @@ function M.report_to_project()
 	local row = project_row("Report")
 	if not row then return end
 	if ctx.ui.refused_by_coordinator("reported") then return end
-	if not row.projectId then return notify("This session has no project to report to.") end
-	require("nvpi.projects").report_thread(M.config.expected_host, session_id)
+	if not row.projectId then return notify("This thread has no project to report to.") end
+	require("nvpi.projects").report_thread(M.config.expected_host, thread_id)
 end
 end
 function M.change_cwd(path)
 	if not hello or not job then notify("Connect to a host before choosing its directory."); return end
-	-- No conversation to leave: nothing submitted, and the session (if any) is an
+	-- No thread to leave: nothing submitted, and the thread (if any) is an
 	-- unused window, possibly still allocating or attaching.
 	local function unused_frontend()
 		if ctx.ui.window_submission or starting then return false end
 		if pending_host then return pending_host.operation == "host.create" and pending_host.payload.provisional == true end
-		return not session_id or ctx.ui.window_id ~= nil
+		return not thread_id or ctx.ui.window_id ~= nil
 	end
 	local captured, epoch, host, connection = stamp(), hello.serviceEpoch, hello.hostId, job
 	-- Loading a new frontend changes its selection; that must not cancel the choice.
@@ -2472,11 +2472,11 @@ function M.change_cwd(path)
 		local function open() M.select_owner(M.config, nil, false, cwd, project_id) end
 		if unused_frontend() then open(); return end
 		local choices = { "Detach and switch", "Open in a new tab", "Cancel" }
-		if can_kill_session() then table.insert(choices, 1, "Stop and switch") end
-		vim.ui.select(choices, { prompt = "Change directory: " .. (state.session_cwd or new_session_cwd() or "Unknown") .. " -> " .. cwd }, function(choice)
+		if can_kill_thread() then table.insert(choices, 1, "Stop and switch") end
+		vim.ui.select(choices, { prompt = "Change directory: " .. (state.thread_cwd or new_thread_cwd() or "Unknown") .. " -> " .. cwd }, function(choice)
 			if not selection_current() then return end
 			if choice == "Stop and switch" then
-				if backup() then kill_session(true, open) end
+				if backup() then kill_thread(true, open) end
 			elseif choice == "Detach and switch" then open()
 			elseif choice == "Open in a new tab" then
 				local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id))
@@ -2484,10 +2484,10 @@ function M.change_cwd(path)
 			end
 		end)
 	end
-	request("sessions", {}, function(ok, result)
+	request("threads", {}, function(ok, result)
 		if not selection_current() then return end
 		if not ok then return notify(result.message, vim.log.levels.WARN) end
-		local project_id = session_project(result.sessions)
+		local project_id = thread_project(result.threads)
 		if path then
 			request("host.directories", { serviceEpoch = epoch, path = path, offset = 0 }, function(valid, page)
 				if not selection_current() then return end
@@ -2498,30 +2498,30 @@ function M.change_cwd(path)
 		end
 		local directories = require("nvpi.directory-history")
 		directories.owner_input({ label = current_owner_label(), key = host,
-			current = selection_current, default = directories.default_cwd(result.sessions, project_id),
+			current = selection_current, default = directories.default_cwd(result.threads, project_id),
 			request = function(query, callback)
 				request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
 			end }, function(cwd) switch(cwd, project_id) end)
 	end)
 end
 function M.quit()
-	if not session_id then return M.detach_frontend() end
+	if not thread_id then return M.detach_frontend() end
 	local captured = stamp()
-	local can_stop = can_kill_session()
+	local can_stop = can_kill_thread()
 	local choices = can_stop and { "Detach", "Stop", "Cancel" } or { "Detach", "Cancel" }
-	local prompt = can_stop and "Close frontend (Stop ends the session):" or "Close frontend:"
+	local prompt = can_stop and "Close frontend (Stop ends the thread):" or "Close frontend:"
 	vim.ui.select(choices, { prompt = prompt }, function(choice)
 		if choice == "Stop" then
 			action_connection.run(function()
-				if not same_selection(captured) then notify("Session changed; choose the action again."); return end
-				kill_session(true)
+				if not same_selection(captured) then notify("Thread changed; choose the action again."); return end
+				kill_thread(true)
 			end)
 		elseif choice == "Detach" then M.detach_frontend() end
 	end)
 end
-function M.new_session_window()
+function M.new_thread_window()
 	if ctx.ui.new_coordinator_thread() then return end
-	with_new_session_cwd(function(cwd, project_id)
+	with_new_thread_cwd(function(cwd, project_id)
 		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id))
 		if not opened then notify(err) end
 	end)
@@ -2529,14 +2529,14 @@ end
 local function owner_read(kind, callback, captured)
 	captured = captured or stamp()
 	if not snapshot then return end
-	request("session.read", { kind = kind, runtimeRevision = captured.revision }, function(ok, result)
+	request("thread.read", { kind = kind, runtimeRevision = captured.revision }, function(ok, result)
 		if ok and same_context(captured) then callback(result.data, captured) end
 	end)
 end
 local function setting(operation, payload, captured, integration)
-	if starting then notify("Wait for session startup before changing settings."); return end
+	if starting then notify("Wait for thread startup before changing settings."); return end
 	if ctx.ui.window_submission then notify("Wait for first message acceptance before changing settings."); return end
-	if ctx.ui.window_id or not session_id or next(pending_settings) then
+	if ctx.ui.window_id or not thread_id or next(pending_settings) then
 		if captured and not same_selection(captured) then return end
 		pending_settings[operation] = payload
 		if integration then pending_settings["integration.set"] = { mode = integration } end
@@ -2559,12 +2559,12 @@ function M.set_mode_preset(access, integration)
 end
 local function pick_setting(operation, values, label)
 	local captured = stamp()
-	vim.ui.select(values, { prompt = label .. (session_id and not ctx.ui.window_id and "" or " (pending)") }, function(value)
+	vim.ui.select(values, { prompt = label .. (thread_id and not ctx.ui.window_id and "" or " (pending)") }, function(value)
 		if value then setting(operation, { mode = value }, captured) end
 	end)
 end
 local function cycle_setting(operation, values, value)
-	if session_id and not ctx.ui.window_id and not next(pending_settings) then
+	if thread_id and not ctx.ui.window_id and not next(pending_settings) then
 		command(operation:gsub("%.set$", ".cycle"), { modes = values }); return
 	end
 	local index = 0
@@ -2625,11 +2625,11 @@ host_options = function(callback, force)
 	end)
 end
 function M.refresh_options()
-	if session_id and not ctx.ui.window_id then notify("Options refresh is for new windows; existing conversations read their own runtime."); return end
+	if thread_id and not ctx.ui.window_id then notify("Options refresh is for new windows; existing threads read their own runtime."); return end
 	host_options(function(data) if data then notify("Host options refreshed.") end end, true)
 end
 function M.pick_model()
-	local read = (not session_id or ctx.ui.window_id and snapshot and snapshot.phase ~= "ready") and host_options or function(callback) owner_read("models", callback) end
+	local read = (not thread_id or ctx.ui.window_id and snapshot and snapshot.phase ~= "ready") and host_options or function(callback) owner_read("models", callback) end
 	read(function(data, captured)
 		if not data then return end
 		if #data.models == 0 then notify("Pi found no available models on this host.", vim.log.levels.WARN); return end
@@ -2639,7 +2639,7 @@ function M.pick_model()
 	end)
 end
 function M.pick_thinking()
-	if not session_id or ctx.ui.window_id then
+	if not thread_id or ctx.ui.window_id then
 		host_options(function(data, captured)
 			if not data then return end
 			local pending = pending_settings["model.set"]
@@ -2664,23 +2664,23 @@ function M.pick_thinking()
 	end)
 end
 local function submit_draft(operation, buf, captured, submitted, submitted_tick)
-	local conversation_id = operation == "side.prompt" and side_id or nil
+	local chat_id = operation == "side.prompt" and side_id or nil
 	submitted = submitted or text(buf)
 	submitted_tick = submitted_tick or vim.api.nvim_buf_get_changedtick(buf)
 	if vim.trim(submitted) == "" then return end
 	local function completed(receipt)
 		if operation ~= "side.prompt" or receipt.status == "accepted" then return end
 		side_prompt_pending = nil
-		if receipt.status == "completed" and current(captured) and buf == side_input_buf and side_id == conversation_id then
+		if receipt.status == "completed" and current(captured) and buf == side_input_buf and side_id == chat_id then
 			side_draft_saved = ""
 			if vim.api.nvim_buf_get_changedtick(buf) == submitted_tick then
 				layout.set_buffer_lines(ctx, buf, { "" }, true)
 				vim.bo[buf].modified = false
 			end
 		end
-		if (receipt.status == "completed" or receipt.status == "failed") and current(captured) and buf == side_input_buf and side_id == conversation_id then save_side_draft() end
+		if (receipt.status == "completed" or receipt.status == "failed") and current(captured) and buf == side_input_buf and side_id == chat_id then save_side_draft() end
 	end
-	local id = command(operation, { text = submitted, id = conversation_id }, function(ok, receipt)
+	local id = command(operation, { text = submitted, id = chat_id }, function(ok, receipt)
 		if ok then completed(receipt)
 		elseif operation == "side.prompt" and receipt.delivery == "not_sent" then side_prompt_pending = nil end
 	end, captured, completed, { input_buf = buf })
@@ -2696,20 +2696,20 @@ end
 function M.follow_up() native_draft("followUp.submit") end
 function M.handoff()
 	if ctx.ui.refused_by_coordinator("handed off") then return end
-	if not snapshot or not attachment then notify("Attach to a live session first."); return end
+	if not snapshot or not attachment then notify("Attach to a live thread first."); return end
 	if not control_current() then notify("Viewer: use :NvpiControl first.", vim.log.levels.WARN); return end
 	local captured = stamp()
 	local function submit(instructions)
-		command("session.handoff", { instructions = instructions }, function(ok, result)
+		command("thread.handoff", { instructions = instructions }, function(ok, result)
 			if not ok then notify(result.message or "Could not start handoff.", vim.log.levels.WARN) end
 		end, captured, function(receipt)
-			if receipt.status == "completed" and receipt.result and receipt.result.sessionId then
-				M.select_owner(M.config, receipt.result.sessionId, true)
+			if receipt.status == "completed" and receipt.result and receipt.result.threadId then
+				M.select_owner(M.config, receipt.result.threadId, true)
 			end
 		end)
 	end
 	local default, custom = "Handoff", "Handoff with instructions"
-	vim.ui.select({ default, custom, "Cancel" }, { prompt = "Hand off to a new session?", nvpi_select_layout = "compact" }, function(choice)
+	vim.ui.select({ default, custom, "Cancel" }, { prompt = "Hand off to a new thread?", nvpi_select_layout = "compact" }, function(choice)
 		if choice == default then
 			submit("")
 		elseif choice == custom then
@@ -2757,7 +2757,7 @@ save_side_draft = function(after, skip_save)
 	if not pending.id then side_draft_pending, side_after_draft = nil, nil end
 end
 -- RPC prompts open immediately; only the public action goes through reconnect gating.
-ctx.session.open_side = function()
+ctx.thread.open_side = function()
 	if not valid(side_buf) or not valid(side_input_buf) or not same_context(side_context)
 		or side_context.token ~= (grant and grant.token) then
 		side_view.hide()
@@ -2779,7 +2779,7 @@ ctx.session.open_side = function()
 				notify("Stale editor/dialog; its text remains a local draft.", vim.log.levels.WARN); return
 			end
 			local side = status_data("nvpi-side")
-			if side and side.running then notify("The side conversation is working. Wait or use :NvpiSideAbort."); return end
+			if side and side.running then notify("The side chat is working. Wait or use :NvpiSideAbort."); return end
 			if side_prompt_pending or side_after_draft or side_actions.pending then notify("Wait for the pending side action to finish."); return end
 			local submitted, tick = text(input), vim.api.nvim_buf_get_changedtick(input)
 			if vim.trim(submitted) == "" then return end
@@ -2799,7 +2799,7 @@ ctx.session.open_side = function()
 		for _, buf in ipairs({ side_buf, side_input_buf }) do
 			resource.bind(buf)
 			require("nvpi.markdown-render").prepare_buffer(buf, { latex = buf == side_buf })
-			vim.keymap.set("n", "<leader>cn", M.new_side, { buffer = buf, desc = "New side conversation" })
+			vim.keymap.set("n", "<leader>cn", M.new_side, { buffer = buf, desc = "New side chat" })
 			vim.keymap.set("n", "<leader>s", M.pick_side, { buffer = buf, desc = "Pick side chat" })
 		end
 	end
@@ -2811,14 +2811,14 @@ end
 local function side_allowed()
 	if state.project and state.project.role == "coordinator" then notify("A project's coordinator has no side chat."); return false end
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
-	if session_id and owner and not owner.provisional then return true end
+	if thread_id and owner and not owner.provisional then return true end
 	notify("Side chat is available after the first main message.")
 	return false
 end
 function M.side_prompt()
 	if not side_allowed() then return end
 	command("side.open", {})
-	ctx.session.open_side()
+	ctx.thread.open_side()
 end
 function M.toggle_side()
 	if side_view.contains_window(vim.api.nvim_get_current_win()) then
@@ -2852,7 +2852,7 @@ function side_actions.move(id)
 			local function finished(receipt)
 				if receipt.status == "accepted" then return end
 				unlock()
-				if receipt.status == "completed" and current(captured) then ctx.session.open_side() end
+				if receipt.status == "completed" and current(captured) then ctx.thread.open_side() end
 			end
 			local sent = command(id and "side.select" or "side.reset", { id = id, fromId = from_id, abort = abort }, function(ok, receipt)
 				if ok then finished(receipt) else unlock() end
@@ -2892,31 +2892,31 @@ function M.abort_side()
 	if side then command("side.abort", { id = side.id }) end
 end
 function M.pick_jobs()
-	if not snapshot or not attachment then notify("Attach to a session first."); return end
+	if not snapshot or not attachment then notify("Attach to a thread first."); return end
 	local captured = stamp()
 	require("nvpi.bash-jobs").open({ state = state, resources = owner_resources(), notify = notify,
 		current = function() return current(captured) end,
 		command = function(operation, payload, accepted, terminal) return command(operation, payload, accepted, captured, terminal) end })
 end
 function M.open_member(id)
-	if not hello then return notify("Connect to the session host first.") end
-	local ok, err = require("nvpi.service-hosts").open({ host_id = hello.hostId, session_id = id }, false)
+	if not hello then return notify("Connect to the thread host first.") end
+	local ok, err = require("nvpi.service-hosts").open({ host_id = hello.hostId, thread_id = id }, false)
 	if not ok then notify(err) end
 end
 function M.show_team(run)
-	if not attachment or not snapshot then notify("Attach to a session first."); return end
+	if not attachment or not snapshot then notify("Attach to a thread first."); return end
 	local host = require("nvpi.service-hosts")
-	local members = host.team_members(hello.hostId, state.parent_session_id or session_id)
+	local members = host.team_members(hello.hostId, state.parent_thread_id or thread_id)
 	require("nvpi.team").open({ members = members, resources = owner_resources(), ui = { notify = notify },
-		orchestrator_id = state.parent_session_id or session_id, current_id = session_id,
+		parent_id = state.parent_thread_id or thread_id, current_id = thread_id,
 		open = function(id)
-			local ok, err = require("nvpi.service-hosts").open({ host_id = hello.hostId, session_id = id }, false)
+			local ok, err = require("nvpi.service-hosts").open({ host_id = hello.hostId, thread_id = id }, false)
 			if not ok then notify(err) end
-		end }, run and run.runId or state.parent_session_id and session_id)
+		end }, run and run.runId or state.parent_thread_id and thread_id)
 end
 function M.pick_spawn(run_id)
-	if state.parent_session_id then return M.open_member(state.parent_session_id) end
-	if not snapshot or not attachment then notify("Attach to a session first."); return end
+	if state.parent_thread_id then return M.open_member(state.parent_thread_id) end
+	if not snapshot or not attachment then notify("Attach to a thread first."); return end
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 	local captured = stamp()
 	local function run_label(run)
@@ -2925,9 +2925,9 @@ function M.pick_spawn(run_id)
 	end
 	local function pick_actions(run)
 		if not run or not same_context(captured) then return end
-		vim.ui.select({ "Open session", "Team board", "Join", "Stop" }, { prompt = run_label(run) }, function(action)
+		vim.ui.select({ "Open thread", "Team board", "Join", "Stop" }, { prompt = run_label(run) }, function(action)
 			if not same_context(captured) then return end
-			if action == "Open session" then M.open_member(run.runId)
+			if action == "Open thread" then M.open_member(run.runId)
 			elseif action == "Team board" then M.show_team(run)
 			elseif action == "Join" or action == "Stop" then
 				command(action == "Join" and "spawn.join" or "spawn.stop", { id = run.runId }, nil, captured)
@@ -2939,13 +2939,13 @@ function M.pick_spawn(run_id)
 		for _, run in ipairs(runs) do
 			if run.runId == run_id then pick_actions(run); return end
 		end
-		notify("Worker is no longer in this session's team (" .. run_id:sub(-4) .. ").", vim.log.levels.WARN)
+		notify("Subagent is no longer in this thread's team (" .. run_id:sub(-4) .. ").", vim.log.levels.WARN)
 		return
 	end
-	vim.ui.select(runs, { prompt = "Workers", format_item = run_label }, pick_actions)
+	vim.ui.select(runs, { prompt = "Subagents", format_item = run_label }, pick_actions)
 end
 function M.toggle_notifications()
-	local ok, err = require("nvpi.service-hosts").toggle_notifications(M.config.expected_host, session_id)
+	local ok, err = require("nvpi.service-hosts").toggle_notifications(M.config.expected_host, thread_id)
 	if not ok then notify(err, vim.log.levels.WARN) end
 end
 function M.retitle()
@@ -2953,16 +2953,16 @@ function M.retitle()
 	command("title.generate", {})
 end
 function M.toggle_pin()
-	if state.parent_session_id then return notify("Pin the orchestrator session instead.") end
+	if state.parent_thread_id then return notify("Pin the parent thread instead.") end
 	local identity = M.config.expected_host
-	if not identity or not session_id then notify("Session has no host identity yet", vim.log.levels.WARN); return end
+	if not identity or not thread_id then notify("Thread has no host identity yet", vim.log.levels.WARN); return end
 	local hosts = require("nvpi.service-hosts")
 	local host = hosts.find(identity)
-	local row = session_row(host and host.rows)
-	if host and host.connected and not row then notify("Session is not in the host summary yet", vim.log.levels.WARN); return end
+	local row = thread_row(host and host.rows)
+	if host and host.connected and not row then notify("Thread is not in the host summary yet", vim.log.levels.WARN); return end
 	local pinned = not (row and row.pinned)
-	local ok, err = hosts.organize({ action = "pin", pinned = pinned }, { host_id = identity, session_id = session_id }, function()
-		notify(pinned and "Session pinned" or "Session unpinned")
+	local ok, err = hosts.organize({ action = "pin", pinned = pinned }, { host_id = identity, thread_id = thread_id }, function()
+		notify(pinned and "Thread pinned" or "Thread unpinned")
 	end)
 	if not ok then notify(err, vim.log.levels.WARN) end
 end
@@ -3032,12 +3032,12 @@ tree_ctx.tree = {
 	end,
 	read = function(done, since)
 		if not job or not attachment or not snapshot then
-			notify("Connect and attach to a live session to view its history.", vim.log.levels.WARN)
+			notify("Connect and attach to a live thread to view its history.", vim.log.levels.WARN)
 			done(nil); return
 		end
 		local captured = stamp()
 		local kind = vim.tbl_contains(hello.capabilities or {}, "history.treeEntries") and "treeEntries" or "entries"
-		request("session.read", { kind = kind, runtimeRevision = captured.revision, since = since }, function(ok, result)
+		request("thread.read", { kind = kind, runtimeRevision = captured.revision, since = since }, function(ok, result)
 			if not tree_ctx.tree.cache_current(captured) then done(nil); return end
 			if not ok then
 				local missing_cursor = since and type(result.message) == "string" and result.message:find("Entry not found:", 1, true) ~= nil
@@ -3070,11 +3070,11 @@ tree_ctx.tree = {
 	end,
 	fork = function(id, captured)
 		history_command("history.fork", { entryId = id }, captured, function(result)
-			if not result.sessionId then return end
+			if not result.threadId then return end
 			local path
 			local function failed(err)
 				if path then vim.uv.fs_unlink(path) end
-				notify((err or "Could not open fork") .. "\nFork saved; select it in :NvpiSessions.", vim.log.levels.ERROR)
+				notify((err or "Could not open fork") .. "\nFork saved; select it in :NvpiThreads.", vim.log.levels.ERROR)
 			end
 			if result.editorText ~= nil then
 				-- mkstemp creates the file with mode 0600.
@@ -3088,15 +3088,15 @@ tree_ctx.tree = {
 				end
 			end
 			local opened, err = mux.launch_service(M.config.launcher, M.config,
-				result.sessionId, nil, nil, { initial_draft_file = path, on_error = failed })
+				result.threadId, nil, nil, { initial_draft_file = path, on_error = failed })
 			if not opened then failed(err) end
 		end)
 	end,
 	clone = function(id, captured)
 		history_command("history.clone", { entryId = id }, captured, function(result)
-			if not result.sessionId then return end
-			local opened, err = mux.launch_service(M.config.launcher, M.config, result.sessionId)
-			if not opened then notify((err or "Could not open clone") .. "\nClone saved; select it in :NvpiSessions.", vim.log.levels.ERROR) end
+			if not result.threadId then return end
+			local opened, err = mux.launch_service(M.config.launcher, M.config, result.threadId)
+			if not opened then notify((err or "Could not open clone") .. "\nClone saved; select it in :NvpiThreads.", vim.log.levels.ERROR) end
 		end)
 	end,
 	delete = function(id, captured, position)
@@ -3117,14 +3117,14 @@ end
 function M.command_context_current(captured)
 	if not captured or not job then return false end
 	if captured.host_discovery then
-		return hello and not session_id and not attachment and same_selection(captured)
+		return hello and not thread_id and not attachment and same_selection(captured)
 			and captured.epoch == hello.serviceEpoch and captured.cwd == selected_cwd
 	end
 	return attachment and same_context(captured) and captured.epoch == snapshot.serviceEpoch
 end
--- Read the attached runtime every time; no host/session command list is reused.
+-- Read the attached runtime every time; no host/thread command list is reused.
 function M.get_commands(callback)
-	if not session_id and job and hello then
+	if not thread_id and job and hello then
 		if not vim.tbl_contains(hello.capabilities or {}, "host.options") then callback({}, "Host command discovery is unavailable."); return end
 		local captured = stamp()
 		captured.token, captured.controller = nil, nil
@@ -3137,17 +3137,17 @@ function M.get_commands(callback)
 		return
 	end
 	if not job or not attachment or not snapshot then
-		callback({}, "Attach to a live session to discover its slash commands.")
+		callback({}, "Attach to a live thread to discover its slash commands.")
 		return
 	end
 	local captured = stamp()
 	captured.token, captured.controller = nil, nil -- Completion metadata is read-only.
-	request("session.read", { kind = "commands", runtimeRevision = captured.revision }, function(ok, result)
+	request("thread.read", { kind = "commands", runtimeRevision = captured.revision }, function(ok, result)
 		if not M.command_context_current(captured) then
 			callback({})
 			return
 		end
-		if not ok then callback({}, result.message or "Could not read session commands"); return end
+		if not ok then callback({}, result.message or "Could not read thread commands"); return end
 		callback(result.data.commands or {}, nil, captured)
 	end)
 end
@@ -3166,7 +3166,7 @@ function M.pick_command()
 		}, function(choice)
 			if not choice then return end
 			if not M.command_context_current(captured) then
-				notify("Session context changed; select a command again.", vim.log.levels.WARN)
+				notify("Thread context changed; select a command again.", vim.log.levels.WARN)
 				return
 			end
 			M.show_input()
@@ -3257,9 +3257,9 @@ function M.restart_console()
 		-- restart must not reopen auxiliary buffers as recovered splits.
 		value.drafts = nil
 		if ctx.ui.window_id and not ctx.ui.window_submission then
-			-- The old unused worker is released on exit; restart the window with a
+			-- The old unused subagent is released on exit; restart the window with a
 			-- fresh allocation while retaining its input and selected settings.
-			value.service_session, value.pending_host, value.pending_host_select = nil, nil, nil
+			value.service_thread, value.pending_host, value.pending_host_select = nil, nil, nil
 		end
 		local ok, err = pcall(function()
 			assert(vim.fn.writefile({ vim.json.encode(value) }, path) == 0, "Could not write restart handoff")
@@ -3289,7 +3289,7 @@ function M.show_logs()
 	for _, entry in ipairs(feedback) do
 		record_command(entry.receipt or { id = entry.id, status = entry.sent and "unknown" or entry.error and "failed" or "pending", error = entry.error and { message = entry.error } }, entry)
 	end
-	logs.show({ host = owner_key(), host_label = current_owner_label(), session = session_id })
+	logs.show({ host = owner_key(), host_label = current_owner_label(), thread = thread_id })
 end
 function M.restore_status_footer() statusline.update(ctx) end
 function M.on_transcript_rendered(buf)
@@ -3302,12 +3302,12 @@ function M.setup(config)
 	assert(not M.config.service_remote or not M.config.service_root, "Remote attachment cannot use a local root")
 	assert(not M.config.service_remote or (M.config.service_remote:match("^https?://[^/?#@%s]+/?$")
 		and not M.config.service_remote:find("[%c\\]")), "Remote endpoint must be an HTTPS origin without user info, path, query or fragment")
-	assert(vim.tbl_contains({ "conversation", "overview", "sidebar" }, M.config.role), "Invalid frontend role")
+	assert(vim.tbl_contains({ "thread", "overview", "sidebar" }, M.config.role), "Invalid frontend role")
 	ctx.config, tree_ctx.config = M.config, M.config
 	-- Local activity changes the shared status; redraw the footer and republish the icon.
 	local scheduled = false
 	require("nvpi.local-activity").on_change(function()
-		if scheduled or M.config.role ~= "conversation" then return end
+		if scheduled or M.config.role ~= "thread" then return end
 		scheduled = true
 		vim.schedule(function()
 			scheduled = false
@@ -3317,17 +3317,17 @@ function M.setup(config)
 	end)
 end
 local function follow_resumed_selection()
-	if not session_id or pending_host or not frontend_focused or session_status == "checking" or session_status == "attaching" then return end
-	local stopped = snapshot and not snapshot.parentSessionId and (snapshot.phase == "stopped" or snapshot.phase == "failed")
+	if not thread_id or pending_host or not frontend_focused or thread_status == "checking" or thread_status == "attaching" then return end
+	local stopped = snapshot and not snapshot.parentThreadId and (snapshot.phase == "stopped" or snapshot.phase == "failed")
 	if job and hello and (not attachment or stopped) and not resume_check then
 		local captured = stamp()
 		resume_check = captured
-		request("sessions", {}, function(ok, result)
+		request("threads", {}, function(ok, result)
 			if resume_check == captured then resume_check = nil end
-			if not ok or pending_host or session_status == "checking" or not same_selection(captured) then return end
-			for _, row in ipairs(result.sessions or {}) do
-				if row.id == session_id and row.live and not row.archived and not row.deleted then
-					attach(session_id); return
+			if not ok or pending_host or thread_status == "checking" or not same_selection(captured) then return end
+			for _, row in ipairs(result.threads or {}) do
+				if row.id == thread_id and row.live and not row.archived and not row.deleted then
+					attach(thread_id); return
 				end
 			end
 		end)
@@ -3335,18 +3335,18 @@ local function follow_resumed_selection()
 end
 function M.open(restore)
 	if frontend_leaving then return end
-	if restore then state.new_session_project = restore.new_session_project
-	else state.new_session_project = vim.env.NVPI_INITIAL_PROJECT end
+	if restore then state.new_thread_project = restore.new_thread_project
+	else state.new_thread_project = vim.env.NVPI_INITIAL_PROJECT end
 	local initial_draft_file = vim.env.NVPI_INITIAL_DRAFT_FILE
 	vim.env.NVPI_INITIAL_PROJECT, vim.env.NVPI_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
 	vim.api.nvim_create_user_command("NvpiUpdate", require("nvpi.service-hosts").update_all,
 		{ desc = "Update enabled nvpi hosts that are not current" })
-	if M.config.role ~= "conversation" then
+	if M.config.role ~= "thread" then
 		publish_attachment()
 		local hosts = require("nvpi.service-hosts")
-		for name, fn in pairs({ NvpiHosts = M.pick_hosts, NvpiSessions = M.pick_session, NvpiNew = function() hosts.new_conversation() end,
+		for name, fn in pairs({ NvpiHosts = M.pick_hosts, NvpiThreads = M.pick_thread, NvpiNew = function() hosts.new_thread() end,
 			NvpiManagement = hosts.management_operations, NvpiSavedOperations = hosts.saved_operations, NvpiRestart = M.restart_console }) do
 			vim.api.nvim_create_user_command(name, fn, {})
 		end
@@ -3358,7 +3358,7 @@ function M.open(restore)
 		assert(restore.expected_host or restore.service_remote == M.config.service_remote,
 			"Restart target differs from explicit attachment; refusing to restore execution identities")
 		if restore.expected_host then M.config.service_remote = restore.service_remote end
-		session_id, pending_host = restore.service_session, restore.pending_host
+		thread_id, pending_host = restore.service_thread, restore.pending_host
 		selection_intent = "recover"
 		pending_host_select = restore.pending_host_select == true
 		unresolved = restore.unresolved or {}
@@ -3371,10 +3371,10 @@ function M.open(restore)
 		M.config.expected_host = restore.expected_host
 		owner_states = restore.owner_states or {}
 	else
-		session_id = vim.env.NVPI_SERVICE_SESSION
-		selection_intent = session_id and "resume" or nil
+		thread_id = vim.env.NVPI_SERVICE_THREAD
+		selection_intent = thread_id and "resume" or nil
 	end
-	ctx.session.setup_keymaps = function()
+	ctx.thread.setup_keymaps = function()
 		local actions = setmetatable({ open_transcript_item = M.open_transcript_item }, { __index = M })
 		require("nvpi.keymaps").setup({ state = state, actions = actions, buffer = ctx.buffer,
 			ui = { notify = notify }, transcript = { open_item_under_cursor = M.open_transcript_item } })
@@ -3427,23 +3427,23 @@ function M.open(restore)
 	end
 	-- Resolve saved owner metadata before the layout's first render.
 	require("nvpi.service-hosts").start()
-	if not restore and not session_id then selected_cwd = vim.env.NVPI_SERVICE_CWD or selected_cwd end
+	if not restore and not thread_id then selected_cwd = vim.env.NVPI_SERVICE_CWD or selected_cwd end
 	vim.env.NVPI_SERVICE_CWD = nil
 	connect()
 	layout.open(ctx)
 	if restore then
 		layout.set_buffer_lines(ctx, state.input_buf, restore.input_lines or { "" }, true)
-	elseif initial_draft_file and session_id then
-		state.initial_draft = { path = initial_draft_file, session_id = session_id, buf = state.input_buf,
+	elseif initial_draft_file and thread_id then
+		state.initial_draft = { path = initial_draft_file, thread_id = thread_id, buf = state.input_buf,
 			tick = vim.api.nvim_buf_get_changedtick(state.input_buf) }
 	end
 	for name, fn in pairs({ NvpiControl = M.take_control, NvpiPending = M.show_pending_request, NvpiQueue = M.pick_queue, NvpiJobs = M.pick_jobs,
 		NvpiOffers = M.show_offers, NvpiDrafts = M.show_drafts, NvpiDetach = M.detach, NvpiReconnect = M.reconnect,
 		NvpiFollowUp = M.follow_up, NvpiHandoff = M.handoff, NvpiSidePrompt = M.side_prompt, NvpiSideNew = M.new_side, NvpiSideAbort = M.abort_side,
 		NvpiSavedOperations = require("nvpi.service-hosts").saved_operations,
-		NvpiHosts = M.pick_hosts, NvpiManagement = require("nvpi.service-hosts").management_operations, NvpiSessions = M.pick_session, NvpiNew = M.new_session, NvpiTranscript = M.show_owner_transcript,
+		NvpiHosts = M.pick_hosts, NvpiManagement = require("nvpi.service-hosts").management_operations, NvpiThreads = M.pick_thread, NvpiNew = M.new_thread, NvpiTranscript = M.show_owner_transcript,
 		NvpiWorkspaceReview = M.show_workspace_diff, NvpiWorkspaceReviews = M.pick_workspace_reviews,
-		NvpiWorkspace = M.pick_workspace, NvpiKill = M.kill_session, NvpiRetitle = M.retitle, NvpiHostRequest = M.show_host_request,
+		NvpiWorkspace = M.pick_workspace, NvpiKill = M.kill_thread, NvpiRetitle = M.retitle, NvpiHostRequest = M.show_host_request,
 		NvpiResetLayout = M.reset_layout, NvpiRefreshOptions = M.refresh_options }) do
 		vim.api.nvim_create_user_command(name, fn, {})
 	end
@@ -3491,7 +3491,7 @@ vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
 	M.detach()
 	if mux.available() then
 		mux.clear(restarting_frontend)
-		if M.config.role == "conversation" and not restarting_frontend then mux.close_sidebar() end
+		if M.config.role == "thread" and not restarting_frontend then mux.close_sidebar() end
 	end
 end })
 action_connection = require("nvpi.service-action-connection").new({
@@ -3509,7 +3509,7 @@ action_connection = require("nvpi.service-action-connection").new({
 		if not job then return false, "bridge not running" end
 		if not hello then return false, "service handshake pending" end
 		if ctx.ui.window_id then return true end -- The owner accepts the first prompt during allocation/startup.
-		if session_status == "checking" or session_status == "attaching" or session_status == "restoring" then return false, session_status end
+		if thread_status == "checking" or thread_status == "attaching" or thread_status == "restoring" then return false, thread_status end
 		if not attachment then return true end -- Unstarted or unavailable; the action reports its own prerequisites.
 		if not snapshot then return false, "initial snapshot pending" end
 		if snapshot.serviceEpoch ~= hello.serviceEpoch or snapshot.runtimeRevision ~= current_revision() then
@@ -3527,16 +3527,16 @@ action_connection = require("nvpi.service-action-connection").new({
 })
 -- Wrap entry points, not command callbacks: dialogs keep their original stamps.
 -- Recovery, refresh, and completion paths never replay work.
-for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
-	"rename_session", "retry_turn", "manage_schedules", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
+for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_thread", "abort",
+	"rename_thread", "retry_turn", "manage_schedules", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
 	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
 	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode", "set_mode_preset" }) do
 	local fn = M[name]
 	M[name] = function(...)
-		if M.config.role ~= "conversation" then return fn(...) end
-		if (not session_id or ctx.ui.window_id) and (name == "set_mode_preset" or name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)) then
+		if M.config.role ~= "thread" then return fn(...) end
+		if (not thread_id or ctx.ui.window_id) and (name == "set_mode_preset" or name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)) then
 			return fn(...)
 		end
 		local args = { ... }

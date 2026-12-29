@@ -1,7 +1,7 @@
 local json = require("nvpi.utils.json")
 local pending = {}
 
-return function(launch_window, launcher, target, session_id, cwd, project_id, options)
+return function(launch_window, launcher, target, thread_id, cwd, project_id, options)
 	-- Run the launcher directly: Rex on macOS renames a leading bash to -bash,
 	-- then no longer recognizes the launcher and refuses to restore the window.
 	local args, env = { launcher }, {}
@@ -10,12 +10,12 @@ return function(launch_window, launcher, target, session_id, cwd, project_id, op
 		env.NVPI_INITIAL_DRAFT_FILE = draft
 		-- Clean up even if the launcher exits before Neovim consumes the file.
 		args = { "bash", "-c", [[trap 'rm -f -- "$NVPI_INITIAL_DRAFT_FILE"' EXIT; bash "$@"]], "bash", launcher }
-	elseif not session_id and project_id then
+	elseif not thread_id and project_id then
 		env.NVPI_INITIAL_PROJECT = project_id
 	end
-	if session_id then vim.list_extend(args, { "--resume", session_id })
+	if thread_id then vim.list_extend(args, { "--resume", thread_id })
 	else
-		if not cwd or cwd == "" then return nil, "New conversation requires a directory on the selected host" end
+		if not cwd or cwd == "" then return nil, "New thread requires a directory on the selected host" end
 		vim.list_extend(args, { "--new", "--cwd", cwd })
 	end
 	if target.expected_host then vim.list_extend(args, { "--expected-host", target.expected_host }) end
@@ -23,14 +23,14 @@ return function(launch_window, launcher, target, session_id, cwd, project_id, op
 	elseif target.service_root then vim.list_extend(args, { "--root", target.service_root }) end
 
 	-- Keep repeated selections from racing the asynchronous pane reservation.
-	local key = session_id and json.encode({ target.service_remote or "", target.service_root or "", session_id })
+	local key = thread_id and json.encode({ target.service_remote or "", target.service_root or "", thread_id })
 	if key and pending[key] then
-		if draft then return nil, "A window is already opening for this conversation" end
+		if draft then return nil, "A window is already opening for this thread" end
 		return true
 	end
 	if key then pending[key] = true end
-	launch_window(args, env, { host_id = target.expected_host, session_id = session_id, cwd = cwd,
-		intended_project = not session_id and project_id or nil }, function(pane, err)
+	launch_window(args, env, { host_id = target.expected_host, thread_id = thread_id, cwd = cwd,
+		intended_project = not thread_id and project_id or nil }, function(pane, err)
 		if key then pending[key] = nil end
 		if pane then
 			if options and options.on_open then options.on_open(pane) end

@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ReportPosition } from "./catalog-storage.js";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
-import { CommandError } from "./session-commands.js";
-import { REPORT_BYTES, type CheckRequest, type ThreadMessage, type ThreadReport, type ThreadStart } from "./thread-requests.js";
+import { CommandError } from "./thread-commands.js";
+import { REPORT_BYTES, type CheckRequest, type ProjectThreadMessage, type ProjectThreadReport, type ProjectThreadStart } from "./project-thread-requests.js";
 
 const MAX_UNFINISHED = 256;
 const MAX_REPORTS = 1000;
@@ -11,15 +11,15 @@ const MAX_FINISHED = 10_000;
 const REPORT_PAGE = 32;
 
 export type Delivery = { id: string; threadId: string } & (
-  | { kind: "start"; request: ThreadStart }
-  | { kind: "message"; request: ThreadMessage }
+  | { kind: "start"; request: ProjectThreadStart }
+  | { kind: "message"; request: ProjectThreadMessage }
 );
 
 /** Accepted starts and messages, and reports and check requests waiting for the hub.
  *
- * A delivery is `pending` until its session holds the message, `delivered` until that turn is
+ * A delivery is `pending` until its thread holds the message, `delivered` until that turn is
  * reported, then `finished`; `failed` means it can never be delivered. */
-export class ThreadStore {
+export class ProjectThreadStore {
   constructor(private readonly database: ProjectDatabase) {}
 
   /** Store a request once. Repeating it returns quietly; its receipt means only "stored". */
@@ -47,11 +47,11 @@ export class ThreadStore {
     return true;
   }
 
-  /** The accepted start while its session is still to be created. */
-  starting(threadId: string): ThreadStart | undefined {
+  /** The accepted start while its thread is still to be created. */
+  starting(threadId: string): ProjectThreadStart | undefined {
     return this.database.use((db) => {
       const row = db.prepare("SELECT request FROM deliveries WHERE id=? AND kind='start' AND state='pending'").get(threadId);
-      return row && JSON.parse(String(row.request)) as ThreadStart;
+      return row && JSON.parse(String(row.request)) as ProjectThreadStart;
     });
   }
 
@@ -80,7 +80,7 @@ export class ThreadStore {
   }
 
   /** A delivery that can never succeed. Its report tells the hub why. */
-  fail(id: string, error: string, report?: ThreadReport): void {
+  fail(id: string, error: string, report?: ProjectThreadReport): void {
     this.database.transaction((db) => {
       if (!changed(db.prepare("UPDATE deliveries SET state='failed', request=NULL, error=? WHERE id=? AND state='pending'").run(error.slice(0, 512), id))) return;
       if (report) this.insertReport(db, report);
@@ -89,7 +89,7 @@ export class ThreadStore {
   }
 
   /** The one way to store a report. It also finishes the deliveries whose turn it covers, or moves the thread's position. */
-  report(report: ThreadReport, covers: string[] = [], position?: ReportPosition): void {
+  report(report: ProjectThreadReport, covers: string[] = [], position?: ReportPosition): void {
     this.database.transaction((db) => {
       this.finishAll(db, covers);
       this.insertReport(db, report);
@@ -122,7 +122,7 @@ export class ThreadStore {
       .run(threadId, entry?.id ?? null, entry?.time ?? null, bytes);
   }
 
-  /** When this database began to keep positions. In older sessions, everything before it counts as reported, also after the file was lost. */
+  /** When this database began to keep positions. In older threads, everything before it counts as reported, also after the file was lost. */
   reportStart(): string { return this.database.use((db) => String(db.prepare("SELECT time FROM report_start").get()!.time)); }
 
   /** Close deliveries that need no report. */
@@ -139,7 +139,7 @@ export class ThreadStore {
       ORDER BY seq DESC LIMIT -1 OFFSET ${MAX_FINISHED})`).run();
   }
 
-  private insertReport(db: DatabaseSync, report: ThreadReport | CheckRequest): void {
+  private insertReport(db: DatabaseSync, report: ProjectThreadReport | CheckRequest): void {
     db.prepare("INSERT INTO reports(id, report) VALUES(?,?)").run(report.id, JSON.stringify(report));
     // Only a hub that never collects reaches this; its oldest reports are the least useful. A thread waits for its check.
     const dropped = db.prepare(`DELETE FROM reports WHERE seq IN (SELECT seq FROM reports WHERE json_extract(report, '$.check') IS NULL ORDER BY seq DESC LIMIT -1 OFFSET ${MAX_REPORTS})`).run();
@@ -147,10 +147,10 @@ export class ThreadStore {
   }
 
   /** Oldest unacknowledged reports and check requests. */
-  reports(): { reports: (ThreadReport | CheckRequest)[]; more: boolean } {
+  reports(): { reports: (ProjectThreadReport | CheckRequest)[]; more: boolean } {
     return this.database.use((db) => {
       const rows = db.prepare("SELECT report FROM reports ORDER BY seq LIMIT ?").all(REPORT_PAGE + 1);
-      return { reports: rows.slice(0, REPORT_PAGE).map((row) => JSON.parse(String(row.report)) as ThreadReport | CheckRequest), more: rows.length > REPORT_PAGE };
+      return { reports: rows.slice(0, REPORT_PAGE).map((row) => JSON.parse(String(row.report)) as ProjectThreadReport | CheckRequest), more: rows.length > REPORT_PAGE };
     });
   }
 

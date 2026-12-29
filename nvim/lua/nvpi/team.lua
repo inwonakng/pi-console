@@ -8,14 +8,14 @@ function M.label(id, members)
 	for _, run in ipairs(members or {}) do
 		if run.runId == id then return run.slug or messages.subagent_label(run) end
 	end
-	return id == "orchestrator" and "Orchestrator" or id == "user" and "You" or messages.subagent_label({ runId = id })
+	return id == "parent" and "Parent" or id == "user" and "You" or messages.subagent_label({ runId = id })
 end
 
 function M.open(ctx, selected)
 	if not ctx.resources.current() then return end
 	if #ctx.members == 0 then
 		if ctx.close then ctx.close() end
-		return ctx.ui.notify("No workers in this session")
+		return ctx.ui.notify("No subagents in this thread")
 	end
 
 	local buf = vim.api.nvim_create_buf(false, true)
@@ -26,7 +26,7 @@ function M.open(ctx, selected)
 	local win = vim.api.nvim_open_win(buf, true, {
 		relative = "editor", width = width, height = height, style = "minimal", border = "rounded",
 		row = math.floor((vim.o.lines - height) / 2), col = math.floor((vim.o.columns - width) / 2),
-		footer = " f filter | / search | Enter session | q back ",
+		footer = " f filter | / search | Enter thread | q back ",
 	})
 	vim.wo[win].wrap = true
 	local posts, rows = {}, {}
@@ -65,7 +65,7 @@ function M.open(ctx, selected)
 	bind("q", close)
 	bind("<Esc>", close)
 	bind("f", function()
-		local choices = { { slug = "All messages" }, { runId = "orchestrator", slug = "Orchestrator" } }
+		local choices = { { slug = "All messages" }, { runId = "parent", slug = "Parent" } }
 		vim.list_extend(choices, ctx.members)
 		-- The picker is a child of the board so focusing it does not close the board.
 		vim.ui.select(choices, { prompt = "Filter team", format_item = function(run) return run.slug or run.runId end,
@@ -73,15 +73,15 @@ function M.open(ctx, selected)
 			if run then selected = run.runId; draw() end
 		end)
 	end)
-	-- Open the worker the message involves (the sender for messages to the
-	-- orchestrator) in its own window. The session already shown stays put.
+	-- Open the subagent the message involves (the sender for messages to the
+	-- parent thread) in its own window. The thread already shown stays put.
 	bind("<CR>", function()
 		local post = rows[vim.api.nvim_win_get_cursor(win)[1]]
 		if not post then return end
-		local id = post.to == "orchestrator" and post.from or post.to
-		if id == "orchestrator" then id = ctx.orchestrator_id end
+		local id = post.to == "parent" and post.from or post.to
+		if id == "parent" then id = ctx.parent_id end
 		if not id or id == ctx.current_id then return end
-		if id ~= ctx.orchestrator_id then
+		if id ~= ctx.parent_id then
 			local member = false
 			for _, run in ipairs(ctx.members) do member = member or run.runId == id end
 			if not member then return end
@@ -105,21 +105,21 @@ function M.open(ctx, selected)
 	poll()
 end
 
--- A standalone overview has no conversation attachment. Inspect with a viewer
+-- A standalone overview has no thread attachment. Inspect with a viewer
 -- connection only; never take control away from the parent's editor.
-function M.from_list(entry, worker)
+function M.from_list(entry, subagent)
 	local frontend = require("nvpi.service-frontend")
-	if frontend.controls_session(entry) then return frontend.show_team(worker) end
-	if not entry.subagent_runs or #entry.subagent_runs == 0 then return vim.notify("No workers in this session") end
+	if frontend.controls_thread(entry) then return frontend.show_team(subagent) end
+	if not entry.subagent_runs or #entry.subagent_runs == 0 then return vim.notify("No subagents in this thread") end
 	local host = require("nvpi.service-hosts").find(entry.host_id)
-	if not host or not host.connected or not entry.live then return vim.notify("Session is unavailable") end
+	if not host or not host.connected or not entry.live then return vim.notify("Thread is unavailable") end
 	local connection
 	local function fail(message) connection.close(); vim.notify(message, vim.log.levels.WARN) end
 	connection = require("nvpi.service-connection").open(host, function(event)
 		if event.type == "disconnected" then return fail(event.message) end
 		if event.type ~= "hello" then return end
 		if event.result.hostId ~= entry.host_id or event.result.serviceEpoch ~= entry.service_epoch then return fail("Host changed") end
-		connection.request("attach", { sessionId = entry.session_id, label = "Team viewer" }, function(ok, result)
+		connection.request("attach", { threadId = entry.thread_id, label = "Team viewer" }, function(ok, result)
 			if not ok then return fail(result.message) end
 			local state = {}
 			local resource = require("nvpi.service-resources").new({ state = state, label = host.alias,
@@ -127,11 +127,11 @@ function M.from_list(entry, worker)
 				stamp = function() return { revision = result.snapshot.runtimeRevision } end,
 				current = function() return not connection.closed end })
 			M.open({ members = entry.subagent_runs, resources = resource, ui = { notify = vim.notify },
-				orchestrator_id = entry.session_id,
+				parent_id = entry.thread_id,
 				close = connection.close, open = function(id)
-					local opened, err = require("nvpi.service-hosts").open({ host_id = entry.host_id, session_id = id }, false)
+					local opened, err = require("nvpi.service-hosts").open({ host_id = entry.host_id, thread_id = id }, false)
 					if not opened then vim.notify(err) end
-				end }, worker and worker.runId)
+				end }, subagent and subagent.runId)
 		end)
 	end)
 end
