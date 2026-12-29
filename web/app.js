@@ -562,6 +562,20 @@ function setStatus(node, status, activity) {
   node.dataset.state = status;
 }
 
+const tokenCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+function contextUsageText({ stats, partialAssistant }) {
+  const context = stats?.contextUsage;
+  if (!context) return "";
+  // Current response usage includes cached input. Fall back to the last
+  // session estimate until the provider reports input for this response.
+  const usage = partialAssistant?.message.usage;
+  const input = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+  const tokens = input > 0 ? input + (usage.output ?? 0) : context.tokens;
+  const limit = tokenCount.format(context.contextWindow);
+  if (tokens == null) return `Context ? / ${limit}`;
+  return `Context ${tokenCount.format(tokens)} / ${limit} (${Math.round(100 * tokens / context.contextWindow)}%)`;
+}
+
 function renderNotice(node, message) {
   node.replaceChildren(text("span", message, "notice-message"), button("Reload", () => location.reload()));
   node.hidden = !message;
@@ -2741,13 +2755,16 @@ function createConversation(host, row) {
       : !controlsCurrent() ? "Take control to change settings." : "Changes apply to this session on the execution host.";
     $("quick-hint").textContent = enabled && !optionsLoad && !optionsError ? "" : $("settings-hint").textContent;
   }
-  // Header quick panel: a modal dialog placed just under the header, where the badge is.
+  const chatHeader = $("quick-badge").closest(".screen-header");
   function placeQuickPanel() {
-    const rect = element.querySelector(".screen-header").getBoundingClientRect(), panel = $("quick-panel");
-    panel.style.top = `${rect.bottom + 4}px`;
+    const rect = chatHeader.getBoundingClientRect(), panel = $("quick-panel");
+    // The modal is fixed to the layout viewport. Follow keyboard panning even
+    // when the header moves without changing size.
+    const offset = rect.bottom - document.body.getBoundingClientRect().top + 4;
+    panel.style.top = `calc(var(--viewport-top, 0px) + ${offset}px)`;
     panel.style.left = `${rect.left + 8}px`;
     panel.style.width = `${Math.min(420, rect.width - 16)}px`;
-    panel.style.maxHeight = `${Math.max(120, innerHeight - rect.bottom - 12)}px`;
+    panel.style.maxHeight = `calc(var(--viewport-height, 100dvh) - ${offset + 8}px)`;
   }
   function openQuickPanel() {
     placeQuickPanel();
@@ -2757,7 +2774,9 @@ function createConversation(host, row) {
     renderSettings();
     if (optionsKey !== settingsKey()) void loadSettings();
   }
-  new ResizeObserver(() => { if ($("quick-panel").open) placeQuickPanel(); }).observe(element.querySelector(".screen-header"));
+  const panelResize = new ResizeObserver(() => { if ($("quick-panel").open) placeQuickPanel(); });
+  panelResize.observe(chatHeader);
+  panelResize.observe($("chat-screen"));
   // The badge never shrinks, so its last value is never cut off. Drop the model, then shorten the
   // values, until the status line no longer overflows.
   function fitQuickBadge() {
@@ -2787,6 +2806,9 @@ function createConversation(host, row) {
     $("session-directory").textContent = sessionLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
     updateProjectLabel($("session-project"), currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
+    const usage = $("context-usage");
+    usage.textContent = contextUsageText(snapshot.conversation);
+    usage.hidden = !usage.textContent;
     renderTranscript();
     scheduleViewedResponse();
     const state = displayStatus();
@@ -3689,6 +3711,7 @@ function createConversation(host, row) {
       clearInterval(heartbeat); clearTimeout(refreshTimer);
       cancelAnimationFrame(viewFrame);
       transcriptResize.disconnect();
+      panelResize.disconnect();
       client?.close(undefined, cause);
     },
   };

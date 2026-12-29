@@ -130,7 +130,10 @@
             <textarea data-id="prompt" rows="1" placeholder="Write a prompt..." disabled></textarea>
             <button data-id="send" class="button primary composer-send" type="submit" aria-label="Send prompt" title="Send prompt" disabled><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
           </div>
-          <div data-id="composer-hint" class="composer-hint" role="status">Viewing only</div>
+          <div class="composer-meta">
+            <span data-id="composer-hint" role="status">Viewing only</span>
+            <span data-id="context-usage" class="context-usage" hidden></span>
+          </div>
         </form>
       </section>
       <section data-id="options-screen" class="options-screen" aria-label="Session settings" tabindex="-1" hidden>

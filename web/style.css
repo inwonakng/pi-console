@@ -256,13 +256,14 @@ details.project-note { display: block; padding-block: 0; }
 /* The bordered row is the visible input; the textarea and send button sit inside it. */
 .composer-row { display: flex; align-items: flex-end; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .composer-row:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
-.composer textarea { flex: 1; resize: none; height: 44px; max-height: min(160px, 28dvh); line-height: 1.4; border-color: transparent; background: transparent; padding-right: 4px; }
+.composer textarea { flex: 1; resize: none; height: 44px; max-height: min(160px, calc(var(--viewport-height, 100dvh) * .28)); line-height: 1.4; border-color: transparent; background: transparent; padding-right: 4px; }
 .composer textarea:focus-visible { outline: none; }
 /* 44px hit target with a 36x25 pill face. */
 .composer-send.button { flex-shrink: 0; width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin-right: 2px; padding: 0; border-radius: 13px; }
 .composer-send.button::before { inset: 9.5px 4px; }
-.composer-hint { color: var(--muted); font-size: 11px; padding-top: 4px; }
-.composer-hint:empty { display: none; }
+.composer-meta { display: flex; flex-wrap: wrap; column-gap: 12px; color: var(--muted); font-size: 11px; padding-top: 4px; }
+.context-usage { margin-left: auto; font-variant-numeric: tabular-nums; }
+.composer-meta:has([data-id="composer-hint"]:empty + [hidden]) { display: none; }
 
 /* Transcript */
 .transcript { height: 100%; overflow-y: auto; overscroll-behavior-y: contain; overflow-wrap: anywhere; overflow-anchor: none; padding: 8px max(20px, calc((100% - 860px) / 2)) 24px; -webkit-overflow-scrolling: touch; }
@@ -594,5 +595,5 @@ dialog p { font-size: 12px; margin-top: 10px; }
   .overview-heading { padding-top: 0; }
   .screen-header { padding-top: 0; padding-bottom: 0; }
   .composer { padding-top: 6px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
-  .composer-hint { font-size: 10px; }
+  .composer-meta { font-size: 10px; }
 }
