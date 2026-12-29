@@ -30,7 +30,7 @@ Dependencies are locked. Pi is a development dependency for its exported RPC
 built-ins, the locked `ws` transport dependency and the repository's shared `pi/scripts/managed-process.mjs`; actual execution uses the installed Pi CLI discovered on PATH.
 The installer builds this package in a staged runtime, then prunes build-only
 dependencies. `scripts/install.sh [--full|--server-only]` installs the latest release;
-add `--dev` for an immutable snapshot of the current checkout.
+add `--dev` for remote `main` or `--local` for a snapshot of the current checkout.
 Mode is preserved when omitted. Old runtime trees remain unchanged across updates,
 including same-commit mode changes. Installation never starts/restarts services.
 Installers do not require Pi. Local startup discovers an external `pi` CLI on PATH

@@ -89,7 +89,7 @@ function M.toggle(ctx)
 		"- `:UbipiOffers` / `:UbipiDrafts` inspect effect offers and local drafts.",
 		"- `:UbipiDetach` / `:UbipiReconnect` detach or reconnect this frontend.",
 		"- `:UbipiKill` confirm stopping the thread and closing its frontend; preserves history and local drafts.",
-		"- `:UbipiUpdate` check all enabled hosts, then confirm once to update only those running a different revision. Progress stays in one float; `q` hides it without cancelling and `:UbipiUpdate` reopens it. Open frontends restart into the new build when their host does. Dev hosts update to their checkout's pushed commits, stable hosts to the latest release.",
+		"- `:UbipiUpdate` check all enabled hosts, then confirm once to update them. Progress stays in one float; `q` hides it without cancelling and `:UbipiUpdate` reopens it. Open frontends restart into the new build when their host does. Dev hosts follow remote `main`. You get a warning before replacing a local build. Stable hosts follow the latest release.",
 		"- `:UbipiRestart` restart the frontend using the latest installed build.",
 		"- `:UbipiRestartThread` restart this thread process using the running server build; interrupts active work.",
 		"- `:UbipiHosts` attach, connect, retry, disconnect, edit, or forget hosts. Restart server applies the installed build on a chosen host; force interruption requires separate confirmation, and saved threads stay stopped. Last server restart inspects the latest outcome.",

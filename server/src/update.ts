@@ -30,8 +30,8 @@ function updatePeer(host: RegisteredHost, { client, hello }: Awaited<ReturnType<
   }
   const identity = { hostId, serviceEpoch };
   return { client, identity, buildId: hello.buildId, commit: snapshotCommit(hello.appRoot),
-    async install(action: "check" | "install" | "ready") {
-      const result = await client.request("service.install", { ...identity, action, confirmed: action === "install" });
+    async install(action: "check" | "install" | "replace-local" | "ready") {
+      const result = await client.request("service.install", { ...identity, action, confirmed: action === "install" || action === "replace-local" });
       if (!object(result)) throw new Error("Invalid update response");
       return result;
     } };
@@ -90,7 +90,7 @@ async function update() {
   }
   try {
     progress("Checking hosts...");
-    const revisions = new Map<RegisteredHost, { commit: string; tag: string }>();
+    const revisions = new Map<RegisteredHost, { commit: string; tag: string; replacesLocal: boolean }>();
     await all(enabled, async host => {
       const connection = await open(host).catch(error => {
         progress(`${host.alias}: skipped, not connected (${message(error)})`);
@@ -98,10 +98,13 @@ async function update() {
       if (!connection) return;
       const peer = updatePeer(host, connection);
       peers.set(host, peer);
-      const { commit, tag, installed, running, upToDate } = await peer.install("check");
+      const { commit, tag, installed, running, upToDate, replacesLocal } = await peer.install("check");
       if (typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) || typeof tag !== "string"
         || tag !== "" && !/^v\d+(\.\d+)+$/.test(tag)) throw new Error("Invalid update target");
-      revisions.set(host, { commit, tag });
+      if (!tag && typeof replacesLocal !== "boolean") {
+        throw new Error("This server still updates a checkout. Reinstall with --dev and restart it first.");
+      }
+      revisions.set(host, { commit, tag, replacesLocal: replacesLocal === true });
       // Older installers mark dirty snapshots with a trailing '*'. Never
       // decide to skip based on an abbreviated commit alone.
       if (upToDate === true || (upToDate === undefined && peer.commit === commit && running === commit.slice(0, 10))) {
@@ -112,15 +115,18 @@ async function update() {
     const connected = enabled.filter(host => peers.has(host));
     if (!connected.length) { progress("No connected hosts to update."); return; }
     if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== connected.length) throw new Error("Duplicate server in :UbipiHosts");
-    // Stable hosts follow the latest release and dev hosts their checkout's upstream.
+    // Stable hosts follow the latest release and dev hosts follow main.
     const [releases, commits] = [true, false].map(stable => new Set([...revisions.values()].filter(({ tag }) => !!tag === stable).map(({ commit }) => commit)));
-    if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
+    if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check for updates again.");
     const targets = connected.filter(host => !current.has(host));
     if (!targets.length) { progress("All connected hosts are up to date."); return; }
-    const warning = "Idle threads will be saved and stopped. Active work won't be interrupted.";
+    const localBuilds = targets.filter(host => revisions.get(host)!.replacesLocal);
+    const warning = (localBuilds.length
+      ? `This will replace the local build on: ${localBuilds.map(host => host.alias).join(", ")}. Source checkouts stay unchanged.\n`
+      : "") + "Idle threads will be saved and stopped. Active work won't be interrupted.";
     const names = targets.map(host => {
       const { commit, tag } = revisions.get(host)!;
-      return `${host.alias} to ${tag || commit.slice(0, 10)}`;
+      return `${host.alias} to ${tag || `main (${commit.slice(0, 10)})`}`;
     }).join(", ");
     const prompt = `Update and restart ${names}?`;
     if (frontend) console.log(JSON.stringify({ type: "confirm", prompt, warning }));
@@ -134,7 +140,7 @@ async function update() {
     } finally { terminal.close(); }
     await all(targets, async host => {
       progress(`${host.alias}: installing...`);
-      const { buildId } = await peers.get(host)!.install("install");
+      const { buildId } = await peers.get(host)!.install(revisions.get(host)!.replacesLocal ? "replace-local" : "install");
       if (typeof buildId !== "string") throw new Error("Missing installed build ID");
       builds.set(host, buildId);
       progress(`${host.alias}: installed`);

@@ -9,6 +9,7 @@ install_root=${install_root%/}
 bin_dir=${bin_dir%/}
 requested_version=
 channel=stable
+checkout=
 requested_mode=
 install_progress() {
     local percent=$1 label=$2 bar= i=0
@@ -66,8 +67,8 @@ install_complete() {
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: install.sh [--full | --server-only] [--version VERSION | --dev]' >&2
-    printf '%s\n' 'Installs the latest published GitHub Release, or with --dev this checkout and its local changes.' >&2
+    printf '%s\n' 'Usage: install.sh [--full | --server-only] [--version VERSION | --dev | --local]' >&2
+    printf '%s\n' 'Installs the latest GitHub release, remote main (--dev), or this checkout including local changes (--local).' >&2
     exit "${1:-2}"
 }
 while [ "$#" -gt 0 ]; do
@@ -76,7 +77,14 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$requested_version" ] || usage
             requested_version=$2
             shift 2 ;;
-        --dev) channel=dev; shift ;;
+        --dev|--local)
+            [ "$channel" = stable ] || usage
+            channel=dev
+            if [ "$1" = --local ]; then
+                [ -n "${BASH_SOURCE[0]:-}" ] || fail 'Run scripts/install.sh --local from a checkout.'
+                checkout=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+            fi
+            shift ;;
         --full|--server-only)
             [ -z "$requested_mode" ] || fail 'Use only one installation mode flag.'
             if [ "$1" = --full ]; then requested_mode=full; else requested_mode=server-only; fi
@@ -85,14 +93,8 @@ while [ "$#" -gt 0 ]; do
         *) usage ;;
     esac
 done
-[ "$channel" = stable ] || [ -z "$requested_version" ] || fail 'Use either --version or --dev.'
-checkout=
-if [ "$channel" = dev ]; then
-    checkout=${UBIPI_UPDATE_CHECKOUT-}
-    if [ -z "$checkout" ]; then
-        [ -n "${BASH_SOURCE[0]:-}" ] || fail 'Run --dev from a checkout: scripts/install.sh --dev'
-        checkout=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-    fi
+[ "$channel" = stable ] || [ -z "$requested_version" ] || fail 'Use only one of --version, --dev or --local.'
+if [ -n "$checkout" ]; then
     [ "$(git -C "$checkout" rev-parse --show-toplevel)" = "$checkout" ] || fail "Not a ubipi checkout: $checkout"
 fi
 
@@ -218,7 +220,7 @@ if [ -e "$path" ] || [ -L "$path" ]; then
 fi
 
 dirty=0
-if [ "$channel" = dev ]; then
+if [ -n "$checkout" ]; then
     install_ref=checkout
     commit=$(git -C "$checkout" rev-parse HEAD)
     valid_commit "$commit" || fail 'Invalid checkout commit.'
@@ -226,18 +228,14 @@ if [ "$channel" = dev ]; then
     [ -z "$changes" ] || dirty=1
     install_progress 30 'Copying checkout snapshot'
     mkdir "$source_dir"
-    if [ -n "${UBIPI_UPDATE_COMMIT-}" ]; then
-        [ "$commit" = "$UBIPI_UPDATE_COMMIT" ] && [ "$dirty" = 0 ] || fail 'Checkout changed during update.'
-        # Use only the pushed tree, never ignored files or edits made while copying.
-        git -C "$checkout" archive -o "$staging/source.tar" "$commit" bin nvim pi server tmux rex scripts web
-    else
-        tar -C "$checkout" --exclude=node_modules --exclude=dist --exclude=.DS_Store \
-            -cf "$staging/source.tar" bin nvim pi server tmux rex scripts web
-    fi
+    tar -C "$checkout" --exclude=node_modules --exclude=dist --exclude=.DS_Store \
+        -cf "$staging/source.tar" bin nvim pi server tmux rex scripts web
     tar -C "$source_dir" -xf "$staging/source.tar"
 else
-    install_progress 20 'Selecting release'
-    if [ -n "$requested_version" ]; then
+    install_progress 20 'Selecting revision'
+    if [ "$channel" = dev ]; then
+        install_ref=main
+    elif [ -n "$requested_version" ]; then
         case "$requested_version" in v*) install_ref=$requested_version ;; *) install_ref="v$requested_version" ;; esac
     else
         http_status=$(curl -sS -L -o "$staging/release.json" -w '%{http_code}' "$releases_api") \
@@ -256,7 +254,7 @@ NODE
     git clone --quiet --depth 1 --branch "$install_ref" "$repository" "$source_dir"
     commit=$(git -C "$source_dir" rev-parse HEAD)
     valid_commit "$commit" || fail 'Git returned an invalid commit.'
-    [ -z "${UBIPI_UPDATE_COMMIT-}" ] || [ "$commit" = "$UBIPI_UPDATE_COMMIT" ] || fail 'Release changed during update.'
+    [ -z "${UBIPI_UPDATE_COMMIT-}" ] || [ "$commit" = "$UBIPI_UPDATE_COMMIT" ] || fail 'Remote revision changed during update.'
 fi
 [ -f "$source_dir/bin/ubipi" ] && [ -f "$source_dir/bin/env.sh" ] && [ -f "$source_dir/scripts/build-runtime.sh" ] \
     || fail 'The selected source is not a compatible ubipi version.'
@@ -269,8 +267,8 @@ if [ "$mode" = full ]; then
     fi
 fi
 rm -rf -- "$source_dir/.git"
-printf 'channel=%s\nref=%s\ncommit=%s\ndirty=%s\nsource=%s\ncheckout=%s\nmode=%s\nbin_dir=%s\n' \
-    "$channel" "$install_ref" "$commit" "$dirty" "$repository" "$checkout" "$mode" "$bin_dir" >"$source_dir/.ubipi-install"
+printf 'channel=%s\nref=%s\ncommit=%s\ndirty=%s\nsource=%s\nmode=%s\nbin_dir=%s\n' \
+    "$channel" "$install_ref" "$commit" "$dirty" "$repository" "$mode" "$bin_dir" >"$source_dir/.ubipi-install"
 # Every activation gets a fresh immutable directory, including same-commit mode changes.
 release="$commit-$mode-${staging##*.}"
 

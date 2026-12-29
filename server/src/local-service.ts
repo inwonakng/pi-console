@@ -529,7 +529,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               break;
             }
             owner.checkShutdown();
-            if (p.action === "install" && p.confirmed === true && plan && !installedBuild) {
+            // Older clients cannot confirm the local snapshot replacement warning.
+            if (plan && p.action === (plan.summary.replacesLocal ? "replace-local" : "install") && p.confirmed === true && !installedBuild) {
               // Consume this connection's preview before awaiting the installer.
               const preview = plan;
               plan = undefined;

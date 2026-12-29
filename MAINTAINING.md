@@ -5,20 +5,29 @@ For installation and everyday use, see the [README](README.md) and
 
 ## Development setup
 
-From your checkout, run:
+To follow remote `main` without a checkout, run:
 
 ```sh
-scripts/install.sh --dev
+curl -fsSL https://raw.githubusercontent.com/inwonakng/ubipi/main/scripts/install.sh | bash -s -- --dev
+```
+
+To test local changes, run from your checkout:
+
+```sh
+scripts/install.sh --local
 ubipi
 ```
 
-This installs an immutable snapshot of the checkout, including uncommitted edits,
-as a **dev** build. There is one installation: a dev build replaces a **stable**
+`--local` snapshots the checkout, including uncommitted edits. Both builds show
+`dev` in the footer. `ubipi update` follows remote `main` and warns before
+replacing a local snapshot. It never needs or changes your checkout.
+
+There is one installation: a dev build replaces a **stable**
 release and the other way around. Both use the same command, settings, service and
 history. Use `--server-only` for a headless host and `--full` to switch back;
 omitting a mode flag preserves the selected mode (initially full).
 
-Rerun the installer after source or dependency changes, then run `:UbipiRestart`
+Rerun `scripts/install.sh --local` after source or dependency changes, then run `:UbipiRestart`
 in open frontends and `ubipi server restart`. Existing processes keep their
 original snapshot until then.
 
