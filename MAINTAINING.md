@@ -1,4 +1,4 @@
-# Maintaining nvpi
+# Maintaining ubipi
 
 For installation and everyday use, see the [README](README.md) and
 [user guide](docs/USAGE.md).
@@ -9,7 +9,7 @@ From your checkout, run:
 
 ```sh
 scripts/install.sh --nightly
-nvpi
+ubipi
 ```
 
 This installs an immutable snapshot of the checkout, including uncommitted edits,
@@ -18,16 +18,16 @@ release and the other way around. Both use the same command, settings, service a
 history. Use `--server-only` for a headless host and `--full` to switch back;
 omitting a mode flag preserves the selected mode (initially full).
 
-Rerun the installer after source or dependency changes, then run `:NvpiRestart`
-in open frontends and `nvpi server restart`. Existing processes keep their
+Rerun the installer after source or dependency changes, then run `:UbipiRestart`
+in open frontends and `ubipi server restart`. Existing processes keep their
 original snapshot until then.
 
 A nightly works on your real threads. For a risky change, such as one to the
 database format, start the installed build on a separate profile:
 
 ```sh
-nvpi server start --root /tmp/nvpi-test --port 18443
-nvpi --root /tmp/nvpi-test
+ubipi server start --root /tmp/ubipi-test --port 18443
+ubipi --root /tmp/ubipi-test
 ```
 
 A build refuses a database format it does not know, so returning to an older build
@@ -54,7 +54,7 @@ credentials and workspaces remain.
 `scripts/screenshots/screenshots.sh` regenerates `assets/overview.png`,
 `assets/regular.png`, `assets/webui-overview.png` and `assets/webui-thread.png`.
 It runs real frontends against a private service under a throwaway `HOME`
-(`/tmp/nvpi-demo`), with a scripted model endpoint instead of a provider, and
+(`/tmp/ubipi-demo`), with a scripted model endpoint instead of a provider, and
 leaves your own service, threads, settings and tmux alone. Requirements are
 the usual full-client tools plus a Nerd Font. Install the renderer once:
 
@@ -66,7 +66,7 @@ npx --prefix scripts/screenshots playwright install chromium
 On Linux, Chromium also needs system libraries such as `libnss3`; install them
 with `sudo npx --prefix scripts/screenshots playwright install-deps chromium`.
 The script checks Chromium and the font before starting, and ignores `PI_*` and
-`NVPI_*` variables inherited from a Pi session. For WebUI captures it approves a device
+`UBIPI_*` variables inherited from a Pi session. For WebUI captures it approves a device
 through the demo service's private socket. Only this loopback Chromium fixture
 accepts the demo server's self-signed certificate.
 
@@ -74,7 +74,7 @@ Run it against an installed release so the frontend shows no `NIGHTLY` badge, or
 against a built checkout (the default):
 
 ```sh
-NVPI_APP=~/.local/share/nvpi/current scripts/screenshots/screenshots.sh
+UBIPI_APP=~/.local/share/ubipi/current scripts/screenshots/screenshots.sh
 ```
 
 Projects, threads, titles and replies come from `scripts/screenshots/scenario.json`.
@@ -86,7 +86,7 @@ file write). Useful variables: `SCREENSHOT_OUT` (output directory),
 `SCREENSHOT_FONT` (font family, default `BlexMono Nerd Font`),
 `SCREENSHOT_COLS`/`SCREENSHOT_ROWS`, `SCREENSHOT_TMUX_CONF` (use your own tmux
 look), and `SCREENSHOT_KEEP=1` to leave the demo running for inspection with
-`tmux -L nvpi-demo attach`. Ports 18443 and 18490 must be free
+`tmux -L ubipi-demo attach`. Ports 18443 and 18490 must be free
 (`SCREENSHOT_SERVICE_PORT`, `SCREENSHOT_MODEL_PORT`).
 
 ## Publish a release
@@ -134,27 +134,27 @@ If a nightly breaks, install a release; it replaces the nightly. Installing need
 network access, and a first frontend launch may also download plugins or parsers.
 The default installer requires a published release and never falls back to `main`.
 
-Use `:NvpiRestart` in an open frontend to use the selected build. Check the
-running build with `:NvpiVersion`, or the selected build with
-`nvpi --version`. The UI labels nightly builds with `NIGHTLY`; a star marks a
+Use `:UbipiRestart` in an open frontend to use the selected build. Check the
+running build with `:UbipiVersion`, or the selected build with
+`ubipi --version`. The UI labels nightly builds with `NIGHTLY`; a star marks a
 checkout that was dirty when it was installed.
 
 ### Installation paths and shared data
 
 Builds and their npm dependencies are stored in
-`~/.local/share/nvpi/versions/<commit>-<mode>-<unique>`. Each install gets a
+`~/.local/share/ubipi/versions/<commit>-<mode>-<unique>`. Each install gets a
 fresh tree, including same-commit mode changes; no existing dependencies, builds or
 markers are rewritten. The `current` link selects the installed runtime atomically
 after both locked dependency installs and the TypeScript build succeed. Production
 server dependencies remain; build-only dependencies are pruned.
 
 The command goes in `~/.local/bin`. Override paths with `XDG_DATA_HOME`,
-`NVPI_INSTALL_DIR` or `NVPI_BIN_DIR`. Installation uses a sibling
+`UBIPI_INSTALL_DIR` or `UBIPI_BIN_DIR`. Installation uses a sibling
 `<root>.install-lock` directory; after an interrupted installer, confirm it has
 exited before manually removing that lock.
 
 Full installs share Chrome Headless Shell in
-`${XDG_DATA_HOME:-$HOME/.local/share}/nvpi-shared/chrome-headless-shell/<version>/`.
+`${XDG_DATA_HOME:-$HOME/.local/share}/ubipi-shared/chrome-headless-shell/<version>/`.
 The uninstaller retains it. To update the pin in
 `nvim/scripts/chrome-headless-shell-version`, use `channels.Stable.version` from the
 [Chrome for Testing manifest](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
@@ -163,7 +163,7 @@ and check that its `chrome-headless-shell` archives cover the platforms in
 runtime needs them.
 
 Builds share one set of Neovim plugin data, state and cache under the
-`nvpi-nvim` app name, separate from your normal Neovim configuration. Nightly
+`ubipi-nvim` app name, separate from your normal Neovim configuration. Nightly
 builds use a local `nvim-extras` checkout when present; stable builds use the locked
 plugin.
 
@@ -171,7 +171,7 @@ Old runtime directories remain so running threads are not disrupted. The install
 never starts/stops services or installs supervisor definitions. Ordinary full-client
 launches ensure an independent local service; overview/sidebar launches create no
 thread. Startup is separately enabled with
-`nvpi server enable` (discovers `pi` on PATH). Service status
+`ubipi server enable` (discovers `pi` on PATH). Service status
 compares running `buildId` and `selectedBuildId`, reports `restartRequired`, and
 shows threads/registration. Restart is explicit and guarded; it saves/stops idle
 threads and never replays work or automatically resumes them. A selected update

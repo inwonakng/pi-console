@@ -201,10 +201,10 @@ export class HostOwner {
       const file = await open(manifest, "wx", 0o600);
       try { await file.writeFile(JSON.stringify({ buildId: resources.buildId, files: resources.files, resolutions: resources.resolutions, lookup: resources.lookup })); await file.sync(); }
       finally { await file.close(); }
-      pinned.environment.NVPI_RESOURCE_MANIFEST = manifest;
-      pinned.environment.NVPI_BUILD_ID = resources.buildId;
-      pinned.environment.NVPI_PROCESS_REGISTRY = catalog.processRegistry;
-      pinned.environment.NVPI_OWNER_EPOCH = catalog.epoch;
+      pinned.environment.UBIPI_RESOURCE_MANIFEST = manifest;
+      pinned.environment.UBIPI_BUILD_ID = resources.buildId;
+      pinned.environment.UBIPI_PROCESS_REGISTRY = catalog.processRegistry;
+      pinned.environment.UBIPI_OWNER_EPOCH = catalog.epoch;
       return new HostOwner(catalog, pinned, resources, await ProjectStore.open(catalog.root, options.projectHub === true), await ProjectDatabase.open(catalog.root));
     } catch (error) { await catalog.close(); throw error; }
   }
@@ -1379,7 +1379,7 @@ export class OwnedThread {
       this.startupPending = true;
       try {
         await this.applyStartup(post.id, startup);
-        if (this.conversation.status("nvpi-model-readiness") === "unavailable") throw new Undeliverable("The model is unavailable on this host");
+        if (this.conversation.status("ubipi-model-readiness") === "unavailable") throw new Undeliverable("The model is unavailable on this host");
       } finally { this.startupPending = false; this.scheduleQueue(); }
     }
     const runtime = this.teamRuntime();
@@ -1564,8 +1564,8 @@ export class OwnedThread {
     const state = this.conversation.threadState;
     const pendingInteractions = this.threadProcess?.pendingInteractionCount ?? 0;
     return { ...this.activity(pendingInteractions > 0), sequence: this.sequence, phase: this.phase, runtimeRevision: this.runtimeRevision, controller: this.control.snapshot(), pendingInteractions,
-      accessMode: this.conversation.status("nvpi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
-      integrationMode: this.conversation.status("nvpi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
+      accessMode: this.conversation.status("ubipi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
+      integrationMode: this.conversation.status("ubipi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
       cwd: this.workspace?.cwd ?? this.record.cwd,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,
       ...(state ? { piState: { isStreaming: state.isStreaming, isCompacting: state.isCompacting, pendingMessageCount: state.pendingMessageCount } } : {}) };
@@ -2151,7 +2151,7 @@ export class OwnedThread {
       // Settings were authorized with the accepted prompt. They must complete
       // without depending on the creator keeping its control grant or window.
       await this.applyStartup(item.id, item.startup!);
-      if (this.conversation.status("nvpi-model-readiness") === "unavailable" && !item.text.startsWith("/")) {
+      if (this.conversation.status("ubipi-model-readiness") === "unavailable" && !item.text.startsWith("/")) {
         throw new CommandError("thread_unavailable", "Model unavailable; select the intended model before resubmitting");
       }
     } catch (failure) { error = failure; }
@@ -2267,7 +2267,7 @@ export class OwnedThread {
 
   private bashTransitionToken?: string;
   private bashBlockReason(): string | undefined {
-    const raw = this.conversation.status("nvpi-bash-jobs");
+    const raw = this.conversation.status("ubipi-bash-jobs");
     if (!raw) return;
     try {
       const counts: unknown = JSON.parse(raw);
@@ -2376,7 +2376,7 @@ export class OwnedThread {
             if (projectId) Object.assign(detached, { projectId, origin: "user", projectBaseline: await this.catalog.reportPosition(detached) });
             const destinationId = detached.id;
             if (flight.operation === "thread.handoff" && result.data.workspaceId) {
-              const name = "nvpi-op-thread-handoff-finish";
+              const name = "ubipi-op-thread-handoff-finish";
               await this.ensureBundledCommand(flight.threadProcess, name, "service.ts", checkRuntime);
               await this.catalog.withHandoffDestination(detached, async () => {
                 // Only the originating runtime can finish its prepared transfer.
@@ -2640,7 +2640,7 @@ export class OwnedThread {
 
   /** Malformed side status counts as running so it cannot authorize stopping its child. */
   private sideRunning(): boolean {
-    const raw = this.conversation.status("nvpi-side");
+    const raw = this.conversation.status("ubipi-side");
     if (!raw) return false;
     try {
       const value: unknown = JSON.parse(raw);
@@ -2666,7 +2666,7 @@ export class OwnedThread {
       : this.conversation.turnOutcome === "completed" && this.conversation.completedTurns > this.viewedCompletionSeq ? "Done" : "Idle";
     let runningCommands = 0, unresolvedCommands = 0;
     try {
-      const counts: unknown = JSON.parse(this.conversation.status("nvpi-bash-jobs") ?? "null");
+      const counts: unknown = JSON.parse(this.conversation.status("ubipi-bash-jobs") ?? "null");
       if (object(counts)) {
         if (Number.isSafeInteger(counts.running) && Number(counts.running) >= 0) runningCommands = Number(counts.running);
         if (Number.isSafeInteger(counts.unresolved) && Number(counts.unresolved) >= 0) unresolvedCommands = Number(counts.unresolved);
@@ -2924,7 +2924,7 @@ export class OwnedThread {
       if (discovery.command !== "get_commands") throw new Error("Unexpected interrupt command discovery response");
       this.interruptCommands = { threadProcess, revision, commands: discovery.data.commands };
     }
-    const name = suffix === "bash-transition" ? BASH_TRANSITION_COMMAND : suffix === "team-deliver" ? TEAM_DELIVER_COMMAND : `nvpi-op-${suffix}`;
+    const name = suffix === "bash-transition" ? BASH_TRANSITION_COMMAND : suffix === "team-deliver" ? TEAM_DELIVER_COMMAND : `ubipi-op-${suffix}`;
     if (this.interruptCommands.commands.filter((command) => command.name === name
       && command.source === "extension" && command.sourceInfo?.path === join(this.options.appRoot, "pi", "extensions", source)).length !== 1) {
       throw new CommandError("unsupported_command", "Interrupt capability is missing or ambiguous");
@@ -3084,7 +3084,7 @@ export class OwnedThread {
               this.commandRuntime(this.runtimeRevision, process);
               this.assertReady(this.runtimeRevision);
               if (this.serviceStopping || this.host?.shutdownStarted || this.aborting || process.interactionRuntime()?.id !== runtimeId
-                || this.conversation.status("nvpi-access-mode") !== "Mode: full") {
+                || this.conversation.status("ubipi-access-mode") !== "Mode: full") {
                 throw new Error("Remote Bash requires an active thread in full access mode");
               }
             },
@@ -3211,15 +3211,15 @@ export class OwnedThread {
         if (error instanceof CommandError && error.code === "stale_runtime") continue;
         throw error;
       } finally { this.startupTimings!.historyCapabilityMs += performance.now() - stage; }
-      for (const name of ["nvpi-trust-setup", "nvpi-workspace-publish"]) {
+      for (const name of ["ubipi-trust-setup", "ubipi-workspace-publish"]) {
         if (!commands.data.commands.some((command) => command.name === name && command.source === "extension")) {
-          throw new Error(`Required nvpi extension command is missing: ${name}`);
+          throw new Error(`Required ubipi extension command is missing: ${name}`);
         }
       }
       this.trust = undefined;
       this.changed();
       stage = performance.now();
-      const trustReply = await threadProcess.request({ type: "prompt", message: "/nvpi-trust-setup" });
+      const trustReply = await threadProcess.request({ type: "prompt", message: "/ubipi-trust-setup" });
       this.startupTimings!.trustMs += performance.now() - stage;
       this.checkRunning();
       const trust = this.trust as TrustStatus | undefined;
@@ -3232,7 +3232,7 @@ export class OwnedThread {
       this.workspace = undefined;
       this.changed();
       stage = performance.now();
-      const published = await threadProcess.request({ type: "prompt", message: "/nvpi-workspace-publish" });
+      const published = await threadProcess.request({ type: "prompt", message: "/ubipi-workspace-publish" });
       if (published.command !== "prompt" || published.data.disposition !== "handled") throw new Error("Workspace publication was not handled");
       this.checkRunning();
       if (!(this.workspace as WorkspaceStatus | undefined)) throw new Error("Workspace publication returned no status");
@@ -3272,7 +3272,7 @@ export class OwnedThread {
       && object(event.message.details) && event.message.details.run === this.scheduledRun) this.scheduledMessageSeen = true;
     this.trackProjectRun(event);
     if (event.type === "agent_settled" || event.type === "extension_ui_request" && event.method === "setStatus"
-      && ["nvpi-spawn-runs", "nvpi-bash-jobs"].includes(event.statusKey)) this.quietSince = Date.now();
+      && ["ubipi-spawn-runs", "ubipi-bash-jobs"].includes(event.statusKey)) this.quietSince = Date.now();
     const previousRevision = this.runtimeRevision;
     let workspaceChanged = false;
     this.syncRevision();
@@ -3284,11 +3284,11 @@ export class OwnedThread {
       if (flight.read.consume(value)) flight.terminalCurrent = this.currentHistory(flight);
       return; // Private data never enters statuses, effects or refresh routing.
     }
-    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-workspace-continuation"
+    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-workspace-continuation"
       && event.statusText !== undefined && event.statusText !== "pending" && event.statusText !== "starting") {
       throw new Error("Invalid Pi workspace continuation status");
     }
-    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-history-changed") {
+    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-history-changed") {
       // Fence in-flight writes and deferred commands even if the Pi runtime UUID is unchanged.
       this.runtimeRevision++;
       this.preview = undefined;
@@ -3305,7 +3305,7 @@ export class OwnedThread {
       && flight.outcome && "disposition" in flight.outcome && flight.outcome.disposition === "started" && !flight.observedMessage) {
       flight.observedMessage = messageKey(event.message);
     }
-    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-runtime") {
+    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-runtime") {
       const runtime = this.threadProcess?.interactionRuntime();
       if (!runtime?.active) this.retain({ type: "runtime_ended", preserveContinuation: true });
       else if (JSON.parse(event.statusText!).state === "moved") {
@@ -3324,7 +3324,7 @@ export class OwnedThread {
       } else this.error ??= new Error(`Pi extension failed during thread execution: ${event.error}`);
     }
     if (event.type === "extension_ui_request" && event.method === "setStatus") {
-      if (event.statusKey === "nvpi-project-trust" || event.statusKey === "nvpi-workspace") {
+      if (event.statusKey === "ubipi-project-trust" || event.statusKey === "ubipi-workspace") {
         const value: unknown = typeof event.statusText === "string" ? JSON.parse(event.statusText) : undefined;
         if (!object(value) || typeof value.cwd !== "string" || !isAbsolute(value.cwd) || typeof value.sessionFile !== "string") {
           throw new Error("Invalid Pi startup status");
@@ -3333,7 +3333,7 @@ export class OwnedThread {
         // before service.ts announces the incoming runtime. Attribute only fresh
         // publications in that inactive gap to the next adapter revision.
         const statusRevision = this.processRevision + (this.threadProcess?.interactionRuntime()?.active ? 0 : 1);
-        if (event.statusKey === "nvpi-project-trust") {
+        if (event.statusKey === "ubipi-project-trust") {
           if (!["pending", "ready", "restart", "error"].includes(String(value.state))
             || (value.error !== undefined && typeof value.error !== "string")) throw new Error("Invalid Pi trust status");
           this.trust = value as TrustStatus;
@@ -3379,13 +3379,13 @@ export class OwnedThread {
       this.consumeRenameResult(event.statusText);
       return; // Private result: neither snapshot state nor a frontend effect.
     }
-    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-spawn-runs") {
+    if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-spawn-runs") {
       this.updateSubagentRuns(event.statusText);
       return; // Owner-only input; never retain it as a frontend thread status.
     }
     // Persist thread activity, never token deltas or status polling.
     if (event.type === "message_start" || event.type === "message_end" || event.type === "compaction_end" || event.type === "session_info_changed"
-      || event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-history-changed") {
+      || event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-history-changed") {
       this.trackCommand(this.catalog.updateActivity(this.id));
     }
     if (event.type === "session_info_changed") this.trackCommand(this.catalog.updateTitle(this.id, event.name));
@@ -3420,14 +3420,14 @@ export class OwnedThread {
       || ["agent_start", "agent_settled", "compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end",
         "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(event.type)
       || (event.type === "extension_ui_request" && event.method === "setStatus"
-        && ["nvpi-runtime", "nvpi-dialog", "nvpi-project-trust", "nvpi-workspace", "nvpi-workspace-continuation", "nvpi-bash-jobs"].includes(event.statusKey))) this.changed();
+        && ["ubipi-runtime", "ubipi-dialog", "ubipi-project-trust", "ubipi-workspace", "ubipi-workspace-continuation", "ubipi-bash-jobs"].includes(event.statusKey))) this.changed();
     if (this.teamRunStates.size && ((event.type === "tool_execution_start" || event.type === "tool_execution_end") && event.toolName === "workspace"
-      || event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-history-changed")) {
+      || event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-history-changed")) {
       this.scheduleTeamAvailability();
     }
     if (event.type === "agent_settled" || event.type === "compaction_end"
       || (event.type === "extension_ui_request" && event.method === "setStatus"
-        && (event.statusKey === "nvpi-history-changed" || event.statusKey === "nvpi-workspace" && workspaceChanged))) {
+        && (event.statusKey === "ubipi-history-changed" || event.statusKey === "ubipi-workspace" && workspaceChanged))) {
       this.retain({ type: "invalidate_history" });
       this.scheduleRefresh();
     } else if (event.type === "message_end" || event.type === "entry_appended") {
@@ -3437,7 +3437,7 @@ export class OwnedThread {
       || event.type === "summarization_retry_finished" || event.type === "queue_update"
       || event.type === "message_end" && event.message.role === "user"
       || event.type === "extension_ui_request" && event.method === "setStatus"
-        && ["nvpi-workspace-continuation", "nvpi-dialog"].includes(event.statusKey)) this.scheduleQueue();
+        && ["ubipi-workspace-continuation", "ubipi-dialog"].includes(event.statusKey)) this.scheduleQueue();
   }
 
   private dispatch(command: RpcCommand & { id: string }): void {
@@ -3929,7 +3929,7 @@ function contextOperation(operation: string): boolean {
 function bashInterruptInteraction(title: string): boolean {
   try {
     const value: unknown = JSON.parse(title);
-    return object(value) && value.kind === "nvpi_service_dialog" && value.title === "Stop running background commands too?";
+    return object(value) && value.kind === "ubipi_service_dialog" && value.title === "Stop running background commands too?";
   } catch { return false; }
 }
 

@@ -39,8 +39,8 @@ export type BundledOperation =
   | { operation: "spawn.join"; payload: { id: string } }
   | { operation: "spawn.stop"; payload: { id: string } }
   | { operation: "title.generate"; payload: Record<string, never> };
-export const OPERATION_RESULT = "nvpi-operation-result";
-export const operationCommand = (operation: BundledOperation["operation"]): string => `nvpi-op-${operation.replaceAll(".", "-")}`;
+export const OPERATION_RESULT = "ubipi-operation-result";
+export const operationCommand = (operation: BundledOperation["operation"]): string => `ubipi-op-${operation.replaceAll(".", "-")}`;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const exact = (p: Record<string, unknown>, keys: string[]) => Object.keys(p).length === keys.length && keys.every((key) => key in p);
 export function validBundled(operation: unknown, p: Record<string, unknown>): boolean {
@@ -70,7 +70,7 @@ export type OperationResult = {
 type Payloads = { [O in BundledOperation as O["operation"]]: O["payload"] };
 export function registerServiceOperation<O extends keyof Payloads>(pi: ExtensionAPI, operation: O,
   run: (payload: Payloads[O], ctx: ExtensionCommandContext, identity: { invocationId: string; runtimeId: string }) => Promise<OperationData | undefined>): void {
-  if (process.env.NVPI_SERVICE !== "1") return;
+  if (process.env.UBIPI_SERVICE !== "1") return;
   pi.registerCommand(operationCommand(operation), { description: "Internal typed service operation", handler: async (args, ctx) => {
     const v: unknown = JSON.parse(args);
     if (!serviceManaged(ctx) || !object(v) || !exact(v, ["version", "invocationId", "runtimeId", "sessionId", "sessionFile", "payload"])

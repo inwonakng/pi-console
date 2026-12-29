@@ -1,12 +1,12 @@
 # Web frontend
 
-Browser assets for the nvpi host. No build step, external fonts, or separate
+Browser assets for the ubipi host. No build step, external fonts, or separate
 production process. A push-only service worker supports notifications; it does not
 cache pages or thread data for offline use.
 
 ## Enable and connect
 
-Merge this into `${XDG_CONFIG_HOME:-~/.config}/nvpi/config.yaml`:
+Merge this into `${XDG_CONFIG_HOME:-~/.config}/ubipi/config.yaml`:
 
 ```yaml
 server:
@@ -14,7 +14,7 @@ server:
     enabled: true
 ```
 
-Restart the service with `nvpi server restart` to serve assets at
+Restart the service with `ubipi server restart` to serve assets at
 `https://HOST:8443/`. Use the configured port if different. The frontend is
 disabled by default; configuration and asset changes require a service restart.
 
@@ -36,7 +36,7 @@ provide authorization. Keep mutual TLS peer connections on the service's own por
 
 ## Pair a browser or Home Screen app
 
-Open the HTTPS address and select **Get pairing code**. In `:NvpiHosts` on the
+Open the HTTPS address and select **Get pairing code**. In `:UbipiHosts` on the
 server or a paired host, select the serving host and choose **Pair browser**. Enter the
 four-digit code, name the device, verify the HTTPS address shown in the confirmation, then
 approve. The browser finishes automatically. The code expires after five minutes
@@ -57,10 +57,10 @@ origin (hostname and port), and service profile, and expires after 180
 days. Pair again after clearing site data or changing the origin. Use a hostname
 where you trust all HTTPS services; browser cookies are not isolated by port.
 To remove a device, select **Manage paired browsers** in that local host's
-`:NvpiHosts` menu. Revocation closes its live connections and stops new push
+`:UbipiHosts` menu. Revocation closes its live connections and stops new push
 sends. It cannot cancel work already accepted or notifications already sent.
-The terminal equivalents on the serving machine are `nvpi server pair-browser`,
-`nvpi server browsers`, and `nvpi server revoke-browser --device ID`.
+The terminal equivalents on the serving machine are `ubipi server pair-browser`,
+`ubipi server browsers`, and `ubipi server revoke-browser --device ID`.
 Use the matching `--root` for a non-default profile.
 
 ## Listener integration
@@ -73,7 +73,7 @@ HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
 the service profile. Device listing and revocation require private local IPC.
 An enabled, paired host can approve a browser directly. Registered relays only
 target enabled entries in the serving machine's `hosts.yaml`. Remote upstream connections use the serving host's
-pairing. Manage registrations in `:NvpiHosts`.
+pairing. Manage registrations in `:UbipiHosts`.
 Service stop remains local-IPC-only.
 
 `client.js` uses the existing protocol-1 LF-delimited JSON records, including

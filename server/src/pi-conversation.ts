@@ -133,8 +133,8 @@ export type ConversationChange =
 
 const HISTORY_BYTES = 16 * 1024 * 1024;
 const LIVE_BYTES = 32 * 1024 * 1024;
-const EFFECT_STATUSES = new Set(["nvpi-tree-clone", "nvpi-history-changed"]);
-const LIFECYCLE_STATUSES = new Set(["nvpi-runtime", "nvpi-dialog"]);
+const EFFECT_STATUSES = new Set(["ubipi-tree-clone", "ubipi-history-changed"]);
+const LIFECYCLE_STATUSES = new Set(["ubipi-runtime", "ubipi-dialog"]);
 
 /** Always reduced by the owner, even with no subscribers. No frontend actions here. */
 export class PiConversation {
@@ -345,7 +345,7 @@ export class PiConversation {
       case "status": {
         this.reserve(`status:${change.key}`, change.value);
         setValue(this.state.statuses, change.key, change.value);
-        if (change.key === "nvpi-workspace-continuation") {
+        if (change.key === "ubipi-workspace-continuation") {
           this.workspaceContinuation = change.value === "pending" || change.value === "starting" ? change.value : undefined;
         }
         break;

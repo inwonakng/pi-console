@@ -314,7 +314,7 @@ export class WorkspaceReviews {
           const size = Number(text(await git(binding.root, ["cat-file", "-s", entry[2]], context.check)));
           charge(size);
           const content = await git(binding.root, ["cat-file", "blob", entry[2]], context.check, size + 1);
-          temporary ??= await mkdtemp(join(tmpdir(), "nvpi-workspace-stats-"));
+          temporary ??= await mkdtemp(join(tmpdir(), "ubipi-workspace-stats-"));
           before = join(temporary, String(i));
           if (entry[1] === "120000") await symlink(content, before);
           else { await writeFile(before, content); await chmod(before, parseInt(entry[1].slice(-3), 8)); }

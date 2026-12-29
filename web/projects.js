@@ -10,14 +10,14 @@ export const projectName = project => project.name || project.id;
 export const projectProblems = project => [...(project.error ? [project.error] : []),
   ...(project.hostErrors || []).map(({ hostAlias, error }) => `${hostAlias}: ${error}`),
   ...(project.memoryErrors || []).map(error => `Memory: ${error}`)];
-// Mirror nvim/lua/nvpi/utils/message.lua project_message_label.
+// Mirror nvim/lua/ubipi/utils/message.lua project_message_label.
 export function projectMessageLabel(details) {
   if (details.from !== "thread") return "Coordinator";
   const name = `${details.name || "thread"} · ${details.host || "unknown host"}`;
   return details.summary ? `Summary of your conversation in ${name}` : `Report from ${name} · ${details.outcome || "unknown outcome"}`;
 }
 
-// Mirror nvim/lua/nvpi/projects.lua slug.
+// Mirror nvim/lua/ubipi/projects.lua slug.
 const proposedId = name => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 64).replace(/-+$/, "");
 const settingsOf = ({ name, color, merge, tools, repos }) => ({ name, color, merge, tools, repos });
 const toolList = text => text.split(/[,\s]+/).filter(Boolean);

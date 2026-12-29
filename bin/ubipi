@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+
+set -eu
+
+# Only the frontend reports Rex resume state; the service can outlive this terminal.
+unset rex_resume_token
+rex_resume_token=${OSC7577_TOKEN-}
+unset OSC7577_TOKEN UBIPI_LAUNCHER_PID
+
+usage() {
+    printf 'Usage: %s [--overview | --sidebar | --new | --resume ID]\n' "${0##*/}" >&2
+    printf '       %s tmux {setup|toggle|new|overview|sidebar} [ARGS...]\n' "${0##*/}" >&2
+    printf '       %s rex {setup|toggle|new|overview|sidebar} [BLOCK]\n' "${0##*/}" >&2
+    printf '       [--cwd OWNER_PATH] [--root PATH | --remote HTTPS_ORIGIN | --rex-host REX_HOST_ID]\n' >&2
+    printf '       %s server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [OPTIONS]\n' "${0##*/}" >&2
+    printf '       %s update\n' "${0##*/}" >&2
+    printf '       %s --version\n' "${0##*/}" >&2
+    printf 'Local launches select the invocation directory; the first prompt or shell command creates a thread.\n' >&2
+    printf 'server enable [--path PATH] [--supervisor-dir DIR] enables login startup; Pi is discovered on PATH.\n' >&2
+    printf 'server status shows a readable summary; add --json for full machine-readable details.\n' >&2
+    printf 'server start/restart offer confirmed recovery; server reconcile --force can override unresolved process records.\n' >&2
+    printf 'stop/restart/disable refuse active work unless --force; idle threads are stopped and saved.\n' >&2
+    exit "${1:-2}"
+}
+
+script_path=$(realpath -- "${BASH_SOURCE[0]}")
+script_dir=$(dirname -- "$script_path")
+app_root=$(dirname -- "$script_dir")
+source "$script_dir/env.sh"
+case "${1-}" in --help|-h) usage 0 ;; esac
+if [ "${1-}" = update ]; then
+    [ "$#" -eq 1 ] || usage
+    exec node "$app_root/server/dist/update.js"
+fi
+if [ "${1-}" = server ]; then
+    shift
+    [ -f "$app_root/server/dist/cli.js" ] || { printf 'Service build missing. Rerun the installer, or in a source checkout: npm ci --prefix server && npm run build --prefix server\n' >&2; exit 1; }
+    if [ -z "${PI_BINARY-}" ] && command -v pi >/dev/null 2>&1; then export PI_BINARY=$(command -v pi); fi
+    exec node "$app_root/server/dist/cli.js" "$@"
+fi
+
+# Headless packaging still provides service administration.
+if [ "$UBIPI_INSTALL_MODE" = server-only ] && [ "${1-}" != --version ]; then
+    printf 'This is a server-only installation. Use server subcommands, or rerun the installer with --full for Neovim and multiplexer integration.\n' >&2
+    exit 1
+fi
+
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+    ubipi_build_snapshot
+    ubipi_version
+    exit 0
+fi
+
+if [ "${1-}" = "tmux" ]; then
+    [ "$#" -ge 2 ] || usage
+    action=$2
+    shift 2
+    case "$action" in
+        setup)
+            [ "$#" -eq 0 ] || usage
+            exec bash "$app_root/tmux/scripts/setup.sh"
+            ;;
+        toggle)
+            exec bash "$app_root/tmux/scripts/toggle-popup-agents.sh" "$@"
+            ;;
+        new)
+            exec bash "$app_root/tmux/scripts/open-agents-window.sh" "$@"
+            ;;
+        overview)
+            exec bash "$app_root/tmux/scripts/open-agents-overview.sh" "$@"
+            ;;
+        sidebar|ensure-sidebar)
+            if [ "$action" = ensure-sidebar ]; then set -- --ensure "$@"; fi
+            exec bash "$app_root/tmux/scripts/toggle-sidebar.sh" "$@"
+            ;;
+        *)
+            usage
+            ;;
+    esac
+fi
+
+if [ "${1-}" = rex ]; then
+    [ "$#" -ge 2 ] || usage
+    action=$2
+    shift 2
+    case "$action" in
+        setup)
+            [ "$#" -eq 0 ] || usage
+            exec bash "$app_root/rex/scripts/entry.sh" setup
+            ;;
+        toggle|new|overview|sidebar|ensure-sidebar)
+            [ "$#" -le 1 ] || usage
+            exec bash "$app_root/rex/scripts/entry.sh" "$action" "${1-${REX_BLOCK-}}"
+            ;;
+        *) usage ;;
+    esac
+fi
+
+unset UBIPI_OVERVIEW UBIPI_SIDEBAR UBIPI_SERVICE_THREAD UBIPI_SERVICE_ROOT UBIPI_SERVICE_REMOTE UBIPI_SERVICE_CWD UBIPI_SERVICE_EXPECTED_HOST UBIPI_REX_HOST
+selection=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --overview|--sidebar|--new|--resume)
+            [ -z "$selection" ] || usage
+            selection=$1 ;;
+    esac
+    case "$1" in
+        --overview) export UBIPI_OVERVIEW=1; shift; continue ;;
+        --sidebar) export UBIPI_SIDEBAR=1; shift; continue ;;
+        --new) shift; continue ;;
+    esac
+    [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+    case "$1" in
+        --resume) export UBIPI_SERVICE_THREAD=$2 ;;
+        --root) export UBIPI_SERVICE_ROOT=$2 ;;
+        --remote) export UBIPI_SERVICE_REMOTE=$2 ;;
+        --cwd) export UBIPI_SERVICE_CWD=$2 ;;
+        --expected-host) export UBIPI_SERVICE_EXPECTED_HOST=$2 ;;
+        # The service that runs alongside this Rex server, found by discovery.
+        --rex-host) export UBIPI_REX_HOST=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+if [ -n "${UBIPI_SERVICE_REMOTE-}" ]; then
+    [ -z "${UBIPI_SERVICE_ROOT-}" ] || usage
+else
+    # Explicit resume must not create a replacement owner, and may target
+    # another compatible checkout's running service.
+    if [ -z "${UBIPI_SERVICE_THREAD-}" ]; then
+        start_args=(server start)
+        if [ -n "${UBIPI_SERVICE_ROOT-}" ]; then start_args+=(--root "$UBIPI_SERVICE_ROOT"); fi
+        bash "$script_path" "${start_args[@]}" >/dev/null
+    fi
+fi
+[ -f "$app_root/server/dist/bridge.js" ] || { printf 'Service bridge missing. Rerun the installer or build server/.\n' >&2; exit 1; }
+
+# A private handoff file lets Neovim request a relaunch without shell-parsing
+# paths or prompt text. Each launcher owns its own restart state.
+restart_dir=$(mktemp -d "${TMPDIR:-/tmp}/ubipi-restart.XXXXXX")
+trap 'rm -rf -- "$restart_dir"' EXIT
+export UBIPI_RESTART_FILE="$restart_dir/request.json"
+
+# Installed frontends follow this installation's selection on restart.
+# Checkouts keep their own edits.
+frontend_selection=$app_root
+frontend_versions=
+if [ -f "$app_root/.ubipi-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
+    frontend_versions=$(dirname -- "$app_root")
+    frontend_selection="$(dirname -- "$frontend_versions")/current"
+fi
+
+while :; do
+    app_root=$(realpath -- "$frontend_selection")
+    if [ -n "$frontend_versions" ] && [ "$(dirname -- "$app_root")" != "$frontend_versions" ]; then
+        printf 'Selected frontend is outside this installation: %s\n' "$app_root" >&2
+        exit 1
+    fi
+    script_dir="$app_root/bin"
+    source "$script_dir/env.sh"
+    if [ "$UBIPI_INSTALL_MODE" != full ]; then
+        printf 'Frontend restart requires a full installation.\n' >&2
+        exit 1
+    fi
+    [ -f "$app_root/nvim/init.lua" ] && [ -f "$app_root/server/dist/bridge.js" ] || {
+        printf 'Selected frontend build is incomplete. Rerun the installer.\n' >&2
+        exit 1
+    }
+    ubipi_build_snapshot
+    export NVIM_APPNAME="$UBIPI_NVIM_APPNAME"
+    if OSC7577_TOKEN="$rex_resume_token" UBIPI_LAUNCHER_PID=$$ nvim -u "$app_root/nvim/init.lua"; then
+        status=0
+    else
+        status=$?
+    fi
+    # A crashed editor cannot run VimLeavePre, and an interactive parent shell
+    # may keep its tmux pane alive. Refresh saved tab state before returning to
+    # that shell (also covering a full frontend restart).
+    if [ -n "${TMUX-}" ]; then
+        socket_path=${TMUX%,*}
+        socket_path=${socket_path%,*}
+        if ! nvim --headless -u NONE -i NONE -l "$app_root/tmux/scripts/refresh-tabs.lua" "$socket_path"; then
+            printf 'ubipi: could not refresh tmux tabs after editor exit\n' >&2
+        fi
+    fi
+    if [ "$status" -ne 0 ] || [ ! -f "$UBIPI_RESTART_FILE" ]; then
+        exit "$status"
+    fi
+    # Consume the request before launching, so startup errors cannot turn a
+    # single restart request into a relaunch loop.
+    mv -- "$UBIPI_RESTART_FILE" "$UBIPI_RESTART_FILE.restore"
+done

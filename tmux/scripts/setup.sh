@@ -7,10 +7,10 @@ set -eu
 }
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$script_dir/../../bin/env.sh"
-app_root=$NVPI_APP_ROOT
+app_root=$UBIPI_APP_ROOT
 # Persist the selection path, not the setup-time release. Rollback and updates
 # then affect future bindings without another configuration edit.
-if [ -f "$app_root/.nvpi-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
+if [ -f "$app_root/.ubipi-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
     app_root="$(dirname -- "$(dirname -- "$app_root")")/current"
 fi
 
@@ -42,8 +42,8 @@ if [ "$#" -ne 0 ] && [ "$(tmux display-message -p '#{server_sessions}')" = 0 ]; 
     exit 0
 fi
 
-printf -v launch 'bash %q' "$app_root/bin/nvpi"
-tmux source-file "$script_dir/../nvpi.conf"
+printf -v launch 'bash %q' "$app_root/bin/ubipi"
+tmux source-file "$script_dir/../ubipi.conf"
 # Install the selected launcher before helpers: a helper failure must not leave
 # temporary PATH-based bindings.
 keys=(g G o C-o)
@@ -51,7 +51,7 @@ actions=(toggle new overview sidebar)
 expected_bindings=()
 # Let tmux render the expected commands rather than duplicating its quoting.
 # A private, unattached key table cannot affect clients' active bindings.
-verification_table="nvpi-setup-$$"
+verification_table="ubipi-setup-$$"
 trap 'tmux unbind-key -a -T "$verification_table"' EXIT
 for i in "${!keys[@]}"; do
     command="$launch tmux ${actions[$i]} '#{pane_id}'"

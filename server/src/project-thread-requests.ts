@@ -54,7 +54,7 @@ const validOutcome = (value: unknown): value is ProjectThreadReport["outcome"] =
 /** The form of `threadBranchRef`. A branch keeps its name when its thread moves, so it can name another project; the host that
  * uses it checks that the remote belongs to this one. */
 const branchCommit = (ref: unknown, commit: unknown): boolean => typeof ref === "string" && ref.length <= 256
-  && /^refs\/heads\/nvpi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref)
+  && /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref)
   && typeof commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit);
 function fail(message: string): never { throw new CommandError("invalid_command", message); }
 function known(value: unknown, keys: string[]): asserts value is Record<string, unknown> {

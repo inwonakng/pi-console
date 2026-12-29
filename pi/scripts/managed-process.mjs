@@ -12,7 +12,7 @@ function database(path, options = {}) { const { DatabaseSync } = require('node:s
 
 const script = fileURLToPath(import.meta.url);
 /** Side chat Pi child. Host shutdown treats it as idle unless the parent reports a running side chat. */
-export const SIDE_AGENT_LABEL = 'nvpi:side-agent';
+export const SIDE_AGENT_LABEL = 'ubipi:side-agent';
 const contexts = new WeakMap();
 const terminal = "('done','cancelled','interrupted')";
 
@@ -47,10 +47,10 @@ export function bootIdentity() {
 }
 
 export function assertManagedResources(env = process.env) {
-  if (!env.NVPI_RESOURCE_MANIFEST) return;
-  privateFile(env.NVPI_RESOURCE_MANIFEST);
-  const manifest = JSON.parse(readFileSync(env.NVPI_RESOURCE_MANIFEST, 'utf8'));
-  if (manifest.buildId !== env.NVPI_BUILD_ID || !Array.isArray(manifest.files)) throw new Error('Invalid host resource manifest');
+  if (!env.UBIPI_RESOURCE_MANIFEST) return;
+  privateFile(env.UBIPI_RESOURCE_MANIFEST);
+  const manifest = JSON.parse(readFileSync(env.UBIPI_RESOURCE_MANIFEST, 'utf8'));
+  if (manifest.buildId !== env.UBIPI_BUILD_ID || !Array.isArray(manifest.files)) throw new Error('Invalid host resource manifest');
   assertResourceManifest(manifest);
 }
 
@@ -209,8 +209,8 @@ export function inspectEpoch(path, epoch) {
 /** Only service-owned execution is wrapped. Ordinary editor/TUI launches stay unchanged. */
 export function managedSpawn(command, args, options) {
   const env = options.env ?? process.env;
-  const path = env.NVPI_PROCESS_REGISTRY;
-  const epoch = env.NVPI_OWNER_EPOCH;
+  const path = env.UBIPI_PROCESS_REGISTRY;
+  const epoch = env.UBIPI_OWNER_EPOCH;
   if (!path || !epoch) {
     if (options.workloadEnv) throw new Error('Separate workload environment requires managed supervision');
     return spawn(command, args, options);
@@ -220,7 +220,7 @@ export function managedSpawn(command, args, options) {
   const db = registry(path);
   const id = randomUUID();
   try { transaction(db, () => {
-    const job = { epoch, parent: env.NVPI_PROCESS_JOB || null };
+    const job = { epoch, parent: env.UBIPI_PROCESS_JOB || null };
     assertLaunchAllowed(db, epoch);
     if (!ancestorsOpen(db, job)) throw new Error('Managed launch admission is sealed');
     db.prepare("INSERT INTO jobs VALUES(?,?,?,?,'intent',1,NULL)").run(id, epoch, job.parent, options.label ?? command);
@@ -241,7 +241,7 @@ export function managedSpawn(command, args, options) {
     child = spawn(process.execPath, [script, 'supervise', path, id], {
       // Helper-only SQLite warnings must not become shell command output. The
       // anchor/workload receive the original environment in the launch message.
-      cwd: options.cwd, env: { ...env, NVPI_PROCESS_JOB: id, NODE_NO_WARNINGS: '1' }, detached: true,
+      cwd: options.cwd, env: { ...env, UBIPI_PROCESS_JOB: id, NODE_NO_WARNINGS: '1' }, detached: true,
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
     });
     let resolveStarted, rejectStarted;
@@ -260,7 +260,7 @@ export function managedSpawn(command, args, options) {
       }
     });
     child.on('spawn', () => {
-      if (child.connected) child.send({ type: 'launch', command, args, env: { ...env, NVPI_PROCESS_JOB: id }, workloadEnv: options.workloadEnv }, () => {});
+      if (child.connected) child.send({ type: 'launch', command, args, env: { ...env, UBIPI_PROCESS_JOB: id }, workloadEnv: options.workloadEnv }, () => {});
     });
     return child;
   } catch (e) {

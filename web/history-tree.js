@@ -1,5 +1,5 @@
 const isCustom = (record, type) => record.type === "custom" && record.customType === type;
-const isLocation = record => isCustom(record, "nvpi-workspace-location");
+const isLocation = record => isCustom(record, "ubipi-workspace-location");
 export const isTurn = node => node?.kind === "user" || node?.kind === "assistant";
 
 function workspaceLocation({ data = {} }) {
@@ -42,7 +42,7 @@ export function buildHistoryTree(entries) {
       // don't absorb it or follow a sibling onto a different branch.
       while (!isLocation(tail.record) && tail.children.length === 1) {
         const next = tail.children[0];
-        if (boundary(next.record) || isCustom(next.record, "nvpi-workspace-cursor")) break;
+        if (boundary(next.record) || isCustom(next.record, "ubipi-workspace-cursor")) break;
         tail = next;
         records.push(tail.record);
       }
@@ -66,8 +66,8 @@ export function historyTitle(node) {
       ? "Assistant (interrupted)" : "Assistant";
     case "branch_summary": return "Branch summary";
     case "compaction": return "Compaction";
-    case "custom": return node.records[0].customType === "nvpi-handoff-request" ? "Handoff request"
-      : node.records[0].customType === "nvpi-handoff" ? "Handoff" : "Custom";
+    case "custom": return node.records[0].customType === "ubipi-handoff-request" ? "Handoff request"
+      : node.records[0].customType === "ubipi-handoff" ? "Handoff" : "Custom";
     case "location": return "→ Workspace";
     case "meta": return { model_change: "Model", thinking_level_change: "Thinking", label: "Label" }[node.records[0].type];
   }

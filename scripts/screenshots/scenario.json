@@ -23,24 +23,24 @@
   },
   "threads": [
     {
-      "dir": "nvpi",
+      "dir": "ubipi",
       "project": "neovim",
       "title": "Find a lost thread",
       "slug": "thread-search",
-      "prompt": "I closed an nvpi window yesterday. I remember the project but not the thread title. How do I get it back?",
+      "prompt": "I closed a ubipi window yesterday. I remember the project but not the thread title. How do I get it back?",
       "turn": "reply",
       "reply": "Closing the window leaves the thread in your history. In normal mode, press **Space s** to open the thread picker.\n\n1. Type the project name. The search also checks the directory.\n2. Move through the matches and read the transcript preview.\n3. Press **Enter** to resume the thread.\n\nIf you use it often, press **Space c p** to pin it in the overview."
     },
     {
-      "dir": "nvpi",
+      "dir": "ubipi",
       "title": "Tool output splits",
       "slug": "tool-preview",
-      "prompt": "Explore a split view for long tool output in nvpi. Keep the current floating view as the default.",
+      "prompt": "Explore a split view for long tool output in ubipi. Keep the current floating view as the default.",
       "turn": "working",
       "reasoning": "I will check how the transcript opens a tool result and how focus returns to the parent window when it closes."
     },
     {
-      "dir": "nvpi",
+      "dir": "ubipi",
       "project": "web-ui",
       "title": "Mobile thread guide",
       "slug": "mobile-threads",
@@ -56,19 +56,19 @@
       "reply": "Drafted the guide in `docs/mobile.md`."
     },
     {
-      "dir": "nvpi",
+      "dir": "ubipi",
       "project": "web-ui",
       "title": "Mobile prompt editor",
       "slug": "mobile-editor",
-      "prompt": "What should I check before changing the nvpi prompt editor on mobile?",
+      "prompt": "What should I check before changing the ubipi prompt editor on mobile?",
       "turn": "reply",
       "reply": "Try a multiline draft with the keyboard open. Check that the last line stays visible and the send button stays within reach. Then switch threads and come back to check the draft."
     },
     {
-      "dir": "nvpi",
+      "dir": "ubipi",
       "title": "Fork vs clone",
       "slug": "fork-or-clone",
-      "prompt": "I want to try a different approach without losing the original thread. Should I fork or clone it in nvpi?",
+      "prompt": "I want to try a different approach without losing the original thread. Should I fork or clone it in ubipi?",
       "turn": "reply",
       "reasoning": "The difference is whether the selected turn should be included in the new thread.",
       "reply": "**Fork** if you want to rewrite a prompt. **Clone** if you want to keep the answer and try a different follow-up.\n\nIn Neovim, press **Space h** to open the tree.\n\n- Select a user turn and press **f** to put that prompt back in the editor.\n- Select a turn and press **c** to copy the thread through that turn.\n\nBoth keep the original thread open. Neither copies your project files."

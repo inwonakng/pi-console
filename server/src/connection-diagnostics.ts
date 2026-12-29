@@ -49,7 +49,7 @@ export class ConnectionDiagnostics {
   private pingCount = 0;
   private pongCount = 0;
   private readonly openedAt = Date.now();
-  private readonly debug = process.env.NVPI_DEBUG === "1";
+  private readonly debug = process.env.UBIPI_DEBUG === "1";
   private code?: string;
   private closeCode?: number;
   private upstreamConnectionId?: string;

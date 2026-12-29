@@ -11,10 +11,10 @@ import { repositoryWriteRoots } from "./workspace";
 import { PROJECT_MESSAGE, SUBAGENT_REQUEST, type ProjectPost, type TeamDelivery } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
-export const SPAWN_PROTOCOL_TITLE = "nvpi-spawn-protocol:";
-export const SPAWN_PERMISSION_CANCEL = "nvpi-spawn-permission-cancel";
-export const SPAWN_PERMISSION_FINISH = "nvpi-spawn-permission-finish";
-export const SPAWN_AUTHORITY_ACK = "nvpi-spawn-authority-ack";
+export const SPAWN_PROTOCOL_TITLE = "ubipi-spawn-protocol:";
+export const SPAWN_PERMISSION_CANCEL = "ubipi-spawn-permission-cancel";
+export const SPAWN_PERMISSION_FINISH = "ubipi-spawn-permission-finish";
+export const SPAWN_AUTHORITY_ACK = "ubipi-spawn-authority-ack";
 export const SUBAGENT_TOOLS = ["spawn_report", "team"];
 export type SubagentLifetime = "bounded" | "conversational";
 export type SubagentExecution = "working" | "waiting_parent" | "waiting_user" | "idle" | "closing" | "closed" | "failed" | "cancelled";
@@ -68,7 +68,7 @@ export function registerTeamProtocol(pi: ExtensionAPI, subagent?: { id: string; 
     return { changed: true };
   });
 
-  if (process.env.NVPI_SERVICE !== "1") return;
+  if (process.env.UBIPI_SERVICE !== "1") return;
   if (!subagent) registerSchedules(pi);
 
   pi.registerTool({
@@ -152,7 +152,7 @@ export function agentContext(sender: { kind: "parent" | "subagent"; id: string }
 
 // Entering a workspace replaces the Pi session and re-creates extensions, but
 // the process keeps its assignment.
-const assignmentKey = Symbol.for("nvpi.subagent-assignment");
+const assignmentKey = Symbol.for("ubipi.subagent-assignment");
 const globals = globalThis as typeof globalThis & { [assignmentKey]?: { id?: string; reported: boolean } };
 const current = globals[assignmentKey] ??= { reported: false };
 
@@ -162,14 +162,14 @@ async function exchange(operation: SubagentOperation | SubagentWorkspaceOperatio
   if (!raw) throw new Error("Parent request cancelled or transport closed");
   const reply = JSON.parse(raw) as { version: number; sender: { kind: string; id: string }; subagentId: string; assignmentId: string;
     text?: string; workspaceId?: string; error?: string };
-  if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== process.env.NVPI_SPAWN_PARENT_ID
+  if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== process.env.UBIPI_SPAWN_PARENT_ID
     || reply.subagentId !== operation.subagentId || reply.assignmentId !== operation.assignmentId) throw new Error("Incorrect parent acknowledgement");
   return reply;
 }
 
 /** The parent thread creates and owns the worktree; the subagent only moves into it. */
 export async function requestSubagentWorkspace(ctx: ExtensionContext, signal?: AbortSignal): Promise<string> {
-  const subagentId = process.env.NVPI_SPAWN_SUBAGENT_ID;
+  const subagentId = process.env.UBIPI_SPAWN_SUBAGENT_ID;
   if (!subagentId || !current.id || current.reported) throw new Error("Workspace entry requires an active assignment");
   const reply = await exchange({ version: 1, subagentId, assignmentId: current.id, operation: "workspace" }, ctx, signal);
   if (!reply.workspaceId) throw new Error(reply.error ?? "The parent thread did not provide a workspace");
@@ -178,8 +178,8 @@ export async function requestSubagentWorkspace(ctx: ExtensionContext, signal?: A
 
 /** Installed only in managed children; uses supported RPC dialogs as a private transport. */
 export function registerSubagentProtocol(pi: ExtensionAPI): void {
-  const subagentId = process.env.NVPI_SPAWN_SUBAGENT_ID;
-  const parentId = process.env.NVPI_SPAWN_PARENT_ID;
+  const subagentId = process.env.UBIPI_SPAWN_SUBAGENT_ID;
+  const parentId = process.env.UBIPI_SPAWN_PARENT_ID;
   if (!subagentId || !parentId) return; // Side chats are not assignment subagents.
   const ensureTools = () => pi.setActiveTools([...new Set([...pi.getActiveTools().filter((name) => name !== "spawn" && name !== "spawn_control"), ...SUBAGENT_TOOLS])]);
   pi.on("session_start", (_event, ctx) => {
@@ -188,7 +188,7 @@ export function registerSubagentProtocol(pi: ExtensionAPI): void {
     const cwd = executionCwd(ctx);
     let roots: string[] | undefined;
     registerSubagentRuntime(Symbol("subagent runtime"), () => false, () => undefined,
-      () => process.env.NVPI_WORKSPACE_ID || getAccessMode() === "readonly" ? [] : roots ??= repositoryWriteRoots(cwd));
+      () => process.env.UBIPI_WORKSPACE_ID || getAccessMode() === "readonly" ? [] : roots ??= repositoryWriteRoots(cwd));
   });
   pi.on("before_agent_start", ensureTools);
   pi.on("tool_call", (event) => {
@@ -212,8 +212,8 @@ export function registerSubagentProtocol(pi: ExtensionAPI): void {
     },
   });
   registerTeamProtocol(pi, { id: subagentId, assignment: () => current.id });
-  const runtimeId = process.env.NVPI_SPAWN_RUNTIME_ID;
-  const parentRuntimeId = process.env.NVPI_SPAWN_PARENT_RUNTIME_ID;
+  const runtimeId = process.env.UBIPI_SPAWN_RUNTIME_ID;
+  const parentRuntimeId = process.env.UBIPI_SPAWN_PARENT_RUNTIME_ID;
   if (runtimeId && parentRuntimeId) {
     pi.registerCommand("spawn-authority", {
       description: "Runtime-only authority synchronization",

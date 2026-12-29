@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const DESKTOP_NOTIFICATION_STATUS = "nvpi-desktop-notification";
+export const DESKTOP_NOTIFICATION_STATUS = "ubipi-desktop-notification";
 const defaultIconPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../assets/pi-logo.png");
 const disabledSounds = new Set(["0", "false", "no", "none", "off", "silent"]);
 
@@ -41,20 +41,20 @@ function desktopNotifier() {
 }
 
 function notificationIconPath() {
-	const configured = process.env.NVPI_NOTIFICATION_ICON;
+	const configured = process.env.UBIPI_NOTIFICATION_ICON;
 	if (configured && existsSync(configured)) return configured;
 	return existsSync(defaultIconPath) ? defaultIconPath : undefined;
 }
 
 function configuredSound(envName, fallback) {
-	const configured = process.env[envName] ?? process.env.NVPI_NOTIFICATION_SOUND;
+	const configured = process.env[envName] ?? process.env.UBIPI_NOTIFICATION_SOUND;
 	if (configured === undefined) return fallback;
 	const value = configured.trim();
 	return !value || disabledSounds.has(value.toLowerCase()) ? undefined : value;
 }
 
 function configuredTimeout(envName, fallback) {
-	const configured = process.env[envName] ?? process.env.NVPI_NOTIFICATION_TIMEOUT;
+	const configured = process.env[envName] ?? process.env.UBIPI_NOTIFICATION_TIMEOUT;
 	if (configured === undefined || configured.trim() === "") return fallback;
 	const parsed = Number.parseFloat(configured);
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
@@ -67,18 +67,18 @@ export function deliverDesktopNotification({ title, body, kind, onError }) {
 	const input = kind === "input";
 	const icon = notificationIconPath();
 	const error = kind === "error";
-	const sound = configuredSound(input ? "NVPI_PERMISSION_SOUND" : error ? "NVPI_ERROR_SOUND" : "NVPI_COMPLETION_SOUND",
+	const sound = configuredSound(input ? "UBIPI_PERMISSION_SOUND" : error ? "UBIPI_ERROR_SOUND" : "UBIPI_COMPLETION_SOUND",
 		process.platform === "linux" ? (input ? "dialog-information" : error ? "dialog-error" : "complete")
 			: (input ? "Ping" : error ? "Sosumi" : "Glass"));
-	const timeout = configuredTimeout(input ? "NVPI_PERMISSION_NOTIFICATION_TIMEOUT" : "NVPI_COMPLETION_NOTIFICATION_TIMEOUT", input ? 15 : 8);
+	const timeout = configuredTimeout(input ? "UBIPI_PERMISSION_NOTIFICATION_TIMEOUT" : "UBIPI_COMPLETION_NOTIFICATION_TIMEOUT", input ? 15 : 8);
 	let args;
 	if (notifier.kind === "alerter") {
-		args = ["--title", title, "--message", body, "--group", input ? "nvpi-input" : "nvpi"];
+		args = ["--title", title, "--message", body, "--group", input ? "ubipi-input" : "ubipi"];
 		if (icon) args.push("--app-icon", icon);
 		if (sound) args.push("--sound", sound);
 		if (timeout) args.push("--timeout", String(timeout));
 	} else {
-		args = ["--app-name=nvpi"];
+		args = ["--app-name=ubipi"];
 		if (icon) args.push("--icon", icon);
 		args.push("--hint", sound ? `string:sound-name:${sound}` : "boolean:suppress-sound:true");
 		if (timeout) args.push("--expire-time", String(Math.round(timeout * 1000)));

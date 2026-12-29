@@ -1,9 +1,9 @@
 vim.api.nvim_create_autocmd("FileType", {
-	group = vim.api.nvim_create_augroup("NvpiMarkdownLinks", { clear = true }),
+	group = vim.api.nvim_create_augroup("UbipiMarkdownLinks", { clear = true }),
 	pattern = "markdown",
 	callback = function(args)
 		vim.keymap.set("n", "<CR>", function()
-			if not require("nvpi").follow_markdown_link() then
+			if not require("ubipi").follow_markdown_link() then
 				vim.cmd("normal! " .. vim.v.count1 .. vim.keycode("<CR>"))
 			end
 		end, { buffer = args.buf, silent = true, desc = "Follow Markdown link" })
@@ -26,7 +26,7 @@ do
 	if conceal_count == 1 and label_count == 1 then
 		vim.treesitter.query.set("markdown_inline", "highlights", query)
 	else
-		vim.notify("nvpi: markdown_inline highlights changed; [text] stays concealed", vim.log.levels.WARN)
+		vim.notify("ubipi: markdown_inline highlights changed; [text] stays concealed", vim.log.levels.WARN)
 	end
 end
 
@@ -43,7 +43,7 @@ require("render-markdown").setup({
 	debounce = 0,
 	on = {
 		render = function(ctx)
-			require("nvpi").on_transcript_rendered(ctx.buf)
+			require("ubipi").on_transcript_rendered(ctx.buf)
 		end,
 	},
 	pipe_table = {
@@ -53,7 +53,7 @@ require("render-markdown").setup({
 		enabled = false,
 	},
 	ignore = function(buf)
-		return vim.api.nvim_buf_get_name(buf):match("nvpi://input$") ~= nil
+		return vim.api.nvim_buf_get_name(buf):match("ubipi://input$") ~= nil
 	end,
 	overrides = {
 		buftype = {
@@ -66,80 +66,80 @@ require("render-markdown").setup({
 		sign = false,
 		setext = false,
 		custom = {
-			nvpi_user_you = {
+			ubipi_user_you = {
 				pattern = "You%s*$",
 				icon = "󰭹 ",
-				background = "NvpiUserHeader",
-				foreground = "NvpiUserHeader",
+				background = "UbipiUserHeader",
+				foreground = "UbipiUserHeader",
 			},
-			nvpi_user_user = {
+			ubipi_user_user = {
 				pattern = "User%s*$",
 				icon = "󰭹 ",
-				background = "NvpiUserHeader",
-				foreground = "NvpiUserHeader",
+				background = "UbipiUserHeader",
+				foreground = "UbipiUserHeader",
 			},
-			nvpi_task = {
+			ubipi_task = {
 				pattern = "Task%s*$",
 				icon = "󰭹 ",
-				background = "NvpiUserHeader",
-				foreground = "NvpiUserHeader",
+				background = "UbipiUserHeader",
+				foreground = "UbipiUserHeader",
 			},
-			nvpi_prompt = {
+			ubipi_prompt = {
 				pattern = "Prompt%s*$",
 				icon = "󰭹 ",
-				background = "NvpiUserHeader",
-				foreground = "NvpiUserHeader",
+				background = "UbipiUserHeader",
+				foreground = "UbipiUserHeader",
 			},
-			nvpi_assignment = {
+			ubipi_assignment = {
 				pattern = "Assignment%s*$",
 				icon = "󰭹 ",
-				background = "NvpiUserHeader",
-				foreground = "NvpiUserHeader",
+				background = "UbipiUserHeader",
+				foreground = "UbipiUserHeader",
 			},
-			nvpi_parent = {
+			ubipi_parent = {
 				pattern = "Parent%s*$",
 				icon = "󰚩 ",
-				background = "NvpiParentHeader",
-				foreground = "NvpiParentHeader",
+				background = "UbipiParentHeader",
+				foreground = "UbipiParentHeader",
 			},
-			nvpi_coordinator = {
+			ubipi_coordinator = {
 				pattern = "Coordinator%s*$",
 				icon = "󰚩 ",
-				background = "NvpiParentHeader",
-				foreground = "NvpiParentHeader",
+				background = "UbipiParentHeader",
+				foreground = "UbipiParentHeader",
 			},
-			nvpi_thread_report = {
+			ubipi_thread_report = {
 				pattern = "Report from .+ · .+ · %a+%s*$",
 				icon = "󰚩 ",
-				background = "NvpiParentHeader",
-				foreground = "NvpiParentHeader",
+				background = "UbipiParentHeader",
+				foreground = "UbipiParentHeader",
 			},
-			nvpi_thread_summary = {
+			ubipi_thread_summary = {
 				pattern = "Summary of your conversation in .+ · .+$",
 				icon = "󰚩 ",
-				background = "NvpiParentHeader",
-				foreground = "NvpiParentHeader",
+				background = "UbipiParentHeader",
+				foreground = "UbipiParentHeader",
 			},
-			nvpi_instructions = {
+			ubipi_instructions = {
 				pattern = "Instructions%s*$",
-				background = "NvpiInstructionHeader",
-				foreground = "NvpiInstructionHeader",
+				background = "UbipiInstructionHeader",
+				foreground = "UbipiInstructionHeader",
 			},
-			nvpi_error = {
+			ubipi_error = {
 				pattern = "Error%s*$",
-				background = "NvpiErrorHeader",
-				foreground = "NvpiErrorHeader",
+				background = "UbipiErrorHeader",
+				foreground = "UbipiErrorHeader",
 			},
-			nvpi_aborted = {
+			ubipi_aborted = {
 				pattern = "Aborted%s*$",
-				background = "NvpiErrorHeader",
-				foreground = "NvpiErrorHeader",
+				background = "UbipiErrorHeader",
+				foreground = "UbipiErrorHeader",
 			},
-			nvpi_assistant = {
+			ubipi_assistant = {
 				pattern = "Assistant%s*$",
 				icon = "󰚩 ",
-				background = "NvpiAssistantHeader",
-				foreground = "NvpiAssistantHeader",
+				background = "UbipiAssistantHeader",
+				foreground = "UbipiAssistantHeader",
 			},
 		},
 	},

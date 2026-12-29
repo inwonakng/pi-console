@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-const SETTINGS_ENTRY_TYPE = "nvpi-settings";
+const SETTINGS_ENTRY_TYPE = "ubipi-settings";
 const SETTINGS_VERSION = 1;
 
 type StoredSetting = {

@@ -14,7 +14,7 @@ const text = (tag, value, className) => {
   if (className) node.className = className;
   return node;
 };
-// Mirror nvim/lua/nvpi/workspace-summary.lua highlighting.
+// Mirror nvim/lua/ubipi/workspace-summary.lua highlighting.
 const workspaceStatusClasses = { A: "diff-add", M: "diff-modified", D: "diff-delete" };
 function workspaceSummaryNode(value) {
   const node = text("div", "", "message-text");
@@ -136,7 +136,7 @@ const expandedSubagents = new Set(), expandedProblems = new Set();
 let showArchived = false, openingProject = null;
 // Key of the threads without a project, in the page and in the saved layout.
 const noProject = "";
-const layoutKey = "nvpi:project-layout";
+const layoutKey = "ubipi:project-layout";
 function readLocal(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
@@ -1670,7 +1670,7 @@ $("settings").addEventListener("click", () => {
 $("settings-close").addEventListener("click", () => $("settings-dialog").close());
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", event => {
   const data = event.data;
-  if (data?.type === "nvpi-notification" && typeof data.path === "string"
+  if (data?.type === "ubipi-notification" && typeof data.path === "string"
     && /^\/#threads\/[\w-]{1,128}\/[\w-]{1,128}$/.test(data.path)) {
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     navigate(data.path.slice(1));
@@ -2289,7 +2289,7 @@ function createThreadView(host, row) {
     if (historyVisible() && !historyOperation && !historyLoading && (!historyRead || !sameContext(historyRead))) void refreshHistory();
     void restoreControl();
   }
-  const revertingHistory = () => snapshot?.conversation?.statuses?.["nvpi-history-revert"] === "pending";
+  const revertingHistory = () => snapshot?.conversation?.statuses?.["ubipi-history-revert"] === "pending";
   const executionActive = () => owner?.piState?.isStreaming || ["Working", "Compacting", "Retrying"].includes(owner?.status)
     || owner?.subagentRuns?.some(run => !run.quiescent);
   const handoffPending = () => startingHandoff || Boolean(owner?.handoffId);
@@ -2695,8 +2695,8 @@ function createThreadView(host, row) {
     }
     const values = {
       model: modelValue, thinking: state?.thinkingLevel,
-      access: statuses["nvpi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
-      integration: statuses["nvpi-integration-mode"]?.match(/^Integration: ([\w-]+)$/)?.[1],
+      access: statuses["ubipi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
+      integration: statuses["ubipi-integration-mode"]?.match(/^Integration: ([\w-]+)$/)?.[1],
     };
     // Not disabled while busy: dimming every control for each command round trip flickers.
     const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready";
@@ -2903,7 +2903,7 @@ function createThreadView(host, row) {
     const history = diagnosticMessages(diagnostics.filter(item => item.assistantTimestamp == null
       && item.afterMessage == null && !threadView.omittedMessages));
     const handoffStart = snapshot.handoffId ? threadView.messages.findIndex(message =>
-      message.customType === "nvpi-handoff-request" && message.details?.invocationId === snapshot.handoffId) : -1;
+      message.customType === "ubipi-handoff-request" && message.details?.invocationId === snapshot.handoffId) : -1;
     const displayedMessages = handoffStart < 0 ? threadView.messages : threadView.messages.slice(0, handoffStart);
     displayedMessages.forEach((message, index) => {
       const anchor = keys[index];
@@ -3054,8 +3054,8 @@ function createThreadView(host, row) {
               return article;
             }
             const context = message.role === "custom" && agentContext(content);
-            const label = message.customType === "nvpi-handoff-request" ? "Handoff request"
-              : message.customType === "nvpi-handoff" ? "Handoff" : message.role;
+            const label = message.customType === "ubipi-handoff-request" ? "Handoff request"
+              : message.customType === "ubipi-handoff" ? "Handoff" : message.role;
             if (!assistant) article.append(text("div", context ? (context.sender.kind === "parent" ? "Parent"
               : subagentLabel({ runId: context.sender.id })) : label, "message-label"));
             article.append(...contentNodes((context ? agentPayloadText(context.payload) : undefined) ?? content, key, true, startedAt, message.role === "assistant"));
@@ -3173,8 +3173,8 @@ function createThreadView(host, row) {
       let value;
       try { value = JSON.parse(title); } catch { break; }
       if (!value || typeof value !== "object" || Array.isArray(value)) break;
-      if (["nvpi_service_dialog", "nvpi_side_dialog"].includes(value.kind)) { title = value.title; continue; }
-      if (["nvpi_input", "nvpi_confirmation", "nvpi_compact_select", "nvpi_approval_preview"].includes(value.kind)) return value;
+      if (["ubipi_service_dialog", "ubipi_side_dialog"].includes(value.kind)) { title = value.title; continue; }
+      if (["ubipi_input", "ubipi_confirmation", "ubipi_compact_select", "ubipi_approval_preview"].includes(value.kind)) return value;
       break;
     }
     return { title };
@@ -3777,7 +3777,7 @@ function agentContext(content) {
   if (context?.version === 1 && ["subagent", "parent"].includes(context.sender?.kind)
     && context.payload && typeof context.payload === "object") return context;
 }
-// Mirror nvim/lua/nvpi/utils/message.lua agent_payload_text.
+// Mirror nvim/lua/ubipi/utils/message.lua agent_payload_text.
 function agentPayloadText(payload) {
   if (!payload || typeof payload !== "object") return;
   for (const key of ["text", "assignment", "question"]) if (typeof payload[key] === "string") return payload[key];

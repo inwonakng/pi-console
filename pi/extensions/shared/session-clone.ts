@@ -36,10 +36,10 @@ function sanitizeRecords(records: { type?: unknown; customType?: unknown; data?:
     if (record.type !== "custom") continue;
     // Keep these entries (and their IDs) as inert history: compactions and
     // context edits can refer to them, but they must not restore live authority.
-    if (record.customType === "nvpi-workspace-location") record.customType = "nvpi-cloned-workspace-location";
-    else if (record.customType === "nvpi-workspace-cursor") record.customType = "nvpi-cloned-workspace-cursor";
-    else if (record.customType === "nvpi-side-chat") record.customType = "nvpi-cloned-side-chat";
-    else if (record.customType === "nvpi-settings") {
+    if (record.customType === "ubipi-workspace-location") record.customType = "ubipi-cloned-workspace-location";
+    else if (record.customType === "ubipi-workspace-cursor") record.customType = "ubipi-cloned-workspace-cursor";
+    else if (record.customType === "ubipi-side-chat") record.customType = "ubipi-cloned-side-chat";
+    else if (record.customType === "ubipi-settings") {
       const data = record.data;
       if (!data || typeof data !== "object" || !("name" in data) || data.name !== "access") continue;
       const value = "value" in data ? data.value : undefined;
@@ -75,7 +75,7 @@ export async function cloneThroughEntry(
   if (decision !== undefined) {
     if (!ctx.hasUI) return undefined;
     const approved = await serviceUi(ctx).confirm(
-      JSON.stringify({ kind: "nvpi_confirmation", prompt: "Copy thread-only project trust to the clone?", notify: false }),
+      JSON.stringify({ kind: "ubipi_confirmation", prompt: "Copy thread-only project trust to the clone?", notify: false }),
       `The new thread will start ${decision ? "trusted" : "untrusted"} for this project and its managed workspaces.`);
     if (!approved) return undefined;
   }

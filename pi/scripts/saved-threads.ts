@@ -39,8 +39,8 @@ function preview(path: string, snapshot = { all: listWorkspaces(), command: tras
     retained: record.retained, worktreePath: record.worktreePath, resultPatchPath: record.resultPatchPath })) };
 }
 export default function savedSessions(pi: ExtensionAPI) {
-  if (process.env.NVPI_SERVICE !== "1") return;
-  pi.registerCommand("nvpi-saved-thread", {
+  if (process.env.UBIPI_SERVICE !== "1") return;
+  pi.registerCommand("ubipi-saved-thread", {
     description: "Saved thread preview and confirmed deletion",
     handler: async (args, ctx) => {
       let mutated = false;
@@ -49,13 +49,13 @@ export default function savedSessions(pi: ExtensionAPI) {
         if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid saved-thread request");
         const p = input as Record<string, unknown>;
         // Thread paths are derived from the catalog by the owner, never forwarded from a frontend.
-        const directory = process.env.NVPI_SAVED_THREAD_DIR;
+        const directory = process.env.UBIPI_SAVED_THREAD_DIR;
         if (p.action === "cleanup") {
           if (!directory || typeof p.cutoff !== "number" || !Array.isArray(p.protectedThreads) || !Array.isArray(p.protectedCwds)
             || ![...p.protectedThreads, ...p.protectedCwds].every(path => typeof path === "string" && path.startsWith("/"))
             || Object.keys(p).some(key => !["action", "cutoff", "protectedThreads", "protectedCwds"].includes(key))) throw new Error("Invalid workspace cleanup request");
           const result = await cleanupWorkspaces(p.cutoff, p.protectedThreads, p.protectedCwds);
-          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, ...result }));
+          ctx.ui.setStatus("ubipi-saved-thread-result", JSON.stringify({ success: true, ...result }));
           return;
         }
         if (p.action === "previews") {
@@ -72,7 +72,7 @@ export default function savedSessions(pi: ExtensionAPI) {
               return { threadId, result: { success: false, mutated: false, error: error instanceof Error ? error.message : String(error) } };
             }
           });
-          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, threads }));
+          ctx.ui.setStatus("ubipi-saved-thread-result", JSON.stringify({ success: true, threads }));
           return;
         }
         if (!directory || typeof p.threadId !== "string" || !/^[\w-]{1,128}$/.test(p.threadId)
@@ -82,7 +82,7 @@ export default function savedSessions(pi: ExtensionAPI) {
         const current = preview(path);
         if (p.action === "preview") {
           const { command: _command, fileVersion: _fileVersion, sideVersion: _sideVersion, ...data } = current;
-          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, ...data }));
+          ctx.ui.setStatus("ubipi-saved-thread-result", JSON.stringify({ success: true, ...data }));
           return;
         }
         const deleting = p.action === "delete";
@@ -99,7 +99,7 @@ export default function savedSessions(pi: ExtensionAPI) {
           if (removed.lifecycle === "cleanup_failed") throw new Error(`Could not remove ${record.label}; session file kept. Earlier cleanup may have succeeded. ${removed.integrationReason ?? ""}`);
         }
         if (!deleting) {
-          ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true }));
+          ctx.ui.setStatus("ubipi-saved-thread-result", JSON.stringify({ success: true }));
           return;
         }
         if (linked(path).length || stamp(path) !== current.fileVersion || sideStamp(path) !== current.sideVersion) throw new Error("Thread/side chat/workspaces changed during cleanup; session file kept.");
@@ -124,9 +124,9 @@ export default function savedSessions(pi: ExtensionAPI) {
             catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
           }
         } finally { if (sideFile !== undefined) closeSync(sideFile); closeSync(file); }
-        ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: true, deleted: true, mode: current.mode }));
+        ctx.ui.setStatus("ubipi-saved-thread-result", JSON.stringify({ success: true, deleted: true, mode: current.mode }));
       } catch (error) {
-        ctx.ui.setStatus("nvpi-saved-thread-result", JSON.stringify({ success: false, mutated, error: error instanceof Error ? error.message : String(error) }));
+        ctx.ui.setStatus("ubipi-saved-thread-result", JSON.stringify({ success: false, mutated, error: error instanceof Error ? error.message : String(error) }));
       }
     },
   });

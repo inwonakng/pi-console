@@ -126,7 +126,7 @@ type Snapshot = {
   indexFingerprint: string;
 };
 
-export const WORKSPACE_CONTINUATION_STATUS = "nvpi-workspace-continuation";
+export const WORKSPACE_CONTINUATION_STATUS = "ubipi-workspace-continuation";
 type WorkspaceContinuation = { sessionFile: string; phase: "pending" | "starting" };
 type WorkspaceGlobalState = {
   destinationQueues: Map<string, Promise<void>>;
@@ -137,8 +137,8 @@ type WorkspaceGlobalState = {
 };
 
 const WORKSPACE_ROOT = resolve(
-  process.env.NVPI_WORKSPACE_ROOT
-  ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "nvpi", "workspaces"),
+  process.env.UBIPI_WORKSPACE_ROOT
+  ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "ubipi", "workspaces"),
 );
 const RECORDS_DIR = join(WORKSPACE_ROOT, "records");
 const TREES_DIR = join(WORKSPACE_ROOT, "trees");
@@ -201,7 +201,7 @@ type GitCall = Omit<GitPolicy, "root"> & { env?: NodeJS.ProcessEnv; input?: Buff
 const gitOptions = (): GitOptions => ({
   direct: getAccessMode() === "full",
   // Bounded service cleanup; ordinary interactive workspace behavior is unchanged.
-  ...(process.env.NVPI_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" } : {}),
+  ...(process.env.UBIPI_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" } : {}),
 });
 
 function gitResult(cwd: string, args: string[], { may, writes, ...options }: GitCall = {}): GitOutput {
@@ -296,7 +296,7 @@ function safeRefSegment(value: string): string {
 }
 
 function snapshotRef(workspaceId: string, purpose: string): string {
-  return `refs/nvpi/workspaces/${safeRefSegment(workspaceId)}/${safeRefSegment(purpose)}`;
+  return `refs/ubipi/workspaces/${safeRefSegment(workspaceId)}/${safeRefSegment(purpose)}`;
 }
 
 function updateRef(cwd: string, ref: string, commit: string): void {
@@ -315,7 +315,7 @@ function deleteRef(cwd: string, ref: string | undefined): void {
 
 function rejectSparseCheckout(gitRoot: string): void {
   if (gitTextOrUndefined(gitRoot, ["config", "--bool", "core.sparseCheckout"]) === "true") {
-    throw new Error("Sparse checkouts are not supported by nvpi workspaces yet.");
+    throw new Error("Sparse checkouts are not supported by ubipi workspaces yet.");
   }
 }
 
@@ -332,7 +332,7 @@ function rejectUnsupportedRepositoryState(gitRoot: string): void {
     "test -z \"$(git status --porcelain=v1 --untracked-files=all)\"",
   ]);
   if (submoduleCheck.status !== 0) {
-    throw new Error("Dirty submodule working trees are not supported by nvpi workspaces.");
+    throw new Error("Dirty submodule working trees are not supported by ubipi workspaces.");
   }
 }
 
@@ -413,12 +413,12 @@ function commitSnapshotTree(gitRoot: string, tree: string, parent: string, purpo
   return gitText(gitRoot, ["commit-tree", tree, "-p", parent], {
     env: {
       ...process.env,
-      GIT_AUTHOR_NAME: "nvpi Workspace",
+      GIT_AUTHOR_NAME: "ubipi Workspace",
       GIT_AUTHOR_EMAIL: "workspace@pi.local",
-      GIT_COMMITTER_NAME: "nvpi Workspace",
+      GIT_COMMITTER_NAME: "ubipi Workspace",
       GIT_COMMITTER_EMAIL: "workspace@pi.local",
     },
-    input: Buffer.from(`nvpi workspace ${purpose}\n`, "utf8"),
+    input: Buffer.from(`ubipi workspace ${purpose}\n`, "utf8"),
   }).trim();
 }
 
@@ -606,7 +606,7 @@ export function createWorkspace(input: {
     throw new Error(`Working directory is outside repository root: ${destinationCwd}`);
   }
   if (pathInside(destinationRoot, WORKSPACE_ROOT)) {
-    throw new Error(`nvpi workspace storage must be outside the destination repository. Set NVPI_WORKSPACE_ROOT to an external path (current: ${WORKSPACE_ROOT}).`);
+    throw new Error(`ubipi workspace storage must be outside the destination repository. Set UBIPI_WORKSPACE_ROOT to an external path (current: ${WORKSPACE_ROOT}).`);
   }
   const includedPaths = ignoredFilePaths(destinationRoot, destinationCwd, input.ignoredFiles ?? [], true);
   const id = `${input.kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
@@ -797,7 +797,7 @@ export function isWorkspaceFinalized(record: WorkspaceRecord): boolean {
 
 export function workspaceForContext(cwd: string, _sessionFile?: string, records = listWorkspaces): WorkspaceRecord | undefined {
   const resolvedCwd = canonicalPath(cwd);
-  const envId = process.env.NVPI_WORKSPACE_ID;
+  const envId = process.env.UBIPI_WORKSPACE_ID;
   if (envId) {
     const record = loadWorkspace(envId);
     if (record && record.retained && pathInside(record.worktreePath, resolvedCwd)) {
@@ -918,7 +918,7 @@ export function historyWorkspaceDiscardWarning(records: WorkspaceRecord[]): stri
   return ["These worktrees will be removed. Unintegrated changes will be discarded; existing destination changes will stay.",
     ...records.map(record => `- ${record.label}: ${record.worktreePath}`),
     ...(branches.length ? ["Published branches stay on the remote:", ...branches.map(({ repo, ref }) => `- ${ref} (${repo})`)] : []),
-    "nvpi will save recovery patches before removal. Ignored files may not be included.",
+    "ubipi will save recovery patches before removal. Ignored files may not be included.",
   ].join("\n");
 }
 
@@ -1144,7 +1144,7 @@ function copyIgnoredFile(record: WorkspaceRecord, file: { path: string; hash: st
   if (hash !== original.originalHash) throw new Error(`Ignored file changed in the original checkout; refusing to overwrite: ${file.path}`);
   mkdirSync(dirname(destinationPath), { recursive: true });
   if (!pathInside(record.destinationRoot, destinationPath)) throw new Error(`Ignored file would escape the original checkout: ${file.path}`);
-  const temporary = `${destinationPath}.nvpi-${randomUUID()}.tmp`;
+  const temporary = `${destinationPath}.ubipi-${randomUUID()}.tmp`;
   try {
     copyFileSync(join(record.worktreePath, file.path), temporary);
     if (regularFileHash(record.destinationRoot, relative(record.destinationRoot, temporary)) !== file.hash) {
@@ -1469,8 +1469,8 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
 
     const commits = await unpushedCommits(root, remote, base, heads, signal);
     if (commits.some(({ oid }) => !approved.has(oid))) return { status: "unpushed", remote, ref, commits };
-    const next = commitThreadBranch(root, branch, base, tree, `Work in progress: ${thread.name.replace(/\s+/g, " ").trim() || "unnamed thread"}\n\nNvpi-Workspace: ${id}\n`
-      + (record.sourceSessionFile ? `Nvpi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : ""));
+    const next = commitThreadBranch(root, branch, base, tree, `Work in progress: ${thread.name.replace(/\s+/g, " ").trim() || "unnamed thread"}\n\nUbipi-Workspace: ${id}\n`
+      + (record.sourceSessionFile ? `Ubipi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : ""));
     checkCancellation(signal);
     // Saved first, so that a push whose reply is lost is recognized by the next call.
     updateRef(root, snapshotRef(id, "thread-branch"), next.commit);
@@ -1940,7 +1940,7 @@ export async function cleanupWorkspaces(cutoff: number, protectedSessions: strin
         const gitDir = cleanupGitDirectory(record);
         if (existsSync(record.worktreePath)) succeeded(gitDir, ["worktree", "remove", record.worktreePath], removeWorktree(gitDir, record.worktreePath, gitOptions()));
         else rmSync(removedPath(record.worktreePath), { recursive: true, force: true });
-        const prefix = `refs/nvpi/workspaces/${record.id}/`;
+        const prefix = `refs/ubipi/workspaces/${record.id}/`;
         for (const ref of gitText(gitDir, ["for-each-ref", "--format=%(refname)", prefix]).split("\n")) {
           if (ref.startsWith(prefix)) deleteRef(gitDir, ref);
         }

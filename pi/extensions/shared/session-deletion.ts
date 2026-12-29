@@ -45,7 +45,7 @@ export function collectDeletedIds(records: JsonRecord[], targetId: string): Set<
 }
 
 export function locationWorkspaceId(record: { type?: unknown; customType?: unknown; data?: unknown }): string | undefined {
-	if (record.type !== "custom" || record.customType !== "nvpi-workspace-location"
+	if (record.type !== "custom" || record.customType !== "ubipi-workspace-location"
 		|| !record.data || typeof record.data !== "object") {
 		return undefined;
 	}
@@ -68,10 +68,10 @@ export function workspaceIdsRemovedWithSubtree(records: JsonRecord[], deletedIds
 export function spawnRunIds(record: { type?: unknown; customType?: unknown; data?: unknown; message?: unknown; details?: unknown }): string[] {
 	const object = (value: unknown): value is JsonRecord => !!value && typeof value === "object" && !Array.isArray(value);
 	let details: unknown;
-	if (record.type === "custom" && record.customType === "nvpi-spawn-owner") details = record.data;
+	if (record.type === "custom" && record.customType === "ubipi-spawn-owner") details = record.data;
 	else if (record.type === "message" && object(record.message) && record.message.role === "toolResult"
 		&& (record.message.toolName === "spawn" || record.message.toolName === "spawn_control")) details = record.message.details;
-	// Older sessions could record completion before a nvpi-spawn-owner marker was required.
+	// Older sessions could record completion before a ubipi-spawn-owner marker was required.
 	else if (record.type === "custom_message" && (record.customType === "spawn_completion"
 		|| record.customType === "spawn_control_result" || record.customType === "spawn_event")) details = record.details;
 	if (!object(details)) return [];
@@ -121,7 +121,7 @@ function appendLeafMarker(records: JsonRecord[], leafParentId: string | null): s
 		id,
 		parentId: leafParentId,
 		timestamp: new Date().toISOString(),
-		customType: "nvpi-tree-delete-leaf",
+		customType: "ubipi-tree-delete-leaf",
 		data: { reason: "preserve active leaf after subtree deletion" },
 	});
 	return id;

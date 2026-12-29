@@ -1,5 +1,5 @@
-# Optional nvpi settings.
-# Copy to ${XDG_CONFIG_HOME:-~/.config}/nvpi/config.yaml and change
+# Optional ubipi settings.
+# Copy to ${XDG_CONFIG_HOME:-~/.config}/ubipi/config.yaml and change
 # only the values you want to override. Extension changes are read on demand.
 # Defaults apply on thread start or tree navigation when no saved thread
 # choice exists. Saved choices take precedence over these defaults.
@@ -40,7 +40,7 @@ access-mode:
   # Optional absolute or ~/ prefix for unique scratch directories.
   # Omitted: use the OS temp directory. Takes effect on the next Pi session.
   # The generated directory is always writable and removed on shutdown.
-  # temp-dir-prefix: /tmp/nvpi-
+  # temp-dir-prefix: /tmp/ubipi-
   # Optional macOS diagnostic log reader; sandbox enforcement stays enabled.
   # true runs continuously until shutdown, including while idle. Restart the
   # thread after changing this. Suppressed failures may go unreported when off.

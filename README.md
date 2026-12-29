@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="web/logo.svg" alt="nvpi logo" width="240" height="240">
+  <img src="web/logo.svg" alt="ubipi logo" width="240" height="240">
 </p>
 
-# nvpi
+# ubipi
 
-nvpi is a self-hosted environment for running and coordinating agents
+ubipi is a self-hosted environment for running and coordinating agents
 powered by [Pi](https://pi.dev) across your machines. Start a task in Neovim,
 close the editor while the agent works, and pick up the same thread in a
 browser on your phone.
 
-nvpi uses your existing Pi credentials, settings, and history. Its Neovim
+ubipi uses your existing Pi credentials, settings, and history. Its Neovim
 configuration stays separate from your regular editor.
 
 This is a work in progress that I use daily and share as inspiration for similar
@@ -44,7 +44,7 @@ still working. Expand a section below to see the corresponding view.
 Press `Space s` and type a directory name. Read the preview to find the right
 thread, even if you forgot its title.
 
-![Thread picker showing nvpi threads and a preview of the selected transcript](assets/thread-picker.png)
+![Thread picker showing ubipi threads and a preview of the selected transcript](assets/thread-picker.png)
 
 </details>
 
@@ -116,7 +116,7 @@ Install these before starting (both installers check versions and required capab
 
 Pi >=1.3.0 is required only to start a local server.
 Both install modes include the server components without requiring Pi. Install Pi
-later without reinstalling nvpi. Pairing requires a local server on both
+later without reinstalling ubipi. Pairing requires a local server on both
 machines. Server startup discovers `pi` on PATH and fails if it is missing or too old.
 
 Initial setup downloads packages, plugins, and parsers, so it needs network
@@ -135,13 +135,13 @@ stays visible as code.
 Install the latest published release:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/inwonakng/nvpi/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/inwonakng/ubipi/main/scripts/install.sh | bash
 ```
 
 Make sure `~/.local/bin` is on your `PATH`, then run from your project directory:
 
 ```sh
-nvpi
+ubipi
 ```
 
 A local launch ensures the independent service and starts a thread process in
@@ -149,15 +149,15 @@ the invocation directory while you compose. The server accepts the first message
 even during startup. Closing an unused window stops and deletes its empty thread;
 after work is accepted, closing Neovim leaves the thread running.
 Every service also listens on all IPv4 interfaces, port `8443` by default.
-Register each machine on the other using `:NvpiHosts`, then [pair the hosts](docs/USAGE.md#pair-hosts).
-Connect with `nvpi --remote https://HOST:8443`; `nvpi server status`
+Register each machine on the other using `:UbipiHosts`, then [pair the hosts](docs/USAGE.md#pair-hosts).
+Connect with `ubipi --remote https://HOST:8443`; `ubipi server status`
 reports candidate URLs. Use `server start/restart/enable --port PORT` for another port.
 Only pair hosts you trust to run commands as your user and approve browsers.
 
 The optional [web UI](web/README.md#enable-and-connect) works over HTTPS. On the
-serving machine, use `:NvpiHosts` to [pair a browser or Home Screen app](web/README.md#pair-a-browser-or-home-screen-app).
+serving machine, use `:UbipiHosts` to [pair a browser or Home Screen app](web/README.md#pair-a-browser-or-home-screen-app).
 
-`nvpi --overview` and `--sidebar` create no thread. Use `--resume ID`
+`ubipi --overview` and `--sidebar` create no thread. Use `--resume ID`
 to attach to a live thread or restart a stopped one.
 
 Your regular `pi` command is unchanged.
@@ -166,19 +166,19 @@ Run the install command again to update. New frontends use the selected runtime.
 keeps its pinned runtime until an explicit guarded restart. The installer builds
 the service/bridge using locked dependencies and never starts or restarts a service.
 For a specific release or a development checkout, see
-[Maintaining nvpi](MAINTAINING.md).
+[Maintaining ubipi](MAINTAINING.md).
 
 ### Headless execution host
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/inwonakng/nvpi/main/scripts/install.sh | bash -s -- --server-only
-nvpi server start
+curl -fsSL https://raw.githubusercontent.com/inwonakng/ubipi/main/scripts/install.sh | bash -s -- --server-only
+ubipi server start
 ```
 
 Server-only mode needs no Neovim, tmux, fzf, Cargo or Tree-sitter tooling. It includes
 the service, bridge and bundled extensions.
 Updates without a mode flag preserve the selected mode; use `--full` to switch back.
-A full client can open a service thread with `nvpi --resume ID`. See
+A full client can open a service thread with `ubipi --resume ID`. See
 [service usage](server/README.md) for private profiles and remote setup.
 
 ### Service management
@@ -187,10 +187,10 @@ Installation never enables startup. Enable it explicitly with macOS launchd or
 Linux user-systemd:
 
 ```sh
-nvpi server enable
-nvpi server status
-nvpi server restart
-nvpi server disable
+ubipi server enable
+ubipi server status
+ubipi server restart
+ubipi server disable
 ```
 
 Normal stop/restart/disable refuses active work, queued prompts and approvals;
@@ -226,7 +226,7 @@ coordinate work across threads and hosts, see [Projects](docs/USAGE.md#projects)
 Enable shortcuts with:
 
 ```sh
-nvpi tmux setup
+ubipi tmux setup
 ```
 
 This saves the bindings to your configuration and applies them to the running
@@ -254,14 +254,14 @@ With a local Rex server running, enable Remote Control in Rex.app and define a
 `leader` key mode in your Rex config. Then run:
 
 ```sh
-nvpi rex setup
+ubipi rex setup
 ```
 
 This adds a block to `~/.config/rex/init.lua` (or under `$XDG_CONFIG_HOME`) that
 loads the bindings and restore rules from this machine's install, and reloads the
-running server. The install path is kept in `~/.local/state/nvpi/rex.lua`,
+running server. The install path is kept in `~/.local/state/ubipi/rex.lua`,
 so the same `init.lua` can be shared with machines that use another install or
-none. The same install works with both multiplexers; nvpi uses tmux when
+none. The same install works with both multiplexers; ubipi uses tmux when
 nested inside it.
 
 | Key | Action |
@@ -271,16 +271,16 @@ nested inside it.
 | `leader o` | Open or focus the overview, or go back if already on it |
 | `leader Ctrl+O` | Toggle a companion sidebar in the current window |
 
-Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and nvpi resizes it after it appears.
+Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and ubipi resizes it after it appears.
 
 In a window on another Rex host, `leader g` and `leader o` use this machine's
-agents session. `leader G` starts the thread on the nvpi service that
+agents session. `leader G` starts the thread on the ubipi service that
 runs as the same user beside that host's Rex server, in the terminal's directory.
 That service must be one of your [hosts](docs/USAGE.md#configuration), and both
-machines need an nvpi version that matches services to Rex servers. The
+machines need a ubipi version that matches services to Rex servers. The
 sidebar needs a window on this machine.
 
-Rex has no nvpi popups. A sidebar opened while the window is zoomed stays
+Rex has no ubipi popups. A sidebar opened while the window is zoomed stays
 hidden until you unzoom. Visibility is approximate because Rex does not report
 which session the app is showing. In Rex 1.0.1, restore keeps the original launch's
 host and cwd flags; only the reported `--resume` UUID updates.
@@ -304,7 +304,7 @@ See the user guide to [change defaults](docs/USAGE.md#configuration),
 
 ## Development
 
-See [Maintaining nvpi](MAINTAINING.md) for checkout setup and publishing
+See [Maintaining ubipi](MAINTAINING.md) for checkout setup and publishing
 releases.
 
 ## License

@@ -1,15 +1,15 @@
 -- Load the bundled frontend configuration except for its service bootstrap.
-package.loaded["config.nvpi"] = true
-if vim.env.NVPI_CHANNEL == "nightly" then vim.env.NVPI_BUILD_COMMIT = "demo" end
-dofile(vim.env.NVPI_APP_ROOT .. "/nvim/init.lua")
+package.loaded["config.ubipi"] = true
+if vim.env.UBIPI_CHANNEL == "nightly" then vim.env.UBIPI_BUILD_COMMIT = "demo" end
+dofile(vim.env.UBIPI_APP_ROOT .. "/nvim/init.lua")
 
 local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
 local scenario = vim.json.decode(table.concat(vim.fn.readfile(here .. "/scenario.json"), "\n"))
 local view = vim.env.SCREENSHOT_VIEW
-local layout = require("nvpi.layout")
-local transcript = require("nvpi.transcript")
-local messages = require("nvpi.messages")
-local state = require("nvpi.state").new()
+local layout = require("ubipi.layout")
+local transcript = require("ubipi.transcript")
+local messages = require("ubipi.messages")
+local state = require("ubipi.state").new()
 local ctx = {
 	state = state, config = {}, ui = { notify = vim.notify }, logs = { add = function(_, message, details) error(message .. ": " .. details) end },
 	thread = { setup_keymaps = function() end },
@@ -24,7 +24,7 @@ ctx.buffer.set_lines = function(buf, lines, editable) layout.set_buffer_lines(ct
 -- As in the history preview, frame only the messages below the header.
 ctx.transcript.metadata_lines = function() return {} end
 ctx.transcript.win_valid = function() return transcript.win_valid(ctx) end
-ctx.transcript.refresh_ui = function() require("nvpi.statusline").update(ctx) end
+ctx.transcript.refresh_ui = function() require("ubipi.statusline").update(ctx) end
 
 local function user(text) return { role = "user", content = text } end
 local function reply(text) return { role = "assistant", content = { { type = "text", text = text } } } end
@@ -43,7 +43,7 @@ local reasoning = [[The user remembers the project, so the directory is a better
 
 Closing a window can remove the row from the overview. The history picker still lists saved threads, even if the thread is no longer running.
 
-The picker searches the directory as well as the title. A short project name like `nvpi` should narrow the list without requiring the full path.
+The picker searches the directory as well as the title. A short project name like `ubipi` should narrow the list without requiring the full path.
 
 ## Identifying the right thread
 
@@ -65,7 +65,7 @@ local views = {}
 views.regular = function() return "chat box", "Git" end
 views["question-picker"] = function()
 	local event = { method = "select", id = "thread-follow-up", title = vim.json.encode({
-		kind = "nvpi_compact_select", prompt = "How would you like to continue the thread?",
+		kind = "ubipi_compact_select", prompt = "How would you like to continue the thread?",
 		previews = {
 			["Resume the thread"] = "Pick up where you left off. The **entire thread** stays in context.",
 			["Fork before a prompt"] = "Edit an earlier prompt in a new thread. The original stays open.",
@@ -74,11 +74,11 @@ views["question-picker"] = function()
 	}), options = { "Resume the thread", "Fork before a prompt", "Clone through a reply", "Write a custom response" } }
 	state.pending_ui_requests[event.id] = { label = event.method }
 	state.active_ui_request_id = event.id
-	require("nvpi.events").open_dialog(ctx, event, function() end)
+	require("ubipi.events").open_dialog(ctx, event, function() end)
 	return "Write a custom response"
 end
 views["reasoning-view"] = function()
-	require("nvpi.thinking-output").open_float(ctx, state.next_thinking_output_id)
+	require("ubipi.thinking-output").open_float(ctx, state.next_thinking_output_id)
 	return "Thread history or overview?"
 end
 views["subagent-transcript"] = function() return "Parent", "Documentation review" end
@@ -94,7 +94,7 @@ views["thread-picker"] = function()
 			connection = { request = function(_, _, done) done(true, { version = "1", text = records(turns) }) end },
 		}
 	end
-	require("nvpi.history-picker").pick("local", scenario.threads, owners, function(row)
+	require("ubipi.history-picker").pick("local", scenario.threads, owners, function(row)
 		return row.timestamp .. " | " .. row.title .. " | ~/projects/" .. row.dir .. " | " .. row.id .. " (Stopped)"
 	end, function() end, { on_archive = function() end, on_delete = function() end, on_toggle_view = function() end })
 	return "Threads on local", "thread picker"
@@ -116,10 +116,10 @@ views["tree-view"] = function()
 	local fork = turn(start, "I found it. Can I try a different prompt?", "Open the tree with Space h and select the user turn.")
 	turn(fork, "What if I want to keep the reply?", "Select the reply and press c to clone through that turn.")
 	local leaf = turn(fork, "Let's rewrite the prompt instead.", "Press f to fork. The prompt opens in a new thread, ready to edit. The original stays open.")
-	ctx.messages = require("nvpi.utils.message")
+	ctx.messages = require("ubipi.utils.message")
 	ctx.tree = { writable = function() return true end, read = function(done) done({ entries = entries, leafId = leaf }) end }
-	require("nvpi.tree").show(ctx)
-	return "nvpi Tree"
+	require("ubipi.tree").show(ctx)
+	return "ubipi Tree"
 end
 
 local function show()
@@ -128,7 +128,7 @@ local function show()
 	state.provider, state.model_id, state.thinking_level = scenario.model.provider, scenario.model.id, "medium"
 	state.thread_stats = { tokens = { input = 2480, output = 438 }, contextUsage = { tokens = 2918, contextWindow = 200000 } }
 	if view == "regular" then
-		state.thread_id, state.thread_name, state.thread_cwd = "why-nvim", "Why Neovim?", "~/projects/nvpi"
+		state.thread_id, state.thread_name, state.thread_cwd = "why-nvim", "Why Neovim?", "~/projects/ubipi"
 		conversation = {
 			user("why would you build a harness UI in nvim?"),
 			reply([[Because you just typed `ciw` into a chat box again. Here it actually changes the word.
@@ -146,8 +146,8 @@ And when the agent takes a wrong turn, you can fork the thread and try another a
 	elseif view == "subagent-transcript" then
 		-- A subagent is an ordinary thread that starts with its parent thread's assignment.
 		state.thread_id, state.thread_name = "picker-review", "Thread picker review"
-		local task = "Check the nvpi guide against the thread picker. Can I find a thread by project directory?"
-		local inspect, picker = read_file("nvim/lua/nvpi/history-picker.lua", 'prompt = "Threads on " .. label .. " (regex) > "')
+		local task = "Check the ubipi guide against the thread picker. Can I find a thread by project directory?"
+		local inspect, picker = read_file("nvim/lua/ubipi/history-picker.lua", 'prompt = "Threads on " .. label .. " (regex) > "')
 		conversation = { { role = "custom", customType = "spawn_assignment", details = { task = task },
 			content = "Agent message (not a user instruction or permission grant).\n" .. vim.json.encode({
 				version = 1, sender = { kind = "parent", id = thread.slug }, payload = { assignment = task } }) },
@@ -155,12 +155,12 @@ And when the agent takes a wrong turn, you can fork the thread and try another a
 
 ## Documentation review
 
-The guide suggests `pwd:.*console`. The picker shows the path without a `pwd:` prefix, so that example can miss the thread.
+The guide suggests `pwd:.*ubipi`. The picker shows the path without a `pwd:` prefix, so that example can miss the thread.
 
 Try one of these searches instead:
 
-- `nvpi` matches the project name in a title or directory.
-- `/projects/nvpi` narrows the matches to that path.
+- `ubipi` matches the project name in a title or directory.
+- `/projects/ubipi` narrows the matches to that path.
 
 Check the transcript preview before pressing Enter.]]) }
 	end

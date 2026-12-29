@@ -1,7 +1,7 @@
 # C: typed single-session operations
 
-> Written before the rename: `pi-console` here is `nvpi` now, sessions and conversations are threads, workers are
-> subagents or thread processes, and stable/dev channels no longer exist.
+> Written with older terms: sessions and conversations are threads now, workers are subagents or thread processes,
+> and stable/dev channels no longer exist.
 
 Local service/bridge/Neovim implementation, stopping for orchestrator review.
 The plans and active handoff are deliberately unchanged. This report supplements

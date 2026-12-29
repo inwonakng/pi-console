@@ -43,7 +43,7 @@ export function git(root: string, args: string[], { index, input, env = process.
   const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
   const result = gitSync(plain, { root, may, writes }, {
     env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, input, direct: getAccessMode() === "full",
-    ...(process.env.NVPI_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" } : {}),
+    ...(process.env.UBIPI_SERVICE === "1" ? { timeout: 10000, killSignal: "SIGKILL" } : {}),
   });
   if (result.status !== 0) throw new Error(result.stderr.toString().trim() || `git ${args[0]} failed`);
   return result.stdout;
@@ -285,9 +285,9 @@ export function prepareWorkspaceCommit(input: {
   const overlaps = affected.filter(path => dirty.has(path));
   if (overlaps.length) throw new Error(`Automatic commit would overlap existing uncommitted work. Ask the user how to separate those edits; do not stage, commit or move them automatically:\n${overlaps.join("\n")}`);
   const message = validateCommitMessage(input.message)
-    + `\n\nNvpi-Workspace: ${input.workspaceId}\n`
-    + (input.sessionFile ? `Nvpi-Thread: ${basename(input.sessionFile, ".jsonl")}\n` : "")
-    + (input.reverts ? `Nvpi-Reverts: ${input.reverts}\n` : "");
+    + `\n\nUbipi-Workspace: ${input.workspaceId}\n`
+    + (input.sessionFile ? `Ubipi-Thread: ${basename(input.sessionFile, ".jsonl")}\n` : "")
+    + (input.reverts ? `Ubipi-Reverts: ${input.reverts}\n` : "");
   // Check identity before applying files. Unlike private workspace snapshots,
   // these are user-history commits and must not use a fabricated Git identity.
   git(root, ["var", "GIT_AUTHOR_IDENT"]);
@@ -312,7 +312,7 @@ export function prepareWorkspaceCommit(input: {
     const signing = text(root, ["config", "--bool", "--default", "false", "--get", "commit.gpgsign"]) === "true" ? ["-S"] : [];
     const args = ["commit-tree", ...signing, tree, "-p", destination.head];
     const oid = text(root, args, { input: Buffer.from(message), ...(signing.length ? { env: trustedEnvironment(root, args) } : {}) });
-    git(root, ["update-ref", `refs/nvpi/workspaces/${input.workspaceId}/integration-commit`, oid], { may: ["store"] });
+    git(root, ["update-ref", `refs/ubipi/workspaces/${input.workspaceId}/integration-commit`, oid], { may: ["store"] });
     checkIndex();
     return { oid, parent: destination.head, branch: destination.branch,
       beforeTree: input.beforeTree, afterTree: input.afterTree, sourceTree: input.sourceTree, indexBefore,

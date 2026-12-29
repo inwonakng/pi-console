@@ -1,10 +1,10 @@
-local build_info = require("nvpi.build-info")
+local build_info = require("ubipi.build-info")
 
-vim.api.nvim_create_user_command("NvpiVersion", function()
+vim.api.nvim_create_user_command("UbipiVersion", function()
 	local build = build_info.snapshot()
 	vim.api.nvim_echo({ { "Startup build: " .. build_info.detail_text(build)
 		.. "\nInstallation: " .. (build.app_root ~= "" and build.app_root or "unknown") } }, true, {})
-end, { desc = "Show the running nvpi startup build and installation path" })
+end, { desc = "Show the running ubipi startup build and installation path" })
 
 local function set_clipboard(text)
 	vim.fn.setreg("+", text)
@@ -14,12 +14,12 @@ end
 local function file_path(relative)
 	do
 		local buf = vim.api.nvim_get_current_buf()
-		local resource = require("nvpi.service-resources").for_buffer(buf)
-		local review_path = vim.b[buf].nvpi_review_path
-		if resource or review_path or vim.b[buf].nvpi_review_host or vim.api.nvim_buf_get_name(buf):match("^nvpi://") then
+		local resource = require("ubipi.service-resources").for_buffer(buf)
+		local review_path = vim.b[buf].ubipi_review_path
+		if resource or review_path or vim.b[buf].ubipi_review_host or vim.api.nvim_buf_get_name(buf):match("^ubipi://") then
 			local path = resource and resource.path or review_path
 			if type(path) ~= "string" or path == "" then
-				require("nvpi.logs").notify("This buffer has no source path to copy.", vim.log.levels.WARN, { title = "nvpi" })
+				require("ubipi.logs").notify("This buffer has no source path to copy.", vim.log.levels.WARN, { title = "ubipi" })
 				return nil
 			end
 			return path
@@ -71,43 +71,43 @@ vim.api.nvim_create_user_command("YankThisAbsoluteLocation", function(opts)
 	})
 end, { range = true })
 
-vim.api.nvim_create_user_command("NvpiLogs", function()
-	if vim.g.nvpi_overview then require("nvpi.logs").show()
-	else require("nvpi").show_logs() end
-end, { desc = "Show nvpi client log" })
+vim.api.nvim_create_user_command("UbipiLogs", function()
+	if vim.g.ubipi_overview then require("ubipi.logs").show()
+	else require("ubipi").show_logs() end
+end, { desc = "Show ubipi client log" })
 
-if vim.g.nvpi_overview then
+if vim.g.ubipi_overview then
 	return
 end
 
-vim.api.nvim_create_user_command("NvpiCommand", function()
-	require("nvpi").pick_command()
+vim.api.nvim_create_user_command("UbipiCommand", function()
+	require("ubipi").pick_command()
 end, { desc = "Pick a Pi slash command/template/skill" })
 
-vim.api.nvim_create_user_command("NvpiCd", function(opts)
-	require("nvpi").change_cwd(opts.args ~= "" and opts.args or nil)
+vim.api.nvim_create_user_command("UbipiCd", function(opts)
+	require("ubipi").change_cwd(opts.args ~= "" and opts.args or nil)
 end, { nargs = "?", desc = "Start a new thread in a directory on the selected host" })
 
-vim.api.nvim_create_user_command("NvpiRestartThread", function()
-	require("nvpi").restart()
+vim.api.nvim_create_user_command("UbipiRestartThread", function()
+	require("ubipi").restart()
 end, { desc = "Restart thread process" })
 
-vim.api.nvim_create_user_command("NvpiRestart", function()
-	require("nvpi").restart_console()
+vim.api.nvim_create_user_command("UbipiRestart", function()
+	require("ubipi").restart_frontend()
 end, { desc = "Restart frontend" })
 
-vim.api.nvim_create_user_command("NvpiSide", function()
-	require("nvpi").toggle_side()
+vim.api.nvim_create_user_command("UbipiSide", function()
+	require("ubipi").toggle_side()
 end, { desc = "Toggle the side chat" })
 
-vim.api.nvim_create_user_command("NvpiSides", function()
-	require("nvpi").pick_side()
+vim.api.nvim_create_user_command("UbipiSides", function()
+	require("ubipi").pick_side()
 end, { desc = "Pick or delete a side chat" })
 
-vim.api.nvim_create_user_command("NvpiSideNew", function()
-	require("nvpi").new_side()
+vim.api.nvim_create_user_command("UbipiSideNew", function()
+	require("ubipi").new_side()
 end, { desc = "Start a new side chat with fresh main context" })
 
-vim.api.nvim_create_user_command("NvpiSideAbort", function()
-	require("nvpi").abort_side()
+vim.api.nvim_create_user_command("UbipiSideAbort", function()
+	require("ubipi").abort_side()
 end, { desc = "Abort only the side chat" })

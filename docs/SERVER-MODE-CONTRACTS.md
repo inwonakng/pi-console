@@ -1,7 +1,7 @@
 # Server-mode compatibility gate
 
-> Written before the rename: `pi-console` here is `nvpi` now, sessions and conversations are threads, workers are
-> subagents or thread processes, and stable/dev channels no longer exist.
+> Written with older terms: sessions and conversations are threads now, workers are subagents or thread processes,
+> and stable/dev channels no longer exist.
 
 This document records server-mode contracts and the dated evidence behind them. The
 [C report](SERVER-MODE-C.md) has the mutation inventory and its evidence. Reports
@@ -124,7 +124,7 @@ No external-provider success or new third-party dialog guarantee is claimed.
 - Controlled frontend restart writes/consumes its recovery payload, preserves main
   and auxiliary queue/answer draft text, and does not reacquire another frontend's
   control. Recovery files live under
-  `${XDG_STATE_HOME:-$HOME/.local/state}/pi-console/frontend/<channel>/service-drafts`,
+  `${XDG_STATE_HOME:-$HOME/.local/state}/ubipi/frontend/<channel>/service-drafts`,
   not a release-specific Neovim directory. Restored auxiliary drafts are inspect-only.
 - Every frontend/bridge/observer closed during streaming: same runtime continued and
   later attachment saw longer partial text with no controller. An unanswered approval
@@ -151,7 +151,7 @@ No external-provider success or new third-party dialog guarantee is claimed.
 Commands/groups were temporary `pi-b3-{race,start,accept,wire-loss,ui,ui-regress,
 recovery,peers}.mjs` probes outside the repository. No tests ship. Strict
 `npm run check --prefix server` and `npm run build --prefix server` passed under both
-Node versions; `node --check pi/scripts/managed-process.mjs`, `bash -n bin/pi-console`,
+Node versions; `node --check pi/scripts/managed-process.mjs`, `bash -n bin/ubipi`,
 watchdog-first Neovim Lua loading/runtime checks and `git diff --check` passed.
 Dependencies installed with `npm ci --offline --ignore-scripts --prefix server` and
 `--prefix pi`; installed Pi was not changed.
@@ -230,7 +230,7 @@ was added. Explicit `server reconcile` invokes B2 recovery without resuming work
 Dev-management commands compare the serving checkout; explicit compatible views may
 attach without acquiring control.
 
-`pi-console --service` selects a separate UI composition that reuses existing layout,
+`ubipi --service` selects a separate UI composition that reuses existing layout,
 message/tool/thinking rendering and keymaps without loading legacy RPC ownership/event
 handlers. It renders coalesced pure owner snapshots after ordered update notifications;
 100-ms read coalescing is not a latency guarantee. Actions cover non-slash text,
@@ -249,7 +249,7 @@ No external-provider success is claimed.
 - `npm ci --offline --ignore-scripts --prefix server` and `--prefix pi` passed.
   Final stopping checks after the lifecycle/source corrections passed:
   `npm run check --prefix server`, `npm run build --prefix server`,
-  `bash -n bin/pi-console`, `git diff --check`, and watchdog-protected headless
+  `bash -n bin/ubipi`, `git diff --check`, and watchdog-protected headless
   Neovim `loadfile` syntax validation of all seven changed/new Lua files.
   Syntax/build checks do not accept the unexecuted runtime paths below.
 - Two actual headless Neovim processes loaded the shipped attachment composition,
@@ -365,7 +365,7 @@ receiving service applies its own desktop and Web Push preferences independently
 of frontend attachments. Sanitized TMUX prevents host UI review
 launches while retaining review data. Existing external services are not adopted/killed.
 
-Host resources default to `HOME/.local/state/pi-console/service/<channel>`, preserve
+Host resources default to `HOME/.local/state/ubipi/service/<channel>`, preserve
 host credentials/settings and use explicit sanitized environment/PATH. Bundled and
 installed Pi trees/dependencies are fingerprinted; top-level checks, inherited
 stat/realpath/resolution manifests and bundled before-switch guards refuse dev
@@ -460,7 +460,7 @@ show the documented limitation; known unresolved work must continue to block.
   Those initial probes did not execute Node 22.19 or Linux. B1 below now includes
   actual Node 22.19.0 execution on macOS; Linux remains unavailable.
 - Pi 1.3.0 is the baseline for adapter work, not a promise that all server-mode
-  acceptance checks pass. Raw RPC limitations are handled inside pi-console;
+  acceptance checks pass. Raw RPC limitations are handled inside ubipi;
   this migration does not require a patched Pi distribution.
 - Keep one RPC CLI subprocess per live top-level conversation. Existing extension
   access, workspace, side, sandbox and subagent state includes process-global
@@ -774,7 +774,7 @@ unverified by these initial probes.
 
 The earlier report incorrectly prescribed changes to Pi source. The approach is
 to keep the installed RPC subprocess unchanged and add only the metadata
-pi-console needs in its own bundled extensions and service adapter.
+ubipi needs in its own bundled extensions and service adapter.
 
 ### Dialog lifetime
 
@@ -783,14 +783,14 @@ session files nor `agent_settled` establishes liveness for idle command dialogs
 or side work. This does not require changing Pi.
 
 Bundled dialogs now use `shared/service-ui.ts`. It is inactive unless
-`PI_CONSOLE_SERVICE=1` and the context is RPC. Ordinary Neovim/Pi TUI launches
+`UBIPI_SERVICE=1` and the context is RPC. Ordinary Neovim/Pi TUI launches
 retain their previous behavior. The helper returns a wrapped UI object; it does
 not replace or mutate Pi's UI context.
 
 - Managed dialog titles carry a `serviceDialog` UUID, runtime UUID and optional
   original deadline. Existing title/preview fields remain intact. The adapter can
   associate the tag with the raw RPC request ID.
-- A `pi-console-dialog` status closes that tag exactly once when its promise
+- A `ubipi-dialog` status closes that tag exactly once when its promise
   resolves/rejects, its signal aborts or its runtime ends. Consume these records
   continuously, not from session files. Reconnect must not recreate dialogs.
 - Runtime invalidation also retires an editor wait. The adapter must then cancel
@@ -808,7 +808,7 @@ an adapter audit item.
 
 ### Runtime identity
 
-`pi/extensions/service.ts` emits `pi-console-runtime` started/stopped status with
+`pi/extensions/service.ts` emits `ubipi-runtime` started/stopped status with
 an opaque runtime UUID, effective cwd and Pi session identity. Rebinding the same
 active session manager keeps the same UUID and emits no second start. Shutdown
 invalidates its managed waits before publishing stopped. The service translates

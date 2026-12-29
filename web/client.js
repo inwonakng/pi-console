@@ -107,7 +107,7 @@ export class ServiceClient {
       }
       if (expectedHostId && hello.hostId !== expectedHostId) {
         this.recoveryBlocked = true;
-        throw new Error("Host identity changed. Review its registration in nvpi Hosts before reconnecting.");
+        throw new Error("Host identity changed. Review its registration in ubipi Hosts before reconnecting.");
       }
       this.hello = hello;
       recordDiagnostic("server_connection", { ...this.diagnostics, serverConnectionId: hello.connectionId });

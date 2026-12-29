@@ -36,7 +36,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
 
   // Pi starts the custom run synchronously, but the public sendMessage API
   // returns void. Wait until Pi has drained events, retries and continuations.
-  sendMessage({ customType: "nvpi-handoff-request", display: true, details: { invocationId },
+  sendMessage({ customType: "ubipi-handoff-request", display: true, details: { invocationId },
     content: instructions ? `${HANDOFF_PROMPT}\n\nHandoff instructions:\n${instructions}` : HANDOFF_PROMPT }, { triggerTurn: true });
   await ctx.waitForIdle();
   if (lifetime.aborted) return;
@@ -46,7 +46,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
     return refuse("The source thread changed while writing the handoff. No thread was created.");
   }
   const requestIndex = branch.findIndex((entry, index) => index > originalIndex && entry.type === "custom_message"
-    && entry.customType === "nvpi-handoff-request" && (entry.details as { invocationId?: string } | undefined)?.invocationId === invocationId);
+    && entry.customType === "ubipi-handoff-request" && (entry.details as { invocationId?: string } | undefined)?.invocationId === invocationId);
   const last = requestIndex === -1 ? undefined : branch.slice(requestIndex + 1).findLast(entry =>
     entry.type === "message" && entry.message.role === "assistant");
 
@@ -59,7 +59,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
     const manager = source as SessionManager;
     let cursor: string;
     manager.branch(leaf);
-    try { cursor = manager.appendCustomEntry("nvpi-workspace-cursor", {}); }
+    try { cursor = manager.appendCustomEntry("ubipi-workspace-cursor", {}); }
     finally { manager.branch(handoffLeaf); }
     if ((await ctx.navigateTree(cursor)).cancelled) return refuse(restoreFailed);
   }
@@ -78,7 +78,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   detached.appendModelChange(model.provider, model.id);
   detached.appendThinkingLevelChange(thinkingLevel);
   if (workspace) appendWorkspaceLocation(detached, workspace.workspaceCwd, workspace.id, workspace.label);
-  detached.appendCustomMessageEntry("nvpi-handoff", briefing, true, { sourceSessionId, instructions });
+  detached.appendCustomMessageEntry("ubipi-handoff", briefing, true, { sourceSessionId, instructions });
   const sessionFile = join(source.getSessionDir(), `${detached.getSessionId()}.jsonl`);
   const records = [detached.getHeader(), ...detached.getEntries()];
   const jsonl = records.map(record => JSON.stringify(record)).join("\n") + "\n";
@@ -116,7 +116,7 @@ export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, works
         record.sourceSessionFile = successor;
       });
       if (!sameSessionFile(updated.sourceSessionFile, successor)) throw new Error("Workspace ownership did not transfer.");
-      (next.sessionManager as SessionManager).appendCustomEntry("nvpi-workspace-handoff", { workspaceId, successor });
+      (next.sessionManager as SessionManager).appendCustomEntry("ubipi-workspace-handoff", { workspaceId, successor });
     },
   });
   if (!moved) throw new Error("Workspace return cancelled; the source retains ownership.");

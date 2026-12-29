@@ -11,7 +11,7 @@ esac
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 version=$(<"$root/nvim/scripts/chrome-headless-shell-version")
 archive=chrome-headless-shell-$platform
-shared="${XDG_DATA_HOME:-$HOME/.local/share}/nvpi-shared/chrome-headless-shell/$version"
+shared="${XDG_DATA_HOME:-$HOME/.local/share}/ubipi-shared/chrome-headless-shell/$version"
 [ ! -x "$shared/$archive/chrome-headless-shell" ] || exit 0
 mkdir -p -- "$shared"
 staging=$(mktemp -d "$shared/.download.XXXXXX")

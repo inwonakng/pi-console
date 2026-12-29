@@ -60,14 +60,14 @@ local function historical_readonly(config)
 end
 
 local function open_workspace_review()
-	local baseline = vim.env.NVPI_WORKSPACE_BASELINE
-	assert(baseline and baseline:match("^[0-9a-f]+$"), "NVPI_WORKSPACE_BASELINE must be a commit hash")
+	local baseline = vim.env.UBIPI_WORKSPACE_BASELINE
+	assert(baseline and baseline:match("^[0-9a-f]+$"), "UBIPI_WORKSPACE_BASELINE must be a commit hash")
 	local config = require("diffview.config")
 	config.get_config().view.default.layout = "diff2_vertical"
 	config.get_config().file_panel.win_config.width = 20
-	local after = vim.env.NVPI_WORKSPACE_REVIEW_AFTER
+	local after = vim.env.UBIPI_WORKSPACE_REVIEW_AFTER
 	if after and after ~= "" then
-		assert(after:match("^[0-9a-f]+$"), "NVPI_WORKSPACE_REVIEW_AFTER must be a commit hash")
+		assert(after:match("^[0-9a-f]+$"), "UBIPI_WORKSPACE_REVIEW_AFTER must be a commit hash")
 		historical_readonly(config)
 		vim.cmd("DiffviewOpen " .. baseline .. ".." .. after)
 	else

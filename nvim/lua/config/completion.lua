@@ -42,7 +42,7 @@ local function label_highlight(ctx)
 end
 
 local function is_owner_directory_prompt()
-	return require("nvpi.directory-history").completion_context() ~= nil
+	return require("ubipi.directory-history").completion_context() ~= nil
 end
 
 local function is_directory_prompt()
@@ -59,7 +59,7 @@ cmp.setup({
 		},
 		sources = {
 			default = function()
-				if is_owner_directory_prompt() then return { "nvpi_directories" } end
+				if is_owner_directory_prompt() then return { "ubipi_directories" } end
 				if is_directory_prompt() or vim.fn.getcmdtype() == ":" then
 					return { "cmdline" }
 				end
@@ -124,33 +124,33 @@ cmp.setup({
 	},
 	sources = {
 		default = function()
-			if is_owner_directory_prompt() then return { "nvpi_directories" } end
-			if vim.api.nvim_buf_get_name(0) == "nvpi://input" then
-				return { "nvpi_commands", "nvpi_zotero", "nvpi_files", "buffer" }
+			if is_owner_directory_prompt() then return { "ubipi_directories" } end
+			if vim.api.nvim_buf_get_name(0) == "ubipi://input" then
+				return { "ubipi_commands", "ubipi_zotero", "ubipi_files", "buffer" }
 			end
-			return { "nvpi_zotero", "nvpi_files", "lsp", "path", "snippets", "buffer" }
+			return { "ubipi_zotero", "ubipi_files", "lsp", "path", "snippets", "buffer" }
 		end,
 		providers = {
-			nvpi_commands = {
-				name = "nvpi commands",
-				module = "nvpi.completion",
+			ubipi_commands = {
+				name = "ubipi commands",
+				module = "ubipi.completion",
 				score_offset = 100,
 			},
 			cmdline = { enabled = function() return not is_owner_directory_prompt() end },
-			nvpi_directories = {
+			ubipi_directories = {
 				name = "Directories",
-				module = "nvpi.directory-completion",
+				module = "ubipi.directory-completion",
 				timeout_ms = 5000,
 			},
-			nvpi_zotero = {
+			ubipi_zotero = {
 				name = "Zotero",
-				module = "nvpi.zotero-completion",
+				module = "ubipi.zotero-completion",
 				score_offset = 100,
 				timeout_ms = 3500,
 			},
-			nvpi_files = {
-				name = "nvpi files",
-				module = "nvpi.file-completion",
+			ubipi_files = {
+				name = "ubipi files",
+				module = "ubipi.file-completion",
 				score_offset = 90,
 				timeout_ms = 5000,
 			},
@@ -167,7 +167,7 @@ cmp.setup({
 -- Host pickers enter the command line from terminal mode, which Blink's
 -- ModeChanged hooks miss. Wait for the prompt to open before repairing mappings.
 vim.api.nvim_create_autocmd("CmdlineEnter", {
-	group = vim.api.nvim_create_augroup("NvpiCompletionKeymaps", { clear = true }),
+	group = vim.api.nvim_create_augroup("UbipiCompletionKeymaps", { clear = true }),
 	callback = vim.schedule_wrap(function()
 		require("blink.cmp.keymap").ensure_mappings()
 	end),

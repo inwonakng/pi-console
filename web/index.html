@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#080808">
-  <title>nvpi</title>
+  <title>ubipi</title>
   <link rel="icon" type="image/png" href="./apple-touch-icon.png" sizes="180x180">
   <link rel="icon" type="image/svg+xml" href="./logo.svg">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180">
@@ -16,9 +16,9 @@
 </head>
 <body>
   <section id="browser-pairing" aria-labelledby="pair-title">
-    <div class="pair-heading"><img src="./logo.svg" alt="" width="40" height="40"><h1 id="pair-title">Pair with nvpi</h1></div>
+    <div class="pair-heading"><img src="./logo.svg" alt="" width="40" height="40"><h1 id="pair-title">Pair with ubipi</h1></div>
     <div id="pair-instructions" hidden>
-      <p>Open <kbd>:NvpiHosts</kbd> on the server or a paired host. Select the host serving this page, then choose <strong>Pair browser</strong>. Enter these four digits and confirm access.</p>
+      <p>Open <kbd>:UbipiHosts</kbd> on the server or a paired host. Select the host serving this page, then choose <strong>Pair browser</strong>. Enter these four digits and confirm access.</p>
       <output id="pair-code" aria-label="Pairing code"></output>
       <p>Or run this command on the serving machine:</p>
       <code id="pair-command"></code>
@@ -33,7 +33,7 @@
   <main id="panels">
     <section id="overview" aria-label="Thread overview" tabindex="-1">
       <div class="overview-heading">
-        <h1><button id="refresh-app" class="brand" type="button" aria-label="nvpi: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">nvpi</button></h1>
+        <h1><button id="refresh-app" class="brand" type="button" aria-label="ubipi: refresh app" title="Refresh app"><img src="./logo.svg" alt="" width="40" height="40">ubipi</button></h1>
         <div class="actions">
           <button id="history" class="button icon-button" type="button" aria-label="Thread history" title="Thread history" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/></svg></button>
           <button id="settings" class="button icon-button" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.6 2.7 2 .9L19 4.2 21.8 7l-1.4 2.4.9 2L24 12l-2.7.6-.9 2 1.4 2.4-2.8 2.8-2.4-1.4-2 .9L14 22h-4l-.6-2.7-2-.9L5 19.8 2.2 17l1.4-2.4-.9-2L0 12l2.7-.6.9-2L2.2 7 5 4.2l2.4 1.4 2-.9L10 2Z" transform="translate(1.2 1.2) scale(.9)"/><circle cx="12" cy="12" r="3"/></svg></button>
@@ -368,7 +368,7 @@
     <p class="muted">Stopped threads stay here until you explicitly resume them.</p>
     <div id="history-list"></div>
   </dialog>
-  <noscript>This frontend needs JavaScript to connect to nvpi.</noscript>
+  <noscript>This frontend needs JavaScript to connect to ubipi.</noscript>
   <script type="module" src="./browser-access.js"></script>
 </body>
 </html>

@@ -17,7 +17,7 @@ import { getPendingWorkspaceId } from "./shared/workspace";
 const NOTIFICATIONS_SETTING = "notifications";
 
 function setStatus(ctx: ExtensionContext): void {
-	ctx.ui.setStatus("nvpi-notifications", notificationsEnabled() ? "notify on" : "notify off");
+	ctx.ui.setStatus("ubipi-notifications", notificationsEnabled() ? "notify on" : "notify off");
 }
 
 function restoreNotifications(ctx: ExtensionContext): void {
@@ -69,7 +69,7 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", (event) => {
-		handoff = event.messageType === "custom" && event.message.customType === "nvpi-handoff-request";
+		handoff = event.messageType === "custom" && event.message.customType === "ubipi-handoff-request";
 	});
 
 	pi.on("agent_end", (event) => {
@@ -78,7 +78,7 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 
 	pi.on("ui_prompt_start", (event, ctx) => {
 		// The parent thread's subagent channel uses input dialogs as private transport.
-		if (promptDisablesNotification(event.title) || event.title?.startsWith("nvpi-subagent:")) return;
+		if (promptDisablesNotification(event.title) || event.title?.startsWith("ubipi-subagent:")) return;
 		const notified = notifyNeedsInput(ctx, undefined, !questionNotification?.notified);
 		if (questionNotification && notified) questionNotification.notified = true;
 	});
@@ -99,8 +99,8 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 		notifyFinished(ctx);
 	});
 
-	pi.registerCommand("nvpi-notify", {
-		description: "Toggle desktop notifications for completion, errors and requests for user input: /nvpi-notify [on|off|toggle|test]",
+	pi.registerCommand("ubipi-notify", {
+		description: "Toggle desktop notifications for completion, errors and requests for user input: /ubipi-notify [on|off|toggle|test]",
 		handler: async (args, ctx) => {
 			if (args.trim().toLowerCase() === "test") {
 				if (notifyFinished(ctx, true)) {
@@ -115,7 +115,7 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 			}
 			const mode = parseNotificationMode(args);
 			if (mode === undefined) {
-				ctx.ui.notify("Usage: /nvpi-notify [on|off|toggle|test]", "warning");
+				ctx.ui.notify("Usage: /ubipi-notify [on|off|toggle|test]", "warning");
 				return;
 			}
 

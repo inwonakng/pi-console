@@ -198,7 +198,7 @@ function rememberRepositories(ctx: ExtensionContext): void {
 }
 
 function setStatus(ctx: ExtensionContext): void {
-  ctx.ui.setStatus("nvpi-access-mode", `Mode: ${getAccessMode()}`);
+  ctx.ui.setStatus("ubipi-access-mode", `Mode: ${getAccessMode()}`);
 }
 
 function saveAccessState(pi: ExtensionAPI): void {
@@ -210,7 +210,7 @@ function saveAccessState(pi: ExtensionAPI): void {
 
 function restoreAccessState(ctx: ExtensionContext, restoreGrants = true, reason: "mode" | "runtime" = "runtime"): void {
   const stored = loadSessionSetting(ctx, ACCESS_SETTING) as PersistedAccessState | undefined;
-  const spawnMode = process.env.NVPI_SIDE_AGENT === "1" ? "ask" : parseAccessMode(process.env.NVPI_SPAWN_ACCESS_MODE);
+  const spawnMode = process.env.UBIPI_SIDE_AGENT === "1" ? "ask" : parseAccessMode(process.env.UBIPI_SPAWN_ACCESS_MODE);
   setAccessMode(subagentAccessCeiling() ? getAccessMode() : spawnMode ?? parseAccessMode(stored?.mode) ?? readExtensionSettings()["access-mode"]?.default ?? "auto");
   const legacy: Permission[] = [];
   for (const path of Array.isArray(stored?.readPaths) ? stored.readPaths : []) {
@@ -248,7 +248,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   });
   // User viewing/waiting is observational: it does not consume the agent's
   // notification. Explicit stops cancel delivery as well as stopping the job.
-  pi.registerCommand("nvpi-jobs", { description: "Bash jobs: list [offset], status/output/join/stop <jobId>, cancel-wait <waitId>", handler: async (args, ctx) => {
+  pi.registerCommand("ubipi-jobs", { description: "Bash jobs: list [offset], status/output/join/stop <jobId>, cancel-wait <waitId>", handler: async (args, ctx) => {
     const [action = "list", jobId, stream = "stdout", offset = "0"] = args.trim().split(/\s+/).filter(Boolean);
     try {
       const jobs = bashJobs(ctx);
@@ -267,11 +267,11 @@ export default function accessModeExtension(pi: ExtensionAPI) {
       } else if (action === "stop") result = await jobs.stop(jobId!);
       else if (action === "join") {
         const waitId = `native-${randomUUID()}`;
-        ctx.ui.notify(`Waiting for ${jobId}. /nvpi-jobs stop ${jobId} stops it; /nvpi-jobs cancel-wait ${waitId} cancels only this wait.`, "info");
+        ctx.ui.notify(`Waiting for ${jobId}. /ubipi-jobs stop ${jobId} stops it; /ubipi-jobs cancel-wait ${waitId} cancels only this wait.`, "info");
         void observeJoin(jobId!, waitId, ctx).then(result => ctx.ui.notify(JSON.stringify(result, null, 2), "info"))
           .catch(error => ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning"));
         return;
-      } else throw new Error("Usage: /nvpi-jobs list [offset] | status/join/stop <jobId> | output <jobId> [stdout|stderr] [offset] | cancel-wait <waitId>");
+      } else throw new Error("Usage: /ubipi-jobs list [offset] | status/join/stop <jobId> | output <jobId> [stdout|stderr] [offset] | cancel-wait <waitId>");
       ctx.ui.notify(JSON.stringify(result, null, 2), "info");
     } catch (error) { ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning"); }
   } });
@@ -301,7 +301,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     return { changed: true };
   });
   // Native gates reject current ownership. Pi exposes no cancellation-finally
-  // hook for later native vetoes/summaries; nvpi's callers own the scoped
+  // hook for later native vetoes/summaries; ubipi's callers own the scoped
   // reservation across those waits. session_shutdown is cleanup, not a veto.
   const guardTransition = (_event: unknown, ctx: ExtensionContext) => {
     try { assertBashTransitionAllowed(); }
@@ -544,7 +544,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     if (startsAnotherSession) forgetExposure();
     rememberRepositories(ctx);
     restoreAccessState(ctx, !startsAnotherSession);
-    if (event.reason === "fork" && !process.env.NVPI_SPAWN_ACCESS_MODE) saveAccessState(pi);
+    if (event.reason === "fork" && !process.env.UBIPI_SPAWN_ACCESS_MODE) saveAccessState(pi);
     await initializeBashSandbox(ctx);
     delivery = new BashDelivery(pi, initializeBashJobs(ctx), ctx);
     void recheckClassifier(liveCtx);
@@ -602,13 +602,13 @@ export default function accessModeExtension(pi: ExtensionAPI) {
       if (input.accessMode === "full") {
         return {
           block: true,
-          reason: "Full-mode subagents require parent access mode full. Run /nvpi-mode full before delegating unrestricted work.",
+          reason: "Full-mode subagents require parent access mode full. Run /ubipi-mode full before delegating unrestricted work.",
         };
       }
       if ((input.accessMode === "edit" || input.isolation === "worktree") && !allowsWorkspaceWrites(mode)) {
         return {
           block: true,
-          reason: "Spawning edit-mode or isolated subagents requires parent access mode edit, auto or full. Run /nvpi-mode edit before delegating edit work.",
+          reason: "Spawning edit-mode or isolated subagents requires parent access mode edit, auto or full. Run /ubipi-mode edit before delegating edit work.",
         };
       }
     }
@@ -659,7 +659,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   });
 
   const applyMode = async (mode: ReturnType<typeof getAccessMode>, ctx: ExtensionContext) => {
-    if (process.env.NVPI_SIDE_AGENT === "1" && mode !== "ask") return;
+    if (process.env.UBIPI_SIDE_AGENT === "1" && mode !== "ask") return;
     if (mode === "auto" && getAccessMode() !== "auto" && !classifierConfigured(ctx)) {
       // A refused startup setting must neither block the first message nor leave it in full mode.
       const starting = !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
@@ -680,16 +680,16 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     return applyMode(usable[(usable.indexOf(getAccessMode()) + 1) % usable.length] ?? getAccessMode(), ctx);
   });
 
-  pi.registerCommand("nvpi-mode", {
-    description: "Set access mode: /nvpi-mode readonly|ask|edit|auto|full",
+  pi.registerCommand("ubipi-mode", {
+    description: "Set access mode: /ubipi-mode readonly|ask|edit|auto|full",
     handler: async (args, ctx) => {
       const requestedMode = parseAccessMode(args);
       if (!requestedMode) {
-        ctx.ui.notify("Usage: /nvpi-mode readonly|ask|edit|auto|full", "warning");
+        ctx.ui.notify("Usage: /ubipi-mode readonly|ask|edit|auto|full", "warning");
         setStatus(ctx);
         return;
       }
-      if (process.env.NVPI_SIDE_AGENT === "1" && requestedMode !== "ask") {
+      if (process.env.UBIPI_SIDE_AGENT === "1" && requestedMode !== "ask") {
         ctx.ui.notify("Side chats have fixed ask access mode.", "warning");
         setStatus(ctx);
         return;

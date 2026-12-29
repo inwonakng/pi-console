@@ -1,13 +1,13 @@
 local app_root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
 vim.opt.runtimepath:prepend(app_root .. "/nvim")
 local uv = vim.uv
-local json = require("nvpi.utils.json")
-local client = require("nvpi.backends.rex-client")
-local Registry = require("nvpi.mux.registry")
+local json = require("ubipi.utils.json")
+local client = require("ubipi.backends.rex-client")
+local Registry = require("ubipi.mux.registry")
 local executable, launcher, action, block = unpack(arg)
-local label = vim.env.NVPI_TMUX_SESSION
+local label = vim.env.UBIPI_TMUX_SESSION
 -- The invoking window is on another Rex server; only the agents session is here.
-local remote = vim.env.NVPI_REX_REMOTE == "1"
+local remote = vim.env.UBIPI_REX_REMOTE == "1"
 local command = { executable, "--autostart=false" }
 if (vim.env.REX_SERVER or "") ~= "" then
 	vim.list_extend(command, { "--server", vim.env.REX_SERVER })
@@ -36,7 +36,7 @@ local function locked(registry, key, run)
 		local acquired, err, code = uv.fs_mkdir(path, 448)
 		if acquired then break end
 		must(code == "EEXIST", err)
-		must(uv.hrtime() < deadline, "Another nvpi action is still running; try again")
+		must(uv.hrtime() < deadline, "Another ubipi action is still running; try again")
 		-- A killed helper can leave its directory behind. Give live helpers
 		-- longer than either caller's timeout before treating it as stale.
 		local stat = uv.fs_lstat(path)
@@ -79,7 +79,7 @@ local function layout(cwd, flag, companion, extra)
 	return { block = { flavor = "com.superlogical.terminal.shell", options = {
 		shell = "none", cwd = cwd, command = vim.list_extend({ launcher, flag }, extra or {}),
 		env = { REX_SERVER = vim.env.REX_SERVER, PATH = vim.env.PATH,
-			NVPI_SIDEBAR_COMPANION = companion and "1" or nil },
+			UBIPI_SIDEBAR_COMPANION = companion and "1" or nil },
 	} } }
 end
 
@@ -87,7 +87,7 @@ local function reserve(registry, session, created, role, fields)
 	local id = must(created.block_ids and created.block_ids[1], "Rex did not return the new block ID")
 	local ok, err = pcall(function()
 		local process = must(block_method(session, id, "process"))
-		local pid = must(type(process.child) == "table" and process.child.pid, "The nvpi launcher is not running")
+		local pid = must(type(process.child) == "table" and process.child.pid, "The ubipi launcher is not running")
 		must(registry:reserve(id, pid, role, fields))
 	end)
 	if not ok then
@@ -105,7 +105,7 @@ local function registered_block(windows, entries, role, companion)
 			for _, candidate in ipairs(layer.blocks) do
 				local entry = entries[candidate.block_id]
 				if entry and entry.role == role and (not companion or entry.companion == true) then
-					must(not target, "Multiple nvpi " .. role .. " blocks found; close the extra one first")
+					must(not target, "Multiple ubipi " .. role .. " blocks found; close the extra one first")
 					target = { window_id = window.window_id, block_id = candidate.block_id }
 				end
 			end
@@ -145,7 +145,7 @@ local function ensure_agents(registry, source)
 end
 
 local function navigate(source, step)
-	if vim.env.NVPI_REX_CLIENT_STEP == "1" then
+	if vim.env.UBIPI_REX_CLIENT_STEP == "1" then
 		io.stdout:write(json.encode(step), "\n")
 	elseif step.select then
 		must(client.perform(api, source.session_id, "session.select", step.select))
@@ -241,7 +241,7 @@ local function update_sidebar(registry, source)
 		must(columns, "Could not measure the Rex window width")
 		local max_width = math.min(math.floor(columns / 3), columns - minimum - 1)
 		local width = math.min(34, max_width)
-		must(width >= 20, "Terminal is too narrow for the nvpi sidebar (needs 20 columns plus the existing panes)")
+		must(width >= 20, "Terminal is too narrow for the ubipi sidebar (needs 20 columns plus the existing panes)")
 		local ratio = width / columns
 		local cwd = terminal_cwd(source)
 		local created = must(api("session.new_split", {
@@ -276,8 +276,8 @@ local function run()
 		local session, cwd = target.session_id, terminal_cwd(source)
 		local extra, owner_cwd = nil, cwd
 		if remote then
-			owner_cwd = must(vim.env.NVPI_REX_SOURCE_CWD, "Missing the remote terminal's directory")
-			extra = { "--rex-host", must(vim.env.NVPI_REX_SOURCE_HOST, "Missing the remote Rex host"), "--cwd", owner_cwd }
+			owner_cwd = must(vim.env.UBIPI_REX_SOURCE_CWD, "Missing the remote terminal's directory")
+			extra = { "--rex-host", must(vim.env.UBIPI_REX_SOURCE_HOST, "Missing the remote Rex host"), "--cwd", owner_cwd }
 		end
 		-- Leave Rex's default label so the frontend can manage it, starting with New Thread.
 		local created = must(api("session.new_window", { session_id = session, focus = false, layout = layout(cwd, "--new", nil, extra) }))
@@ -291,6 +291,6 @@ end
 
 local ok, err = pcall(run)
 if not ok then
-	io.stderr:write("nvpi Rex: " .. tostring(err) .. "\n")
+	io.stderr:write("ubipi Rex: " .. tostring(err) .. "\n")
 	os.exit(1)
 end

@@ -72,7 +72,7 @@ function assertOk(value: unknown, message: string): asserts value {
 }
 
 function markHistoryChanged(ctx: ExtensionCommandContext) {
-	ctx.ui.setStatus("nvpi-history-changed", new Date().toISOString());
+	ctx.ui.setStatus("ubipi-history-changed", new Date().toISOString());
 }
 
 const execGit = promisify(execFile);
@@ -436,7 +436,7 @@ ${files.map(({ path, before, after }) => {
 			return `- ${action}: ${JSON.stringify(path)}`;
 		}).join("\n")}`).join("\n\n");
 	const approved = await serviceUi(ctx).confirm(
-		JSON.stringify({ kind: "nvpi_confirmation", prompt: "Permanently revert history?", notify: false, inline: false }),
+		JSON.stringify({ kind: "ubipi_confirmation", prompt: "Permanently revert history?", notify: false, inline: false }),
 		`Delete ${deletedIds.size} history entries${selected ? ", including the selected message and every branch beneath it" : " after the selected point"}? This cannot be undone through the tree.\n`
 		+ `Restore ${fileCount} recorded file change(s) on the active path.\n${filePreview ? `\n${filePreview}\n\n` : ""}`
 		+ `Continue in ${target.cwd}.\n`
@@ -450,11 +450,11 @@ ${files.map(({ path, before, after }) => {
 		let filesRestored = false;
 		let cleanupIncomplete = false;
 		let arrivalUi: ExtensionCommandContext["ui"] | undefined;
-		ctx.ui.setStatus("nvpi-history-revert", "pending");
+		ctx.ui.setStatus("ubipi-history-revert", "pending");
 		try {
 			try { await validateFiles(); }
 			catch (error) {
-				ctx.ui.setStatus("nvpi-history-revert", undefined);
+				ctx.ui.setStatus("ubipi-history-revert", undefined);
 				ctx.ui.notify(String(error), "warning");
 				return;
 			}
@@ -504,7 +504,7 @@ ${files.map(({ path, before, after }) => {
 					}
 					arrivalUi = nextCtx.ui;
 					cleanupIncomplete = warnings.length > 0;
-					nextCtx.ui.setStatus("nvpi-history-revert", "complete");
+					nextCtx.ui.setStatus("ubipi-history-revert", "complete");
 					markHistoryChanged(nextCtx);
 					nextCtx.ui.notify(warnings.length
 						? `History was permanently reverted, but cleanup is incomplete:\n${warnings.join("\n")}`
@@ -540,7 +540,7 @@ ${files.map(({ path, before, after }) => {
 					}
 				}
 				filesRestored = false;
-				ctx.ui.setStatus("nvpi-history-revert", undefined);
+				ctx.ui.setStatus("ubipi-history-revert", undefined);
 				ctx.ui.notify("Revert cancelled. Original history and files were restored; no worktrees were removed.", "warning");
 			}
 			if (!moved) return;
@@ -550,7 +550,7 @@ ${files.map(({ path, before, after }) => {
 			// A switch can throw before teardown as well as after it. Only the former
 			// leaves an old runtime able to append beneath deleted entries.
 			if (isRuntimeActive()) {
-				ctx.ui.setStatus("nvpi-history-revert", undefined);
+				ctx.ui.setStatus("ubipi-history-revert", undefined);
 				if (historyDeleted) ctx.shutdown();
 			}
 			const reason = error instanceof Error ? error.message : String(error);
@@ -574,7 +574,7 @@ export default function historyExtension(pi: ExtensionAPI) {
 	let runtimeActive = true;
 	pi.on("session_shutdown", () => { runtimeActive = false; });
 
-	const ENROLLMENT = "nvpi-checkpoint-enrollment";
+	const ENROLLMENT = "ubipi-checkpoint-enrollment";
 	const enrolledPaths = (ctx: ExtensionContext, workspaceId: string): Set<string> => {
 		const paths = new Set<string>();
 		for (const entry of ctx.sessionManager.getBranch()) {
@@ -723,7 +723,7 @@ export default function historyExtension(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.registerCommand("nvpi-revert-after", {
+	pi.registerCommand("ubipi-revert-after", {
 		description: "Permanently delete descendants after an active-branch entry id and undo recorded file changes",
 		handler: async (args, ctx) => {
 			const targetId = args.trim() || null;

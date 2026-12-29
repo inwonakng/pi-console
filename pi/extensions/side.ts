@@ -23,8 +23,8 @@ import { SideRpc, updateSidePartial, type SideRpcEvent } from "./shared/side-rpc
 import { notifyNeedsInput, notifyOutcome } from "./shared/notifications";
 import { deterministicTitle, modelTitle } from "./auto-title";
 
-const JOURNAL = "nvpi-side-chat";
-const BOUNDARY = "nvpi-side-context-boundary";
+const JOURNAL = "ubipi-side-chat";
+const BOUNDARY = "ubipi-side-context-boundary";
 
 type Source = {
   capturedAt: string;
@@ -196,7 +196,7 @@ function refreshMessages(g: Generation): void {
 }
 
 export default function sideExtension(pi: ExtensionAPI) {
-  if (process.env.NVPI_SIDE_AGENT === "1" || process.env.NVPI_SPAWN_AGENT === "1") return;
+  if (process.env.UBIPI_SIDE_AGENT === "1" || process.env.UBIPI_SPAWN_AGENT === "1") return;
   let current: Generation | undefined;
   let chats = new Map<string, Generation>();
   let transition: Promise<void> | undefined;
@@ -266,7 +266,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       permissions.items = permissions.items.map(item => item.state === "pending"
         ? { ...item, state: "cancelled", reason: "Side chat stopped without a recorded permission decision." } : item);
     }
-    g.ctx.ui.setStatus("nvpi-side", JSON.stringify({
+    g.ctx.ui.setStatus("ubipi-side", JSON.stringify({
       parentSessionFile: g.parentSessionFile,
       id: g.id,
       title: g.title,
@@ -368,16 +368,16 @@ export default function sideExtension(pi: ExtensionAPI) {
     const dialogId = randomUUID();
     let title: Record<string, unknown>;
     try { title = JSON.parse(request.title); }
-    catch { title = { kind: "nvpi_side_dialog", title: `Side: ${request.title}` }; }
+    catch { title = { kind: "ubipi_side_dialog", title: `Side: ${request.title}` }; }
     if (!title || typeof title !== "object" || Array.isArray(title)) {
-      title = { kind: "nvpi_side_dialog", title: `Side: ${request.title}` };
+      title = { kind: "ubipi_side_dialog", title: `Side: ${request.title}` };
     }
-    // The child cannot publish desktop notifications (NVPI_SPAWN_AGENT), so the parent
+    // The child cannot publish desktop notifications (UBIPI_SPAWN_AGENT), so the parent
     // notifies here. notify:false keeps the generic prompt handler from adding another.
     const taggedTitle = JSON.stringify({ ...title, notify: false, sideDialogId: dialogId, sideChatId: g.id });
     g.dialogIds.add(dialogId);
     publish(g);
-    notifyNeedsInput(g.ctx, title.kind === "nvpi_approval_preview" ? "nvpi side chat: Tool Approval" : "nvpi side chat needs input");
+    notifyNeedsInput(g.ctx, title.kind === "ubipi_approval_preview" ? "ubipi side chat: Tool Approval" : "ubipi side chat needs input");
     try {
       let value: string | boolean | undefined;
       // Managed children publish closure themselves; do not restart their timer
@@ -478,8 +478,8 @@ export default function sideExtension(pi: ExtensionAPI) {
         publish(g);
         // User aborts and stale or replaced side chats need no alert.
         if (current === g && owns(g) && !g.cancelled && g.stopReason && g.stopReason !== "aborted") {
-          if (g.stopReason === "error") notifyOutcome(g.ctx, "nvpi side chat error", "error");
-          else notifyOutcome(g.ctx, "nvpi side chat finished", "completion");
+          if (g.stopReason === "error") notifyOutcome(g.ctx, "ubipi side chat error", "error");
+          else notifyOutcome(g.ctx, "ubipi side chat finished", "completion");
         }
         g.stopReason = undefined;
       }, (error) => {
@@ -501,7 +501,7 @@ export default function sideExtension(pi: ExtensionAPI) {
         state(g);
       }
       const seed = materialize(g.ctx, g.reference, g.id);
-      g.directory = mkdtempSync(join(tmpdir(), "nvpi-side-"));
+      g.directory = mkdtempSync(join(tmpdir(), "ubipi-side-"));
       g.file = join(g.directory, "session.jsonl");
       writeFileSync(g.file, [seed.header, ...seed.entries, ...g.entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 });
       const promptFile = join(g.directory, "system-prompt.md");
@@ -790,7 +790,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       }
       if (g.running) { reject("Side chat is busy; the prompt was not queued."); return; }
       if (g.pendingPrompt || g.child?.stopped) {
-        reject("The previous side request was interrupted or could not start. Use :NvpiSideNew before sending another prompt.");
+        reject("The previous side request was interrupted or could not start. Use :UbipiSideNew before sending another prompt.");
         return;
       }
       if (typeof request.message !== "string" || !request.message.trim()) { reject("Side prompt must not be empty."); return; }

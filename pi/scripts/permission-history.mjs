@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const PERMISSION_HISTORY = "nvpi-permission-history";
+export const PERMISSION_HISTORY = "ubipi-permission-history";
 
 /** A reference to observed content, never submitted prompt text. */
 export function messageKey(message) {

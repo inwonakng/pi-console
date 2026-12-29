@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "nvpi",
-  "short_name": "nvpi",
+  "name": "ubipi",
+  "short_name": "ubipi",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

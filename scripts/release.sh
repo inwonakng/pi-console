@@ -10,8 +10,8 @@ for command in git gh; do command -v "$command" >/dev/null 2>&1 || fail "Missing
 [ "$(git branch --show-current)" = main ] || fail 'Release from a main checkout, not a detached HEAD or another branch.'
 [ -z "$(git --no-optional-locks status --porcelain)" ] || fail 'Checkout must be clean before releasing.'
 case "$(git remote get-url origin)" in
-    https://github.com/inwonakng/nvpi|https://github.com/inwonakng/nvpi.git|git@github.com:inwonakng/nvpi.git|ssh://git@github.com/inwonakng/nvpi.git) ;;
-    *) fail 'Origin must be the inwonakng/nvpi GitHub repository.' ;;
+    https://github.com/inwonakng/ubipi|https://github.com/inwonakng/ubipi.git|git@github.com:inwonakng/ubipi.git|ssh://git@github.com/inwonakng/ubipi.git) ;;
+    *) fail 'Origin must be the inwonakng/ubipi GitHub repository.' ;;
 esac
 
 # Fetch only observes the remote and updates local remote/tag refs. Publishing
@@ -68,7 +68,7 @@ esac
 # Recheck local state after confirmation; never tag changes made while prompting.
 [ -z "$(git --no-optional-locks status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$commit" ] \
     && [ "$(git branch --show-current)" = main ] || fail 'Checkout changed during confirmation.'
-git tag -a "$tag" "$commit" -m "nvpi $tag"
+git tag -a "$tag" "$commit" -m "ubipi $tag"
 git push origin "refs/tags/$tag"
-gh release create "$tag" --repo inwonakng/nvpi --verify-tag --latest --generate-notes
+gh release create "$tag" --repo inwonakng/ubipi --verify-tag --latest --generate-notes
 printf 'Published %s at %s. Stable installations were not changed.\n' "$tag" "$commit"

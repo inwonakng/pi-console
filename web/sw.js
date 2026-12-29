@@ -5,7 +5,7 @@ const threadPath = value => typeof value === "string" && /^\/#threads\/[\w-]{1,1
 self.addEventListener("push", event => {
   let data;
   try { data = event.data?.json(); } catch { /* Always display a visible notification. */ }
-  event.waitUntil(self.registration.showNotification(typeof data?.title === "string" ? data.title : "nvpi", {
+  event.waitUntil(self.registration.showNotification(typeof data?.title === "string" ? data.title : "ubipi", {
     body: typeof data?.body === "string" ? data.body : "A thread needs your attention.",
     icon: "/apple-touch-icon.png",
     ...(typeof data?.tag === "string" && { tag: data.tag }),
@@ -21,7 +21,7 @@ self.addEventListener("notificationclick", event => {
       const url = new URL(client.url);
       if (url.origin !== self.location.origin || url.pathname !== "/") continue;
       // Preserve open tabs and drafts instead of navigating/reloading the page.
-      client.postMessage({ type: "nvpi-notification", path });
+      client.postMessage({ type: "ubipi-notification", path });
       await client.focus();
       return;
     }

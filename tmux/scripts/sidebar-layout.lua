@@ -151,7 +151,7 @@ end
 function M.add(root, id, width)
 	local w, h, x, y = root.w, root.h, root.x, root.y
 	local min_w = M.minimum(root)
-	assert(w >= width + 1 + min_w, "Terminal is too narrow for the nvpi sidebar")
+	assert(w >= width + 1 + min_w, "Terminal is too narrow for the ubipi sidebar")
 	M.resize(root, w - width - 1, h, x + width + 1, y)
 	return {
 		w = w, h = h, x = x, y = y, kind = "{",

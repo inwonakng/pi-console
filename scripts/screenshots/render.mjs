@@ -100,7 +100,7 @@ async function terminal(browser, [input, output, cols, rows]) {
 
 async function web(browser, [url, outDir, count, title, app, demo]) {
   if (!/^https:\/\/127\.0\.0\.1:\d+\/$/.test(url)
-    || !existsSync(join(demo, ".nvpi-screenshots"))) throw new Error("Web capture requires the isolated loopback demo service");
+    || !existsSync(join(demo, ".ubipi-screenshots"))) throw new Error("Web capture requires the isolated loopback demo service");
   const page = await browser.newPage({
     deviceScaleFactor: 3,
     viewport: { width: 390, height: 844 },
@@ -113,7 +113,7 @@ async function web(browser, [url, outDir, count, title, app, demo]) {
   await display.waitFor({ state: "visible" });
   const code = await display.textContent();
   const { LocalClient } = await import(pathToFileURL(join(app, "server/dist/local-client.js")));
-  const { client, hello } = await LocalClient.open(join(demo, ".local/state/nvpi/service"));
+  const { client, hello } = await LocalClient.open(join(demo, ".local/state/ubipi/service"));
   try {
     const origin = new URL(url).origin;
     const preview = await client.request("browser.pair.preview", { code });

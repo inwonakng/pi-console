@@ -6,7 +6,7 @@ Without an orchestration request, ordinary task handling stays unchanged. For su
 
 ## Configure models
 
-Use `${XDG_CONFIG_HOME:-~/.config}/nvpi/config.yaml`. The existing validated reader reloads settings on demand; unknown keys, malformed YAML, missing provider/model fields, and invalid IDs are errors. An absent file or omitted role inherits the next default.
+Use `${XDG_CONFIG_HOME:-~/.config}/ubipi/config.yaml`. The existing validated reader reloads settings on demand; unknown keys, malformed YAML, missing provider/model fields, and invalid IDs are errors. An absent file or omitted role inherits the next default.
 
 ```yaml
 subagents:
@@ -46,7 +46,7 @@ These defaults select spawned subagents only. Select/save the parent thread's mo
 
 Profiles resolve bundled -> personal -> trusted project overrides. Discovery uses the supported Pi model registry and configured-auth availability check, never credential contents. Availability means registered with configured authentication, not that a remote request has succeeded. Invalid YAML fails the discovery call; an unavailable role remains visible with its error.
 
-Subagent list/status results, status artifacts, and `nvpi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Subagent list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
+Subagent list/status results, status artifacts, and `ubipi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Subagent list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
 
 ## Change an existing subagent
 
@@ -107,7 +107,7 @@ The old `~/.pi/agent/skills/subagent-delegation/SKILL.md` is external personal s
    ```
    Omit nonexistent paths. Also inspect `~/.agents/skills`, project `.agents/skills`, custom resource paths, and `PI_CODING_AGENT_DIR` when used. Do not print credentials.
 2. With user approval, move the old skill outside all discovered skill roots, or replace its body with a short instruction to load the packaged `orchestration` skill through its advertised path. Do not copy the new skill into personal directories. A redirect retains the old name for instructions still referencing it; remove conflicting old content rather than appending a correction.
-3. Redirect references to the packaged skill and remove the old policy that writing delegation is exceptional. Keep inline-work exceptions out of active orchestration. Change only the relevant instructions; keep unrelated personal instructions/skills untouched. Do not globally register a second console package.
+3. Redirect references to the packaged skill and remove the old policy that writing delegation is exceptional. Keep inline-work exceptions out of active orchestration. Change only the relevant instructions; keep unrelated personal instructions/skills untouched. Do not globally register a second ubipi package.
 4. Restart or `/reload` and inspect skill diagnostics. Same-name collisions keep the first discovered skill and warn; differently named old/new skills can both load without a collision warning and still contradict each other.
 
 The old personal skill says join integrates contributions. Current join only inspects/waits; acceptance is explicit. Its brief/evidence and scope-control guidance remains applicable, while packaged guidance adds model discovery, team messaging, permission routing, correction threads, strict writer ownership, and automatic continuation within approved scope.

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { beginEpoch, managedSpawn, managedStarted, managedResult, stopManaged } from "./managed-process.mjs";
 
 const script = fileURLToPath(import.meta.url);
-export const LINUX_SESSION_NETWORK_LABEL = "nvpi:linux-session-network";
+export const LINUX_SESSION_NETWORK_LABEL = "ubipi:linux-session-network";
 
 /** Owns only networking. Each workload still gets its own bwrap/seccomp sandbox. */
 export class LinuxSessionNetwork {
@@ -25,12 +25,12 @@ export class LinuxSessionNetwork {
     if (!httpSocketPath || !socksSocketPath) throw new Error("Linux thread network requires initialized proxy bridges");
     let registryRoot;
     env = { ...env };
-    if (!env.NVPI_PROCESS_REGISTRY || !env.NVPI_OWNER_EPOCH) {
-      registryRoot = mkdtempSync(join(tmpdir(), "nvpi-network-process-"));
-      env.NVPI_PROCESS_REGISTRY = join(registryRoot, "processes.sqlite");
-      env.NVPI_OWNER_EPOCH = randomUUID();
-      delete env.NVPI_PROCESS_JOB;
-      beginEpoch(env.NVPI_PROCESS_REGISTRY, env.NVPI_OWNER_EPOCH);
+    if (!env.UBIPI_PROCESS_REGISTRY || !env.UBIPI_OWNER_EPOCH) {
+      registryRoot = mkdtempSync(join(tmpdir(), "ubipi-network-process-"));
+      env.UBIPI_PROCESS_REGISTRY = join(registryRoot, "processes.sqlite");
+      env.UBIPI_OWNER_EPOCH = randomUUID();
+      delete env.UBIPI_PROCESS_JOB;
+      beginEpoch(env.UBIPI_PROCESS_REGISTRY, env.UBIPI_OWNER_EPOCH);
     }
     let child;
     try {

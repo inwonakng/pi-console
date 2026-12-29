@@ -5,15 +5,15 @@ import path from "node:path";
 
 // init.lua gets a fixed block that loads this machine's entry file when it exists.
 // Only the entry file names the install, so one init.lua can be shared between
-// machines (such as from dotfiles), with or without nvpi installed.
-const entry = path.join(os.homedir(), ".local/state/nvpi/rex.lua");
-const start = "-- >>> nvpi >>>";
-const end = "-- <<< nvpi <<<";
+// machines (such as from dotfiles), with or without ubipi installed.
+const entry = path.join(os.homedir(), ".local/state/ubipi/rex.lua");
+const start = "-- >>> ubipi >>>";
+const end = "-- <<< ubipi <<<";
 const loader = [
     start,
-    "-- Loads this machine's nvpi, if installed. `nvpi rex setup` writes the file.",
+    "-- Loads this machine's ubipi, if installed. `ubipi rex setup` writes the file.",
     "do",
-    '\tlocal entry = (os.getenv("HOME") or "") .. "/.local/state/nvpi/rex.lua"',
+    '\tlocal entry = (os.getenv("HOME") or "") .. "/.local/state/ubipi/rex.lua"',
     "\tlocal file = io.open(entry)",
     "\tif file then file:close(); dofile(entry) end",
     "end",
@@ -37,7 +37,7 @@ function validate(rex, temporary) {
 
 function writeAtomic(file, content, mode) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temporary = `${file}.nvpi.tmp.${Date.now()}.${process.pid}`;
+    const temporary = `${file}.ubipi.tmp.${Date.now()}.${process.pid}`;
     try {
         fs.writeFileSync(temporary, content, { flag: "wx", mode });
         fs.renameSync(temporary, file);
@@ -62,24 +62,24 @@ function setup(script, rex) {
     let inBlock = false;
     for (const line of original.split("\n")) {
         if (line.trim() === start) {
-            if (inBlock) throw new Error(`Nested nvpi block in ${config}; leaving it unchanged`);
+            if (inBlock) throw new Error(`Nested ubipi block in ${config}; leaving it unchanged`);
             inBlock = true;
         } else if (line.trim() === end) {
-            if (!inBlock) throw new Error(`Unmatched nvpi block in ${config}; leaving it unchanged`);
+            if (!inBlock) throw new Error(`Unmatched ubipi block in ${config}; leaving it unchanged`);
             inBlock = false;
         } else if (!inBlock) {
             kept.push(line);
         }
     }
-    if (inBlock) throw new Error(`Unclosed nvpi block in ${config}; leaving it unchanged`);
+    if (inBlock) throw new Error(`Unclosed ubipi block in ${config}; leaving it unchanged`);
 
     const rest = kept.join("\n").replace(/\n*$/, "");
     const updated = (rest ? rest + "\n\n" : "") + loader;
-    const entryContent = `-- Written by \`nvpi rex setup\`; loaded by the nvpi block in ${config}.\n`
+    const entryContent = `-- Written by \`ubipi rex setup\`; loaded by the ubipi block in ${config}.\n`
         + `dofile(${JSON.stringify(script)})\n`;
     const previousEntry = fs.existsSync(entry) ? fs.readFileSync(entry, "utf8") : undefined;
     if (updated === original && entryContent === previousEntry) {
-        console.log(`nvpi bindings already configured in ${config}.`);
+        console.log(`ubipi bindings already configured in ${config}.`);
         return;
     }
 
@@ -89,7 +89,7 @@ function setup(script, rex) {
         fs.mkdirSync(path.dirname(target), { recursive: true });
         const suffix = `${Date.now()}.${process.pid}`;
         const mode = stat ? stat.mode & 0o777 : 0o644;
-        const temporary = `${target}.nvpi.tmp.${suffix}`;
+        const temporary = `${target}.ubipi.tmp.${suffix}`;
         const fd = fs.openSync(temporary, "wx", mode);
         let checkLink;
         try {
@@ -101,7 +101,7 @@ function setup(script, rex) {
             }
             // Rex resolves Lua modules beside the config path it opens, not the symlink target.
             if (exists && fs.realpathSync(path.dirname(config)) !== path.dirname(target)) {
-                const link = `${config}.nvpi.tmp.${suffix}`;
+                const link = `${config}.ubipi.tmp.${suffix}`;
                 fs.symlinkSync(temporary, link);
                 checkLink = link;
             }
@@ -116,12 +116,12 @@ function setup(script, rex) {
         else writeAtomic(entry, previousEntry, 0o644);
         throw err;
     }
-    console.log(`Saved nvpi bindings in ${config} (install selected in ${entry}).`);
+    console.log(`Saved ubipi bindings in ${config} (install selected in ${entry}).`);
 }
 
 try {
     setup(process.argv[2], process.argv[3]);
 } catch (err) {
-    console.error(`nvpi Rex setup: ${err.message}`);
+    console.error(`ubipi Rex setup: ${err.message}`);
     process.exitCode = 1;
 }

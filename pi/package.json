@@ -1,7 +1,7 @@
 {
-  "name": "@inwonakng/nvpi",
+  "name": "@inwonakng/ubipi",
   "version": "0.1.0",
-  "description": "Pi extensions bundled with the nvpi Neovim and tmux client",
+  "description": "Pi extensions bundled with the ubipi Neovim and tmux client",
   "license": "MIT",
   "keywords": [
     "pi-package"

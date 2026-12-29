@@ -75,12 +75,12 @@ function repositoryFor(root: string): Repository {
   // Not in /tmp: Bash could add commands to this repository's settings there.
   const parent = stateDirectory();
   for (const name of readdirSync(parent)) {
-    const pid = /^nvpi-bash-index-(\d+)-/.exec(name)?.[1];
+    const pid = /^ubipi-bash-index-(\d+)-/.exec(name)?.[1];
     if (!pid) continue;
     try { process.kill(Number(pid), 0); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") rmSync(join(parent, name), { recursive: true, force: true }); }
   }
-  const directory = mkdtempSync(join(parent, `nvpi-bash-index-${process.pid}-`));
+  const directory = mkdtempSync(join(parent, `ubipi-bash-index-${process.pid}-`));
   try {
     git(directory, ["init", "--bare", "--template=", "--object-format=sha1", join(directory, "git")]);
     const env = { ...gitEnvironment(true), GIT_DIR: join(directory, "git"), GIT_INDEX_FILE: join(directory, "index"), GIT_OBJECT_DIRECTORY: join(store, "objects") };

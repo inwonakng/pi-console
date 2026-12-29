@@ -66,7 +66,7 @@ function workspaceBlockReason(
 
   const missing = getExpectedWorkspaceMissing();
   if (missing) {
-    return `Expected nvpi workspace ${missing} is missing. Inspect or discard the retained workspace record before editing.`;
+    return `Expected ubipi workspace ${missing} is missing. Inspect or discard the retained workspace record before editing.`;
   }
   return undefined;
 }

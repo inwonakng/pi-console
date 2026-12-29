@@ -7,7 +7,7 @@ const command = document.getElementById("pair-command");
 const copyStatus = document.getElementById("pair-copy-status");
 let unlocked = false, reloading = false, checking;
 
-command.textContent = "nvpi server pair-browser";
+command.textContent = "ubipi server pair-browser";
 document.getElementById("pair-copy").addEventListener("click", async () => {
   copyStatus.textContent = "";
   try {
@@ -58,7 +58,7 @@ async function initialize() {
   try {
     const response = await pairRequest("status");
     if (response.status === 401) {
-      ready("Pair this browser or Home Screen app to open nvpi.", start, "Get pairing code");
+      ready("Pair this browser or Home Screen app to open ubipi.", start, "Get pairing code");
       return;
     }
     if (!response.ok) throw new Error();
@@ -102,7 +102,7 @@ async function poll(attempt) {
     code.textContent = "";
     if (response.ok || response.status === 409) { await initialize(); return; }
     if (response.status !== 410) {
-      ready("Could not finish pairing. Get a new code and approve it in :NvpiHosts.", start, "Get a new code");
+      ready("Could not finish pairing. Get a new code and approve it in :UbipiHosts.", start, "Get a new code");
       return;
     }
     break;
@@ -120,7 +120,7 @@ function resume() {
   void checkBrowserAccess()?.then(ok => {
     if (reloading || document.hidden) return;
     if (ok) unlock();
-    else ready("Reconnect to this server to open nvpi.", resume, "Try again");
+    else ready("Reconnect to this server to open ubipi.", resume, "Try again");
   });
 }
 window.addEventListener("pagehide", lock);

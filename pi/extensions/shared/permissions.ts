@@ -84,7 +84,7 @@ export function registerAdmissionRouter(router: AdmissionRouter): void { state.a
  * Do not revalidate live mode after it: subsequent changes are future-only. */
 export async function admitPermissionSnapshot(ctx: ExtensionContext, snapshot: PermissionSnapshot): Promise<boolean> {
   assertPermissionSnapshot(snapshot);
-  if (!process.env.NVPI_SPAWN_SUBAGENT_ID) return false;
+  if (!process.env.UBIPI_SPAWN_SUBAGENT_ID) return false;
   if (!state.admissionRouter) throw new Error("Subagent admission transport is unavailable");
   await state.admissionRouter(ctx, snapshot);
   return true;
@@ -96,7 +96,7 @@ type HistoryRuntime = {
   ctx: ExtensionContext;
   pending: Set<(reason: string) => void>;
 };
-const key = Symbol.for("nvpi.permissions");
+const key = Symbol.for("ubipi.permissions");
 type PermissionState = {
   grants: Permission[];
   scheduleGrants?: Set<string>;
@@ -391,7 +391,7 @@ export function requestPermission(
     const question = options?.question;
     if (!question && hasPermission(permission, authorityCwd)) return authorization();
     if (!question && getAccessMode() === "readonly") throw new Error(`${permission.kind} access is blocked in readonly mode: ${scopeLabel}`);
-    if (state.router && process.env.NVPI_SPAWN_SUBAGENT_ID) {
+    if (state.router && process.env.UBIPI_SPAWN_SUBAGENT_ID) {
       const contents = typeof userPreview === "function" ? userPreview() : userPreview;
       const routed = await state.router({ ...ctx, signal }, { permission, tool, preview: modelPreview, cwd: canonicalPath(ctx.cwd), remember }, contents);
       assertCurrent();
@@ -439,7 +439,7 @@ export function requestPermission(
     options?.onPrompt?.();
     const contents = typeof userPreview === "function" ? userPreview() : userPreview;
     const title = JSON.stringify({
-      kind: "nvpi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
+      kind: "ubipi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
       request: reviewNote ? `[${reviewNote}] ${summary}` : summary, directory: ctx.cwd,
       path: permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket"
         ? permission.scope : undefined,

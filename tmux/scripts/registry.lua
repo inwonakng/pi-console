@@ -2,7 +2,7 @@
 local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
 vim.opt.runtimepath:prepend(root .. "/nvim")
 local action, socket = arg[1], assert(arg[2], "Missing tmux socket")
-local registry = assert(require("nvpi.backends.tmux-registry")(socket))
+local registry = assert(require("ubipi.backends.tmux-registry")(socket))
 
 local function tmux(args)
 	local result = vim.system(vim.list_extend({ "tmux", "-S", socket }, args), { text = true }):wait(2000)

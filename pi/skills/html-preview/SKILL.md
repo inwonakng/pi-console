@@ -1,11 +1,11 @@
 ---
 name: html-preview
-description: Use when an nvpi system instruction says HTML previews are rendered and a visual would explain an architecture, flow, UI mockup, layout, or comparison more clearly than prose or ASCII. Skip for simple explanations and for HTML the user needs as code.
+description: Use when a ubipi system instruction says HTML previews are rendered and a visual would explain an architecture, flow, UI mockup, layout, or comparison more clearly than prose or ASCII. Skip for simple explanations and for HTML the user needs as code.
 ---
 
 # HTML preview
 
-Use this format only when the system prompt says nvpi renders HTML previews. Put the visual directly in your assistant response, with the exact `html preview` info string and a closing fence:
+Use this format only when the system prompt says ubipi renders HTML previews. Put the visual directly in your assistant response, with the exact `html preview` info string and a closing fence:
 
 ````markdown
 ```html preview

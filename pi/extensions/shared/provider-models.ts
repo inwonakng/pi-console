@@ -28,7 +28,7 @@ export function configuredModels(ctx: ExtensionContext, section: "auto-title" | 
 	for (const id of providerModels[provider]) {
 		const model = available.find((candidate) => candidate.id === id);
 		if (model) models.push(model);
-		else failures.push(`configured model ${provider}/${id} is not an available text model (check ${section}.provider-models in your nvpi config file)`);
+		else failures.push(`configured model ${provider}/${id} is not an available text model (check ${section}.provider-models in your ubipi config file)`);
 	}
 	return { models, failures };
 }

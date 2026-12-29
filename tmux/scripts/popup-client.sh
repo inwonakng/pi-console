@@ -2,7 +2,7 @@
 # Own nested clients without changing the session's detach-on-destroy policy.
 set -eu
 
-prefix=@nvpi_popup_
+prefix=@ubipi_popup_
 mode=${1-}
 case "$mode" in
     --install-hooks|--owned|--changed|--switch) shift ;;

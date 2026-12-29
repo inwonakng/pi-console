@@ -27,7 +27,7 @@ function definition(config: Startup): string {
     const workingDirectory = homedir().replaceAll("%", "%%") + "/";
     argv.push("--systemd");
     const policy = "Restart=on-failure\nRestartSec=5s\nKillMode=mixed\nTimeoutStopSec=30s";
-    return `[Unit]\nDescription=nvpi (${config.root.replaceAll("%", "%%")})\n\n[Service]\nType=exec\nExecStart=${argv.map(unitArg).join(" ")}\nWorkingDirectory=${workingDirectory}\n${policy}\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
+    return `[Unit]\nDescription=ubipi (${config.root.replaceAll("%", "%%")})\n\n[Service]\nType=exec\nExecStart=${argv.map(unitArg).join(" ")}\nWorkingDirectory=${workingDirectory}\n${policy}\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(config.label)}</string>\n<key>ProgramArguments</key><array>${argv.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(homedir())}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n<key>StandardOutPath</key><string>${xml(join(config.root, "service.log"))}</string>\n<key>StandardErrorPath</key><string>${xml(join(config.root, "service.log"))}</string>\n</dict></plist>\n`;
 }
@@ -63,7 +63,7 @@ async function systemctl(args: string[]): Promise<{ stdout: string; stderr: stri
 // Management holds the profile lock. Publish complete files only; a temporary
 // file left by interruption is never a registration or a startup definition.
 async function publish(path: string, text: string, replace = false): Promise<void> {
-  const temporary = join(dirname(path), `.nvpi-startup-${randomUUID()}.tmp`);
+  const temporary = join(dirname(path), `.ubipi-startup-${randomUUID()}.tmp`);
   try {
     const file = await open(temporary, "wx", 0o600);
     try { await file.writeFile(text); await file.sync(); } finally { await file.close(); }
@@ -141,12 +141,12 @@ export class ServiceSupervisor {
     for (const value of [options.root, directory, application, options.binary, ...options.extraArgs]) {
       if (/[\0\r\n]/.test(value)) throw new Error("Supervisor paths/options must not contain NUL/newline characters");
     }
-    const label = `dev.nvpi.${createHash("sha256").update(options.root).digest("hex").slice(0, 16)}`;
+    const label = `dev.ubipi.${createHash("sha256").update(options.root).digest("hex").slice(0, 16)}`;
     const environment: Record<string, string> = { HOME: homedir(), PATH: options.path ?? process.env.PATH ?? "/usr/bin:/bin", PI_BINARY: await realpath(options.binary) };
     for (const key of ["USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR"]) if (process.env[key]) environment[key] = process.env[key]!;
     for (const key of ["DBUS_THREAD_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "ALERTER",
-      "NVPI_DEBUG", "NVPI_NOTIFICATION_ICON", "NVPI_NOTIFICATION_SOUND", "NVPI_NOTIFICATION_TIMEOUT", "NVPI_COMPLETION_SOUND",
-      "NVPI_COMPLETION_NOTIFICATION_TIMEOUT", "NVPI_PERMISSION_SOUND", "NVPI_PERMISSION_NOTIFICATION_TIMEOUT", "NVPI_ERROR_SOUND"]) {
+      "UBIPI_DEBUG", "UBIPI_NOTIFICATION_ICON", "UBIPI_NOTIFICATION_SOUND", "UBIPI_NOTIFICATION_TIMEOUT", "UBIPI_COMPLETION_SOUND",
+      "UBIPI_COMPLETION_NOTIFICATION_TIMEOUT", "UBIPI_PERMISSION_SOUND", "UBIPI_PERMISSION_NOTIFICATION_TIMEOUT", "UBIPI_ERROR_SOUND"]) {
       if (process.env[key] !== undefined) environment[key] = process.env[key]!;
     }
     if (Object.values(environment).some((v) => /[\0\r\n]/.test(v))) throw new Error("Service environment must not contain NUL/newline characters");
@@ -204,7 +204,7 @@ export class ServiceSupervisor {
         throw new Error(`Node >=22.19.0 required; found ${stdout.trim() || "no version"}`);
       }
     } catch (cause) {
-      throw new Error(`Startup Node (${this.config.node}) is unavailable or unsupported with the saved PATH (${this.config.environment.PATH}). ${(cause as Error).message}\nRestore Node or explicitly recreate startup registration with nvpi server disable followed by server enable (use the same --root ${shellQuote(this.config.root)}). Saved history is preserved; disable refuses active work unless explicitly forced.`, { cause });
+      throw new Error(`Startup Node (${this.config.node}) is unavailable or unsupported with the saved PATH (${this.config.environment.PATH}). ${(cause as Error).message}\nRestore Node or explicitly recreate startup registration with ubipi server disable followed by server enable (use the same --root ${shellQuote(this.config.root)}). Saved history is preserved; disable refuses active work unless explicitly forced.`, { cause });
     }
   }
   private async launchdStatus(): Promise<string | undefined> {

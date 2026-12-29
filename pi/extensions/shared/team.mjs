@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export const SUBAGENT_REQUEST = "nvpi-subagent:";
-export const TEAM_DELIVER_COMMAND = "nvpi-op-team-deliver";
-export const TEAM_DELIVERY_RESULT = "nvpi-team-delivery-result";
+export const SUBAGENT_REQUEST = "ubipi-subagent:";
+export const TEAM_DELIVER_COMMAND = "ubipi-op-team-deliver";
+export const TEAM_DELIVERY_RESULT = "ubipi-team-delivery-result";
 export const PROJECT_MESSAGE = "project_message";
 
 export function validTeamMessage(value) {

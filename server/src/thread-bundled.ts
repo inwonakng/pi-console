@@ -5,7 +5,7 @@ import { validBashResult, type BashServiceResult } from "./thread-bash.js";
 // Private owner handshake: deliberately excluded from public BundledOperation
 // and BUNDLED_SOURCES, so clients cannot acquire an indefinite reservation.
 export type BashTransitionPayload = { action: "acquire" | "release"; token: string };
-export const BASH_TRANSITION_COMMAND = "nvpi-op-bash-transition";
+export const BASH_TRANSITION_COMMAND = "ubipi-op-bash-transition";
 
 /** For the service only: the last step before a check thread gets its task. Not in validPublicBundled or CAPABILITIES, so clients cannot send it. */
 export type BranchCheckout = { repo: string; ref: string; commit: string };
@@ -48,8 +48,8 @@ export const BUNDLED_SOURCES = {
   "bash.list": "access-mode.ts", "bash.status": "access-mode.ts", "bash.join": "access-mode.ts", "bash.stop": "access-mode.ts", "bash.cancel-wait": "access-mode.ts",
   "spawn.join": "spawn.ts", "spawn.stop": "spawn.ts", "title.generate": "auto-title.ts",
 } as const;
-export const OPERATION_RESULT = "nvpi-operation-result";
-export const operationCommand = (operation: BundledOperation["operation"]): string => `nvpi-op-${operation.replaceAll(".", "-")}`;
+export const OPERATION_RESULT = "ubipi-operation-result";
+export const operationCommand = (operation: BundledOperation["operation"]): string => `ubipi-op-${operation.replaceAll(".", "-")}`;
 export function validBundled(operation: unknown, p: Record<string, unknown>): boolean {
   return typeof operation === "string" && Object.hasOwn(BUNDLED_SOURCES, operation) && validPublicBundled(operation, p);
 }

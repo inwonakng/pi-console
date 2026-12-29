@@ -1,0 +1,36 @@
+-- Build restore argv on selection changes, not on every save or heartbeat.
+local M = {}
+local last_state, last_argv
+
+-- Restored frontends follow the installation's selection, like Rex trust rules.
+local function launcher_for(launcher)
+	local versions = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(launcher)))
+	if vim.fs.basename(versions) ~= "versions" then return launcher end
+	return vim.fs.joinpath(vim.fs.dirname(versions), "current", "bin", "ubipi")
+end
+
+function M.argv(config, thread_id, cwd)
+	local state = { launcher = config.launcher, role = config.role, thread_id = thread_id,
+		cwd = cwd, service_remote = config.service_remote, service_root = config.service_root,
+		expected_host = config.expected_host }
+	if vim.deep_equal(last_state, state) then return last_argv end
+	last_state, last_argv = state, nil
+	if type(state.launcher) ~= "string" or state.launcher:sub(1, 1) ~= "/" then return end
+	local args = { launcher_for(state.launcher) }
+	if state.role == "overview" or state.role == "sidebar" then table.insert(args, "--" .. state.role)
+	elseif state.role ~= "thread" then return
+	elseif thread_id then vim.list_extend(args, { "--resume", thread_id }) end
+	for _, item in ipairs({ { "service_remote", "--remote" }, { "service_root", "--root" },
+		{ "expected_host", "--expected-host" }, { "cwd", "--cwd" } }) do
+		local value = state[item[1]]
+		if value and value ~= "" then vim.list_extend(args, { item[2], value }) end
+	end
+	-- These delimiters cannot be represented in resurrect's layout format.
+	for _, value in ipairs(args) do
+		if type(value) ~= "string" or value:find("[\r\n\t%z]") then return end
+	end
+	last_argv = args
+	return args
+end
+
+return M

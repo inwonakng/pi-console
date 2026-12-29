@@ -34,7 +34,7 @@ function boundedText(value: unknown, bytes: number): value is string {
 function commandInfo(value: unknown): value is SlashCommandInfo {
   if (!object(value) || Object.keys(value).some(key => !["name", "description", "source", "sourceInfo"].includes(key))
     || !boundedText(value.name, 1024) || /\s/.test(value.name)
-    || value.name === "nvpi-host-options"
+    || value.name === "ubipi-host-options"
     || (value.description !== undefined && (typeof value.description !== "string" || Buffer.byteLength(value.description) > 16 * 1024))
     || typeof value.source !== "string" || !["extension", "prompt", "skill"].includes(value.source) || !object(value.sourceInfo)) return false;
   const info = value.sourceInfo;

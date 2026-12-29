@@ -86,17 +86,17 @@ export default function treeExtension(pi: ExtensionAPI) {
 		return result ? { ...result, editorText } : undefined;
 	});
 
-	pi.registerCommand("nvpi-tree-clone", {
+	pi.registerCommand("ubipi-tree-clone", {
 		description: "Copy the branch through a turn without replacing this thread",
 		handler: async (args, ctx) => {
 			const [entryId, requestId] = args.trim().split(/\s+/);
-			if (!entryId || !requestId) throw new Error("Usage: /nvpi-tree-clone <entry-id> <request-id>");
+			if (!entryId || !requestId) throw new Error("Usage: /ubipi-tree-clone <entry-id> <request-id>");
 			const sourceSessionFile = ctx.sessionManager.getSessionFile();
 			try {
 				const result = await cloneThroughEntry(ctx, entryId, () => runtimeActive);
-				ctx.ui.setStatus("nvpi-tree-clone", JSON.stringify({ requestId, sourceSessionFile, cancelled: !result, ...result }));
+				ctx.ui.setStatus("ubipi-tree-clone", JSON.stringify({ requestId, sourceSessionFile, cancelled: !result, ...result }));
 			} catch (error) {
-				if (runtimeActive) ctx.ui.setStatus("nvpi-tree-clone", JSON.stringify({
+				if (runtimeActive) ctx.ui.setStatus("ubipi-tree-clone", JSON.stringify({
 					requestId, sourceSessionFile, error: error instanceof Error ? error.message : String(error),
 				}));
 			}
@@ -107,7 +107,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			assertBashTransitionAllowed();
 			const { entryId, summarize } = parseArgs(args);
 			if (!entryId) {
-				ctx.ui.notify("Usage: /nvpi-tree-jump <entry-id> [--summary]", "error");
+				ctx.ui.notify("Usage: /ubipi-tree-jump <entry-id> [--summary]", "error");
 				return;
 			}
 
@@ -127,7 +127,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			const onArrival = (nextCtx: ExtensionCommandContext) => {
 				const editorText = editorTextForTreeEntry(entry);
 				if (editorText !== undefined) nextCtx.ui.setEditorText(editorText);
-				nextCtx.ui.setStatus("nvpi-history-changed", new Date().toISOString());
+				nextCtx.ui.setStatus("ubipi-history-changed", new Date().toISOString());
 				nextCtx.ui.notify(`Tree: moved to ${entryId}${summarize ? " with summary" : ""}.`, "info");
 			};
 			let moved: boolean;
@@ -138,7 +138,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 					const result = await ctx.navigateTree(entryId, { summarize });
 					if (result.cancelled) return false;
 					assertBashTransitionAllowed();
-					(ctx.sessionManager as SessionManager).appendCustomEntry("nvpi-workspace-cursor", {});
+					(ctx.sessionManager as SessionManager).appendCustomEntry("ubipi-workspace-cursor", {});
 					setExpectedWorkspaceMissing(undefined);
 					onArrival(ctx);
 					return true;
@@ -153,13 +153,13 @@ export default function treeExtension(pi: ExtensionAPI) {
 			return moved ? { changed: true, editorText: editorTextForTreeEntry(entry) } : undefined;
 	};
 	registerServiceOperation(pi, "history.navigate", ({ entryId, summarize }, ctx) => jump(`${entryId}${summarize ? " --summary" : ""}`, ctx));
-	pi.registerCommand("nvpi-tree-jump", { description: "Navigate to an entry in the current thread tree", handler: async (args, ctx) => { await jump(args, ctx); } });
+	pi.registerCommand("ubipi-tree-jump", { description: "Navigate to an entry in the current thread tree", handler: async (args, ctx) => { await jump(args, ctx); } });
 
 	const deleteTree = async (args: string, ctx: import("@earendil-works/pi-coding-agent").ExtensionCommandContext) => {
 			assertBashTransitionAllowed();
 			const { entryId, yes } = parseArgs(args);
 			if (!entryId) {
-				ctx.ui.notify("Usage: /nvpi-tree-delete <entry-id> [--yes]", "error");
+				ctx.ui.notify("Usage: /ubipi-tree-delete <entry-id> [--yes]", "error");
 				return;
 			}
 			if (!ctx.isIdle()) {
@@ -179,7 +179,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			if (ctx.sessionManager.getBranch().some((entry) => entry.id === entryId)) options.push(undoOption);
 			// History deletion is user-started and does not block the thread.
 			const mode = await serviceUi(ctx).select(JSON.stringify({
-				kind: "nvpi_compact_select", prompt: "Delete subtree (selected turn and all descendants)", notify: false, inline: false,
+				kind: "ubipi_compact_select", prompt: "Delete subtree (selected turn and all descendants)", notify: false, inline: false,
 			}), options);
 			if (!mode) return;
 			assertBashTransitionAllowed();
@@ -219,7 +219,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			if (!yes) {
 				const confirmed = await serviceUi(ctx).confirm(
 					JSON.stringify({
-						kind: "nvpi_confirmation",
+						kind: "ubipi_confirmation",
 						prompt: removedWorkspaces.length > 0 ? "Delete thread history and workspaces?" : "Delete thread history?",
 						notify: false,
 						inline: false,
@@ -286,7 +286,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 						},
 						onArrival: (nextCtx) => {
 							arrivalUi = nextCtx.ui;
-							nextCtx.ui.setStatus("nvpi-history-changed", new Date().toISOString());
+							nextCtx.ui.setStatus("ubipi-history-changed", new Date().toISOString());
 						},
 					});
 					if (!switched) {
@@ -353,7 +353,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 		}
 		const location = locationForEntry(ctx, leafId);
 		const confirmed = await serviceUi(ctx).confirm(JSON.stringify({
-			kind: "nvpi_confirmation", prompt: "Keep active branch only?", notify: false, inline: false,
+			kind: "ubipi_confirmation", prompt: "Keep active branch only?", notify: false, inline: false,
 		}), `Permanently delete ${removedIds.size} history ${removedIds.size === 1 ? "entry" : "entries"} outside the active branch?\n\nFile changes and worktrees will be left alone.`);
 		if (!confirmed) return;
 		return applyDeletion(ctx, {
@@ -361,6 +361,6 @@ export default function treeExtension(pi: ExtensionAPI) {
 		});
 	});
 	registerServiceOperation(pi, "history.delete", ({ entryId }, ctx) => deleteTree(entryId, ctx));
-	pi.registerCommand("nvpi-tree-delete", { description: "Delete an entry and its descendant subtree from the current thread",
+	pi.registerCommand("ubipi-tree-delete", { description: "Delete an entry and its descendant subtree from the current thread",
 		handler: async (args, ctx) => { await deleteTree(args, ctx); } });
 }

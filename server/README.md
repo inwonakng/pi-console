@@ -34,7 +34,7 @@ add `--nightly` for an immutable snapshot of the current checkout.
 Mode is preserved when omitted. Old runtime trees remain unchanged across updates,
 including same-commit mode changes. Installation never starts/restarts services.
 Installers do not require Pi. Local startup discovers an external `pi` CLI on PATH
-and fails if it is missing or older than 1.3.0. Installing Pi later requires no nvpi reinstall,
+and fails if it is missing or older than 1.3.0. Installing Pi later requires no ubipi reinstall,
 and remote clients need no local Pi. Installers require Node >=22.19.0 and never
 modify those executables. Both installation modes require Git >=2.45.0 and verify
 `merge-tree --write-tree --merge-base` with raw tree operands, as used by workspace
@@ -52,23 +52,23 @@ Explicit attach/resume never starts a replacement owner. `--service` remains an
 optional spelling for existing scripts. No failure falls back to editor-owned Pi.
 Source-only use can build manually above. Keep the service profile on private local
 storage. Never delete `owner.lock`, adopt old editor state or auto-replay a mutation.
-The default root is `~/.local/state/nvpi/service` on macOS and Linux.
+The default root is `~/.local/state/ubipi/service` on macOS and Linux.
 `XDG_STATE_HOME` does not affect service state. Use explicit `--root` for a different
 profile; no state migration is performed. Frontend organization/drafts have separate
 XDG-aware paths.
 
 ```sh
 # Independent execution host: no Neovim/tmux required. Discovers pi on PATH.
-bin/nvpi server run
-bin/nvpi server start
-bin/nvpi server status
-bin/nvpi server list
-bin/nvpi server create --cwd /absolute/project --id explicit-request-id
+bin/ubipi server run
+bin/ubipi server start
+bin/ubipi server status
+bin/ubipi server list
+bin/ubipi server create --cwd /absolute/project --id explicit-request-id
 # Full client: new in this directory, discovery only, or resume a conversation.
-bin/nvpi
-bin/nvpi --overview
-bin/nvpi --sidebar
-bin/nvpi --resume SERVICE_THREAD_ID
+bin/ubipi
+bin/ubipi --overview
+bin/ubipi --sidebar
+bin/ubipi --resume SERVICE_THREAD_ID
 ```
 
 Use `--root /short/private/path` on both service and frontend for an isolated profile;
@@ -118,7 +118,7 @@ claiming that commands succeeded. Same-boot live/unresolved work outside the
 supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of process death.
 
 If normal recovery cannot verify that old processes stopped, run
-`nvpi server reconcile --force`, then start the server. The command gives managed cleanup its normal
+`ubipi server reconcile --force`, then start the server. The command gives managed cleanup its normal
 chance, then marks any remaining jobs interrupted without prompting. It still
 requires valid ownership and refuses a live server. Escaped processes may still be
 running; saved threads are not resumed or replayed. This also works for older
@@ -180,12 +180,12 @@ in a separate transient service so main-service cgroup cleanup cannot kill it.
 Other launch modes retain the detached IPC handoff.
 
 ```sh
-nvpi server enable
-nvpi server status
-nvpi server stop
-nvpi server start
-nvpi server restart
-nvpi server disable                 # --force only to interrupt work
+ubipi server enable
+ubipi server status
+ubipi server stop
+ubipi server start
+ubipi server restart
+ubipi server disable                 # --force only to interrupt work
 ```
 
 `--root` selects a private
@@ -229,7 +229,7 @@ selected code. Old runtime trees must remain while their processes run.
 Supervised processes run without a shell under `env -i`: HOME, PATH and available
 USER/LOGNAME/LANG/LC_ALL/TMPDIR/PI_CODING_AGENT_DIR are captured at enable time.
 Desktop session variables (including DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR),
-ALERTER and NVPI_NOTIFICATION_*/NVPI_COMPLETION_*/NVPI_PERMISSION_* notification settings
+ALERTER and UBIPI_NOTIFICATION_*/UBIPI_COMPLETION_*/UBIPI_PERMISSION_* notification settings
 are also captured. The running service delivers desktop alerts for its own and
 registered remote threads, even when Neovim is closed. Neovim's notification
 toggle saves an override on the local service for that host and thread. Threads
@@ -297,12 +297,12 @@ hostname and IPv4 addresses. Use a hostname or VPN IP reachable from the client;
 hostname resolution and firewall access are external.
 
 ```sh
-bin/nvpi server start
+bin/ubipi server start
 # On the paired machine:
-bin/nvpi --remote https://host.example:8443 --resume THREAD_ID
+bin/ubipi --remote https://host.example:8443 --resume THREAD_ID
 ```
 
-[Pair hosts in `:NvpiHosts`](../docs/USAGE.md#pair-hosts). Every peer connection to
+[Pair hosts in `:UbipiHosts`](../docs/USAGE.md#pair-hosts). Every peer connection to
 `/v1/stream` authenticates both TLS identities before service operations. An
 unpaired or disabled peer receives no service operations. A malformed registry or
 removed trust invalidates live peer access. Revoking or removing access does not
@@ -334,10 +334,10 @@ the file. Existing running services retain their old runtime until restarted.
 ### Attachment UI
 
 C adds typed model/thinking/mode pickers and cycles,
-native steering / `:NvpiFollowUp`, thread handoff (`:NvpiHandoff` / `<leader>cH`),
-history navigation/fork/clone/delete, `:NvpiWorkspace` enter/integrate/discard,
+native steering / `:UbipiFollowUp`, thread handoff (`:UbipiHandoff` / `<leader>cH`),
+history navigation/fork/clone/delete, `:UbipiWorkspace` enter/integrate/discard,
 side/spawn controls, retitle/notifications and confirmed owner-thread restart.
-`:NvpiKill` / `<leader>ck` stops the thread process and closes this frontend after
+`:UbipiKill` / `<leader>ck` stops the thread process and closes this frontend after
 preserving drafts. `<leader>qq` offers Stop, Detach and Cancel, in that order.
 Detach closes the frontend while the process keeps running. Stop uses the
 same confirmation as `<leader>ck`. `<leader>cd` opens the workspace diff.
@@ -346,43 +346,43 @@ attachment captured when the stop is accepted. Other attachments remain open.
 `<Esc><Esc>` interrupts the selected turn without stopping the process or taking control.
 Pinned threads without a runtime display `Stopped`; an unreachable host displays
 `(unreachable)` in the Host column and its thread activity is `Unknown`.
-`:NvpiOperations` inspects outcomes/recovered history text; `:NvpiHostRequest` reviews an
+`:UbipiOperations` inspects outcomes/recovered history text; `:UbipiHostRequest` reviews an
 unresolved create/resume ID. These do not replay work. See the C report for exact
 arguments, confirmations and what completion means.
 
-- `:NvpiControl` / `<leader>cc` acquires control, confirming before replacing another
+- `:UbipiControl` / `<leader>cc` acquires control, confirming before replacing another
   controller. Attach/reconnect automatically acquires unclaimed control; otherwise
-  it stays view-only. `<leader>ch` / `:NvpiHosts` manages hosts;
+  it stays view-only. `<leader>ch` / `:UbipiHosts` manages hosts;
   select a host and "Attach current frontend" to switch the thread frontend
-  to it. `<leader>cD` / `:NvpiCd` selects a directory on that host. These
+  to it. `<leader>cD` / `:UbipiCd` selects a directory on that host. These
   selections and new frontend windows create no thread until the first prompt
   submission. Pre-start settings are applied before that submission.
-- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:NvpiQueue` / `<leader>cq`.
+- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:UbipiQueue` / `<leader>cq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
   A stale revision or dispatched item refuses saving and retains local text.
-- `:NvpiPending` inspects full retained payloads/previews; only the current controller
+- `:UbipiPending` inspects full retained payloads/previews; only the current controller
   gets answer/cancel options. Closing a dialog is not cancellation. Answer draft
   `:write` is explicit submission; stale callbacks are fenced by transport/grant/runtime.
-- `:NvpiOffers` retrieves inspect-only offers into separate draft buffers, never the
+- `:UbipiOffers` retrieves inspect-only offers into separate draft buffers, never the
   input buffer or navigation handlers. Snapshots contain no offers.
-- `:NvpiDetach`, `:NvpiReconnect`, `:NvpiRestart` affect only the frontend/bridge.
+- `:UbipiDetach`, `:UbipiReconnect`, `:UbipiRestart` affect only the frontend/bridge.
   Accepted work remains owned by the service. Restart retains local input/draft
   buffers and unresolved command IDs without replay or grant reacquisition.
-- `:NvpiSubmissions` inspects unresolved prompt IDs and authoritative receipt status.
+- `:UbipiSubmissions` inspects unresolved prompt IDs and authoritative receipt status.
   Lost-ack input is visibly protected, not an unsent draft; identical text cannot be
   submitted as new work until explicit review permits it. Status lookup never replays
   work. A completed prompt receipt means queue acceptance, not a finished turn.
-- `:NvpiDrafts` explicitly offers frontend-local recovery files for inspection/copy.
-  Files under `${XDG_STATE_HOME:-$HOME/.local/state}/nvpi/frontend/service-drafts/`
+- `:UbipiDrafts` explicitly offers frontend-local recovery files for inspection/copy.
+  Files under `${XDG_STATE_HOME:-$HOME/.local/state}/ubipi/frontend/service-drafts/`
   are private recovery, never execution authority. Recovery survives
   updates.
 - Transcript Enter opens existing thinking/skill/tool inspectors, nested retained
   tool output, subagent artifacts and execution-relative Markdown/file links through
-  the owner. `:NvpiTranscript` (also in the history picker) renders managed history,
+  the owner. `:UbipiTranscript` (also in the history picker) renders managed history,
   including branches and pre-compaction records, separately from the live tail.
   Skill `f` inspects the current discovered owner file; ordinary inspection shows
   recorded skill content. `@` completion uses the execution cwd on the owner.
-  `:NvpiNew` selects an owner, then browses its directories without changing frontend cwd.
+  `:UbipiNew` selects an owner, then browses its directories without changing frontend cwd.
 - E1 resource buffers are host/thread/context-qualified, non-writing views.
   Large text uses 64-KiB pages: `n` next, `p` first, `r` reload. Complete rendered
   documents are limited to 4 MiB; larger documents explicitly open as paged text.
@@ -394,8 +394,8 @@ arguments, confirmations and what completion means.
   Context/selection changes, disconnect and revocation fence pending reads; reconnect
   does not replay mutations or reacquire control. Only the latest completion query
   is cached, for two seconds, qualified by host/epoch/thread/revision/cwd.
-- `:NvpiWorkspaceReview` / the diff shortcut opens the current owner's workspace review;
-  `:NvpiWorkspaceReviews` selects current/historical task reviews. Workspace tool output
+- `:UbipiWorkspaceReview` / the diff shortcut opens the current owner's workspace review;
+  `:UbipiWorkspaceReviews` selects current/historical task reviews. Workspace tool output
   `d` opens its owner review, pinning historical comparisons to the recorded result.
   The integration preview's explicit "Review / modify" choice also opens the review
   here without integrating. The frontend renders metadata, ignored-file notices and
@@ -410,7 +410,7 @@ arguments, confirmations and what completion means.
   `gO` opens current owner content separately, `gD` opens the owner patch, and `gS`
   looks up the original review command ID. Uncertain/disconnected operations retain
   that identity; local text and its recovery remain separate and never replay.
-- `/` completion and `:NvpiCommand` / `<leader>/` discover the attached runtime's
+- `/` completion and `:UbipiCommand` / `<leader>/` discover the attached runtime's
   extension commands, prompt templates and skills. They never use a frontend-local
   command list. Slash submissions run through the owner's shared prompt queue;
   TUI-only built-ins are not provided by Pi RPC. Excluded resource actions report
@@ -465,7 +465,7 @@ by Pi remains unavailable; E1 does not fabricate it or alter Pi's JSONL format.
 
 ### E3 saved threads and live effects
 
-`:NvpiThreads` offers archive/unarchive and deletion on the selected owner. Open
+`:UbipiThreads` offers archive/unarchive and deletion on the selected owner. Open
 threads remain protected; use current control to explicitly kill them first.
 `host.saved {serviceEpoch, threadId}` returns a versioned preview and the owner's
 trash/permanent mode. Host-scoped `host.archive {threadId, expectedVersion,
@@ -484,14 +484,14 @@ its existing integration snapshot. Workspace records/patches and applied destina
 changes remain. Partial/unproven cleanup is uncertain; unresolved helper execution
 fences the owner until shutdown and explicit reconciliation.
 
-`:NvpiSavedOperations` only looks up original IDs. Uncertain/unknown requests protect
+`:UbipiSavedOperations` only looks up original IDs. Uncertain/unknown requests protect
 the selected thread until explicit review permits a new request; reconnect
 never repeats them. Frontend notifications and editor effects are live-only,
 attachment/grant/runtime/cwd-bound offers revalidated through `effect.inspect`.
 Editor text opens a separate recoverable draft. Main-turn and side-input
 notifications retain their initiating recipients; ambiguous overlapping
 sources are dropped. Desktop executables, sounds/timeouts and icons are frontend-local.
-Snapshots and reconnect never deliver these effects. `:NvpiOffers` remains inspect-only.
+Snapshots and reconnect never deliver these effects. `:UbipiOffers` remains inspect-only.
 
 ### E2 review and save boundary
 
@@ -690,7 +690,7 @@ The hub's summaries include `projects`, sorted by ID:
   accepted, without their tasks. Show one without `error` as `Waiting for <hostAlias>`; `error` means
   it failed for good. `check: true` marks a check, and `requestedBy` is the thread that asked for it.
 - `hostErrors` `[{hostId,hostAlias,error}]` lists connected hosts that cannot take the project or its requests,
-  for example because its memories are too large to copy, nvpi there is too old for a waiting start, or the
+  for example because its memories are too large to copy, ubipi there is too old for a waiting start, or the
   host's own project storage fails. An entry disappears once the host accepts.
 
 `project.thread.cancel` (hub only) `{projectId,threadId}` returns `{}`. It cancels a waiting start, with any messages
@@ -827,15 +827,15 @@ eligibility check again. The extension enforces publish permissions and pushes f
   `attempts` first, so the next publish recognizes one whose reply was lost. A later workspace of the thread in the same checkout continues the
   branch of the newest record published where the Git remote still points. Records with another `at` are left as they are, so a publish
   after a re-point starts a separate branch. It is refused from a workspace whose own branch is still open elsewhere, because a record
-  holds one branch. `refs/nvpi/workspaces/<id>/thread-branch` keeps the commit.
+  holds one branch. `refs/ubipi/workspaces/<id>/thread-branch` keeps the commit.
 - **Deletion:** `deleteFinishedBranches` runs in the background after every integration and when a workspace is entered, for all
   branches published from that checkout. A branch goes, with a lease on the recorded commit, when every workspace that published to it
   is merged. That includes workspaces that a handoff moved to another thread, and records with another URL of the repository.
-  Merged means: its recorded integration commit is in a remote-tracking ref outside `nvpi/`, was not undone, and no later
-  commit reverts it (`Nvpi-Reverts:` or `This reverts commit` with at least 7 characters of the ID, unless that one is reverted too). Without a recorded commit the branch stays.
+  Merged means: its recorded integration commit is in a remote-tracking ref outside `ubipi/`, was not undone, and no later
+  commit reverts it (`Ubipi-Reverts:` or `This reverts commit` with at least 7 characters of the ID, unless that one is reverted too). Without a recorded commit the branch stays.
   Two known limits: reverting a merge commit that brought the work in (`git revert -m`) is not noticed. And only the local remote-tracking
   refs are looked at, so after re-pointing the Git remote and pointing it back without a fetch, a merge pushed to the other address can count.
-  Only refs of the exact form `refs/heads/nvpi/<project>/<thread-name>-<short-id>` are ever deleted, whatever the record says. The user's
+  Only refs of the exact form `refs/heads/ubipi/<project>/<thread-name>-<short-id>` are ever deleted, whatever the record says. The user's
   pre-push hook does not run. The network is used without the destination lock, and the Git processes end with the thread's process;
   returning to the checkout after an integration does not stop them. The record gets `merged`, and then `closed: "deleted"`, `closed: "moved"` if
   someone else changed the branch, or `deletionFailedAt`, which the next run tries again. Workspace cleanup keeps
@@ -846,9 +846,9 @@ eligibility check again. The extension enforces publish permissions and pushes f
 - **Discard:** the confirmation offers to delete a branch whose work is not merged. That sets `abandoned` on every workspace that published
   to it, so a failed deletion is also tried again. Pre-authorized and unattended discards keep the branch.
 - **Starting from a branch:** `createBranchWorkspace` creates a task workspace at exactly the tip of a
-  `refs/heads/nvpi/<project>/…` ref, for a remote that the project lists and an expected commit. It fetches only that ref and does not
+  `refs/heads/ubipi/<project>/…` ref, for a remote that the project lists and an expected commit. It fetches only that ref and does not
   change the user's checkout, index, branches or `FETCH_HEAD`. Ignored files, such as a local `AGENTS.md`, are not carried over. The record has
-  `startedFrom: {repo,ref,commit}`. Because the files can come from another host, Git commands that nvpi runs in such a
+  `startedFrom: {repo,ref,commit}`. Because the files can come from another host, Git commands that ubipi runs in such a
   worktree, or in a child workspace of it, run no hooks, fsmonitor command or external diff, and integrating a child workspace into it
   ignores merge drivers, as publishing does. The start is refused if a configured `clean`, `smudge` or `process` filter other than
   Git LFS's standard commands applies to a file of the commit. This is checked in the new worktree before any file is checked out. With
@@ -995,8 +995,8 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
   separates live-only effects from snapshot data and bounds retained state.
 - `src/thread-subscription.ts` implements owner-internal pull subscriptions with
   snapshot watermarks and local slow-view eviction. It is not a client transport.
-- `src/pi-interactions.ts` consumes the bundled `nvpi-runtime` and
-  `nvpi-dialog` statuses. It retains current pending interactions, fences
+- `src/pi-interactions.ts` consumes the bundled `ubipi-runtime` and
+  `ubipi-dialog` statuses. It retains current pending interactions, fences
   replies to the owning runtime, reserves answers before dispatch, and cancels
   invalidated raw editor callbacks. Returned interaction snapshots are copies.
 - `src/thread-catalog.ts` owns serialized SQLite transactions in an explicit
@@ -1035,7 +1035,7 @@ This section describes the underlying private B2 component API. B3 candidate sta
 composes it without changing its ownership contract. The revised contract
 intentionally accepts unknown escaped descendants.
 
-- `HostOwner.open()` defaults to `HOME/.local/state/nvpi/service`
+- `HostOwner.open()` defaults to `HOME/.local/state/ubipi/service`
   on macOS and Linux. Host `environment` is
   optional; it is sanitized of Neovim/tmux/UI and inherited service-role variables,
   preserves provider/settings discovery, and supplies a documented default PATH.
@@ -1190,8 +1190,8 @@ not itself an atomic runtime snapshot; the installer supplies a staged snapshot.
 Observe startup through `snapshot()` and answer its pending interactions when
 setup needs a choice.
 
-Startup runs `get_state`, `get_commands`, `/nvpi-trust-setup`, checks the retained
-trust result, then `/nvpi-workspace-publish`. A successful extension-command receipt
+Startup runs `get_state`, `get_commands`, `/ubipi-trust-setup`, checks the retained
+trust result, then `/ubipi-workspace-publish`. A successful extension-command receipt
 is not enough: trust and workspace statuses must match the active managed runtime,
 and a pending workspace transition must finish. A same-child cwd/runtime replacement
 repeats initialization (at most eight passes). One trust-driven process replacement
@@ -1233,7 +1233,7 @@ deltas are retained until authoritative block/message ends replace them. Tool pa
 results replace previous results; nested parent IDs survive.
 
 Initial history and idle reconciliation use `get_state`, thread stats and the
-bundled private `nvpi-history-read` command. History and typed bundled
+bundled private `ubipi-history-read` command. History and typed bundled
 operations share one `get_commands` discovery per process, runtime ID and runtime
 revision. Dispatch requires one extension command with the exact name and expected
 source path. Failed discovery is evicted; a discovered list stays cached for its
@@ -1353,7 +1353,7 @@ This does not extend the control lease or reacquire expired control.
 Neovim's bridge renews control while the editor process remains alive and connected,
 including during modal prompts. Queue-edit reservation renewal still depends on the
 visible Neovim editor, so an interrupted editing pause can expire without losing
-thread control. Control-loss reasons appear in the frontend header and `:NvpiLogs`
+thread control. Control-loss reasons appear in the frontend header and `:UbipiLogs`
 without opening another modal notification. Neovim attach/reconnect makes one
 acquisition attempt if unclaimed; it never automatically takes over or reacquires
 after losing control.
@@ -1371,13 +1371,13 @@ A `persisted: false` record means catalog storage was unavailable; inspect the
 service log and retained ownership before attempting recovery.
 
 Connection teardown normally produces one `connection_summary` per connection,
-including the first cause and any error/close code. Set `NVPI_DEBUG=1` in
+including the first cause and any error/close code. Set `UBIPI_DEBUG=1` in
 the server's environment before starting it to also log individual transport
 lifecycle events. Startup registration captures this value at `server enable`;
 existing registrations retain their saved environment. This does not change
 connection or cancellation behavior.
 
-Neovim's `:NvpiLogs` defaults to warnings/errors for its current host/thread, with
+Neovim's `:UbipiLogs` defaults to warnings/errors for its current host/thread, with
 one summary line per entry. Enter opens details; `i` toggles routine entries and
 `a` toggles all hosts/threads. Repeated unkeyed warnings/errors are grouped with
 an occurrence count and the latest details. Action receipts still update their
@@ -1476,7 +1476,7 @@ between old-runtime stop and incoming-runtime start are attributed to the incomi
 revision. A not-yet-written temporary readiness/busy change defers the item;
 a replaced context fails it without sending. Replacement also retires an old
 sending/preflight item as failed; a late acknowledgment cannot change a newer
-prompt's dispatch latch. `nvpi-history-changed` advances the
+prompt's dispatch latch. `ubipi-history-changed` advances the
 owner revision even for same-runtime branch edits. Accepted text survives control
 transfer. Clean stop/reopen retains
 unfinished items as failed diagnostics; editing explicitly authorizes retry in
@@ -1511,11 +1511,11 @@ not a different conversational context, so it does not advance owner runtime rev
 
 The owner discovers the exact bundled `auto-title.ts` registration on each invocation;
 missing/wrong-source/colliding names refuse without sending a slash prompt. It builds
-only `/nvpi-apply-rename` with a private version-1 JSON payload containing invocation,
+only `/ubipi-apply-rename` with a private version-1 JSON payload containing invocation,
 managed runtime, Pi session/file identity and title. This command exists only with
-`NVPI_SERVICE=1` and executes only in RPC mode. The extension validates identity
+`UBIPI_SERVICE=1` and executes only in RPC mode. The extension validates identity
 and idle state immediately before synchronous mutation and shares the existing title/
-label helper. Legacy `/nvpi-title`, `/nvpi-rename` and `/nvpi-retitle` behavior is unchanged.
+label helper. Legacy `/ubipi-title`, `/ubipi-rename` and `/ubipi-retitle` behavior is unchanged.
 
 Pi's `handled` response covers warning returns, exceptions and handled input hooks,
 not command success. The owner additionally requires one matching managed terminal

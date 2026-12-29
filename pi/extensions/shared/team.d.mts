@@ -1,6 +1,6 @@
-export const SUBAGENT_REQUEST: "nvpi-subagent:";
-export const TEAM_DELIVER_COMMAND: "nvpi-op-team-deliver";
-export const TEAM_DELIVERY_RESULT: "nvpi-team-delivery-result";
+export const SUBAGENT_REQUEST: "ubipi-subagent:";
+export const TEAM_DELIVER_COMMAND: "ubipi-op-team-deliver";
+export const TEAM_DELIVERY_RESULT: "ubipi-team-delivery-result";
 export type TeamPost = { id: string; from: string; to: string; text: string; time: string };
 /** A message from outside this session's team. The session holds each ID at most once. */
 export type ProjectPost = { id: string; text: string; time: string } & (

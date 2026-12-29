@@ -1,8 +1,8 @@
 import { object } from "./pi-records.js";
 
 /** Private bundled protocol, not a generic extension-command tunnel. */
-export const RENAME_COMMAND = "nvpi-apply-rename";
-export const RENAME_RESULT = "nvpi-apply-rename-result";
+export const RENAME_COMMAND = "ubipi-apply-rename";
+export const RENAME_RESULT = "ubipi-apply-rename-result";
 
 // Keep these input bounds in step with the bundled managed rename handler.
 export function validRenameTitle(value: unknown): value is string {

@@ -3,8 +3,8 @@ import { messageKey } from "../../scripts/permission-history.mjs";
 import { serviceManaged, serviceRuntimeId } from "./service-ui";
 
 // Keep the private wire contract in step with server/src/session-history.ts.
-const COMMAND = "nvpi-history-read";
-const STATUS = "nvpi-history-result";
+const COMMAND = "ubipi-history-read";
+const STATUS = "ubipi-history-result";
 const HISTORY_BYTES = 16 * 1024 * 1024;
 const RESULT_BYTES = 80 * 1024 * 1024 - 64 * 1024; // Public response envelope allowance.
 const CHUNK_UNITS = 64 * 1024;
@@ -45,7 +45,7 @@ export function treeEntry(entry: SessionEntry): Record<string, unknown> {
     }
     case "custom_message": return { ...base, customType: entry.customType, display: entry.display, content: displayText(entry.content) };
     case "custom": return { ...base, customType: entry.customType,
-      ...(entry.customType === "nvpi-workspace-location" && object(entry.data) ? { data: {
+      ...(entry.customType === "ubipi-workspace-location" && object(entry.data) ? { data: {
         workspaceId: entry.data.workspaceId, label: entry.data.label, cwd: entry.data.cwd } } : {}) };
     case "compaction": case "branch_summary": return { ...base, summary: entry.summary };
     case "model_change": return { ...base, provider: entry.provider, modelId: entry.modelId };
@@ -105,7 +105,7 @@ function encode(value: unknown): string {
 
 /** Fixed observational command: no messages, entries, model calls or async capture. */
 export function registerServiceHistory(pi: ExtensionAPI): void {
-  if (process.env.NVPI_SERVICE !== "1") return;
+  if (process.env.UBIPI_SERVICE !== "1") return;
   const projections = new Map<string, string[]>();
   let scope: string | undefined;
   pi.registerCommand(COMMAND, { description: "Internal bounded service history read", handler: async (args, ctx) => {

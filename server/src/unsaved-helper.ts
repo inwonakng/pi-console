@@ -8,7 +8,7 @@ const MAX_BYTES = 1024 * 1024;
 export class HelperUnresolved extends Error {}
 
 type HelperRun = {
-  /** `pi/scripts/<name>.ts` registers `/nvpi-<name>` and answers once with the status `nvpi-<name>-result`. */
+  /** `pi/scripts/<name>.ts` registers `/ubipi-<name>` and answers once with the status `ubipi-<name>-result`. */
   name: "host-options" | "thread-report";
   argument: string;
   deadlineMs: number;
@@ -26,7 +26,7 @@ type HelperRun = {
 export async function runHelper(resources: HostResources, environment: NodeJS.ProcessEnv,
   { name, argument, deadlineMs, cwd = resources.root, sessionFile, ignoreProject, provider, model, signal, assertExecutionAllowed }: HelperRun): Promise<unknown> {
   signal?.throwIfAborted();
-  const command = `nvpi-${name}`;
+  const command = `ubipi-${name}`;
   let value: unknown;
   let received = false;
   const helper = new PiProcess({ binary: resources.binary, appRoot: resources.appRoot, cwd,

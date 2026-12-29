@@ -43,15 +43,15 @@ function validPreview(data: Record<string, unknown>): boolean {
 /** One bounded operation owns the helper, including its drained managed cleanup.
  * Requests are sequential; no helper survives its operation or admission lane. */
 export async function withSavedThreadHelper<T>(options: HelperOptions, run: (request: SavedThreadRequest) => Promise<T>): Promise<T> {
-  const directory = await mkdtemp(join(tmpdir(), "nvpi-saved-"));
+  const directory = await mkdtemp(join(tmpdir(), "ubipi-saved-"));
   let child: PiProcess | undefined;
   let pending: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload | undefined;
   let result: SavedResult | SavedBatchResult | CleanupResult | undefined;
   try {
     const helper = child = new PiProcess({ ...options, cwd: directory, session: { id: "saved-thread-helper" }, savedThreadHelper: true,
-      environment: { ...options.environment, PI_CODING_AGENT_DIR: directory, NVPI_SAVED_THREAD_DIR: options.sessionDirectory },
+      environment: { ...options.environment, PI_CODING_AGENT_DIR: directory, UBIPI_SAVED_THREAD_DIR: options.sessionDirectory },
       onExit: () => {}, onEvent: event => {
-        if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-saved-thread-result") {
+        if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-saved-thread-result") {
           if (!pending || result) throw new Error("Unexpected or duplicate saved-thread result");
           const data: unknown = JSON.parse(event.statusText ?? "null");
           if (!object(data) || !(validFailure(data) || data.success === true && (pending.action === "cleanup"
@@ -66,14 +66,14 @@ export async function withSavedThreadHelper<T>(options: HelperOptions, run: (req
         }
       } });
     const commands = await helper.request({ type: "get_commands" });
-    if (commands.command !== "get_commands" || !commands.data.commands.some(command => command.name === "nvpi-saved-thread"
+    if (commands.command !== "get_commands" || !commands.data.commands.some(command => command.name === "ubipi-saved-thread"
       && command.source === "extension" && command.sourceInfo?.path === join(options.appRoot, "pi", "scripts", "saved-threads.ts"))) throw new Error("Missing fixed saved-thread helper capability");
     const request = async (payload: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload) => {
       if (pending) throw new Error("Saved-thread helper requests must be sequential");
       pending = payload;
       result = undefined;
       try {
-        const response = await helper.request({ type: "prompt", message: "/nvpi-saved-thread " + JSON.stringify(payload) });
+        const response = await helper.request({ type: "prompt", message: "/ubipi-saved-thread " + JSON.stringify(payload) });
         if (response.command !== "prompt" || response.data?.disposition !== "handled" || !result) throw new Error("Saved-thread helper outcome is unproven; inspect before any new request");
         return result;
       } finally { pending = undefined; }

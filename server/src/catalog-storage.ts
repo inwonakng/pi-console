@@ -126,7 +126,7 @@ export async function replacePrivateFile(path: string, text: string): Promise<vo
 
 // catalog.json is an activation guard, not a second writable catalog.
 type Activation = { schemaVersion: 2; database: "catalog.sqlite"; hostId: string; phase: "initializing" | "ready" };
-// Earlier versions, including all pi-console profiles, are not migrated.
+// Earlier versions are not migrated.
 const DATABASE_VERSION = 6;
 
 async function optionalJson(path: string): Promise<unknown | undefined> {

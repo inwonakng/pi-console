@@ -9,8 +9,8 @@ const TITLE_TIMEOUT_MS = 60_000;
 const TITLE_EXCHANGES = 3;
 const TITLE_MESSAGE_LIMIT = 600;
 const TITLE_PROMPT_LIMIT = 3600;
-const LABEL_ENTRY = "nvpi-thread-label";
-const HANDOFF_ENTRY = "nvpi-handoff";
+const LABEL_ENTRY = "ubipi-thread-label";
+const HANDOFF_ENTRY = "ubipi-handoff";
 type SessionLabel = { title: string; slug?: string };
 const TITLE_SYSTEM_PROMPT = [
 	'You generate thread labels. Output ONLY a JSON object: {"title":"...","slug":"..."}.',
@@ -62,7 +62,7 @@ function titleModels(ctx: ExtensionContext): { models: ProviderModel[]; failures
 	const model = cheapestModel(ctx, provider);
 	if (!model) {
 		throw new Error(
-			`No available text model with catalog pricing for ${provider}; configure auto-title.provider-models in your nvpi config file`,
+			`No available text model with catalog pricing for ${provider}; configure auto-title.provider-models in your ubipi config file`,
 		);
 	}
 	return { models: [model], failures: [] };
@@ -260,8 +260,8 @@ function setTitle(pi: ExtensionAPI, ctx: ExtensionContext, title: string, slug?:
 	// An explicit rename or fallback without a slug also invalidates an old one.
 	const label = { title, slug };
 	pi.appendEntry<SessionLabel>(LABEL_ENTRY, label);
-	ctx.ui.setTitle(`nvpi - ${title}`);
-	ctx.ui.setStatus("nvpi-thread-title", title);
+	ctx.ui.setTitle(`ubipi - ${title}`);
+	ctx.ui.setStatus("ubipi-thread-title", title);
 	publishLabel(ctx, label);
 }
 
@@ -280,8 +280,8 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		const title = pi.getSessionName();
 		publishLabel(ctx, savedLabel(ctx, title));
 		if (title) {
-			ctx.ui.setTitle(`nvpi - ${title}`);
-			ctx.ui.setStatus("nvpi-thread-title", title);
+			ctx.ui.setTitle(`ubipi - ${title}`);
+			ctx.ui.setStatus("ubipi-thread-title", title);
 		}
 	});
 
@@ -306,7 +306,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		const exchanges = branchExchanges(ctx);
 		const last = exchanges[exchanges.length - 1];
 		if (last?.label !== "User" || last.request !== prompt) exchanges.push({ label: "User", request: prompt });
-		ctx.ui.setStatus("nvpi-thread-title", "Generating title…");
+		ctx.ui.setStatus("ubipi-thread-title", "Generating title…");
 
 		const signal = sessionController.signal;
 		void modelTitle(conversationPrompt(exchanges), ctx, signal)
@@ -335,7 +335,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 
 	// A fixed, managed-only capability. Legacy slash commands retain their UI and
 	// normalization behavior; only this path promises a correlated terminal result.
-	if (process.env.NVPI_SERVICE === "1") pi.registerCommand("nvpi-apply-rename", {
+	if (process.env.UBIPI_SERVICE === "1") pi.registerCommand("ubipi-apply-rename", {
 		description: "Internal managed thread rename",
 		handler: async (args, ctx) => {
 			const request: unknown = JSON.parse(args);
@@ -354,7 +354,7 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 			const reply = (outcome: { status: "completed"; title: string }
 				| { status: "failed"; code: "invalid_title" | "context_unavailable" }
 				| { status: "uncertain"; code: "mutation_failed" }) => {
-				ui.setStatus("nvpi-apply-rename-result", JSON.stringify({ ...identity, ...outcome }));
+				ui.setStatus("ubipi-apply-rename-result", JSON.stringify({ ...identity, ...outcome }));
 			};
 			// Keep these input bounds in step with server/src/session-rename.ts.
 			if (typeof value.title !== "string" || !value.title.trim() || Buffer.byteLength(value.title) > 4096
@@ -377,12 +377,12 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("nvpi-title", {
-		description: "Set the current thread title: /nvpi-title <title>",
+	pi.registerCommand("ubipi-title", {
+		description: "Set the current thread title: /ubipi-title <title>",
 		handler: async (args, ctx) => {
 			const title = cleanTitle(args);
 			if (!title) {
-				ctx.ui.notify("Usage: /nvpi-title <title>", "warning");
+				ctx.ui.notify("Usage: /ubipi-title <title>", "warning");
 				return;
 			}
 			setTitle(pi, ctx, title);
@@ -420,18 +420,18 @@ export default function autoTitleExtension(pi: ExtensionAPI) {
 		return { title: pi.getSessionName()! };
 	};
 	registerServiceOperation(pi, "title.generate", (_payload, ctx) => retitle(ctx));
-	pi.registerCommand("nvpi-retitle", {
+	pi.registerCommand("ubipi-retitle", {
 		description: "Regenerate the current thread title and short tab slug from the latest exchanges",
 		handler: async (_args, ctx) => { await retitle(ctx, true); },
 	});
 
-	pi.registerCommand("nvpi-rename", {
+	pi.registerCommand("ubipi-rename", {
 		description: "Rename the current thread",
 		handler: async (args, ctx) => {
 			let title = cleanTitle(args);
 			if (!title) {
 				const value = await serviceUi(ctx).input(
-					JSON.stringify({ kind: "nvpi_input", prompt: "Rename Thread: ", notify: false }),
+					JSON.stringify({ kind: "ubipi_input", prompt: "Rename Thread: ", notify: false }),
 					pi.getSessionName() || "",
 				);
 				title = cleanTitle(value || "");

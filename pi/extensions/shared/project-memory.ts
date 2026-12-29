@@ -4,7 +4,7 @@ import { pathInside } from "./paths";
 import type { ProjectRunContext } from "./project-tools.mjs";
 
 // Extensions have separate entrypoints, so the service's per-run context is process-global.
-const key = Symbol.for("nvpi.project-run-context");
+const key = Symbol.for("ubipi.project-run-context");
 const globals = globalThis as typeof globalThis & { [key]?: ProjectRunContext };
 
 export function setProjectRunContext(context?: ProjectRunContext): void { globals[key] = context; }
@@ -19,7 +19,7 @@ export function projectMemory(): string | undefined {
 
 /** Where this service keeps its projects. */
 function projectsRoot(): string | undefined {
-  const workspaces = process.env.NVPI_SERVICE === "1" ? process.env.NVPI_WORKSPACE_ROOT : undefined;
+  const workspaces = process.env.UBIPI_SERVICE === "1" ? process.env.UBIPI_WORKSPACE_ROOT : undefined;
   if (!workspaces) return;
   try { return realpathSync.native(join(dirname(workspaces), "projects")); }
   catch { return; }
