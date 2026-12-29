@@ -99,6 +99,7 @@ type HistoryRuntime = {
 const key = Symbol.for("pi-console.permissions");
 type PermissionState = {
   grants: Permission[];
+  scheduleGrants?: Set<string>;
   queue: Promise<void>;
   lifetime: AbortController;
   history?: HistoryRuntime;
@@ -112,7 +113,7 @@ const sessionGrants = state.grants;
 // Register once even when Pi evaluates imports under separate extension roots.
 if (!state.invalidationRegistered) {
   state.invalidationRegistered = true;
-  onAccessInvalidated(() => { state.lifetime.abort(); state.lifetime = new AbortController(); });
+  onAccessInvalidated(() => { state.scheduleGrants?.clear(); state.lifetime.abort(); state.lifetime = new AbortController(); });
 }
 
 export function registerPermissionRouter(router: PermissionRouter): void { state.router = router; }
@@ -353,7 +354,7 @@ export function requestPermission(
   remember = true,
   options?: { authorityCwd?: string; provenance?: Record<string, unknown>; modelPreview?: PermissionPreview; onPrompt?: () => void;
     /** Always put this question to the user, whatever the access mode or earlier grants allow. */
-    question?: string },
+    question?: string; scheduleId?: string },
 ): Promise<PermissionAuthorization> {
   const requestedGeneration = accessGeneration();
   const scopeLabel = permission.kind === "network" && permission.scope === "*"
@@ -401,9 +402,12 @@ export function requestPermission(
         },
       };
     }
-    const summary = question ?? permissionSummary(permission);
+    const schedule = options?.scheduleId;
+    const key = schedule && JSON.stringify([schedule, canonicalPath(authorityCwd), permission, modelPreview.text, accessRevision()]);
+    if (key && state.scheduleGrants?.has(key)) return authorization(true);
+    const summary = schedule ? "Schedule " + schedule + ": " + permissionSummary(permission) : question ?? permissionSummary(permission);
     let reviewNote = "";
-    if (!question && getAccessMode() === "auto") {
+    if (!question && !schedule && getAccessMode() === "auto") {
       try {
         const review = await reviewPermission(ctx, {
           access: reviewAccess(permission), tool, action: modelPreview.text, directory: ctx.cwd, fromSubagent: !!options?.provenance?.workerId,
@@ -450,7 +454,7 @@ export function requestPermission(
       sessionChoices.set("Allow any command outside the sandbox for this session",
         { ...permission, scopeType: "session" });
     }
-    const choices = remember ? ["Allow once", ...sessionChoices.keys(), "Deny"] : ["Allow once", "Deny"];
+    const choices = schedule ? ["Approve for schedule", "Deny"] : remember ? ["Allow once", ...sessionChoices.keys(), "Deny"] : ["Allow once", "Deny"];
     const finish = recordPermission(ctx, {
       tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory: ctx.cwd,
       preview: modelPreview.text, previewFiletype: modelPreview.filetype, previewAudience: "model",
@@ -463,8 +467,13 @@ export function requestPermission(
       choice = await serviceUi(ctx).select(title, choices, { signal });
       assertCurrent();
       if (!question && getAccessMode() === "readonly") throw new Error("Permission request cancelled because access mode changed to readonly.");
-      const grant = remember && choice ? sessionChoices.get(choice) : undefined;
-      if (choice !== "Allow once" && !grant) {
+      if (key && choice === "Approve for schedule") {
+        (state.scheduleGrants ??= new Set()).add(key);
+        finish("allowed", choice);
+        return authorization(true);
+      }
+      const grant = !schedule && remember && choice ? sessionChoices.get(choice) : undefined;
+      if (schedule || choice !== "Allow once" && !grant) {
         const decision = choice === "Deny" ? "denied" : "cancelled";
         finish(decision, choice);
         throw Object.assign(new Error(`${permission.kind} access ${decision} by user: ${scopeLabel}`), { permissionDecision: decision });

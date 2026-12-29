@@ -284,7 +284,42 @@ export class HostOwner {
     return project;
   }
 
-  openProjects(): void { this.threads.open(); this.hub?.open(); }
+  private scheduleTimer?: NodeJS.Timeout;
+  private readonly waking = new Set<string>();
+
+  openProjects(): void {
+    this.threads.open();
+    this.hub?.open();
+    this.scheduleTimer ??= setInterval(() => {
+      if (this.draining || this.closing) return;
+      for (const id of this.catalog.schedules.due()) {
+        if (this.waking.has(id)) continue;
+        this.waking.add(id);
+        // Admit opening a worker alongside other host operations. Never hold the lane for a check or dialog.
+        void this.wakeSession(id).catch(error => {
+          if (!this.closing && !this.draining) console.error("Schedule delivery failed", id, error);
+        }).finally(() => this.waking.delete(id));
+      }
+    }, 1000);
+  }
+
+  private async wakeSession(id: string): Promise<void> {
+    const session = await this.admitThread(async () => {
+      const record = this.catalog.getMetadata(id);
+      if (record.archived || record.deleted || record.parentSessionId || record.check || record.stopReason === "user") {
+        this.catalog.schedules.pauseSession(id, record.deleted);
+        return;
+      }
+      if (!this.lookup(id) && record.stopReason === "error" && record.lastFailure?.phase === "initializing") {
+        this.catalog.schedules.pauseSession(id, false, "Could not start session; check worker diagnostics");
+        return;
+      }
+      if (record.projectId && this.projects.hub) await this.projects.requireActive(record.projectId);
+      return this.lookup(id) ?? this.resume(id);
+    });
+    if (session && !this.draining && !this.closing) await session.wakeSchedule();
+  }
+
   /** Stop the hub's connections. The threads on this host continue. */
   closeHub(): void { this.hub?.close(); }
 
@@ -318,6 +353,15 @@ export class HostOwner {
   async projectRequest(caller: OwnedSession, { call, requestId, params }: Record<string, unknown>): Promise<unknown> {
     if (this.sessions.get(caller.id) !== caller || !object(params)) throw new Error("Invalid project request");
     const { id } = caller;
+    if (call === "schedule" || call === "schedule.check") {
+      const session = this.catalog.getMetadata(id);
+      if (session.check || session.parentSessionId || session.deleted || session.archived || session.stopReason === "user" || !caller.ready) throw new Error("Schedules unavailable in this session");
+      if (call === "schedule.check") {
+        if (typeof params.run !== "string" || session.role) throw new Error("Invalid check");
+        return this.catalog.schedules.checked(id, params.run, params);
+      }
+      return this.catalog.schedules.request(id, params, !session.role);
+    }
     if (call === "context") {
       const session = this.catalog.getMetadata(id);
       return projectRunContext(this.projects, session, {
@@ -1134,6 +1178,7 @@ export class HostOwner {
   }
 
   private closeProjects(): void {
+    clearInterval(this.scheduleTimer);
     this.closeHub();
     this.projectDatabase.close();
   }
@@ -1362,6 +1407,40 @@ export class OwnedSession {
       return true;
     } catch (error) { this.projectMessageStarting = false; throw error; }
     finally { this.scheduleQueue(); }
+  }
+
+  private scheduledRun?: string;
+  private scheduledMessageSeen = false;
+
+  async wakeSchedule(): Promise<void> {
+    if (!this.ready || !this.queueCanDispatch() || this.midTurn || this.admitting || this.scheduledRun
+      || this.catalog.queue(this.id).some(item => item.status !== "failed")) return;
+    const runtime = this.teamRuntime();
+    const schedules = this.catalog.schedules;
+    const schedule = schedules.claim(this.id);
+    if (!schedule) return;
+    const run = schedule.run;
+    this.scheduledRun = run;
+    this.scheduledMessageSeen = false;
+    this.projectMessageStarting = true;
+    const check = () => {
+      runtime.check();
+      if (!schedules.current(this.id, run)) throw new Error("Schedule cancelled");
+    };
+    try {
+      const result = await this.interruptOperation(runtime.revision, runtime.worker, "team-deliver", "spawn.ts", {},
+        { check, claim: () => ({ schedule }) });
+      if (result?.status === "sent") return;
+      schedules.settle(this.id, run, result?.status === "held" ? "completed" : result?.status ?? "Delivery was not confirmed");
+    } catch (error) {
+      // A dead worker leaves the checkpoint for recovery. Do not replay uncertain checks.
+      if (this.ready && !this.serviceStopping && !this.host?.shutdownStarted && !this.scheduledMessageSeen) {
+        schedules.settle(this.id, run, asError(error).message);
+      }
+    } finally {
+      if (!this.scheduledMessageSeen && this.scheduledRun === run && !schedules.current(this.id, run)) this.scheduledRun = undefined;
+      if (!this.scheduledRun) { this.projectMessageStarting = false; this.scheduleQueue(); }
+    }
   }
 
   /** It can take a project message now. */
@@ -2214,6 +2293,7 @@ export class OwnedSession {
       const count = [...this.bashFlights.values()].filter(f => f.operation === command.operation).length;
       if (count >= (command.operation === "bash.join" ? 16 : 4)) throw new CommandError("session_busy", "Bash operation concurrency limit reached");
     }
+    if (this.scheduledRun && !this.scheduledMessageSeen && !bash && command.operation !== "spawn.stop") throw new CommandError("session_busy", "A scheduled check or delivery is in progress");
     if (!bash && this.workspaceTransitionPending) throw new CommandError("session_busy", "Workspace transition pending; wait for arrival before changing session settings");
     if (this.record.check && (detachingOperation(command.operation) || command.operation.startsWith("workspace.") && command.operation !== "workspace.checkout")) {
       throw new CommandError("session_unavailable", "This thread only runs a check. Its worktree is removed afterwards, and nothing from it can be integrated or continued");
@@ -2775,6 +2855,12 @@ export class OwnedSession {
     this.aborting++;
     for (const id of this.sentProjectMessages) this.stoppedProjectMessages.add(id);
     if (active) this.projectRun.stopped = true;
+    if (this.scheduledRun) {
+      this.catalog.schedules.settle(this.id, this.scheduledRun, "Stopped by user");
+      this.scheduledRun = undefined;
+      this.scheduledMessageSeen = false;
+      this.projectMessageStarting = false;
+    }
     if (this.teamRunStates.size) this.scheduleTeamAvailability();
     try {
       // Fence completion delivery and initiate agent cancellation BEFORE any
@@ -2946,6 +3032,9 @@ export class OwnedSession {
         return;
       }
       this.restartRequested = false;
+      this.scheduledRun = undefined;
+      this.scheduledMessageSeen = false;
+      this.projectMessageStarting = false;
       // runOnce proved the previous process stopped. Its reservation must not
       // block a trust-driven replacement during the incoming startup.
       this.bashTransitionToken = undefined;
@@ -3181,6 +3270,8 @@ export class OwnedSession {
     }
     if (event.type === "message_end" && event.message.role === "custom" && event.message.customType === PROJECT_MESSAGE
       && object(event.message.details) && typeof event.message.details.id === "string") this.announcedProjectMessage = event.message.details.id;
+    if (this.scheduledRun && event.type === "message_end" && event.message.role === "custom" && event.message.customType === "schedule_wake"
+      && object(event.message.details) && event.message.details.run === this.scheduledRun) this.scheduledMessageSeen = true;
     this.trackProjectRun(event);
     if (event.type === "agent_settled" || event.type === "extension_ui_request" && event.method === "setStatus"
       && ["pi-spawn-runs", "pi-bash-jobs"].includes(event.statusKey)) this.quietSince = Date.now();
@@ -3306,6 +3397,11 @@ export class OwnedSession {
       } else this.retain(change);
     }
     if (event.type === "agent_settled" && !this.parentSessionId && this.bundled?.operation !== "session.handoff") {
+      if (this.scheduledRun && this.scheduledMessageSeen) {
+        if (!this.stopRequested) this.catalog.schedules.settle(this.id, this.scheduledRun, this.conversation.turnOutcome ?? "Interrupted");
+        this.scheduledRun = undefined;
+        this.scheduledMessageSeen = false;
+      }
       this.finishProjectRun();
       this.host?.threads.settled(this.id);
     }

@@ -2309,6 +2309,8 @@ function createConversation(host, row) {
     $("new-session").disabled = !host.connected || navigator.onLine === false || !coordinator && !workingDirectory();
     $("rename").disabled = !controlled || busy;
     const ready = owner?.phase === "ready";
+    $("retry-turn").hidden = $("schedules").hidden = Boolean(parentId || row.check);
+    $("retry-turn").disabled = $("schedules").disabled = !controlled || !ready || busy || active;
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
     // Draft edits are local; sending still requires the current grant.
     $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
@@ -3346,6 +3348,8 @@ function createConversation(host, row) {
   $("layout-diagnostics").addEventListener("click", toggleViewportDiagnostics);
   $("refresh-settings").addEventListener("click", () => { void loadSettings(); });
   $("abort").addEventListener("click", () => run(() => command("turn.abort")));
+  $("retry-turn").addEventListener("click", () => run(() => command("prompt.submit", { text: "/retry" })));
+  $("schedules").addEventListener("click", () => run(() => command("prompt.submit", { text: "/schedules" })));
   $("rename").addEventListener("click", () => {
     const title = prompt("Session title", $("session-title").textContent);
     if (title?.trim()) run(() => command("session.rename", { title: title.trim() }));

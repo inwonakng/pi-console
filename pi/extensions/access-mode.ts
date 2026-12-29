@@ -65,6 +65,7 @@ const KNOWN_TOOLS = new Set([
   "check_on_host",
   "spawn",
   "spawn_control",
+  "schedule",
 ]);
 const READONLY_WORKSPACE_ACTIONS = new Set(["status", "list"]);
 const READONLY_SPAWN_CONTROL_ACTIONS = new Set(["models", "list", "status", "join", "join_all", "report", "diff", "followup", "configure", "close", "stop", "approve", "deny"]);

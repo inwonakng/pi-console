@@ -2019,6 +2019,8 @@ function M.submit_prompt(original)
 	if not session_id then host_operation("host.create", ctx.ui.create_payload()) else advance_start() end
 end
 function M.abort() command("turn.abort", {}) end
+function M.retry_turn() command("prompt.submit", { text = "/retry" }) end
+function M.manage_schedules() command("prompt.submit", { text = "/schedules" }) end
 function M.rename_session()
 	if ctx.ui.refused_by_coordinator("renamed") then return end
 	local captured = stamp()
@@ -3526,7 +3528,7 @@ action_connection = require("pi-integration.service-action-connection").new({
 -- Wrap entry points, not command callbacks: dialogs keep their original stamps.
 -- Recovery, refresh, and completion paths never replay work.
 for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart", "kill_session", "abort",
-	"rename_session", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
+	"rename_session", "retry_turn", "manage_schedules", "pick_queue", "show_pending_request", "show_offers", "show_host_request", "refresh_options",
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
 	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",

@@ -13,7 +13,9 @@ import { validQueueItem, type AcceptedQueueItem } from "./session-queue.js";
 import { validEffectiveTitle } from "./session-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertSession, openStorage, privateDirectory, privateJson,
   readManagedMetadata, readProjectMessages, readReportPosition, splitReceipt, syncDirectory, validateManagedFile, type CatalogSession, type Channel } from "./catalog-storage.js";
+import { Schedules } from "./schedules.js";
 export type { CatalogSession, Channel } from "./catalog-storage.js";
+
 export type CatalogSummary = Pick<CatalogSession, "id" | "parentSessionId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
 
 const MiB = 1024 * 1024;
@@ -38,7 +40,9 @@ export class SessionCatalog {
 
   private constructor(readonly root: string, readonly channel: Channel, readonly hostId: string,
     readonly epoch: string, private readonly db: DatabaseSync, private readonly lock: FileHandle,
-    private readonly lifetime: { close(): void }) {}
+    private readonly lifetime: { close(): void }) { this.schedules = new Schedules(db); }
+
+  readonly schedules: Schedules;
 
   get processRegistry(): string { return join(this.root, "processes.sqlite"); }
 
@@ -197,6 +201,7 @@ export class SessionCatalog {
         if (session.ownerEpoch) throw new Error("Saved session became owned before completion");
         if (saved.archived !== undefined) session.archived = saved.archived;
         if (saved.deleted) session.deleted = true;
+        if (saved.archived || saved.deleted) this.schedules.pauseSession(session.id, saved.deleted);
         session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
         this.updateSession(session);
       }
@@ -230,6 +235,7 @@ export class SessionCatalog {
         admission();
         if (moving) {
           assertIdle();
+          this.schedules.pauseSession(session.id, false, "Project changed");
           if (before) {
             const now = fileStats();
             if (!now || now.ino !== before.ino || now.dev !== before.dev || now.size !== before.size || now.mtimeNs !== before.mtimeNs) {
@@ -503,6 +509,7 @@ export class SessionCatalog {
           // Persist intent atomically with acceptance, retaining the ownership
           // fence until worker cleanup (or explicit reconciliation) completes.
           session.stopReason = "user";
+          this.schedules.pauseSession(session.id);
           session.lifecycleRevision = (session.lifecycleRevision ?? 0) + 1;
           this.updateSession(session);
         }

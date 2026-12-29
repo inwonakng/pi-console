@@ -10,7 +10,9 @@ export type ProjectPost = { id: string; text: string; time: string } & (
     /** It sums up the user's own conversation in the thread; no task was finished. */
     summary?: true }
 );
-export type TeamDelivery = { assignmentId?: string; post: TeamPost } | { project: ProjectPost; startTurn: boolean };
+export type ScheduleCheck = { command: string; trigger: "exit_success" | "exit_failure" | "output_changed"; networkAccess?: boolean; unsandboxed?: boolean };
+export type ScheduledWake = { id: string; run: string; message: string; attempt: number; check?: ScheduleCheck; result?: string };
+export type TeamDelivery = { schedule: ScheduledWake } | { assignmentId?: string; post: TeamPost } | { project: ProjectPost; startTurn: boolean };
 export const PROJECT_MESSAGE: "project_message";
 export function validTeamMessage(value: unknown): value is string;
 export function teamBoardPath(root: string, sessionFile: string): string;

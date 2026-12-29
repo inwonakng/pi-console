@@ -31,6 +31,8 @@ M.specs = {
 		{ lhs = "<leader>cL", action = "reset_layout", desc = "Reset Pi layout in current tab" },
 		{ lhs = "<leader>cB", action = "show_team", desc = "Team board" },
 		{ lhs = "<leader>cS", action = "pick_spawn", desc = "Workers" },
+		{ lhs = "<leader>cy", action = "retry_turn", desc = "Retry interrupted turn" },
+		{ lhs = "<leader>cw", action = "manage_schedules", desc = "Scheduled actions" },
 		{ lhs = "<leader>cj", action = "pick_jobs", desc = "Show Bash jobs" },
 		{ lhs = "<leader>cs", action = "toggle_side", desc = "Open/hide side chat" },
 		{ lhs = "<leader>cq", action = "pick_queue", desc = "View/edit queued messages" },

@@ -38,7 +38,7 @@ const sandboxEnvironment = [
     : " export CLOUDSDK_PROXY_ADDRESS=127.0.0.1 NO_PROXY= no_proxy=;");
 
 export type BashLifetime = { signal: AbortSignal; hooks: ManagedBashHooks };
-type ExecutionOptions = Parameters<BashOperations["exec"]>[2] & { lifetime?: BashLifetime; beforeSpawn?: (broadRead: boolean) => void };
+type ExecutionOptions = Parameters<BashOperations["exec"]>[2] & { scheduleId?: string; lifetime?: BashLifetime; beforeSpawn?: (broadRead: boolean) => void };
 type FilesystemPolicy = Omit<SandboxRuntimeConfig["filesystem"], "denyRead" | "allowRead" | "allowWrite" | "denyWrite"> & {
   denyRead: string[]; allowRead: string[]; allowWrite: string[]; denyWrite: string[];
 };
@@ -189,7 +189,7 @@ async function runUnsandboxed(
     ? "Unsandboxed Bash requires a worktree. Call workspace with action=enter first."
     : "Unsandboxed Bash is blocked while a child owns an unresolved contribution.");
   const authorization = await requestPermission(ctx, { kind: "unsandboxed", scope: command, cwd }, "bash",
-    { text: command, filetype: "sh" }, onSessionGrant, true, { modelPreview: { text: command, filetype: "sh" } });
+    { text: command, filetype: "sh" }, onSessionGrant, true, { scheduleId: options.scheduleId, modelPreview: { text: command, filetype: "sh" } });
   sealAuthority();
   return withRepositoryMutation(["/"], [], () => launchManaged(command, cwd, options, assertAuthority, async () => {
     await authorization.validate();
@@ -400,7 +400,7 @@ async function executeRestricted(
     authorizations.push(await requestPermission(context, { kind: "unix-socket", scope }, "bash", preview, onSessionGrant, true, { modelPreview: preview }));
   }
   if (request.networkAccess) {
-    authorizations.push(await requestPermission(context, { kind: "network", scope: "*" }, "bash", preview, onSessionGrant, true, { modelPreview: preview }));
+    authorizations.push(await requestPermission(context, { kind: "network", scope: "*" }, "bash", preview, onSessionGrant, true, { modelPreview: preview, scheduleId: options.scheduleId }));
   }
   if (options.signal?.aborted) throw new Error("aborted");
   reads.push(...getGrantedScopes("read").filter((path) => !globShaped(path)));
@@ -453,10 +453,11 @@ export function createAccessControlledBashOperations(
   onBlocked: () => void = () => {},
   lifetime?: BashLifetime,
   beforeSpawn?: (broadRead: boolean) => void,
+  scheduleId?: string,
 ): BashOperations {
   return {
     exec(command, cwd, options) {
-      return withExecutionLease(() => executeRestricted(command, cwd, { ...options, lifetime, beforeSpawn }, ctx, request, onSessionGrant, onBlocked));
+      return withExecutionLease(() => executeRestricted(command, cwd, { ...options, lifetime, beforeSpawn, scheduleId }, ctx, request, onSessionGrant, onBlocked));
     },
   };
 }

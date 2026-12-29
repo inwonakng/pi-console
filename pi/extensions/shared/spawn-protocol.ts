@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { registerAdmissionRouter, registerPermissionRouter, type PermissionAttempt, type PermissionPreview, type PermissionSnapshot } from "./permissions";
 import { getAccessMode, parseAccessMode, synchronizeWorkerAccess } from "./access-state";
 import { executionCwd } from "./execution-cwd";
+import { deliverSchedule, registerSchedules } from "./schedule";
 import { registerServiceOperation } from "./service-operation";
 import { registerSubagentRuntime } from "./subagent-state";
 import { repositoryWriteRoots } from "./workspace";
@@ -52,6 +53,7 @@ export function registerTeamProtocol(pi: ExtensionAPI, worker?: { id: string; as
     // An ordinary slash prompt cannot manufacture an attributed message.
     const raw = await ctx.ui.input(WORKER_REQUEST + JSON.stringify({ action: "team-delivery", invocationId }));
     const delivery: TeamDelivery | undefined = raw ? JSON.parse(raw).result : undefined;
+    if (delivery && "schedule" in delivery) return worker ? undefined : deliverSchedule(pi, ctx, delivery.schedule);
     if (delivery && "project" in delivery) return worker ? undefined : deliverProjectMessage(pi, ctx, sent, delivery.project, delivery.startTurn);
     if (!delivery || delivery.post.to !== (worker?.id ?? "orchestrator")
       || delivery.assignmentId !== worker?.assignment()) return;
@@ -67,6 +69,7 @@ export function registerTeamProtocol(pi: ExtensionAPI, worker?: { id: string; as
   });
 
   if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  if (!worker) registerSchedules(pi);
 
   pi.registerTool({
     name: "team", label: "Team message", executionMode: "sequential",
