@@ -292,6 +292,10 @@ fzf.register_ui_select(function(select_opts, items)
 		-- Reuse this window, including a modified draft, without :enew or a new split.
 		winopts.split = function() end
 		winopts.preview.winopts.number = false
+		picker_keymap.builtin["<C-f>"] = "preview-half-page-down"
+		picker_keymap.builtin["<C-b>"] = "preview-half-page-up"
+		picker_keymap.fzf["ctrl-f"] = "preview-half-page-down"
+		picker_keymap.fzf["ctrl-b"] = "preview-half-page-up"
 		picker_keymap.fzf["esc"] = "ignore"
 		picker_keymap.fzf["ctrl-c"] = "ignore"
 		picker_keymap.fzf["ctrl-z"] = "ignore"
@@ -315,6 +319,16 @@ fzf.register_ui_select(function(select_opts, items)
 					layout.preview.height = layout.preview.height - 1
 				end
 				return layout
+			end
+			-- Keep fzf-lua's thumb sizing and position, but draw a thin line instead of a solid cell.
+			local update_scrollbar = win.update_preview_scrollbar
+			win.update_preview_scrollbar = function(self)
+				update_scrollbar(self)
+				local bar = require("fzf-lua.win.scrollbar")
+				if not bar._thumb_win then return end
+				vim.wo[bar._thumb_win].winhl = "Normal:UbipiInlinePickerPreview,NormalNC:UbipiInlinePickerPreview,NormalFloat:UbipiInlinePickerPreview"
+				local lines = vim.fn["repeat"]({ "│" }, vim.api.nvim_win_get_height(bar._thumb_win))
+				vim.api.nvim_buf_set_lines(bar._thumb_buf, 0, -1, false, lines)
 			end
 			-- Match fzf's reserved preview rows to the Neovim preview overlay.
 			win.on_SIGWINCH(win._o, "ubipi-select-layout", function()
