@@ -83,7 +83,7 @@ local function bind(key, subcommand, title)
 	rex.bind("leader/" .. key, name)
 end
 
-bind("g", "toggle", "Switch to ubipi Agents or Go Back")
+bind("g", "toggle", "Switch to ubipi or Go Back")
 bind("shift+g", "new", "New ubipi Thread")
 bind("o", "overview", "Open ubipi Overview")
 bind("ctrl+o", "sidebar", "Toggle ubipi Sidebar")

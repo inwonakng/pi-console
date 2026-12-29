@@ -6,7 +6,7 @@ local client = require("ubipi.backends.rex-client")
 local Registry = require("ubipi.mux.registry")
 local executable, launcher, action, block = unpack(arg)
 local label = vim.env.UBIPI_TMUX_SESSION
--- The invoking window is on another Rex server; only the agents session is here.
+-- The invoking window is on another Rex server; only the ubipi session is here.
 local remote = vim.env.UBIPI_REX_REMOTE == "1"
 local command = { executable, "--autostart=false" }
 if (vim.env.REX_SERVER or "") ~= "" then
@@ -65,7 +65,7 @@ local function local_directory(path)
 end
 
 local function terminal_cwd(source)
-	if remote then return vim.env.HOME end
+	if not source.session_id then return vim.env.HOME end
 	local reported = block_method(source.session_id, block, "pwd")
 	local cwd = reported and local_directory(reported.pwd)
 	if cwd then return cwd end
@@ -114,11 +114,11 @@ local function registered_block(windows, entries, role, companion)
 	return target
 end
 
-local function ensure_agents(registry, source)
-	return locked(registry, "agents:" .. label, function()
+local function ensure_session(registry, source)
+	return locked(registry, "session:" .. label, function()
 		local session
 		local sessions = must(api("session.list"))
-		for _, candidate in ipairs(sessions.sessions) do
+		for _, candidate in ipairs(sessions.sessions or {}) do
 			if candidate.label == label then
 				must(not session, "Multiple Rex sessions named " .. label)
 				session = candidate.session_id
@@ -127,7 +127,7 @@ local function ensure_agents(registry, source)
 		if action == "toggle" and session == source.session_id then return { session_id = session } end
 		if session then
 			local view = must(api("session.view", { session_id = session }))
-			local overview = registered_block(view.windows, must(registry:entries()), "overview")
+			local overview = registered_block(view.windows or {}, must(registry:entries()), "overview")
 			if overview then
 				overview.session_id = session
 				return overview
@@ -145,7 +145,7 @@ local function ensure_agents(registry, source)
 end
 
 local function navigate(source, step)
-	if vim.env.UBIPI_REX_CLIENT_STEP == "1" then
+	if action == "ensure-overview" or vim.env.UBIPI_REX_CLIENT_STEP == "1" then
 		io.stdout:write(json.encode(step), "\n")
 	elseif step.select then
 		must(client.perform(api, source.session_id, "session.select", step.select))
@@ -255,9 +255,12 @@ local function update_sidebar(registry, source)
 end
 
 local function run()
-	must(block and block:match("^block:[%x%-]+$"), "Expected a Rex block ID (or REX_BLOCK)")
 	local source = {}
-	if not remote then
+	-- A desktop shortcut has no source block. Return the overview target for its own window.
+	if action ~= "ensure-overview" then
+		must(block and block:match("^block:[%x%-]+$"), "Expected a Rex block ID (or REX_BLOCK)")
+	end
+	if not remote and action ~= "ensure-overview" then
 		local response = must(api("target.resolve", { kinds = { "block" }, queries = { block } }))
 		local row = response.results[1]
 		source = row and row.status == "resolved" and row.target
@@ -267,7 +270,7 @@ local function run()
 	local registry = Registry.open("rex", status.host_id, status.instance_id)
 	if action == "sidebar" or action == "ensure-sidebar" then update_sidebar(registry, source); return end
 
-	local target = ensure_agents(registry, source)
+	local target = ensure_session(registry, source)
 	if target.session_id == source.session_id and (action == "toggle" or action == "overview" and target.block_id == block) then
 		navigate(source, { back = true })
 		return
@@ -283,7 +286,7 @@ local function run()
 		local created = must(api("session.new_window", { session_id = session, focus = false, layout = layout(cwd, "--new", nil, extra) }))
 		target = reserve(registry, session, created, "thread", { cwd = owner_cwd })
 	elseif action == "toggle" then
-		-- Keep the agents session's last selection.
+		-- Keep the ubipi session's last selection.
 		target = { session_id = target.session_id }
 	end
 	focus(source, target)

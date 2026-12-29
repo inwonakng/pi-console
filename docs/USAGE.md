@@ -483,7 +483,7 @@ server. If no server is running, they take effect next startup. A custom
 | Key | Action |
 |---|---|
 | `<prefix>g` | Toggle the thread popup |
-| `<prefix>G` | Start a thread in the agents session, using the current pane's directory |
+| `<prefix>G` | Start a thread in the `ubipi` session, using the current pane's directory |
 | `<prefix>o` | Open or focus the overview; close the popup if already focused |
 | `<prefix> C-o` | Toggle the sidebar in the current window |
 
@@ -495,7 +495,7 @@ For independent terminal windows, create a separate tmux session in each and run
 `ubipi` there. `<leader>uN` opens a new thread tab
 in that same tmux session, inheriting the current host, workspace directory and project.
 Its process starts immediately; closing it before any work is accepted removes the unused thread. `<prefix>G` always
-creates in the central agents session and opens its popup when invoked
+creates in the central `ubipi` session and opens its popup when invoked
 from another session; `<prefix>g` toggles access to that popup.
 The overview stays global: selecting a running thread visits its existing
 location; reopening a stopped thread creates a tab in the overview's own

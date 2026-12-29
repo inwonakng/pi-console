@@ -17,7 +17,7 @@ current_path=$(tmux display-message -p -t "$pane_id" '#{pane_current_path}')
 current_session=$(tmux display-message -p -t "$pane_id" '#{session_name}')
 socket=$(tmux display-message -p -t "$pane_id" '#{socket_path}')
 
-# Ensure the agents session exists without changing the current view.
+# Ensure the ubipi session exists without changing the current view.
 bash "$script_dir/open-agents-overview.sh" --ensure "$pane_id" "$client_name" >/dev/null
 thread=$(tmux new-window -P -F $'#{pane_id}\t#{pane_pid}' -t "=$UBIPI_TMUX_SESSION:" -n 'New Thread' -c "$current_path" bash "$launcher" --new)
 IFS=$'\t' read -r thread_pane thread_pid <<< "$thread"

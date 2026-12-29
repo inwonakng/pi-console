@@ -240,7 +240,7 @@ but do not automatically close their attachments after session destruction.
 | Key         | Action                                                                         |
 | ----------- | ------------------------------------------------------------------------------ |
 | `<prefix>g` | Toggle the thread popup                                                  |
-| `<prefix>G` | Start a thread in the agents session, using the current pane's directory |
+| `<prefix>G` | Start a thread in the `ubipi` session, using the current pane's directory |
 | `<prefix>o` | Open or focus the overview                                                     |
 | `<prefix> C-o` | Toggle the sidebar                                                             |
 
@@ -266,15 +266,15 @@ nested inside it.
 
 | Key | Action |
 | --- | --- |
-| `leader g` | Switch to the agents session, or go back from it |
-| `leader G` | Start a thread in the agents session at the current terminal's directory |
+| `leader g` | Switch to the `ubipi` session, or go back from it |
+| `leader G` | Start a thread in the `ubipi` session at the current terminal's directory |
 | `leader o` | Open or focus the overview, or go back if already on it |
 | `leader Ctrl+O` | Toggle a companion sidebar in the current window |
 
 Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and ubipi resizes it after it appears.
 
 In a window on another Rex host, `leader g` and `leader o` use this machine's
-agents session. `leader G` starts the thread on the ubipi service that
+`ubipi` session. `leader G` starts the thread on the ubipi service that
 runs as the same user beside that host's Rex server, in the terminal's directory.
 That service must be one of your [hosts](docs/USAGE.md#configuration), and both
 machines need a ubipi version that matches services to Rex servers. The

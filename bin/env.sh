@@ -6,7 +6,7 @@ ubipi_bin=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 export UBIPI_APP_ROOT=$(dirname -- "$ubipi_bin")
 ubipi_marker="$UBIPI_APP_ROOT/.ubipi-install"
 export UBIPI_NVIM_APPNAME=ubipi-nvim
-export UBIPI_TMUX_SESSION=agents
+export UBIPI_TMUX_SESSION=ubipi
 # The channel only labels the build and selects its update source.
 export UBIPI_CHANNEL=nightly
 export UBIPI_INSTALL_MODE=full

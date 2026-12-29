@@ -93,7 +93,7 @@ if [ -e "$demo" ] && [ ! -e "$demo/$marker" ]; then
     printf 'Refusing to replace %s: it was not created by this script. Set SCREENSHOT_ROOT.\n' "$demo" >&2
     exit 1
 fi
-agents=agents
+session=$(source "$app/bin/env.sh" && printf '%s' "$UBIPI_TMUX_SESSION")
 
 # The demo HOME holds the service profile, Pi settings, frontend state and the
 # example directory. Plugin data and caches stay real so Neovim starts offline.
@@ -233,10 +233,10 @@ count=0
 while IFS=$'\t' read -r dir prompt; do
     log "Starting thread in $dir"
     if [ "$count" -eq 0 ]; then
-        pane=$(demo_tmux new-session -d -P -F '#{pane_id}' -s "$agents" -x "$cols" -y "$rows" -n 'New Thread' \
+        pane=$(demo_tmux new-session -d -P -F '#{pane_id}' -s "$session" -x "$cols" -y "$rows" -n 'New Thread' \
             -c "$demo/projects/$dir" "${launcher[@]}" --new)
     else
-        pane=$(demo_tmux new-window -d -P -F '#{pane_id}' -t "=$agents:" -n 'New Thread' \
+        pane=$(demo_tmux new-window -d -P -F '#{pane_id}' -t "=$session:" -n 'New Thread' \
             -c "$demo/projects/$dir" "${launcher[@]}" --new)
     fi
     # Same tab metadata as tmux/scripts/open-agents-window.sh.
