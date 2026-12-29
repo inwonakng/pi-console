@@ -8,5 +8,5 @@ export interface RegisteredHost {
 	remote?: string;
 	root?: string;
 }
-export function localProjectHub(): boolean;
-export function readHostRegistry(includeLocal?: boolean): RegisteredHost[];
+export function localProjectHub(localOrigins?: readonly string[]): boolean;
+export function readHostRegistry(includeLocal?: boolean, localOrigins?: readonly string[]): RegisteredHost[];

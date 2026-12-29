@@ -67,7 +67,10 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
 }
 
 async function update() {
-  const hosts = readHostRegistry(true);
+  const local = await LocalClient.open(defaultRoot()).catch(() => undefined);
+  local?.client.close();
+  const origins = local?.hello.localOrigins;
+  const hosts = readHostRegistry(true, Array.isArray(origins) ? origins : []);
   for (const host of hosts) if (!host.enabled) progress(`${host.alias}: disabled, excluded`);
   const enabled = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
   if (!enabled.length) throw new Error("No enabled hosts");

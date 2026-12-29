@@ -1,4 +1,5 @@
-import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { serviceHosts } from "./local-origins.js";
+import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { identifier } from "./host-commands.js";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
@@ -72,7 +73,7 @@ export class HostLinks {
   refresh(): void {
     if (!this.open) return;
     try {
-      this.registry = readHostRegistry();
+      this.registry = serviceHosts();
       this.registryError = undefined;
     } catch (error) {
       // Invalid configuration must revoke existing connections, not leave stale targets active.

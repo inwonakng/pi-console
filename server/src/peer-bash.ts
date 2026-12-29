@@ -6,6 +6,7 @@ import {
   REMOTE_BASH_CANCEL, REMOTE_BASH_REQUEST, REMOTE_BASH_MAX_OUTPUT, REMOTE_BASH_MAX_LINES,
   remoteBashCommand, remoteBashHost, remoteBashResult, type RemoteBashResult,
 } from "../../pi/extensions/shared/remote-bash-wire.mjs";
+import { localOrigins } from "./local-origins.js";
 import { outboundPeer, peerConnection } from "./peer-trust.js";
 import { object, type PiEvent } from "./pi-records.js";
 
@@ -18,7 +19,7 @@ const TRUST_MS = 750;
 const UUID = /^[a-f0-9-]{36}$/;
 
 const aliasEndpoint = (alias: string): string => {
-  const matches = readHostRegistry(true).filter(entry => entry.alias === alias);
+  const matches = readHostRegistry(true, localOrigins).filter(entry => entry.alias === alias);
   if (matches.length !== 1) throw new Error(matches.length ? "Ambiguous host alias" : "Unknown host alias");
   const entry = matches[0]!;
   if (!entry.enabled || !entry.remote) throw new Error("Host alias is disabled or is not a remote peer");

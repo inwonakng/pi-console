@@ -144,8 +144,6 @@ export type HostOwnerOptions = {
   systemdUnit?: string;
   provider?: string;
   model?: string;
-  /** Own the project definitions, memory and coordinators. */
-  projectHub?: boolean;
   /** Only the network service brokers remote Bash for its ordinary threads. */
   remoteBash?: boolean;
 };
@@ -174,17 +172,13 @@ export class HostOwner {
   private readonly peerBashRuns = new Set<ReturnType<typeof executePeerBash>>();
   readonly projectThreads: ProjectThreadHost;
   private readonly branches: ProjectThreadBranches;
-  private readonly hub?: ProjectHub;
+  private hub?: ProjectHub;
 
   private constructor(private readonly catalog: ThreadCatalog, private readonly options: HostOwnerOptions & { environment: NodeJS.ProcessEnv }, private readonly resources: HostResources,
     private readonly projects: ProjectStore, private readonly projectDatabase: ProjectDatabase) {
     this.branches = new ProjectThreadBranches(join(catalog.root, "workspaces"));
     this.projectThreads = new ProjectThreadHost(new ProjectThreadStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, lookup: (id) => this.lookup(id),
       resume: (id) => this.resume(id), admit: (run) => this.admitThread(run), putAway: (id) => this.putAwayCheck(id), summarize: (request, signal) => this.summarizeThread(request, signal) });
-    if (projects.hub) {
-      this.hub = new ProjectHub(new HubStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, projectThreads: this.projectThreads,
-        lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries() });
-    }
     void catalog.whenFailed.then((error) => {
       for (const thread of this.threads.values()) thread.storageFailed(error);
     });
@@ -205,7 +199,7 @@ export class HostOwner {
       pinned.environment.UBIPI_BUILD_ID = resources.buildId;
       pinned.environment.UBIPI_PROCESS_REGISTRY = catalog.processRegistry;
       pinned.environment.UBIPI_OWNER_EPOCH = catalog.epoch;
-      return new HostOwner(catalog, pinned, resources, await ProjectStore.open(catalog.root, options.projectHub === true), await ProjectDatabase.open(catalog.root));
+      return new HostOwner(catalog, pinned, resources, new ProjectStore(catalog.root), await ProjectDatabase.open(catalog.root));
     } catch (error) { await catalog.close(); throw error; }
   }
 
@@ -285,7 +279,13 @@ export class HostOwner {
   private scheduleTimer?: NodeJS.Timeout;
   private readonly waking = new Set<string>();
 
-  openProjects(): void {
+  // The shared registry can identify the hub only after our TLS listener is live.
+  async openProjects(hub: boolean): Promise<void> {
+    if (hub) {
+      await this.projects.enableHub();
+      this.hub = new ProjectHub(new HubStore(this.projectDatabase), this.projects, this.catalog, { hostId: this.hostId, projectThreads: this.projectThreads,
+        lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries() });
+    }
     this.projectThreads.open();
     this.hub?.open();
     this.scheduleTimer ??= setInterval(() => {

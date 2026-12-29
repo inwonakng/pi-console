@@ -112,14 +112,18 @@ export class ProjectStore {
   private scanFailure?: string;
 
   readonly repositories: ProjectRepositories;
-  private constructor(private readonly root: string, readonly hub: boolean) {
-    this.repositories = new ProjectRepositories(join(dirname(root), "repositories"));
+  private readonly root: string;
+  private isHub = false;
+  get hub(): boolean { return this.isHub; }
+
+  constructor(serviceRoot: string) {
+    this.root = join(serviceRoot, "projects");
+    this.repositories = new ProjectRepositories(join(serviceRoot, "repositories"));
   }
 
-  static async open(serviceRoot: string, hub: boolean): Promise<ProjectStore> {
-    const store = new ProjectStore(join(serviceRoot, "projects"), hub);
-    await store.refresh();
-    return store;
+  enableHub(): Promise<void> {
+    this.isHub = true;
+    return this.refresh();
   }
 
   /** From the last scan. A malformed project is listed with its error. */

@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import { RemoteListener, listenerPort, listenerAddresses, type PeerAccess } from "./remote-transport.js";
 import { BrowserDevices } from "./browser-devices.js";
 import { openPeerIdentity, PeerTrust } from "./peer-trust.js";
+import { discoverLocalOrigins, localOrigins } from "./local-origins.js";
 import { PeerPairing } from "./peer-pairing.js";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -61,8 +62,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const webSettings = settings.server?.webui;
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
-  const projectHub = options.root === defaultRoot() && localProjectHub();
-  const owner = await HostOwner.open({ ...options, projectHub, remoteBash: true });
+  let stopDiscovery: (() => void) | undefined;
+  const owner = await HostOwner.open({ ...options, remoteBash: true });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   const rexHost = new RexHost();
   void rexHost.current();
@@ -214,8 +215,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       const completed = pages.prepare(value);
       return writer.send(value, options).then(() => completed).catch((error: Error) => { disconnect(error, "output_error"); throw error; });
     };
-    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]> } => {
-      return { ...owner.summaries(), ...(!isRemote && { desktopNotifications: desktop.preferences() }) };
+    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]>; localOrigins?: readonly string[] } => {
+      return { ...owner.summaries(), ...(!isRemote && { desktopNotifications: desktop.preferences(), localOrigins }) };
     };
     async function pumpSummaries(feed: NonNullable<typeof summaryFeed>, initial?: HostSummaries): Promise<void> {
       if (summaryFeed !== feed) return;
@@ -278,11 +279,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               ...((!isRemote || access) && browserDevices ? ["browser.pair"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
-              network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
+              network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path, localOrigins } : {}) };
             break;
           case "peer.pair.start":
             exact(p, ["endpoint", "receive"]);
             if (typeof p.receive !== "boolean") throw new CommandError("invalid_command", "Specify send or receive pairing");
+            if (localOrigins.some(origin => peerEndpoint(origin) === peerEndpoint(p.endpoint))) {
+              throw new CommandError("invalid_command", "This endpoint is the local service; no pairing is needed");
+            }
             result = pairing!.start(p.endpoint, p.receive);
             break;
           case "peer.pair.status": exact(p, ["id"]); result = pairing!.status(p.id); break;
@@ -659,6 +663,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   function finish(): void {
     clearTimeout(cleanupTimer);
     serviceDiagnostic("finish");
+    stopDiscovery?.();
     remoteNotifications.stop();
     owner.closeHub();
     webPush?.close();
@@ -695,15 +700,16 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         devices: browserDevices, push: webPush } : undefined,
       { hostId: owner.hostId, available: () => !stopping && !owner.shutdownStarted, run: (command, timeout, signal) => owner.runPeerBash(command, timeout, signal) });
     await remote.listen();
+    if (options.root === defaultRoot()) stopDiscovery = await discoverLocalOrigins(owner.hostId, trust.identity.fingerprint);
+    await owner.openProjects(options.root === defaultRoot() && localProjectHub(localOrigins));
     remoteNotifications.start();
-    owner.openProjects();
     console.log(JSON.stringify({ network: listenerAddresses(port) }));
     serviceDiagnostic("ready");
     startReady();
     cleanupTimer = setTimeout(() => { void cleanup(); }, 30_000);
   } catch (error) {
     serviceDiagnostic("startup_failed", { code: diagnosticCode(error) });
-    startFailed(error); remoteNotifications.stop(); webPush?.close();
+    startFailed(error); stopDiscovery?.(); remoteNotifications.stop(); webPush?.close();
     owner.notifications.off("notification", deliverNotification);
     pairing?.close(); remote?.close(); server.close();
     for (const [socket, diagnostics] of clients) { diagnostics.action("destroy", "service_shutdown"); socket.destroy(); }

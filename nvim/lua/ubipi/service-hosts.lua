@@ -70,7 +70,7 @@ local function normalize(data, for_write)
 	assert(type(data) == "table" and (data.version == nil or data.version == 1) and type(data.hosts) == "table" and vim.islist(data.hosts),
 		"Invalid hosts file: " .. store.path("hosts", "config"))
 	data.version = nil
-	local saved, seen = identities(), {}
+	local saved, seen, hub = identities(), {}, false
 	for i, target in ipairs(data.hosts) do
 		local prefix = "Invalid host entry " .. i .. ": "
 		assert(type(target) == "table", prefix .. "expected a mapping")
@@ -81,10 +81,13 @@ local function normalize(data, for_write)
 		assert(target.enabled == nil or type(target.enabled) == "boolean", prefix .. "enabled must be boolean")
 		assert(target.host_id == nil or type(target.host_id) == "string" and target.host_id ~= "", prefix .. "invalid legacy host_id")
 		target.key = target_key(target)
-		assert(target.hub == nil or target.key == "local" and type(target.hub) == "boolean", prefix .. "hub must be a boolean on the built-in local host only")
+		assert(target.hub == nil or not target.root and type(target.hub) == "boolean", prefix .. "invalid hub setting")
+		assert(not (target.hub and hub), prefix .. "only one host can be the project hub")
+		hub = hub or target.hub
 		assert(not seen[target.key], prefix .. "duplicate endpoint")
 		seen[target.key] = true
 		if not for_write then
+			target.shared = nil
 			target.alias = target.alias and target.alias:match("%S") and target.alias or target.remote or target.root or "localhost"
 		end
 		target.host_id = saved[target.key] or target.host_id
@@ -171,6 +174,10 @@ local function flush_cache(host)
 	host.cache_retry_at = not ok and vim.uv.now() + 1000 or nil
 end
 local function cache(host, result)
+	if host.key == "local" and result.localOrigins and not vim.deep_equal(host.hello.localOrigins, result.localOrigins) then
+		host.hello.localOrigins = result.localOrigins
+		vim.schedule(M.refresh)
+	end
 	local desktop = not host.remote and result.desktopNotifications or nil
 	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
 	host.desktop_notifications = desktop
@@ -370,6 +377,7 @@ local function connect(host)
 				host.pending_identity = nil
 				host.target.host_id = hello.hostId
 				host.attempts, host.retry_at = 0, nil
+				if host.key == "local" then vim.schedule(M.refresh) end
 				local waiters = host.waiters or {}; host.waiters = nil
 				for _, callback in ipairs(waiters) do callback(true) end
 				if host.connection ~= connection then return end
@@ -405,8 +413,19 @@ function M.refresh()
 	local ok, data, saved = pcall(config)
 	if not ok then notify(data); return end
 	local desired = { local_target() }
+	local machine = hosts["local"]
+	local origins = machine and machine.hello and machine.hello.localOrigins or {}
+	local shared
 	for _, target in ipairs(data.hosts) do
-		if target.key == "local" then desired[1] = target else table.insert(desired, target) end
+		if target.key == "local" then desired[1] = target
+		elseif target.remote and target.enabled ~= false and vim.tbl_contains(origins, target.remote) then
+			if not shared or target.hub then shared = target end
+		else table.insert(desired, target) end
+	end
+	if shared then
+		local target = desired[1]
+		target.shared = shared
+		if target.implicit or target.alias == "localhost" then target.alias = shared.alias end
 	end
 	if desired[1].alias == "This machine" then
 		desired[1] = vim.tbl_extend("force", desired[1], { alias = "localhost" })
@@ -422,7 +441,7 @@ function M.refresh()
 		explicit.key = target_key(explicit)
 		local matched, registered = pcall(function()
 			if explicit.remote then peer_endpoint(explicit.remote) end
-			for _, target in ipairs(desired) do
+			for _, target in ipairs(data.hosts) do
 				if same_endpoint(target, explicit) then return target end
 			end
 		end)
@@ -463,7 +482,9 @@ function M.refresh()
 			hosts[target.key] = host
 		end
 		retained[target.key] = true
-		if target.enabled ~= false then connect(host) else stop(host) end
+		-- Wait for the local hello before opening discovery bridges to potential self entries.
+		if target.enabled == false then stop(host)
+		elseif not target.remote or not hosts["local"].connecting or hosts["local"].hello then connect(host) end
 		flush_cache(host)
 	end
 	for key, host in pairs(hosts) do
@@ -1449,7 +1470,10 @@ local function pairing(target)
 		label = host_label(target), remote = target.remote, endpoint = peer_endpoint,
 		local_network = function()
 			local host = hosts["local"]
-			return host and host.connected and host.hello.network or nil
+			if not host or not host.connected then return end
+			local origin = host.hello.localOrigins and host.hello.localOrigins[1]
+			if origin then return { urls = { peer_endpoint(origin) } } end
+			return host.hello.network
 		end,
 		on_paired = function()
 			local host = hosts[target_key(target)]
@@ -1650,19 +1674,14 @@ local function last_restart(host)
 		notify(restart_message(host, receipt))
 	end)
 end
-local function set_hub(enabled)
+local function set_hub(selected, enabled)
 	local label = enabled and "Make project hub" or "Stop being project hub"
 	local prompt = enabled and "Run coordinators here and copy project settings and memory to enabled remote hosts? Choose only one hub."
 		or "Stop running coordinators here? Project files stay on this machine."
 	vim.ui.select({ label, "Cancel" }, { prompt = prompt }, function(choice)
 		if choice ~= label then return end
-		if update(function(data)
-			for _, target in ipairs(data.hosts) do
-				if target.key == "local" then target.hub = enabled or nil; return true end
-			end
-			if enabled then table.insert(data.hosts, { hub = true }) end
-			return true
-		end) then
+		local entry = not selected.hub and selected.shared or selected
+		if update_entry(entry, function(target) target.hub = enabled or nil; return true end) then
 			M.refresh()
 			tell("Restart the local server to apply the project hub setting.")
 		end
@@ -1674,14 +1693,17 @@ function M.picker(on_attach)
 		if host.remote then
 			vim.list_extend(actions, { "Pair host", "Pair browser", "Revoke pairing", "Reset peer identity" })
 		else vim.list_extend(actions, { "Edit / confirm identity", "Pair browser", "Manage paired browsers" }) end
-		if host.key == "local" then table.insert(actions, host.target.hub and "Stop being project hub" or "Make project hub") end
+		if host.key == "local" then
+			local hub = host.target.hub or host.target.shared and host.target.shared.hub
+			table.insert(actions, hub and "Stop being project hub" or "Make project hub")
+		end
 		if on_attach then table.insert(actions, 1, "Attach current frontend") end
 		local selected = host.target
 		vim.ui.select(actions, { prompt = host.alias }, function(action)
 			if action == "Attach current frontend" then
 				with_connected_host(host, on_attach)
 			elseif action == "Connect/retry" then
-				if update_entry(selected, function(entry)
+				if selected.implicit and selected.shared or update_entry(selected, function(entry)
 					if entry.enabled == false and selected.enabled ~= false then return nil, host_changed end
 					entry.enabled = true
 					return true
@@ -1715,12 +1737,13 @@ function M.picker(on_attach)
 				end
 			elseif action == "Restart server" then restart_server(host, false)
 			elseif action == "Last server restart" then last_restart(host)
-			elseif action == "Make project hub" then set_hub(true)
-			elseif action == "Stop being project hub" then set_hub(false)
+			elseif action == "Make project hub" then set_hub(selected, true)
+			elseif action == "Stop being project hub" then set_hub(selected, false)
 			elseif action == "Edit alias" then
 				vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
 					if not alias or vim.trim(alias) == "" or alias:find("%c") then return end
-					if update_entry(selected, function(entry) entry.alias = vim.trim(alias); return true end) then M.refresh() end
+					local target = selected.implicit and selected.shared or selected
+					if update_entry(target, function(entry) entry.alias = vim.trim(alias); return true end) then M.refresh() end
 				end)
 			elseif action == "Edit / confirm identity" then edit(selected)
 			elseif action == "Pair browser" then pair_browser(host)

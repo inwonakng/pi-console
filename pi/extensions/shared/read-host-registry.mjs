@@ -69,25 +69,30 @@ function hostEntries() {
 	let data = { hosts: [] };
 	if (source !== undefined) data = registryDocument(source).toJS();
 	if (!mapping(data) || (data.version !== undefined && data.version !== 1) || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
-	let local;
+	let local, hub;
 	for (const target of data.hosts) {
 		if (!mapping(target)) throw new Error("Invalid host entry");
 		if (target.remote === undefined && target.root === undefined) {
 			if (local) throw new Error("Duplicate local host entry");
-			if (target.hub !== undefined && typeof target.hub !== "boolean") throw new Error("Local host hub must be a boolean");
 			local = target;
-		} else if (target.hub !== undefined) throw new Error("Only the built-in local host can set hub");
+		}
+		if (target.hub !== undefined && (typeof target.hub !== "boolean" || target.root !== undefined)) throw new Error("Invalid host hub setting");
+		if (target.hub) {
+			if (hub) throw new Error("Only one host can be the project hub");
+			hub = target;
+		}
 	}
-	return { hosts: data.hosts, local };
+	return { hosts: data.hosts, local, hub };
 }
 
 /** Server startup needs the local role, not the frontend's saved identity pins. */
-export function localProjectHub() {
-	return hostEntries().local?.hub === true;
+export function localProjectHub(localOrigins = []) {
+	const { local, hub } = hostEntries();
+	return !!hub && (hub === local || localOrigins.includes(hub.remote));
 }
 
 /** Read-only counterpart of frontend-store/service-hosts. Reload on every call. */
-export function readHostRegistry(includeLocal = false) {
+export function readHostRegistry(includeLocal = false, localOrigins = []) {
 	const { hosts, local } = hostEntries();
 	const pinsSource = load(pinsPath(), true);
 	const pins = pinsSource === undefined ? {} : JSON.parse(pinsSource);
@@ -95,9 +100,10 @@ export function readHostRegistry(includeLocal = false) {
 		|| typeof identity !== "string" || !/^[\w-]{1,128}$/.test(identity))) {
 		throw new Error("Invalid saved host identities");
 	}
-	if (includeLocal && !local) hosts.unshift({});
+	const self = hosts.find(target => target.enabled !== false && target.remote && localOrigins.includes(target.remote));
+	if ((includeLocal || self) && !local) hosts.unshift({});
 	const seen = new Set(), remoteIds = new Set();
-	return hosts.map((target) => {
+	const entries = hosts.map((target) => {
 		if (target.remote !== undefined && (typeof target.remote !== "string" || !target.remote.trim())
 			|| target.root !== undefined && (typeof target.root !== "string" || !isAbsolute(target.root) || target.root.includes("\0"))
 			|| target.remote !== undefined && target.root !== undefined
@@ -134,6 +140,12 @@ export function readHostRegistry(includeLocal = false) {
 			root: target.root,
 		};
 	});
+	if (!self) return entries;
+	if (!local?.alias?.trim()) {
+		const machine = entries.find(entry => !entry.remote && !entry.root);
+		machine.alias = self.alias?.trim() ? self.alias : self.remote;
+	}
+	return entries.filter(entry => !entry.enabled || !entry.remote || !localOrigins.includes(entry.remote));
 }
 
 /** Explicit identity replacement only, after the owner has revoked TLS trust. */

@@ -8,7 +8,8 @@ import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { MAX_REQUEST } from "./local-protocol.js";
-import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { serviceHosts } from "./local-origins.js";
+import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { webRelay } from "./web-relay.js";
 import type { WebPushNotifications } from "./web-push.js";
 import { defaultRoot } from "./service-paths.js";
@@ -153,7 +154,7 @@ export class RemoteListener {
           response.writeHead(405, { Allow: "GET", Connection: "close" }); response.end(); return;
         }
         try {
-          const registry = readHostRegistry();
+          const registry = serviceHosts();
           const local = registry.find(host => !host.remote && resolve(host.root ?? defaultRoot()) === resolve(web.serviceRoot));
           const hosts = [{ key: "local", alias: local?.alias ?? "localhost", enabled: true, hostId: web.hostId, stream: "/v1/stream" },
             ...registry.filter((host) => host.remote !== undefined
@@ -236,7 +237,7 @@ export class RemoteListener {
       const browser = web && origin && origin === browserOrigin(request.headers.host) ? web.devices.authorize(request.headers.cookie, origin) : undefined;
       if (web && origin && origin === browserOrigin(request.headers.host) && !browser && (relayKey || request.url === "/v1/stream")) { deny(true); return; }
       if (browser && web && relayKey) {
-        try { target = readHostRegistry().find((host) => host.key === relayKey && host.enabled); }
+        try { target = serviceHosts().find((host) => host.key === relayKey && host.enabled); }
         catch { /* Invalid or inaccessible configuration fails closed. */ }
       }
       if (!(request.url === "/v1/stream" && (peer || browser) || target) || this.peers.size + this.upgrading >= 32) { deny(); return; }

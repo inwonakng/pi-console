@@ -1,5 +1,6 @@
 import { validDesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
-import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { serviceHosts } from "./local-origins.js";
+import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { LocalClient } from "./local-client.js";
 import { identifier } from "./host-commands.js";
 import { object } from "./pi-records.js";
@@ -54,7 +55,7 @@ export class RemoteNotifications {
   private refresh(): void {
     let targets: RegisteredHost[];
     try {
-      targets = readHostRegistry().filter((host) => host.enabled && host.remote);
+      targets = serviceHosts().filter((host) => host.enabled && host.remote);
       this.registryError = undefined;
     } catch (error) {
       // Invalid configuration must revoke existing subscriptions, not leave stale targets active.
