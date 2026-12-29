@@ -142,10 +142,8 @@ export function planSessionDeletion(records: JsonRecord[], deletedIds: Set<strin
 	// Keep it as a detached record if its branch was removed, without restoring any history.
 	const title = records.findLast((record) => record.type === "session_info");
 	if (title && deletedIds.has(recordId(title) ?? "")) kept.push({ ...title, parentId: null });
-	const lastKeptId = recordId(kept[kept.length - 1]!);
-	const desiredLeafId = leafParentId === null || lastKeptId !== leafParentId
-		? appendLeafMarker(kept, leafParentId)
-		: leafParentId;
+	// Always navigate to a marker: selecting a user/custom message would rewind one entry too far.
+	const desiredLeafId = appendLeafMarker(kept, leafParentId);
 	return { records: kept, desiredLeafId };
 }
 

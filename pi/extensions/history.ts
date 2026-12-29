@@ -1,6 +1,6 @@
 import { executionCwd } from "./shared/execution-cwd";
 import { serviceUi } from "./shared/service-ui";
-import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { execFile, spawnSync } from "child_process";
 import { promisify } from "node:util";
@@ -24,7 +24,7 @@ import { HOOKS_OFF } from "./shared/git-sandbox.mjs";
 import { cleanupDeletedHistoryWorktrees, historyWorkspaceDiscardWarning, loadWorkspace, sameSessionFile, workspaceForContext } from "./shared/workspace";
 import { locationForEntry, moveToLocation } from "./shared/workspace-navigation";
 import { collectDeletedIds, locationWorkspaceId, planSessionDeletion, readSessionRecords, readSessionSnapshot, recordId, workspaceIdsRemovedWithSubtree, workspacesRemovedWithSubtree, writeJsonlFile } from "./shared/session-deletion";
-import { hasRunningSubagents, subagentHistoryBlockReason } from "./shared/subagent-state";
+import { subagentHistoryBlockReason, subagentWorkspaceBlockReason } from "./shared/subagent-state";
 import { pathInside, resolveToolPath } from "./shared/paths";
 import { hasPermission } from "./shared/permissions";
 import { registerBashFileChanges, registerCheckpointEnrollment, type SnapshotState } from "./shared/checkpoint-enrollment";
@@ -354,13 +354,8 @@ async function validateCurrentState(root: string, files: FileRecord[]) {
 type HistoryOutcome = { changed: true; status: "applied" | "cleanup_incomplete" };
 async function revertAfter(ctx: ExtensionCommandContext, targetId: string | null, selected: SessionEntry | undefined, isRuntimeActive: () => boolean): Promise<HistoryOutcome | undefined> {
 	assertBashTransitionAllowed();
-	const blocked = subagentHistoryBlockReason();
-	if (blocked) {
-		ctx.ui.notify(blocked, "warning");
-		return;
-	}
-	if (!ctx.isIdle() || hasRunningSubagents()) {
-		ctx.ui.notify("Wait for Pi and its subagents to finish before reverting session history.", "warning");
+	if (!ctx.isIdle()) {
+		ctx.ui.notify("Wait for Pi to finish before reverting session history.", "warning");
 		return;
 	}
 	const sessionFile = ctx.sessionManager.getSessionFile();
@@ -420,6 +415,12 @@ async function revertAfter(ctx: ExtensionCommandContext, targetId: string | null
 			`Rollback workspace ${id} does not belong to this conversation.`);
 		return { workspace, files: restorePlan(rollbackRecords.filter((record) => record.workspaceId === id)) };
 	});
+	const conflict = () => subagentHistoryBlockReason(deletedIds) ?? subagentWorkspaceBlockReason([
+		...discarded.map(workspace => workspace.worktreePath),
+		...rollback.filter(item => item.files.length).map(item => item.workspace.worktreePath),
+	]);
+	const reason = conflict();
+	if (reason) { ctx.ui.notify(reason, "warning"); return; }
 	const validateFiles = async () => {
 		const conflicts: string[] = [];
 		for (const { workspace, files } of rollback) {
@@ -462,7 +463,7 @@ ${files.map(({ path, before, after }) => {
 				saveCursor: false,
 				beforeSwitch: async () => {
 					assertBashTransitionAllowed();
-					assertOk(isRuntimeActive() && ctx.isIdle() && !hasRunningSubagents() && !subagentHistoryBlockReason(),
+					assertOk(isRuntimeActive() && ctx.isIdle() && !conflict(),
 						"Pi or a subagent became busy; revert cancelled.");
 					assertOk(ctx.sessionManager.getSessionFile() === sessionFile && ctx.sessionManager.getLeafId() === sourceLeaf,
 						"Session history changed; select the subtree again.");
@@ -520,6 +521,9 @@ ${files.map(({ path, before, after }) => {
 						assertOk(JSON.stringify(readSessionRecords(sessionFile)) === JSON.stringify(plan.records),
 							"Session changed after the revert commit; refusing to overwrite concurrent entries.");
 						writeJsonlFile(sessionFile, records);
+						const manager = ctx.sessionManager as SessionManager;
+						manager.setSessionFile(sessionFile);
+						if (sourceLeaf) manager.branch(sourceLeaf); else manager.resetLeaf();
 						historyDeleted = false;
 					});
 				} catch (error) {

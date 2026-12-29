@@ -137,7 +137,6 @@ export function validPermissionAttempt(value: unknown): value is PermissionAttem
 /** Audit entries are non-context data, never a source of permission grants. */
 export function registerPermissionHistory(pi: ExtensionAPI): void {
   const close = () => {
-    invalidateAccessAuthority();
     for (const cancel of state.history?.pending ?? []) cancel("Session runtime ended.");
     state.history = undefined;
   };
@@ -160,7 +159,10 @@ export function registerPermissionHistory(pi: ExtensionAPI): void {
   };
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
-  pi.on("session_shutdown", close);
+  pi.on("session_shutdown", () => {
+    invalidateAccessAuthority();
+    close();
+  });
 }
 
 function recordPermission(ctx: ExtensionContext, request: Record<string, unknown>): (state: Decision, choice?: string, reason?: string) => void {
@@ -261,8 +263,8 @@ export function getGrantedScopes(kind: "read" | "write" | "network" | "unix-sock
     .map((grant) => grant.scope);
 }
 
-export function restorePermissionGrants(values: unknown): void {
-  invalidateAccessAuthority();
+export function restorePermissionGrants(values: unknown, reason: "mode" | "runtime" = "runtime"): void {
+  invalidateAccessAuthority(reason);
   sessionGrants.length = 0;
   if (!Array.isArray(values)) return;
   for (const value of values) {

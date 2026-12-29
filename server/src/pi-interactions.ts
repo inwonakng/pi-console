@@ -121,7 +121,13 @@ export class PiInteractions {
   private applyRuntime(status: Record<string, unknown>): void {
     if (typeof status.runtimeId !== "string" || typeof status.sessionId !== "string" || typeof status.cwd !== "string"
       || (status.sessionFile !== undefined && typeof status.sessionFile !== "string")
-      || (status.state !== "started" && status.state !== "stopped")) throw new Error("Invalid Pi runtime status");
+      || (status.state !== "started" && status.state !== "moved" && status.state !== "stopped")) throw new Error("Invalid Pi runtime status");
+    if (status.state === "moved") {
+      if (!this.runtime?.active || this.runtime.id !== status.runtimeId || this.runtime.sessionId !== status.sessionId
+        || this.runtime.sessionFile !== status.sessionFile) throw new Error("Workspace move targets a different Pi runtime");
+      this.runtime.cwd = status.cwd;
+      return;
+    }
     if (status.state === "stopped" && this.runtime?.id !== status.runtimeId) return;
     if (status.state === "started" && this.runtime?.id === status.runtimeId && this.runtime.active) return;
     if (status.state === "stopped" && !this.runtime?.active) return;

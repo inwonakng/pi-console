@@ -1,10 +1,11 @@
-import { executionCwd, withExecutionCwd } from "./execution-cwd";
+import { publishServiceMove } from "./service-ui";
+import { executionCwd, setExecutionCwd, withExecutionCwd } from "./execution-cwd";
 import { join } from "node:path";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import type { ExtensionCommandContext, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { assertManagedResources } from "../../scripts/managed-process.mjs";
 import { assertHistoryWorkspaceAvailable, beginWorkspaceContinuation, clearWorkspaceContinuation, getWorkspaceContinuation, getWorkspaceTransitionError, getPendingWorkspaceId, isWorkspaceFinalized, loadWorkspace, workspaceForContext, setExpectedWorkspaceMissing, setPendingWorkspace, setWorkspaceTransitionError, sameSessionFile, workspaceDisplayState, WORKSPACE_CONTINUATION_STATUS, type WorkspaceRecord } from "./workspace";
-import { hasRunningSubagents, subagentHistoryBlockReason, withSubagentWorkspaceRestore } from "./subagent-state";
+import { hasRunningSubagents, resumeSubagentEvents, subagentHistoryBlockReason, withSubagentWorkspaceRestore } from "./subagent-state";
 import { prepareProjectTrust, projectTrustReady } from "./project-trust";
 import { modelReady, preserveModelForSwitch } from "./model-readiness";
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
@@ -16,7 +17,8 @@ export function workspaceCwdNotice(ctx: ExtensionContext): string {
   const cwd = executionCwd(ctx);
   if (cwd !== ctx.cwd) {
     const record = workspaceForContext(cwd);
-    if (!record) throw new Error("External workspace is unavailable.");
+    if (!record) throw new Error("Workspace is unavailable.");
+    if (!record.externalProject) return `Current working directory: ${JSON.stringify(cwd)}`;
     const file = join(record.worktreePath, "AGENTS.md");
     const instructions = lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "utf8") : "";
     return [`Current working directory: ${JSON.stringify(cwd)}`,
@@ -101,7 +103,7 @@ export async function moveToLocation(
   ctx: ExtensionCommandContext,
   cwd: string,
   leafId: string | null,
-  options: { workspaceId?: string; workspaceLabel?: string; markLocation?: boolean; navigateTo?: string; reload?: boolean; saveCursor?: boolean; restore?: boolean; continueWith?: string; beforeSwitch?: () => void | Promise<void>; onArrival?: (ctx: ExtensionCommandContext) => void | Promise<void> } = {},
+  options: { sendMessage?: ExtensionAPI["sendMessage"]; workspaceId?: string; workspaceLabel?: string; markLocation?: boolean; navigateTo?: string; reload?: boolean; saveCursor?: boolean; restore?: boolean; continueWith?: string; beforeSwitch?: () => void | Promise<void>; onArrival?: (ctx: ExtensionCommandContext) => void | Promise<void> } = {},
 ): Promise<boolean> {
   assertBashTransitionAllowed();
   const file = ctx.sessionManager.getSessionFile();
@@ -109,6 +111,7 @@ export async function moveToLocation(
   const pendingWorkspaceId = getPendingWorkspaceId();
   const previousCwd = executionCwd(ctx);
   const ownsPending = (previousCwd !== cwd || options.reload === true) && !pendingWorkspaceId;
+  const inPlace = !process.env.PI_SPAWN_AGENT && ctx.mode === "rpc" && ctx.cwd === ctx.sessionManager.getHeader()?.cwd;
   const target = workspaceForContext(cwd, file);
   const resourceCwd = target?.externalProject || process.env.PI_SPAWN_EXECUTION_CWD ? ctx.sessionManager.getHeader()?.cwd : cwd;
   if (!resourceCwd) throw new Error("Missing session home directory.");
@@ -123,13 +126,13 @@ export async function moveToLocation(
       rpcUi?.setStatus(WORKSPACE_CONTINUATION_STATUS, undefined);
     }
   };
-  const arrival = async (nextCtx: ExtensionCommandContext, sendMessage?: MoveContext["sendMessage"]) => {
+  const arrival = async (nextCtx: ExtensionCommandContext, sendMessage?: MoveContext["sendMessage"] | ExtensionAPI["sendMessage"]) => {
     currentCtx = nextCtx;
     const manager = nextCtx.sessionManager as SessionManager;
     try {
       // Restore only changes cwd. Replacement startup may append entries, which
       // must stay on the active branch rather than navigating to the old leaf.
-      if (!options.restore) {
+      if (!options.restore && !inPlace) {
         if (options.navigateTo) {
           const result = await nextCtx.navigateTree(options.navigateTo);
           if (result.cancelled) throw new Error("Workspace navigation was cancelled.");
@@ -196,20 +199,50 @@ export async function moveToLocation(
       && (previousCwd !== cwd || ctx.sessionManager.getHeader()?.cwd !== previousCwd)) {
       throw new Error("Changing the workspace cwd requires Pi RPC mode; this Pi host does not forward cwdOverride.");
     }
-    if ((previousCwd !== cwd || options.reload) && hasRunningSubagents()) {
+    if (!inPlace && (previousCwd !== cwd || options.reload) && hasRunningSubagents()) {
       throw new Error("Wait for running subagents before switching workspaces; replacing Pi's runtime would abort them.");
     }
     // Restore preserves history and reloads persisted subagent ownership.
     validateRestore();
-    if ((previousCwd !== cwd || options.reload || options.navigateTo) && !options.restore) {
+    if (!inPlace && (previousCwd !== cwd || options.reload || options.navigateTo) && !options.restore) {
       const blocked = subagentHistoryBlockReason();
       if (blocked) throw new Error(blocked);
     }
     if (!projectTrustReady()) throw new Error("Resolve project trust before switching workspaces");
-    if (previousCwd !== cwd || options.reload) await prepareProjectTrust(ctx, resourceCwd);
+    if (!inPlace && (previousCwd !== cwd || options.reload)) await prepareProjectTrust(ctx, resourceCwd);
     assertBashTransitionAllowed();
     const moved = await withBashTransition(async () => {
       publishWorkspaceState(ctx);
+      if (inPlace) {
+        if (options.navigateTo && (await ctx.navigateTree(options.navigateTo)).cancelled) {
+          if (ownsPending) setPendingWorkspace(undefined);
+          publishWorkspaceState(ctx);
+          return false;
+        }
+        if (options.reload) {
+          const manager = ctx.sessionManager as SessionManager;
+          await options.beforeSwitch?.();
+          manager.setSessionFile(file);
+          if (!leafId || manager.getLeafId() !== leafId) throw new Error("Session changed during deletion.");
+          // Navigation to the current leaf is a no-op. Step back from the new
+          // marker so Pi rebuilds both the model context and active tools.
+          const parent = manager.getEntry(leafId)!.parentId;
+          if (parent) manager.branch(parent); else manager.resetLeaf();
+          if ((await ctx.navigateTree(leafId)).cancelled) {
+            if (ownsPending) setPendingWorkspace(undefined);
+            publishWorkspaceState(ctx);
+            return false;
+          }
+        }
+        if (previousCwd !== cwd) {
+          setExecutionCwd(ctx, cwd);
+          publishServiceMove(ctx);
+          ctx.ui.setStatus("pi-project-trust", JSON.stringify({ state: "ready", cwd, sessionFile: file }));
+        }
+        arrived = true;
+        await arrival(ctx, options.sendMessage);
+        return true;
+      }
       if (previousCwd === cwd && !options.reload) {
         await arrival(ctx);
         return true;
@@ -268,6 +301,7 @@ export async function moveToLocation(
     throw error;
   } finally {
     releaseSelection?.();
+    if (inPlace) resumeSubagentEvents();
     if (ownsPending && getPendingWorkspaceId() === "navigation") setPendingWorkspace(undefined);
   }
 }

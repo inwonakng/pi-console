@@ -11,7 +11,7 @@ type Runtime = {
   id: string;
   manager: ExtensionContext["sessionManager"];
   lifetime: AbortController;
-  publish: (state: "started" | "stopped") => void;
+  publish: (state: "started" | "moved" | "stopped") => void;
 };
 
 // A managed Pi process owns one conversation. Keep this across extension reloads,
@@ -38,13 +38,17 @@ export function startServiceRuntime(ctx: ExtensionContext): void {
   previous?.lifetime.abort();
   const ui = ctx.ui;
   const id = randomUUID();
-  const metadata = { runtimeId: id, sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile(), cwd: executionCwd(ctx) };
+  const metadata = { runtimeId: id, sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile() };
   const runtime: Runtime = {
     id, manager: ctx.sessionManager, lifetime: new AbortController(),
-    publish: (state) => ui.setStatus(SERVICE_RUNTIME_STATUS, JSON.stringify({ ...metadata, state })),
+    publish: (state) => ui.setStatus(SERVICE_RUNTIME_STATUS, JSON.stringify({ ...metadata, cwd: executionCwd(ctx), state })),
   };
   globals[key] = runtime;
   runtime.publish("started");
+}
+
+export function publishServiceMove(ctx: ExtensionContext): void {
+  if (serviceRuntimeId(ctx)) globals[key]!.publish("moved");
 }
 
 export function stopServiceRuntime(): void {

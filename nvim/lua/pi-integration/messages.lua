@@ -439,7 +439,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 	local lines = ctx.transcript.metadata_lines()
 	local metadata = cache and vim.deepcopy(lines)
 	local dependencies = cache and render_dependencies(ctx.state)
-	local items, previews = {}, {}
+	local items, previews, anchors = {}, {}, {}
 	if cache then
 		pi_tool_output.reset(ctx.state)
 		pi_thinking_output.reset(ctx.state)
@@ -459,8 +459,8 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 		local checkpoint = cache.checkpoint
 		if prefix_matches(checkpoint, visible, prefix_end, metadata, dependencies) then
 			local restored = vim.deepcopy({ lines = checkpoint.lines, items = checkpoint.items,
-				previews = checkpoint.previews, state = checkpoint.state })
-			lines, items, previews = restored.lines, restored.items, restored.previews
+				previews = checkpoint.previews, anchors = checkpoint.anchors, state = checkpoint.state })
+			lines, items, previews, anchors = restored.lines, restored.items, restored.previews, restored.anchors
 			for _, field in ipairs(output_state_fields) do ctx.state[field] = restored.state[field] end
 			has_body = checkpoint.has_body
 			last_rendered_kind = checkpoint.last_rendered_kind
@@ -533,7 +533,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			flush_activities()
 			cache.checkpoint = vim.deepcopy({
 				count = prefix_end, metadata = metadata, dependencies = dependencies,
-				lines = lines, items = items, previews = previews, state = output_state,
+				lines = lines, items = items, previews = previews, anchors = anchors, state = output_state,
 				has_body = has_body, last_rendered_kind = last_rendered_kind,
 				assistant_block_open = assistant_block_open,
 			})
@@ -541,6 +541,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			cache.checkpoint.messages = prefix
 		end
 		local message = visible[index]
+		local first_row = #lines + 1
 		local role = message.role or message.type
 		local appended = false
 		local rendered_kind = nil
@@ -668,6 +669,10 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			end
 		end
 		if appended then
+			if message.messageKey and (role == "user" or role == "assistant") then
+				while first_row < #lines and lines[first_row] == "" do first_row = first_row + 1 end
+				anchors[first_row] = message.messageKey
+			end
 			has_body = true
 			last_rendered_kind = rendered_kind
 		end
@@ -682,6 +687,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 		if item.kind == "activity" then activity.place_running_last(ctx.state, item, lines) end
 	end
 	ctx.state.transcript_html_previews = previews
+	ctx.state.transcript_anchors = anchors
 	return lines, items
 end
 
@@ -690,7 +696,10 @@ end
 function M.split_transcript_lines(lines, state)
 	local split, offset, index = {}, 0, 1
 	local previews = state.transcript_html_previews
+	local anchors = state.transcript_anchors
+	state.transcript_anchors = {}
 	for row, line in ipairs(lines) do
+		if anchors[row] then state.transcript_anchors[row + offset] = anchors[row] end
 		local preview = previews[index]
 		if preview and preview.row == row - 1 then
 			preview.row, preview.last = preview.row + offset, preview.last + offset

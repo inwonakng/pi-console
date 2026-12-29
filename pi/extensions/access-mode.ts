@@ -208,7 +208,7 @@ function saveAccessState(pi: ExtensionAPI): void {
   });
 }
 
-function restoreAccessState(ctx: ExtensionContext, restoreGrants = true): void {
+function restoreAccessState(ctx: ExtensionContext, restoreGrants = true, reason: "mode" | "runtime" = "runtime"): void {
   const stored = loadSessionSetting(ctx, ACCESS_SETTING) as PersistedAccessState | undefined;
   const spawnMode = process.env.PI_SIDE_AGENT === "1" ? "ask" : parseAccessMode(process.env.PI_SPAWN_ACCESS_MODE);
   setAccessMode(workerAccessCeiling() ? getAccessMode() : spawnMode ?? parseAccessMode(stored?.mode) ?? readExtensionSettings()["access-mode"]?.default ?? "auto");
@@ -222,7 +222,7 @@ function restoreAccessState(ctx: ExtensionContext, restoreGrants = true): void {
       ? { kind: "write", scope: grant.slice("workspace-files:".length) }
       : { kind: "tool", scope: grant });
   }
-  restorePermissionGrants(!spawnMode && restoreGrants ? stored?.permissions ?? legacy : undefined);
+  restorePermissionGrants(!spawnMode && restoreGrants ? stored?.permissions ?? legacy : undefined, reason);
   setStatus(ctx);
 }
 
@@ -551,7 +551,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_tree", (_event, ctx) => {
-    restoreAccessState(ctx);
+    restoreAccessState(executionContext(ctx), true, "mode");
     void recheckClassifier(ctx);
   });
 

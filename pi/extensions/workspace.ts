@@ -25,7 +25,7 @@ import { projectCanPublish } from "./shared/project-memory";
 import { callId, projectRequest } from "./shared/project-request";
 import { threadRemote, type ProjectThread } from "./shared/thread-branch";
 import { projectTrustReady } from "./shared/project-trust";
-import { hasRunningSubagents, subagentHistoryBlockReason } from "./shared/subagent-state";
+import { hasRunningSubagents, subagentHistoryBlockReason, subagentWorkspaceBlockReason } from "./shared/subagent-state";
 import {
   getIntegrationMode,
   parseIntegrationMode,
@@ -542,6 +542,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           markLocation: true,
           workspaceId: record.id,
           workspaceLabel: record.label,
+          sendMessage: pi.sendMessage,
           continueWith: "Continue the task in the new workspace.",
           onArrival: (nextCtx) => {
             setPendingWorkspace(undefined);
@@ -624,6 +625,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           workspaceId: target.workspace?.id,
           workspaceLabel: target.workspace?.label,
           markLocation: true,
+          sendMessage: pi.sendMessage,
           continueWith: lifecycle === "integrated"
             ? "Report the integration result, then continue any remaining work in the previous location."
             : "Report that the workspace was discarded and continue only if work remains.",
@@ -764,7 +766,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "Temporary probes, scripts, and generated artifacts may be created under $TMPDIR without entering a workspace; keep them outside the repository and remove them when finished.",
       "Call workspace with action=status when the expected workspace is missing, its lifecycle is unclear, or sandboxed git status reports unexpected files. Status inspects the host view after sandbox cleanup; sandbox protection placeholders are not evidence that real files appeared in the checkout.",
       "To preserve newly created ignored files, provide ignoredFiles on action=integrate, with paths relative to the original cwd. They must be ignored in the worktree and absent from the origin. You may also reserve absent paths on the first enter call. Keep these files in the worktree; do not manually copy them into the origin before integration. They are copied outside the Git commit after the ignore rule is applied.",
-      "Join running subagents, or stop them and wait for cleanup, before switching workspaces.",
+      "Switching workspaces leaves workers in their original directories. Resolve dependent workers before integrating or discarding their workspace.",
       "When workspace integration commits are enabled, supply commitMessage describing what changed and why. Leave pushing to the workspace tool; never push separately on your own.",
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before integration, even when integration is pre-authorized. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
       "To remove an accidental local integration commit, use action=undo with its workspace id and a reason from the origin checkout. Undo requires explicit user confirmation even in allowed mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
@@ -818,9 +820,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (params.ignoredFiles !== undefined && action !== "enter" && action !== "integrate") {
         throw new Error("ignoredFiles only applies to action=enter or action=integrate.");
       }
-      if (TRANSITION_ACTIONS.has(action)) {
-        assertTransitionAllowed();
-      }
+      if (action === "enter" || action === "integrate" || action === "discard") assertBashTransitionAllowed();
+      else if (TRANSITION_ACTIONS.has(action)) assertTransitionAllowed();
       if (action === "publish") {
         if (Object.keys(params).some((key) => key !== "action")) throw new Error("action=publish takes no other parameters: it publishes the active task workspace to the thread's own branch.");
         const active = taskForCurrentContext(ctx);
@@ -946,6 +947,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (!selected) {
         throw new Error(`No workspace available for action=${action}.`);
       }
+      const conflict = subagentWorkspaceBlockReason(action === "integrate"
+        ? [selected.worktreePath, selected.destinationRoot] : [selected.worktreePath]);
+      if (conflict) throw new Error(conflict);
       if (action === "integrate") {
         if (selected.kind !== "task") {
           throw new Error("Top-level workspace integration only applies to task workspaces; child workspaces integrate through spawn_control.");
@@ -1205,7 +1209,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   });
   for (const operation of ["workspace.enter", "workspace.integrate", "workspace.discard", "workspace.revert", "workspace.undo"] as const) {
     registerServiceOperation(pi, operation, async (payload, ctx) => {
-      if (!ctx.isIdle() || hasRunningSubagents()) return;
+      if (!ctx.isIdle()) return;
       const action = operation.slice("workspace.".length) as "enter" | "integrate" | "discard" | "revert" | "undo";
       const selected = payload.id ? loadWorkspace(payload.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (payload.id && !selected) return;

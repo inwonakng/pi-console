@@ -29,6 +29,7 @@ import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractio
 import { agentContext, newAssignment, registerTeamProtocol, registerWorkerProtocol, SPAWN_PROTOCOL_TITLE, SPAWN_PERMISSION_CANCEL, SPAWN_PERMISSION_FINISH, SPAWN_AUTHORITY_ACK, WORKER_TOOLS, type Assignment, type AssignmentReport, type WorkerExecution, type WorkerLifetime, type WorkerOperation, type WorkerPermissionOperation, type WorkerPermissionRequest, type WorkerAdmissionOperation, type WorkerWorkspaceOperation } from "./shared/spawn-protocol";
 import { WORKER_REQUEST, teamBoardPath, recordTeamPost } from "./shared/team.mjs";
 import {
+  getPendingWorkspaceId,
   createWorkspace,
   findGitRoot,
   integrateWorkspace,
@@ -1134,7 +1135,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     // Defer past agent_settled: Pi defers custom starts inside that hook, so an
     // idle check there cannot prevent several stale starts from being queued.
     setImmediate(() => {
-      if (retired || compacting || !runtimeContext?.isIdle()) return;
+      if (retired || compacting || getPendingWorkspaceId() || !runtimeContext?.isIdle()) return;
       for (const [key, event] of eventQueue) {
         // Model-tool joins deliver these events in their result. Commands only
         // display a summary, so their events must still wake an idle parent.
@@ -1192,7 +1193,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     unsubscribeAuthority ??= onAccessChanged((reason) => {
       if (retired) return;
       if (reason === "runtime") {
-        // Branch/session replacement still cancels workers, unlike mode changes.
+        // Runtime replacement cancels workers; an in-place branch change resynchronizes authority.
         for (const run of runs.values()) if (!run.settled) stopRun(run, "authority_changed");
         return;
       }
@@ -1223,7 +1224,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     // Only live activity counts as running; cleanup errors and unresolved
     // contributions are reported by historyBlockReason.
     registerSubagentRuntime(owner, () => Array.from(runs.values()).some((run) => !run.settled || run.status === "running" || run.joinRequested), historyBlockReason,
-      () => [...new Set([...runs.values()].filter(ownsWriter).flatMap((run) => run.protectedRoots ?? [run.childCwd]))]);
+      () => [...new Set([...runs.values()].filter(ownsWriter).flatMap((run) => run.protectedRoots ?? [run.childCwd]))], workspaceBlockReason, flushEvents);
     const references = new Map<string, string>();
     for (const entry of ctx.sessionManager.getEntries()) {
       for (const runId of spawnRunIds(entry)) {
@@ -1467,8 +1468,40 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }
   };
 
-  function historyBlockReason(): string | undefined {
+  function workspaceBlockReason(paths: string[]): string | undefined {
+    for (const run of runs.values()) {
+      if (run.settled && !ownsWriter(run) && !run.cleanupError) continue;
+      const roots = [run.childCwd, ...(run.protectedRoots ?? [])].filter(Boolean);
+      if (paths.some(path => roots.some(root => pathInside(path, root) || pathInside(root, path)))) {
+        return `Subagent ${run.id} depends on this workspace. Resolve it before changing its files or removing it.`;
+      }
+    }
+  }
+
+  function historyBlockReason(changedIds?: ReadonlySet<string>): string | undefined {
     const all = Array.from(runs.values());
+    if (changedIds && runtimeContext && !all.some(run => run.cleanupError)) {
+      const protectedRuns = new Set(all.filter(run => !run.settled || run.status === "running" || run.joinRequested
+        || ownsWriter(run) || (!run.joined && !run.cancellationRequested)).map(run => run.id));
+      if (!protectedRuns.size) return;
+      for (const id of changedIds) {
+        const entry = runtimeContext.sessionManager.getEntry(id);
+        if (!entry) return "History changed; refresh the tree before navigating.";
+        const ids = spawnRunIds(entry);
+        if (entry.type === "custom_message" && entry.customType === "team_message") {
+          const from = (entry.details as { from?: string } | undefined)?.from;
+          if (!from) return "Cannot identify the sender of a team message; history was not changed.";
+          ids.push(from);
+        }
+        if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "team") {
+          const to = (entry.message.details as { to?: string } | undefined)?.to;
+          if (to) ids.push(to);
+        }
+        const worker = ids.find(id => protectedRuns.has(id));
+        if (worker) return `Cannot rewind past an interaction with subagent ${worker}.`;
+      }
+      return;
+    }
     if (all.some((run) => run.cleanupError)) {
       return "Subagent cleanup is unresolved. Inspect its cleanup error before changing history. Open <leader>cS to manage it.";
     }
@@ -1490,7 +1523,22 @@ export default function spawnExtension(pi: ExtensionAPI) {
     ctx.ui.notify(reason, "warning");
     return { cancel: true };
   };
-  pi.on("session_before_tree", blockHistoryChange);
+  pi.on("session_before_tree", (event, ctx) => {
+    const manager = ctx.sessionManager;
+    const entry = manager.getEntry(event.preparation.targetId);
+    if (!entry) return { cancel: true };
+    const target = entry.type === "custom_message" || (entry.type === "message" && entry.message.role === "user")
+      ? entry.parentId : entry.id;
+    const changed = new Set(manager.getBranch().map(e => e.id));
+    for (const next of target ? manager.getBranch(target) : []) {
+      if (!changed.delete(next.id)) changed.add(next.id);
+    }
+    const reason = historyBlockReason(changed);
+    if (reason) {
+      ctx.ui.notify(reason, "warning");
+      return { cancel: true };
+    }
+  });
   pi.on("session_before_fork", blockHistoryChange);
 
   pi.on("session_before_switch", async (event, ctx) => {
@@ -2249,7 +2297,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const writer = [...runs.values()].find(run => run !== self && ownsWriter(run));
     if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
     if (self && ownsWriter(self)) return;
-    const cwd = executionCwd(ctx);
+    const cwd = self?.childCwd ?? executionCwd(ctx);
     if (!findGitRoot(cwd)) {
       throw new Error("Writing subagents require a Git repository. Use read-only subagents; the parent applies edits directly.");
     }

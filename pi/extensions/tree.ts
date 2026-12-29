@@ -14,7 +14,7 @@ import {
 	setExpectedWorkspaceMissing,
 	type WorkspaceRecord,
 } from "./shared/workspace";
-import { hasRunningSubagents, subagentHistoryBlockReason } from "./shared/subagent-state";
+import { subagentHistoryBlockReason, subagentWorkspaceBlockReason } from "./shared/subagent-state";
 import { assertBashTransitionAllowed, withBashTransition } from "./shared/bash-jobs";
 
 function parseArgs(args: string) {
@@ -111,11 +111,6 @@ export default function treeExtension(pi: ExtensionAPI) {
 				return;
 			}
 
-			const blocked = subagentHistoryBlockReason();
-			if (blocked) {
-				ctx.ui.notify(blocked, "warning");
-				return;
-			}
 			const entry = ctx.sessionManager.getEntry(entryId);
 			if (!entry) {
 				ctx.ui.notify(`Unknown tree entry: ${entryId}`, "error");
@@ -167,13 +162,8 @@ export default function treeExtension(pi: ExtensionAPI) {
 				ctx.ui.notify("Usage: /pi-tree-delete <entry-id> [--yes]", "error");
 				return;
 			}
-			const blocked = subagentHistoryBlockReason();
-			if (blocked) {
-				ctx.ui.notify(blocked, "warning");
-				return;
-			}
-			if (!ctx.isIdle() || hasRunningSubagents()) {
-				ctx.ui.notify("Wait for Pi and its subagents to finish before deleting session history.", "warning");
+			if (!ctx.isIdle()) {
+				ctx.ui.notify("Wait for Pi to finish before deleting session history.", "warning");
 				return;
 			}
 
@@ -201,7 +191,7 @@ export default function treeExtension(pi: ExtensionAPI) {
 			if (mode === undoOption) {
 				return revertSubtree(ctx, entryId, () => runtimeActive);
 			}
-			if (!runtimeActive || !ctx.isIdle() || hasRunningSubagents() || subagentHistoryBlockReason()) {
+			if (!runtimeActive || !ctx.isIdle()) {
 				ctx.ui.notify("Session activity changed; select the subtree again.", "warning");
 				return;
 			}
@@ -255,7 +245,11 @@ export default function treeExtension(pi: ExtensionAPI) {
 		removedWorkspaces: WorkspaceRecord[];
 	}): Promise<OperationData | undefined> => {
 			assertBashTransitionAllowed();
-			const stillCurrent = () => runtimeActive && ctx.isIdle() && !hasRunningSubagents() && !subagentHistoryBlockReason()
+			const conflict = () => subagentHistoryBlockReason(removedIds)
+				?? subagentWorkspaceBlockReason(removedWorkspaces.map(workspace => workspace.worktreePath));
+			const reason = conflict();
+			if (reason) { ctx.ui.notify(reason, "warning"); return; }
+			const stillCurrent = () => runtimeActive && ctx.isIdle() && !conflict()
 				&& ctx.sessionManager.getSessionFile() === sessionFile && ctx.sessionManager.getLeafId() === selectionLeafId
 				&& readFileSync(sessionFile, "utf8") === contents;
 			if (!stillCurrent()) {
@@ -273,6 +267,9 @@ export default function treeExtension(pi: ExtensionAPI) {
 							throw new Error("Session changed after deletion; refusing to overwrite concurrent history.");
 						}
 						writeJsonlFile(sessionFile, records);
+						const manager = ctx.sessionManager as SessionManager;
+						manager.setSessionFile(sessionFile);
+						if (selectionLeafId) manager.branch(selectionLeafId); else manager.resetLeaf();
 						committed = false;
 					});
 				};
@@ -319,9 +316,8 @@ export default function treeExtension(pi: ExtensionAPI) {
 	};
 	registerServiceOperation(pi, "history.prune", async (_, ctx) => {
 		assertBashTransitionAllowed();
-		const blocked = subagentHistoryBlockReason();
-		if (blocked || !ctx.isIdle() || hasRunningSubagents()) {
-			ctx.ui.notify(blocked ?? "Wait for Pi and its subagents to finish before deleting session history.", "warning");
+		if (!ctx.isIdle()) {
+			ctx.ui.notify("Wait for Pi to finish before deleting session history.", "warning");
 			return;
 		}
 		const sessionFile = ctx.sessionManager.getSessionFile();

@@ -419,13 +419,21 @@ end
 -- Neovim's fuzzy matcher returns character offsets; extmarks need byte offsets.
 function M.match_positions(text, query)
 	if query == "" or text == "" then return {} end
+	local literal, start = unpack(vim.fn.matchstrpos(text, [[\c\V]] .. vim.fn.escape(query, [[\]])))
+	if start >= 0 then
+		local positions = {}
+		for i = 0, vim.fn.strchars(literal) - 1 do
+			positions[#positions + 1] = start + vim.fn.byteidxcomp(literal, i)
+		end
+		return positions, math.huge
+	end
 	local result = vim.fn.matchfuzzypos({ text }, query)
 	local positions = {}
 	for _, char in ipairs(result[2][1] or {}) do
 		table.insert(positions, vim.fn.byteidx(text, char))
 	end
 	table.sort(positions)
-	return positions
+	return positions, result[3][1]
 end
 
 function M.node_title(node)

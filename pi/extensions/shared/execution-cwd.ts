@@ -17,6 +17,11 @@ export function executionCwd(ctx: ExtensionContext): string {
   return state.directories.get(manager) ?? (process.env.PI_SPAWN_AGENT && process.env.PI_SPAWN_EXECUTION_CWD || ctx.cwd);
 }
 
+/** Only the execution directory moves; project resources stay bound to the session home. */
+export function setExecutionCwd(ctx: ExtensionContext, cwd: string): void {
+  state.directories.set(ctx.sessionManager, cwd);
+}
+
 export function executionContext<T extends ExtensionContext>(ctx: T): T {
   const cwd = executionCwd(ctx);
   return cwd === ctx.cwd ? ctx : { ...ctx, cwd };

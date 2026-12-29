@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { messageKey } from "../../scripts/permission-history.mjs";
 import { serviceManaged, serviceRuntimeId } from "./service-ui";
 
 // Keep the private wire contract in step with server/src/session-history.ts.
@@ -36,9 +37,9 @@ export function treeEntry(entry: SessionEntry): Record<string, unknown> {
   switch (entry.type) {
     case "message": {
       const message = entry.message;
-      if (message.role === "assistant") return { ...base, message: { role: message.role, stopReason: message.stopReason,
+      if (message.role === "assistant") return { ...base, messageKey: messageKey(message), message: { role: message.role, stopReason: message.stopReason,
         content: assistantContent(message.content) } };
-      if (message.role === "user") return { ...base, message: { role: message.role, content: displayText(message.content) } };
+      if (message.role === "user") return { ...base, messageKey: messageKey(message), message: { role: message.role, content: displayText(message.content) } };
       if (message.role === "toolResult") return { ...base, message: { role: message.role, toolName: message.toolName } };
       return { ...base, message: { role: message.role } };
     }

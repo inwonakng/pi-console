@@ -3310,7 +3310,10 @@ export class OwnedSession {
     if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "pi-console-runtime") {
       const runtime = this.worker?.interactionRuntime();
       if (!runtime?.active) this.retain({ type: "runtime_ended", preserveContinuation: true });
-      else if (previousRevision !== this.runtimeRevision) {
+      else if (JSON.parse(event.statusText!).state === "moved") {
+        // Invalidate requests targeting the old directory without retiring worker dialogs.
+        this.runtimeRevision++;
+      } else if (previousRevision !== this.runtimeRevision) {
         // Preserve statuses already published during extension binding. Pi binds
         // extensions before subscribing to the new runtime's session events.
         this.retain({ type: "invalidate_history" });

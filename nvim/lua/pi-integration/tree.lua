@@ -154,22 +154,16 @@ local function build_tree(ctx)
 	end
 	local query = ctx.state.tree_search_query or ""
 	local included = {}
-	local matches = {}
+	local matches, scores = {}, {}
 	for _, node in ipairs(model.nodes) do
 		local in_scope = ctx.state.tree_scope ~= "branch" or active_ids[node.start_id]
 		if in_scope and tree_model.node_visible(node, ctx.state.tree_filter_mode) then
 			if query == "" then
 				included[node] = true
 			elseif node.kind == "user" or node.kind == "assistant" then
-				local positions = tree_model.match_positions(node_text(ctx, node), query)
+				local positions, score = tree_model.match_positions(node_text(ctx, node), query)
 				if #positions > 0 then
-					matches[node] = positions
-					local ancestor = node
-					while ancestor and not included[ancestor] do
-						included[ancestor] = true
-						ancestor = ancestor.parent
-						checkpoint(ctx)
-					end
+					matches[node], scores[node], included[node] = positions, score, true
 				end
 			end
 		end
@@ -189,7 +183,7 @@ local function build_tree(ctx)
 				transition = node.transition,
 				model_node = node,
 				match_positions = matches[node],
-				search_context = query ~= "" and not matches[node],
+				order = #visible + 1,
 				children = {},
 			}
 			visible_by_node[node] = view
@@ -198,6 +192,15 @@ local function build_tree(ctx)
 		checkpoint(ctx)
 	end
 
+	if query ~= "" then
+		table.sort(visible, function(a, b)
+			local left, right = scores[a.model_node], scores[b.model_node]
+			if left == right then return a.order > b.order end
+			return left > right
+		end)
+		local leaf = tree_model.node_for_record(model, requested_leaf)
+		return visible, leaf and leaf.target_id, visible[1] and visible[1].target_id
+	end
 	local roots = {}
 	for _, node in ipairs(visible) do
 		local parent = node.model_node.parent
@@ -307,7 +310,7 @@ local function render_node_line(ctx, node, leaf_id, lines, line_nodes, highlight
 	local workspace_group = workspace_data and workspace_highlight(ctx, workspace_data)
 	local source = node.model_node
 	local cache_key = not node.match_positions and table.concat({ tostring(max_width), line_prefix,
-		tostring(current), workspace_group or "", tostring(node.search_context) }, "\0")
+		tostring(current), workspace_group or "" }, "\0")
 	if cache_key and source.row and source.row.key == cache_key then
 		lines[#lines + 1] = source.row.label
 		line_nodes[#lines] = node
@@ -347,9 +350,6 @@ local function render_node_line(ctx, node, leaf_id, lines, line_nodes, highlight
 				hl_group = workspace_group,
 			})
 		end
-	end
-	if node.search_context then
-		highlights = { { start_col = 0, end_col = #label, hl_group = "Comment" } }
 	end
 	highlights_by_line[#lines] = highlights
 	if cache_key then source.row = { key = cache_key, label = label, highlights = highlights } end
@@ -810,8 +810,7 @@ local function search_turns(ctx)
 		local position = selected_tree_position(ctx)
 		state.tree_search_query = query
 		refresh_tree_in_place(ctx, position, function()
-			local selected = current_node(ctx)
-			if query ~= "" and #state.tree_match_rows > 0 and not (selected and selected.match_positions) then
+			if query ~= "" and #state.tree_match_rows > 0 then
 				vim.api.nvim_win_set_cursor(state.tree_win, { state.tree_match_rows[1], 0 })
 				update_preview(ctx)
 			end
@@ -951,6 +950,18 @@ local function show_tree(ctx, position, reuse)
 	vim.api.nvim_set_option_value("cursorline", false, { win = state.tree_preview_win })
 	list_cursor.attach(state.tree_buf)
 	list_cursor.attach(state.tree_preview_buf)
+	if position and position.message_key then
+		local raw = state.tree_model.raw_by_id[state.tree_leaf_id]
+		while raw do
+			if raw.record.messageKey == position.message_key then
+				local node = tree_model.node_for_record(state.tree_model, raw.record.id)
+				if node and find_tree_line_by_id(ctx, node.target_id) then focus_id = node.target_id end
+				break
+			end
+			raw = raw.parent
+		end
+		position = nil
+	end
 	restore_tree_view(ctx, position or { entry_id = focus_id, row = state.tree_match_rows[1] })
 	update_preview(ctx)
 	floats.close_on_win_leave(state.tree_buf, function()
@@ -1063,6 +1074,21 @@ function M.show(ctx, position)
 	if win_valid(state.tree_win) then
 		position = position or selected_tree_position(ctx)
 		position.view = position.view or save_tree_view(ctx)
+	elseif not position then
+		local win = state.transcript_win
+		if vim.api.nvim_get_current_buf() == state.transcript_buf then win = vim.api.nvim_get_current_win() end
+		if win_valid(win) and vim.api.nvim_win_get_buf(win) == state.transcript_buf then
+			local row = vim.api.nvim_win_call(win, function()
+				return vim.fn.line("w$")
+			end)
+			if win == vim.api.nvim_get_current_win() then row = vim.api.nvim_win_get_cursor(win)[1] end
+			local anchors = state.transcript_anchors or {}
+			while row > 0 and not anchors[row] do row = row - 1 end
+			if anchors[row] then
+				state.tree_search_query = ""
+				position = { message_key = anchors[row] }
+			end
+		end
 	end
 	cancel_work(ctx)
 	state.tree_request = (state.tree_request or 0) + 1

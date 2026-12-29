@@ -5,7 +5,9 @@ import { assertBashMutationAllowed } from "./bash-jobs";
 type SubagentRuntime = {
   owner: symbol;
   hasRunning: () => boolean;
-  historyBlockReason: () => string | undefined;
+  historyBlockReason: (changedIds?: ReadonlySet<string>) => string | undefined;
+  workspaceBlockReason?: (paths: string[]) => string | undefined;
+  flush?: () => void;
   protectedRoots: () => string[];
 };
 
@@ -13,8 +15,9 @@ const STATE_KEY = Symbol.for("pi.agent.extensions.subagent-state");
 const globalState = globalThis as typeof globalThis & Record<symbol, SubagentRuntime | undefined>;
 
 // Entrypoints are evaluated independently by Pi's cache-disabled loader.
-export function registerSubagentRuntime(owner: symbol, hasRunning: () => boolean, historyBlockReason: () => string | undefined, protectedRoots: () => string[]): void {
-  globalState[STATE_KEY] = { owner, hasRunning, historyBlockReason, protectedRoots };
+export function registerSubagentRuntime(owner: symbol, hasRunning: () => boolean, historyBlockReason: SubagentRuntime["historyBlockReason"],
+  protectedRoots: () => string[], workspaceBlockReason?: SubagentRuntime["workspaceBlockReason"], flush?: () => void): void {
+  globalState[STATE_KEY] = { owner, hasRunning, historyBlockReason, protectedRoots, workspaceBlockReason, flush };
 }
 
 export function retireSubagentRuntime(owner: symbol): boolean {
@@ -45,8 +48,16 @@ export function isSubagentWorkspaceRestore(sessionFile: string | undefined, leaf
   return !!scope?.active && scope.sessionFile === sessionFile && scope.leafId === leafId;
 }
 
-export function subagentHistoryBlockReason(): string | undefined {
-  return globalState[STATE_KEY]?.historyBlockReason();
+export function subagentHistoryBlockReason(changedIds?: ReadonlySet<string>): string | undefined {
+  return globalState[STATE_KEY]?.historyBlockReason(changedIds);
+}
+
+export function subagentWorkspaceBlockReason(paths: string[]): string | undefined {
+  return globalState[STATE_KEY]?.workspaceBlockReason?.(paths);
+}
+
+export function resumeSubagentEvents(): void {
+  globalState[STATE_KEY]?.flush?.();
 }
 
 const HISTORY_CLEANUP_KEY = Symbol.for("pi.agent.extensions.history-workspace-cleanup");
