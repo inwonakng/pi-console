@@ -152,7 +152,7 @@ async function managePeer(action: string, client: LocalClient, endpoint: string)
     let status = await client.request("peer.pair.start", { endpoint, receive });
     if (!object(status) || typeof status.id !== "string") throw new Error("Invalid pairing response");
     id = status.id;
-    console.error(receive ? `Waiting for the other host to start pairing with ${endpoint} selected here.` : `Connecting to ${endpoint} for pairing.`);
+    console.error(receive ? `Waiting for ${endpoint} to start pairing...` : `Connecting to ${endpoint} for pairing...`);
     let confirmed = false;
     for (;;) {
       if (!object(status) || !Number.isFinite(status.expiresAt)) throw new Error("Invalid pairing response");
@@ -161,11 +161,18 @@ async function managePeer(action: string, client: LocalClient, endpoint: string)
       if (status.state === "compare" && !confirmed) {
         const remaining = Number(status.expiresAt) - Date.now();
         if (remaining <= 0) throw new Error("Pairing expired");
-        console.error(`Pairing code: ${status.code}. Paired hosts can run commands as this user and approve browsers. Confirm only if both machines show the same code.`);
-        const code = await prompt.question("Type the matching code (or press Enter to cancel): ", { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]) });
-        if (!code) return;
-        status = await client.request("peer.pair.confirm", { id, code });
+        console.error("Paired hosts can run commands as this user and approve browsers.");
+        console.error(`Verification code: ${status.code}`);
+        console.error("Confirm on both machines only if the codes match.");
+        const answer = await prompt.question(`Does this code match the one on ${endpoint}? [y/N]: `, {
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]),
+        });
+        if (!/^y(es)?$/i.test(answer.trim())) { console.error("Pairing cancelled."); return; }
+        status = await client.request("peer.pair.confirm", { id, code: status.code });
         confirmed = true;
+        if (object(status) && status.state === "confirmed") {
+          console.error(`Confirmed locally. Waiting for ${endpoint} to confirm...`);
+        }
       } else {
         await delay(400, undefined, { signal: abort.signal });
         status = await client.request("peer.pair.status", { id });

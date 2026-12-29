@@ -45,6 +45,7 @@ function M.open(opts)
 	local function render()
 		if dismissed then return end
 		local lines = { "Pair with " .. opts.label, "" }
+		if code then vim.list_extend(lines, { "Verification code: " .. code, "" }) end
 		if message ~= "" then
 			vim.list_extend(lines, vim.split(message, "\n", { plain = true }))
 			table.insert(lines, "")
@@ -59,9 +60,10 @@ function M.open(opts)
 			})
 		elseif phase == "compare" then
 			vim.list_extend(lines, {
-				"Pairing code: " .. code, "",
-				"Compare with the other machine before confirming on both. A paired host can run commands as your user and approve browsers.", "",
-				"[gY] Confirm with the code from the other machine",
+				"A paired host can run commands as your user and approve browsers.",
+				"Confirm on both machines only if the codes match.", "",
+				"Does this code match the one on the other machine?",
+				"[y] Yes, pair   [n] No, cancel",
 			})
 		end
 		vim.bo[buf].modifiable = true
@@ -127,9 +129,9 @@ function M.open(opts)
 			opts.on_paired()
 			return
 		elseif result.state == "compare" then
-			view("compare", phase == "compare" and message or "", result.code)
+			view("compare", "", result.code)
 		elseif result.state == "confirmed" then
-			view("confirmed", "Waiting for confirmation on the other machine...")
+			view("confirmed", "Confirmed locally. Waiting for " .. opts.label .. " to confirm...", code)
 		else
 			view("waiting", receive and "Ready to receive pairing. Start pairing on the other machine."
 				or "Waiting for a code. Set the other machine to Receive pairing first.")
@@ -185,18 +187,16 @@ function M.open(opts)
 		vim.fn.setreg('"', text, "v")
 		vim.fn.setreg("+", text, "v")
 	end)
-	map("gY", "Confirm host pairing with matching code", function()
+	map("y", "Confirm that the host pairing codes match", function()
 		if phase ~= "compare" then return end
-		local opened, shown = connection, code
-		local ok, entered = pcall(vim.fn.inputsecret, "Code from the other machine (Enter to go back): ")
-		if not ok or entered == "" or dismissed or opened ~= connection or phase ~= "compare" then return end
-		if entered ~= shown then view("compare", "Codes differ. Cancel or check the code on the other machine.", shown); return end
-		view("confirming", "Confirming matching code...")
-		opened.request("peer.pair.confirm", { id = attempt, code = entered }, function(success, reply)
+		local opened = connection
+		view("confirming", "Confirming pairing...", code)
+		opened.request("peer.pair.confirm", { id = attempt, code = code }, function(success, reply)
 			if not dismissed then status(opened, success, reply) end
 		end, true)
 	end)
 	local function close() vim.api.nvim_win_close(win, true) end
+	map("n", "Decline pairing", function() if phase == "compare" then close() end end)
 	map("q", "Cancel pairing", close)
 	map("<Esc>", "Cancel pairing", close)
 	render()
