@@ -21,5 +21,6 @@ scripts/                installer, uninstaller and release scripts
 
 ## Rules
 
+- Before starting each temporary ubipi instance for testing, give it an isolated `HOME`, set `XDG_CONFIG_HOME` to that home's `.config` directory, and disable desktop notifications with `notifications: { default: disabled }` in `$XDG_CONFIG_HOME/ubipi/config.yaml`.
 - No superfluous items in the transcript. things like compaction, empty thread and error messages are fine. but statuses or other things should not be injected into the transcript. if you are not sure, ask.
 - Do not overengineer. if you think something will really be an issue in the future, bring it up to the user and explain what you are trying to solve. sometimes doing that itself can also help you realize you are overdoing it. 
