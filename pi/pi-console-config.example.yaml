@@ -31,8 +31,9 @@ workspace:
   auto-commit: false
 
 access-mode:
-  # readonly | ask | edit | auto | full (auto needs auto-permission below)
-  default: ask
+  # readonly | ask | edit | auto | full
+  # auto needs auto-permission below; without it, sessions fall back to edit.
+  default: auto
   # Defaults: all reads (including credentials), and writes under /tmp.
   # These lists add to workspace/system reads and mode-specific writes.
   # Use read-paths: [] to restrict reads, or write-paths: [] to remove /tmp.

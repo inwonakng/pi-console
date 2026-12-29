@@ -628,7 +628,7 @@ notifications:
 integration-mode:
   default: ask
 access-mode:
-  default: ask
+  default: auto
   read-paths: ["/"]
   write-paths: ["/tmp"]
   macos-denial-monitor: false
@@ -712,9 +712,9 @@ The shell also inherits its normal environment. Choose a mode with `<leader>A`.
 | Mode | File access | Shell network access |
 |---|---|---|
 | `readonly` | Configured reads; writes only to scratch space | Denied |
-| `ask` (default) | Configured reads/writes and scratch space; approval for additional access | Approval required |
+| `ask` | Configured reads/writes and scratch space; approval for additional access | Approval required |
 | `edit` | Same as `ask`, plus workspace writes | Approval required |
-| `auto` | Same as `edit`; a classifier model reviews requests for additional access | Classifier review |
+| `auto` (default) | Same as `edit`; a classifier model reviews requests for additional access | Classifier review |
 | `full` | Unrestricted host-user access | Unrestricted |
 
 Existing grants can also allow access. In `readonly`, grants and configured write
@@ -766,7 +766,9 @@ auto-permission:
 With a classifier configured, `auto` takes effect immediately. Pi checks the
 classifier in the background when you enter `auto`, switch providers, or reopen
 an `auto` conversation. If the check fails, Pi notifies you and switches to
-`edit` for manual approval. `<leader>a` skips `auto` when the current provider
+`edit` for manual approval. Because `auto` is the default, new sessions without a
+working classifier also end up in `edit`; set `access-mode.default: ask` to approve
+workspace writes too. `<leader>a` skips `auto` when the current provider
 has no available classifier model.
 
 Subagents do not use `auto` themselves. In an `auto` conversation, the classifier

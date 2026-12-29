@@ -291,8 +291,10 @@ host and cwd flags; only the reported `--resume` UUID updates.
 ## Permissions and configuration
 
 **By default, the agent can read all files your user can read, including
-credentials and private files.** The default `ask` mode requests approval for
-writes outside configured paths and for shell network access.
+credentials and private files.** In the default `auto` mode, it
+can also write to the workspace, and a classifier model reviews writes outside
+configured paths and shell network access. Without a [configured
+classifier](docs/USAGE.md#auto-mode), sessions switch to `edit` and ask you instead.
 
 Project trust controls whether Pi loads a project's configuration and executable
 resources; it does not restrict file access. Credentials, settings, and history

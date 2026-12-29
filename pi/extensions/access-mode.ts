@@ -211,7 +211,7 @@ function saveAccessState(pi: ExtensionAPI): void {
 function restoreAccessState(ctx: ExtensionContext, restoreGrants = true): void {
   const stored = loadSessionSetting(ctx, ACCESS_SETTING) as PersistedAccessState | undefined;
   const spawnMode = process.env.PI_SIDE_AGENT === "1" ? "ask" : parseAccessMode(process.env.PI_SPAWN_ACCESS_MODE);
-  setAccessMode(workerAccessCeiling() ? getAccessMode() : spawnMode ?? parseAccessMode(stored?.mode) ?? readExtensionSettings()["access-mode"]?.default ?? "ask");
+  setAccessMode(workerAccessCeiling() ? getAccessMode() : spawnMode ?? parseAccessMode(stored?.mode) ?? readExtensionSettings()["access-mode"]?.default ?? "auto");
   const legacy: Permission[] = [];
   for (const path of Array.isArray(stored?.readPaths) ? stored.readPaths : []) {
     if (typeof path === "string" && path.startsWith("/")) legacy.push({ kind: "read", scope: path });

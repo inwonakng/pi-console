@@ -35,7 +35,7 @@ export default function hostOptions(pi: ExtensionAPI): void {
         models: models.map(model => ({ provider: model.provider, id: model.id,
           contextWindow: model.contextWindow, thinkingLevels: getSupportedThinkingLevels(model) })),
         defaults: {
-          accessMode: settings["access-mode"]?.default ?? "ask",
+          accessMode: settings["access-mode"]?.default ?? "auto",
           integrationMode: settings["integration-mode"]?.default ?? "ask",
           ...(model && !modelStatus ? { model: { provider: model.provider, id: model.id },
             thinkingLevel: pi.getThinkingLevel(), contextWindow: model.contextWindow } : { modelStatus }),

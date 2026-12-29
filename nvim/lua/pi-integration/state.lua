@@ -38,7 +38,7 @@ function M.new()
 		pending_ui_requests = {},
 		active_ui_request_id = nil,
 		activity_spinner_tick = 1,
-		access_mode = "ask",
+		access_mode = "auto",
 		integration_mode = "ask",
 		workspace = {},
 		session_name = nil,
