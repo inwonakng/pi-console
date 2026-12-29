@@ -4,12 +4,13 @@
 
 # pi-console
 
-A Neovim frontend for the [Pi coding agent](https://pi.dev). Write prompts and
-read responses in Neovim, with optional tmux popups and an overview for managing
-multiple conversations.
+pi-console is a self-hosted environment for running and coordinating agents
+powered by [Pi](https://pi.dev) across your machines. Start a task in Neovim,
+close the editor while the agent works, and pick up the same session in a
+browser on your phone.
 
-It uses your existing Pi credentials, settings, and history, and keeps its
-Neovim configuration separate from your regular editor.
+pi-console uses your existing Pi credentials, settings, and history. Its Neovim
+configuration stays separate from your regular editor.
 
 This is a work in progress that I use daily and share as inspiration for similar
 setups. Future maintenance and support are not guaranteed.
@@ -21,13 +22,14 @@ setups. Future maintenance and support are not guaranteed.
 - Edit Markdown prompts and search transcripts with Neovim controls.
 - Resume conversations from a history picker, or branch from an earlier message.
 - Track multiple conversations in a tmux popup, overview, or sidebar.
-- Keep related sessions together in projects. Each has a coordinator that starts threads on
-  your hosts, reads their reports and remembers decisions.
+- Group sessions by project. Each project's coordinator can start threads on
+  paired machines, read their reports, and remember decisions across sessions.
+- Delegate tasks to subagents in isolated Git worktrees and review their
+  changes before integrating them.
 - Open tool output, reasoning traces, and subagent transcripts when needed.
 - View static diagrams and UI mockups in assistant responses, with HTML source on demand.
-- Review permissions and changes before approving them.
-- Supports multi-device setup, allowing for attaching/detaching to sessions on different devices.
-- PWA compatible web UI for simplified experience.
+- Run commands in a sandbox and review requests for broader access.
+- Install the web app on your phone to monitor sessions and get push notifications.
 
 ## Screenshots
 
