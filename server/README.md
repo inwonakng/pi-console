@@ -628,9 +628,8 @@ it after a role change. A separate `--root` profile does not inherit the role. T
 `enabled` flag controls frontend connections independently of the service role.
 
 ```yaml
-hosts:
-  - alias: desktop
-    hub: true
+- alias: desktop
+  hub: true
 ```
 
 Other hosts list this machine as an ordinary remote. Only the hosts file needs to differ

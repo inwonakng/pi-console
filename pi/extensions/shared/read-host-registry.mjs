@@ -61,16 +61,17 @@ function registryDocument(source) {
 	const document = parseDocument(source);
 	const problem = document.errors[0] ?? document.warnings[0];
 	if (problem) throw problem;
-	return document;
+	const data = document.toJS();
+	const hosts = Array.isArray(data) ? data : data?.hosts;
+	if (!Array.isArray(hosts) || (data.version !== undefined && data.version !== 1)) throw new Error("Invalid hosts file");
+	return { document, hosts, path: Array.isArray(data) ? [] : ["hosts"] };
 }
 
 function hostEntries() {
 	const source = load(registryPath(), false);
-	let data = { hosts: [] };
-	if (source !== undefined) data = registryDocument(source).toJS();
-	if (!mapping(data) || (data.version !== undefined && data.version !== 1) || !Array.isArray(data.hosts)) throw new Error("Invalid hosts file");
+	const hosts = source === undefined ? [] : registryDocument(source).hosts;
 	let local, hub;
-	for (const target of data.hosts) {
+	for (const target of hosts) {
 		if (!mapping(target)) throw new Error("Invalid host entry");
 		if (target.remote === undefined && target.root === undefined) {
 			if (local) throw new Error("Duplicate local host entry");
@@ -82,7 +83,7 @@ function hostEntries() {
 			hub = target;
 		}
 	}
-	return { hosts: data.hosts, local, hub };
+	return { hosts, local, hub };
 }
 
 /** Server startup needs the local role, not the frontend's saved identity pins. */
@@ -150,10 +151,9 @@ export function readHostRegistry(includeLocal = false, localOrigins = []) {
 
 /** Explicit identity replacement only, after the owner has revoked TLS trust. */
 export function clearPeerIdentity(endpoint) {
-	const path = realpathSync(registryPath());
-	locked(path, (replace) => {
-		const document = registryDocument(readFileSync(path, "utf8"));
-		const entries = document.toJS().hosts;
+	const registry = realpathSync(registryPath());
+	locked(registry, (replace) => {
+		const { document, hosts: entries, path: prefix } = registryDocument(readFileSync(registry, "utf8"));
 		const matches = entries.flatMap((host, index) => host.remote !== undefined && peerEndpoint(host.remote) === endpoint ? [index] : []);
 		if (matches.length !== 1) throw new Error("Expected one registered remote endpoint before resetting its identity");
 		const [index] = matches;
@@ -167,8 +167,8 @@ export function clearPeerIdentity(endpoint) {
 			}
 			if (changed) replace(JSON.stringify(pins) + "\n");
 		});
-		if (document.deleteIn(["hosts", index, "host_id"])) {
-			document.delete("version");
+		if (document.deleteIn([...prefix, index, "host_id"])) {
+			if (prefix.length) document.delete("version");
 			replace(String(document));
 		}
 	});

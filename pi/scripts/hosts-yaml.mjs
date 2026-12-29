@@ -3,7 +3,8 @@ import { parseDocument, stringify } from "yaml";
 import { peerEndpoint } from "../extensions/shared/read-host-registry.mjs";
 
 function endpoints(value) {
-  if (!Array.isArray(value?.hosts)) return value;
+  if (Array.isArray(value)) value = { hosts: value };
+  if (!Array.isArray(value?.hosts)) throw new Error("Expected a list of hosts");
   const seen = new Set();
   for (const host of value.hosts) {
     if (host?.remote === undefined) continue;
@@ -22,7 +23,9 @@ try {
     if (problem) throw problem;
     process.stdout.write(JSON.stringify(endpoints(document.toJS())));
   } else if (process.argv[2] === "encode") {
-    process.stdout.write(stringify(endpoints(JSON.parse(source))));
+    const data = endpoints(JSON.parse(source));
+    // Preserve extra top-level settings in older files.
+    process.stdout.write(stringify(Object.keys(data).length === 1 ? data.hosts : data));
   } else if (process.argv[2] === "peer-endpoint") {
     process.stdout.write(peerEndpoint(source));
   } else throw new Error("Expected encode, decode or peer-endpoint");

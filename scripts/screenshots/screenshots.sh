@@ -208,12 +208,11 @@ access-mode:
 EOF
 # A host that is never online, for the waiting start. Nothing listens on this port.
 cat > "$XDG_CONFIG_HOME/ubipi/hosts.yaml" <<'EOF'
-hosts:
-  - hub: true
-  - alias: laptop
-    remote: https://127.0.0.1:9
-    permissions: {sessions: true, projects: true, bash: false}
-    host_id: 00000000-0000-4000-8000-000000000000
+- hub: true
+- alias: laptop
+  remote: https://127.0.0.1:9
+  permissions: {sessions: true, projects: true, bash: false}
+  host_id: 00000000-0000-4000-8000-000000000000
 EOF
 cp "$repo/nvim/lua/ubipi/history-picker.lua" "$demo/projects/ubipi/history-picker.lua"
 

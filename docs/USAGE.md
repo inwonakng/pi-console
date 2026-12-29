@@ -309,11 +309,10 @@ local host, choose **Make project hub**, then **Restart server**. Or edit its
 [hosts file](#configuration):
 
 ```yaml
-hosts:
-  - alias: desktop
-    hub: true
-  - alias: laptop
-    remote: https://laptop:8443
+- alias: desktop
+  hub: true
+- alias: laptop
+  remote: https://laptop:8443
 ```
 
 Set `hub: true` on the entry without `remote` or `root`. If one exists, edit it rather than
@@ -550,9 +549,8 @@ Add hosts directly in the file
 or use `:UbipiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
 
 ```yaml
-hosts:
-  - alias: workstation
-    remote: https://workstation:8443
+- alias: workstation
+  remote: https://workstation:8443
 ```
 
 Use `remote` for an HTTPS origin or `root` for an absolute local service directory.
