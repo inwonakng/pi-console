@@ -7,8 +7,7 @@ which_key.add({
 	{ "<leader><tab>", group = "tabs" },
 	{ "<leader>b", group = "buffers" },
 	{ "<leader>p", group = "project" },
-	{ "<leader>c", group = "ubipi" },
-	{ "<leader>u", group = "ui" },
+	{ "<leader>u", group = "ubipi" },
 	{ "<leader>w", group = "windows" },
 	{ "<leader>y", group = "yank" },
 })

@@ -158,7 +158,7 @@ previous status snapshot. `--force` is intentional authorization to interrupt
 owned work; an in-flight host lifecycle admission can still refuse and require
 an explicit retry. Idle threads are stopped and saved, not resumed on restart.
 
-Neovim Hosts (`<leader>ch`) and the web Hosts panel offer a confirmed Restart
+Neovim Hosts (`<leader>uh`) and the web Hosts panel offer a confirmed Restart
 server action for local or connected hosts. `service.restart` accepts only the
 current host ID/epoch, a request ID, explicit confirmation and a force boolean.
 A coordinator uses the same guarded management path as the CLI, selects
@@ -334,13 +334,13 @@ the file. Existing running services retain their old runtime until restarted.
 ### Attachment UI
 
 C adds typed model/thinking/mode pickers and cycles,
-native steering / `:UbipiFollowUp`, thread handoff (`:UbipiHandoff` / `<leader>cH`),
+native steering / `:UbipiFollowUp`, thread handoff (`:UbipiHandoff` / `<leader>uH`),
 history navigation/fork/clone/delete, `:UbipiWorkspace` enter/integrate/discard,
 side/spawn controls, retitle/notifications and confirmed owner-thread restart.
-`:UbipiKill` / `<leader>ck` stops the thread process and closes this frontend after
+`:UbipiKill` / `<leader>uk` stops the thread process and closes this frontend after
 preserving drafts. `<leader>qq` offers Stop, Detach and Cancel, in that order.
 Detach closes the frontend while the process keeps running. Stop uses the
-same confirmation as `<leader>ck`. `<leader>cd` opens the workspace diff.
+same confirmation as `<leader>uk`. `<leader>ud` opens the workspace diff.
 In the Neovim overview, `dd` stops the selected thread and closes the controller
 attachment captured when the stop is accepted. Other attachments remain open.
 `<Esc><Esc>` interrupts the selected turn without stopping the process or taking control.
@@ -350,14 +350,14 @@ Pinned threads without a runtime display `Stopped`; an unreachable host displays
 unresolved create/resume ID. These do not replay work. See the C report for exact
 arguments, confirmations and what completion means.
 
-- `:UbipiControl` / `<leader>cc` acquires control, confirming before replacing another
+- `:UbipiControl` / `<leader>uc` acquires control, confirming before replacing another
   controller. Attach/reconnect automatically acquires unclaimed control; otherwise
-  it stays view-only. `<leader>ch` / `:UbipiHosts` manages hosts;
+  it stays view-only. `<leader>uh` / `:UbipiHosts` manages hosts;
   select a host and "Attach current frontend" to switch the thread frontend
-  to it. `<leader>cD` / `:UbipiCd` selects a directory on that host. These
+  to it. `<leader>uD` / `:UbipiCd` selects a directory on that host. These
   selections and new frontend windows create no thread until the first prompt
   submission. Pre-start settings are applied before that submission.
-- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:UbipiQueue` / `<leader>cq`.
+- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:UbipiQueue` / `<leader>uq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
   A stale revision or dispatched item refuses saving and retains local text.
 - `:UbipiPending` inspects full retained payloads/previews; only the current controller

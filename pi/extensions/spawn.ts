@@ -1503,16 +1503,16 @@ export default function spawnExtension(pi: ExtensionAPI) {
       return;
     }
     if (all.some((run) => run.cleanupError)) {
-      return "Subagent cleanup is unresolved. Inspect its cleanup error before changing history. Open <leader>cS to manage it.";
+      return "Subagent cleanup is unresolved. Inspect its cleanup error before changing history. Open <leader>uS to manage it.";
     }
     if (all.some((run) => !run.settled || run.status === "running" || run.joinRequested)) {
-      return "Subagents or their cleanup are still active. Wait for them, join them, or stop them before changing history. Open <leader>cS to manage them.";
+      return "Subagents or their cleanup are still active. Wait for them, join them, or stop them before changing history. Open <leader>uS to manage them.";
     }
     if (all.some(ownsWriter)) {
       return "A writer still owns an unaccepted contribution. Accept or explicitly discard it before changing history or workspaces.";
     }
     if (all.some((run) => !run.joined && !run.cancellationRequested)) {
-      return "There are subagent results that haven't been collected. Join them before changing history. Open <leader>cS to manage them.";
+      return "There are subagent results that haven't been collected. Join them before changing history. Open <leader>uS to manage them.";
     }
     return undefined;
   }

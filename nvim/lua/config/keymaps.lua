@@ -18,18 +18,18 @@ map("n", "<Esc>", "<cmd>nohlsearch<CR>")
 -- Buffer-local q mappings (close popups, etc.) still take precedence.
 map("n", "q", "<Nop>")
 
-map("n", "<leader>cl", "<cmd>UbipiLogs<cr>", { desc = "Show ubipi logs" })
+map("n", "<leader>ul", "<cmd>UbipiLogs<cr>", { desc = "Show ubipi logs" })
 
 -- Thread-only actions must not start an agent in the overview.
 if not vim.g.ubipi_overview then
-	map("n", "<leader>ci", function()
+	map("n", "<leader>ui", function()
 		require("ubipi").show_input()
 	end, { desc = "ubipi input" })
-	map("n", "<leader>ct", function()
+	map("n", "<leader>ut", function()
 		require("ubipi").show_transcript()
 	end, { desc = "ubipi transcript" })
-	map("n", "<leader>cL", "<cmd>UbipiResetLayout<cr>", { desc = "Reset ubipi layout in current tab" })
-	map("n", "<leader>cs", function()
+	map("n", "<leader>uL", "<cmd>UbipiResetLayout<cr>", { desc = "Reset ubipi layout in current tab" })
+	map("n", "<leader>us", function()
 		require("ubipi").toggle_side()
 	end, { desc = "Open/hide side chat" })
 end
@@ -75,8 +75,6 @@ end, { desc = "delete hidden buffers" })
 
 -- some nice UI controls.
 map("n", "<leader>uw", "<cmd>set wrap!<CR>", { desc = "Toggle wrap" })
-map("n", "<leader>us", "<cmd>set spell!<CR>", { desc = "Toggle spell check" })
-map("n", "<leader>un", "<cmd>set relativenumber!<CR>", { desc = "Toggle number" })
 
 -- let j and k move up and down lines that have been wrapped
 map({ "n", "v" }, "j", function()

@@ -24,9 +24,9 @@ The first prompt creates a thread; an unused frontend creates none.
 It does not start a replacement owner when the target is unavailable.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:UbipiHosts` / `<leader>ch` manages local profiles and paired HTTPS hosts.
+by the service. `:UbipiHosts` / `<leader>uh` manages local profiles and paired HTTPS hosts.
 Select a host, then "Attach current frontend" to switch this thread frontend to it.
-`:UbipiCd` / `<leader>cD` chooses a directory on that host. These selections leave existing
+`:UbipiCd` / `<leader>uD` chooses a directory on that host. These selections leave existing
 threads running. After [pairing](#pair-hosts), explicit remote launches accept
 `--remote https://HOST:8443`; remote creation selects a directory on that host, never
 this machine's cwd. The service listens on all IPv4 interfaces, port `8443` by default.
@@ -55,7 +55,7 @@ opening fence to switch between the preview and its HTML. In the web UI, expand
 **Source** to see or copy the HTML. Plain `html` fences still display code.
 
 Submitting a prompt while Pi is working adds it to a queue. Open the queue with
-`<leader>cq` to preview, edit, or delete messages. They run in order after the
+`<leader>uq` to preview, edit, or delete messages. They run in order after the
 current turn finishes. In the message editor, Ctrl+Enter saves; `:q` or `:q!`
 closes without submitting further changes.
 
@@ -72,7 +72,7 @@ even after the workspace has been cleaned up.
 To stop the current run, press Escape twice in the transcript buffer.
 
 Pi compacts model context automatically when it is nearly full. To hand off an
-idle thread, use `<leader>cH` or `:UbipiHandoff` in Neovim, or **Handoff** under
+idle thread, use `<leader>uH` or `:UbipiHandoff` in Neovim, or **Handoff** under
 **Thread settings > Thread actions** in the web UI. You can add optional instructions. Writing the
 briefing runs as a normal turn in the source thread and can reuse its prompt cache.
 While it runs, you can't submit or queue input. Use the normal Stop action to
@@ -89,7 +89,7 @@ history remains viewable. Resolve any child workspaces before handing off.
 
 ### Side chats
 
-Use `<leader>cs` or `:UbipiSide` to open the most recently used side chat for this
+Use `<leader>us` or `:UbipiSide` to open the most recently used side chat for this
 main thread, creating one if needed. Use the same key to hide it.
 It has a transcript float above an editable input float. Normal Vim editing,
 including Escape and macro recording, remains available. In normal mode,
@@ -103,7 +103,7 @@ agent keeps working; neither side prompts nor answers enter its model context.
 
 The first side prompt references the finalized main-history point. Follow-ups
 retain that context even as the main conversation advances. In either side buffer,
-normal-mode `<leader>cn` (or `:UbipiSideNew`) creates another side chat with fresh
+normal-mode `<leader>un` (or `:UbipiSideNew`) creates another side chat with fresh
 main context, preserving the previous chat's history and draft. Inside either
 side window, `<leader>s` (or `:UbipiSides`) opens the side-chat picker, with recent
 message previews. Enter switches chats; Ctrl-x deletes the selected chat after
@@ -127,7 +127,7 @@ A different main thread has its own side chats. Stop side work before restarting
 
 ### Restarting
 
-Use `<leader>cr` or `:UbipiRestart` to restart only the frontend in the same
+Use `<leader>ur` or `:UbipiRestart` to restart only the frontend in the same
 terminal, retaining the selection, drafts and unresolved request IDs. Execution
 continues independently. Attach/reconnect automatically acquires control if unclaimed;
 otherwise it stays view-only. Mutations are never replayed.
@@ -138,7 +138,7 @@ After an update, open installed frontends restart themselves once their host run
 the newly installed build. Unsaved regular files and workspace file edits ask
 before being discarded; other unsent drafts stay available in `:UbipiDrafts`.
 
-To explicitly restart the selected Pi session, use `<leader>cR` or `:UbipiRestartThread`.
+To explicitly restart the selected Pi session, use `<leader>uR` or `:UbipiRestartThread`.
 To change the running service release, use `ubipi server restart`; active
 work refuses unless interruption is explicitly authorized. Check frontend identity
 with `:UbipiVersion`, and service builds with `ubipi server status`.
@@ -162,7 +162,7 @@ its coordinator. The rows below it show problems, and threads that wait for a ho
 failed to start. In the overview, a thread's second row also shows the branches it published.
 
 The overview and sidebar share a local display order. Pins (``) stay within
-their projects. Press `p` in the list or `<leader>cp` in the thread view to pin a
+their projects. Press `p` in the list or `<leader>up` in the thread view to pin a
 saved thread and keep it visible after its window closes and across restarts,
 with status `Stopped`. Enter attaches here to an open thread or explicitly
 resumes a stopped pin on its owning host.
@@ -176,8 +176,8 @@ Both lists use the same controls:
 | `Tab` | Expand/collapse a project or a thread's running subagents |
 | `Enter` | Open a project's coordinator, focus/reopen a thread, or show a problem or waiting start in full |
 | `J` / `K` | Move a thread within its project, or reorder a selected project |
-| `n` or `<leader>cn` | Start a thread yourself in the selected project |
-| `<leader>cN` | Overview only: new thread with the selected thread's host, directory and project |
+| `n` or `<leader>un` | Start a thread yourself in the selected project |
+| `<leader>uN` | Overview only: new thread with the selected thread's host, directory and project |
 | `<leader>ps` | Overview only: search the project's threads, including stopped ones |
 | `<leader>pa` | Move a thread to a project or to none |
 | `<leader>pn` | Create a project |
@@ -377,8 +377,8 @@ A coordinator can't be cloned, forked, handed off or moved, and has no side chat
 
 ### Start a thread yourself
 
-Press `n` on a project, or `<leader>cn` in its coordinator. Choose a host, then one of the
-project's repositories or another directory. In a thread, `<leader>cN` opens a new one
+Press `n` on a project, or `<leader>un` in its coordinator. Choose a host, then one of the
+project's repositories or another directory. In a thread, `<leader>uN` opens a new one
 with the same host, directory and project.
 
 `<leader>pa` moves an existing thread to a project or to none. Wait until the thread is
@@ -492,7 +492,7 @@ threads running. The overview lists threads from any session on the
 same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
-`ubipi` there. `<leader>cN` opens a new thread tab
+`ubipi` there. `<leader>uN` opens a new thread tab
 in that same tmux session, inheriting the current host, workspace directory and project.
 Its process starts immediately; closing it before any work is accepted removes the unused thread. `<prefix>G` always
 creates in the central agents session and opens its popup when invoked
@@ -657,7 +657,7 @@ Foreground Bash is unchanged. Jobs have independent stdout/stderr logs, survive 
 detach, and stop when their owning runtime ends. No interactive stdin or PTY is
 provided. Permission-mode changes affect subsequent admissions, not running jobs.
 
-In Neovim, use `:UbipiJobs` or `<leader>cj`. Select a job for details:
+In Neovim, use `:UbipiJobs` or `<leader>uj`. Select a job for details:
 
 - `j`: wait for completion; `s`: stop (also works while waiting).
 - `c`: cancel only the join wait, leaving the command running.
@@ -852,9 +852,9 @@ Tool selection is separate from permissions.
 
 Subagents are listed under their parent thread, not as separate rows or pins.
 Expand the parent thread in the overview and open a subagent to see its own
-thread. In Neovim, `<leader>cS` lists subagents with thread, board, join and
+thread. In Neovim, `<leader>uS` lists subagents with thread, board, join and
 stop actions; in a subagent it returns to the parent.
-Open the team board with `b` in the overview or `<leader>cB` in a thread.
+Open the team board with `b` in the overview or `<leader>uB` in a thread.
 The board starts filtered to the selected subagent; use `f` to change the filter
 and `/` to search. On the web, select **Team**.
 

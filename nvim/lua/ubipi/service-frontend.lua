@@ -2799,7 +2799,7 @@ ctx.thread.open_side = function()
 		for _, buf in ipairs({ side_buf, side_input_buf }) do
 			resource.bind(buf)
 			require("ubipi.markdown-render").prepare_buffer(buf, { latex = buf == side_buf })
-			vim.keymap.set("n", "<leader>cn", M.new_side, { buffer = buf, desc = "New side chat" })
+			vim.keymap.set("n", "<leader>un", M.new_side, { buffer = buf, desc = "New side chat" })
 			vim.keymap.set("n", "<leader>s", M.pick_side, { buffer = buf, desc = "Pick side chat" })
 		end
 	end

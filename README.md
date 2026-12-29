@@ -216,7 +216,7 @@ in normal mode.
 | `<leader>s`               | Resume a saved thread                   |
 | `<leader>h`               | Open the searchable thread history tree |
 | `<leader>m` / `<leader>t` | Choose the model / thinking level             |
-| `<leader>cq`              | Review queued prompts                         |
+| `<leader>uq`              | Review queued prompts                         |
 
 The [user guide](docs/USAGE.md) covers thread controls and optional features. To
 coordinate work across threads and hosts, see [Projects](docs/USAGE.md#projects).

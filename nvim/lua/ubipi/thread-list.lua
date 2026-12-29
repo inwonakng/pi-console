@@ -244,7 +244,7 @@ function M.new()
 			refresh()
 		end
 		do
-			map("<leader>ch", function() require("ubipi.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
+			map("<leader>uh", function() require("ubipi.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
 			map("H", function()
 				local choices, seen = { { name = "All hosts" } }, {}
 				local entries, err = hosts.list()
@@ -302,7 +302,7 @@ function M.new()
 		end
 		local function new_project_thread() hosts.new_thread(section()) end
 		map("n", new_project_thread, "New thread in selected project")
-		map("<leader>cn", new_project_thread, "New thread in selected project on chosen host")
+		map("<leader>un", new_project_thread, "New thread in selected project on chosen host")
 		map("<leader>pa", function() projects.move(thread()) end, "Move thread to a project or to none")
 		map("<leader>pn", projects.create, "New project")
 		map("<leader>pi", function() projects.edit_instructions(section()) end, "Edit project instructions")

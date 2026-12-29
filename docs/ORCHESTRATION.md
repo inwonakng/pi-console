@@ -74,9 +74,9 @@ Only one unresolved writer is supported. The parent cannot write the repository 
 
 Subagents stay grouped under their parent thread in the Neovim overview/sidebar and browser thread list. Expand the thread to see its subagents. The Neovim overview/sidebar includes input waits, review, failures and unresolved contributions. Its rows identify the confirmed provider/model, execution state, assignment and pending request IDs, and integration/ownership state. Closed subagents remain readable as threads.
 
-Each subagent is an ordinary thread with its own transcript. In Neovim, `<leader>cS` lists subagents and opens a subagent thread, the team board, or join/stop actions. Spawn tool calls and subagent reports render as ordinary tool output and agent messages.
+Each subagent is an ordinary thread with its own transcript. In Neovim, `<leader>uS` lists subagents and opens a subagent thread, the team board, or join/stop actions. Spawn tool calls and subagent reports render as ordinary tool output and agent messages.
 
-In the browser, select a subagent under its parent thread to open its transcript. **Team** opens the shared board; **Parent** returns to the parent thread. In Neovim, `<leader>cB` opens the board directly.
+In the browser, select a subagent under its parent thread to open its transcript. **Team** opens the shared board; **Parent** returns to the parent thread. In Neovim, `<leader>uB` opens the board directly.
 
 To message a live subagent as the user, take control of its thread and send from the normal thread input in either frontend. The host checks whether the subagent can receive messages. A busy subagent reads a message between tool calls; an idle subagent starts a turn. Stopped subagents and writers under review cannot receive messages. The team board keeps assignments, reports, and messages with their attribution.
 

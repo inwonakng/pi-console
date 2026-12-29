@@ -1,7 +1,7 @@
 local M = {}
 
 local which_key = require("which-key")
-local kill_spec = { lhs = "<leader>ck", action = "kill_thread", desc = "Stop thread" }
+local kill_spec = { lhs = "<leader>uk", action = "kill_thread", desc = "Stop thread" }
 
 M.specs = {
 	input = {
@@ -12,39 +12,39 @@ M.specs = {
 		{ lhs = "<leader>a", action = "cycle_access_mode", desc = "Cycle access mode" },
 		{ lhs = "<leader>i", action = "cycle_integration_mode", desc = "Cycle integration mode" },
 		{ lhs = "<leader>?", action = "show_help", desc = "Thread help" },
-		{ lhs = "<leader>ch", action = "pick_hosts", desc = "Hosts" },
+		{ lhs = "<leader>uh", action = "pick_hosts", desc = "Hosts" },
 		{ lhs = "<leader>pa", action = "move_to_project", desc = "Move thread to a project or to none" },
 		{ lhs = "<leader>pp", action = "open_project", desc = "Open the project's coordinator" },
 		{ lhs = "<leader>pr", action = "report_to_project", desc = "Report this thread to its project now" },
 		{ lhs = "<leader>ps", action = "pick_project_thread", desc = "Search project threads (including stopped)" },
 		{ lhs = "<leader>/", action = "pick_command", desc = "Pick ubipi command" },
-		{ lhs = "<leader>ci", action = "show_input", desc = "Show ubipi input" },
-		{ lhs = "<leader>cc", action = "take_control", desc = "Take control" },
-		{ lhs = "<leader>cH", action = "handoff", desc = "Hand off to a new thread" },
-		{ lhs = "<leader>cD", action = "change_cwd", desc = "Choose directory on current host" },
-		{ lhs = "<leader>cd", action = "show_workspace_diff", desc = "Diff" },
-		{ lhs = "<leader>cr", action = "restart_frontend", desc = "Restart frontend" },
-		{ lhs = "<leader>cR", action = "restart", desc = "Restart thread process" },
-		{ lhs = "<leader>ct", action = "show_transcript", desc = "Show ubipi transcript" },
-		{ lhs = "<leader>cT", action = "retitle", desc = "Generate thread title" },
-		{ lhs = "<leader>cl", action = "show_logs", desc = "Show ubipi logs" },
-		{ lhs = "<leader>cL", action = "reset_layout", desc = "Reset ubipi layout in current tab" },
-		{ lhs = "<leader>cB", action = "show_team", desc = "Team board" },
-		{ lhs = "<leader>cS", action = "pick_spawn", desc = "Subagents" },
-		{ lhs = "<leader>cy", action = "retry_turn", desc = "Retry interrupted turn" },
-		{ lhs = "<leader>cw", action = "manage_schedules", desc = "Scheduled actions" },
-		{ lhs = "<leader>cj", action = "pick_jobs", desc = "Show Bash jobs" },
-		{ lhs = "<leader>cs", action = "toggle_side", desc = "Open/hide side chat" },
-		{ lhs = "<leader>cq", action = "pick_queue", desc = "View/edit queued messages" },
-		{ lhs = "<leader>cp", action = "toggle_pin", desc = "Pin/unpin thread" },
+		{ lhs = "<leader>ui", action = "show_input", desc = "Show ubipi input" },
+		{ lhs = "<leader>uc", action = "take_control", desc = "Take control" },
+		{ lhs = "<leader>uH", action = "handoff", desc = "Hand off to a new thread" },
+		{ lhs = "<leader>uD", action = "change_cwd", desc = "Choose directory on current host" },
+		{ lhs = "<leader>ud", action = "show_workspace_diff", desc = "Diff" },
+		{ lhs = "<leader>ur", action = "restart_frontend", desc = "Restart frontend" },
+		{ lhs = "<leader>uR", action = "restart", desc = "Restart thread process" },
+		{ lhs = "<leader>ut", action = "show_transcript", desc = "Show ubipi transcript" },
+		{ lhs = "<leader>uT", action = "retitle", desc = "Generate thread title" },
+		{ lhs = "<leader>ul", action = "show_logs", desc = "Show ubipi logs" },
+		{ lhs = "<leader>uL", action = "reset_layout", desc = "Reset ubipi layout in current tab" },
+		{ lhs = "<leader>uB", action = "show_team", desc = "Team board" },
+		{ lhs = "<leader>uS", action = "pick_spawn", desc = "Subagents" },
+		{ lhs = "<leader>uy", action = "retry_turn", desc = "Retry interrupted turn" },
+		{ lhs = "<leader>uW", action = "manage_schedules", desc = "Scheduled actions" },
+		{ lhs = "<leader>uj", action = "pick_jobs", desc = "Show Bash jobs" },
+		{ lhs = "<leader>us", action = "toggle_side", desc = "Open/hide side chat" },
+		{ lhs = "<leader>uq", action = "pick_queue", desc = "View/edit queued messages" },
+		{ lhs = "<leader>up", action = "toggle_pin", desc = "Pin/unpin thread" },
 		{ lhs = "<leader>A", action = "pick_access_mode", desc = "Pick access mode" },
 		{ lhs = "<leader>I", action = "pick_integration_mode", desc = "Pick integration mode" },
 		{ lhs = "<leader>m", action = "pick_model", desc = "Pick model" },
 		{ lhs = "<leader>t", action = "pick_thinking", desc = "Pick thinking level" },
 		{ lhs = "<leader>s", action = "pick_thread", desc = "Pick thread" },
 		{ lhs = "<leader>h", action = "show_tree", desc = "Thread history tree" },
-		{ lhs = "<leader>cn", action = "new_thread", desc = "New thread in original directory" },
-		{ lhs = "<leader>cN", action = "new_thread_window", desc = "New thread window in original directory" },
+		{ lhs = "<leader>un", action = "new_thread", desc = "New thread in original directory" },
+		{ lhs = "<leader>uN", action = "new_thread_window", desc = "New thread window in original directory" },
 		{ lhs = "<leader>n", action = "toggle_notifications", desc = "Toggle notifications" },
 		{ lhs = "<leader>r", action = "refresh_messages", desc = "Refresh transcript" },
 		{ lhs = "<leader>R", action = "rename_thread", desc = "Rename thread" },
@@ -60,8 +60,8 @@ M.specs = {
 }
 
 M.mode_presets = {
-	{ lhs = "<leader>ca", action = "set_mode_preset", desc = "Auto access + commit and push", access = "auto", integration = "allowed-push" },
-	{ lhs = "<leader>cA", action = "set_mode_preset", desc = "Ask for access and integration", access = "ask", integration = "ask" },
+	{ lhs = "<leader>ua", action = "set_mode_preset", desc = "Auto access + commit and push", access = "auto", integration = "allowed-push" },
+	{ lhs = "<leader>uA", action = "set_mode_preset", desc = "Ask for access and integration", access = "ask", integration = "ask" },
 }
 vim.list_extend(M.specs.shared, M.mode_presets)
 

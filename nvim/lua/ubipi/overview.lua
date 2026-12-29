@@ -290,7 +290,7 @@ function M.open(config)
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then
-			table.insert(lines, " No matching threads. Press <leader>cn to start one.")
+			table.insert(lines, " No matching threads. Press <leader>un to start one.")
 		end
 		cursor = cursor or nearest_row or math.max(1, math.min(view.lnum, #lines))
 		updating = true
@@ -381,8 +381,8 @@ function M.open(config)
 		refresh()
 	end, "Clear filter")
 	map("r", function() refresh(true) end, "Refresh overview")
-	map("<leader>cr", function() require("ubipi").restart_frontend() end, "Restart frontend")
-	map("<leader>cu", "<cmd>UbipiUpdate<cr>", "Update ubipi on enabled hosts")
+	map("<leader>ur", function() require("ubipi").restart_frontend() end, "Restart frontend")
+	map("<leader>uu", "<cmd>UbipiUpdate<cr>", "Update ubipi on enabled hosts")
 	for _, preset in ipairs(require("ubipi.keymaps").mode_presets) do
 		map(preset.lhs, function()
 			control_selected(preset.action, preset)
@@ -416,7 +416,7 @@ function M.open(config)
 		local node = selected()
 		hosts.new_thread(node and node.section)
 	end, {})
-	map("<leader>cN", function()
+	map("<leader>uN", function()
 		local entry = require_selected()
 		if entry then report(hosts.new_in_directory(entry)) end
 	end, "New thread in selected directory")

@@ -29,7 +29,7 @@
       "slug": "thread-search",
       "prompt": "I closed a ubipi window yesterday. I remember the project but not the thread title. How do I get it back?",
       "turn": "reply",
-      "reply": "Closing the window leaves the thread in your history. In normal mode, press **Space s** to open the thread picker.\n\n1. Type the project name. The search also checks the directory.\n2. Move through the matches and read the transcript preview.\n3. Press **Enter** to resume the thread.\n\nIf you use it often, press **Space c p** to pin it in the overview."
+      "reply": "Closing the window leaves the thread in your history. In normal mode, press **Space s** to open the thread picker.\n\n1. Type the project name. The search also checks the directory.\n2. Move through the matches and read the transcript preview.\n3. Press **Enter** to resume the thread.\n\nIf you use it often, press **Space u p** to pin it in the overview."
     },
     {
       "dir": "ubipi",
