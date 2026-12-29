@@ -61,10 +61,9 @@ function registryDocument(source) {
 	const document = parseDocument(source);
 	const problem = document.errors[0] ?? document.warnings[0];
 	if (problem) throw problem;
-	const data = document.toJS();
-	const hosts = Array.isArray(data) ? data : data?.hosts;
-	if (!Array.isArray(hosts) || (data.version !== undefined && data.version !== 1)) throw new Error("Invalid hosts file");
-	return { document, hosts, path: Array.isArray(data) ? [] : ["hosts"] };
+	const hosts = document.toJS();
+	if (!Array.isArray(hosts)) throw new Error("Expected a list of hosts in hosts.yaml");
+	return { document, hosts };
 }
 
 function hostEntries() {
@@ -153,7 +152,7 @@ export function readHostRegistry(includeLocal = false, localOrigins = []) {
 export function clearPeerIdentity(endpoint) {
 	const registry = realpathSync(registryPath());
 	locked(registry, (replace) => {
-		const { document, hosts: entries, path: prefix } = registryDocument(readFileSync(registry, "utf8"));
+		const { document, hosts: entries } = registryDocument(readFileSync(registry, "utf8"));
 		const matches = entries.flatMap((host, index) => host.remote !== undefined && peerEndpoint(host.remote) === endpoint ? [index] : []);
 		if (matches.length !== 1) throw new Error("Expected one registered remote endpoint before resetting its identity");
 		const [index] = matches;
@@ -167,10 +166,7 @@ export function clearPeerIdentity(endpoint) {
 			}
 			if (changed) replace(JSON.stringify(pins) + "\n");
 		});
-		if (document.deleteIn([...prefix, index, "host_id"])) {
-			if (prefix.length) document.delete("version");
-			replace(String(document));
-		}
+		if (document.deleteIn([index, "host_id"])) replace(String(document));
 	});
 }
 

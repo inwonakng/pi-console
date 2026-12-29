@@ -7,7 +7,7 @@ local hosts, started, timer = {}, false, nil
 local forgotten_explicit = {}
 local reminder_checked = {}
 local pending_deletions = {}
-local initial = { hosts = {} }
+local initial = {}
 local peer_endpoints = {}
 local function peer_endpoint(remote)
 	if not peer_endpoints[remote] then peer_endpoints[remote] = store.yaml("peer-endpoint", remote) end
@@ -67,11 +67,9 @@ local function identities()
 	return data
 end
 local function normalize(data, for_write)
-	assert(type(data) == "table" and (data.version == nil or data.version == 1) and type(data.hosts) == "table" and vim.islist(data.hosts),
-		"Invalid hosts file: " .. store.path("hosts", "config"))
-	data.version = nil
+	assert(type(data) == "table" and vim.islist(data), "Invalid hosts file: " .. store.path("hosts", "config"))
 	local saved, seen, hub = identities(), {}, false
-	for i, target in ipairs(data.hosts) do
+	for i, target in ipairs(data) do
 		local prefix = "Invalid host entry " .. i .. ": "
 		assert(type(target) == "table", prefix .. "expected a mapping")
 		assert(target.remote == nil or type(target.remote) == "string", prefix .. "remote must be an HTTPS origin")
@@ -102,7 +100,7 @@ local function update(callback)
 		normalize(data, true)
 		-- Retain legacy pins before removing their fields from the YAML.
 		local saved, err = store.update("host-identities", vim.empty_dict(), function(pins)
-			for _, target in ipairs(data.hosts) do
+			for _, target in ipairs(data) do
 				if target.host_id and not pins[target.key] then pins[target.key] = target.host_id end
 			end
 			return true
@@ -111,7 +109,7 @@ local function update(callback)
 		local answer, failure = callback(data)
 		if not answer then return nil, failure end
 		normalize(data, true)
-		for _, target in ipairs(data.hosts) do target.key, target.host_id = nil, nil end
+		for _, target in ipairs(data) do target.key, target.host_id = nil, nil end
 		return answer
 	end, "config")
 	if not ok then notify(err) end
@@ -120,7 +118,7 @@ end
 local host_changed = "Host configuration changed; select it again in Hosts"
 local function current_entry(data, selected, register)
 	local unregistered = selected.unsaved or selected.implicit
-	for _, entry in ipairs(data.hosts) do
+	for _, entry in ipairs(data) do
 		if entry.key == selected.key or unregistered and same_endpoint(entry, selected) then
 			if unregistered or entry.host_id ~= selected.host_id then return nil, host_changed end
 			return entry
@@ -128,7 +126,7 @@ local function current_entry(data, selected, register)
 	end
 	if register and unregistered then
 		local entry = { alias = selected.alias, remote = selected.remote, root = selected.root }
-		table.insert(data.hosts, entry)
+		table.insert(data, entry)
 		return entry
 	end
 	return nil, host_changed
@@ -416,7 +414,7 @@ function M.refresh()
 	local machine = hosts["local"]
 	local origins = machine and machine.hello and machine.hello.localOrigins or {}
 	local shared
-	for _, target in ipairs(data.hosts) do
+	for _, target in ipairs(data) do
 		if target.key == "local" then desired[1] = target
 		elseif target.remote and target.enabled ~= false and vim.tbl_contains(origins, target.remote) then
 			if not shared or target.hub then shared = target end
@@ -441,7 +439,7 @@ function M.refresh()
 		explicit.key = target_key(explicit)
 		local matched, registered = pcall(function()
 			if explicit.remote then peer_endpoint(explicit.remote) end
-			for _, target in ipairs(data.hosts) do
+			for _, target in ipairs(data) do
 				if same_endpoint(target, explicit) then return target end
 			end
 		end)
@@ -757,7 +755,7 @@ function M.expected_identity(target)
 	local data, saved_identities = config()
 	local endpoint = { remote = target.service_remote, root = target.service_root }
 	local identity = saved_identities[target_key(endpoint)]
-	for _, saved in ipairs(data.hosts) do
+	for _, saved in ipairs(data) do
 		if same_endpoint(saved, endpoint) and saved.host_id then
 			assert(not identity or identity == saved.host_id, "Endpoint has conflicting saved identities; confirm it in Hosts")
 			identity = saved.host_id
@@ -1499,9 +1497,9 @@ local function save_target(target, previous, identity)
 			entry, err = current_entry(data, previous, true)
 			if not entry then return nil, err end
 		else
-			entry = {}; table.insert(data.hosts, entry)
+			entry = {}; table.insert(data, entry)
 		end
-		for _, other in ipairs(data.hosts) do
+		for _, other in ipairs(data) do
 			if other ~= entry and same_endpoint(other, target) then return nil, "Endpoint is already registered" end
 		end
 		if identity then
@@ -1717,7 +1715,7 @@ function M.picker(on_attach)
 					local entry, err = current_entry(data, selected, true)
 					if not entry then return nil, err end
 					entry.enabled = false
-					for _, target in ipairs(data.hosts) do
+					for _, target in ipairs(data) do
 						if selected.host_id and target.host_id == selected.host_id then target.enabled = false end
 					end
 					for _, source in pairs(hosts) do
@@ -1770,7 +1768,7 @@ function M.picker(on_attach)
 					if choice ~= "Forget host" then return end
 					local function forget()
 						if update(function(data)
-							for i, saved in ipairs(data.hosts) do if saved.key == host.key then table.remove(data.hosts, i); break end end
+							for i, saved in ipairs(data) do if saved.key == host.key then table.remove(data, i); break end end
 							return true
 						end) then
 							forgotten_explicit[host.key] = true

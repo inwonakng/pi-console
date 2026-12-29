@@ -2,17 +2,16 @@ import { readFileSync } from "node:fs";
 import { parseDocument, stringify } from "yaml";
 import { peerEndpoint } from "../extensions/shared/read-host-registry.mjs";
 
-function endpoints(value) {
-  if (Array.isArray(value)) value = { hosts: value };
-  if (!Array.isArray(value?.hosts)) throw new Error("Expected a list of hosts");
+function endpoints(hosts) {
+  if (!Array.isArray(hosts)) throw new Error("Expected a list of hosts");
   const seen = new Set();
-  for (const host of value.hosts) {
+  for (const host of hosts) {
     if (host?.remote === undefined) continue;
     const origin = peerEndpoint(host.remote);
     if (seen.has(origin)) throw new Error("Duplicate configured remote endpoint");
     seen.add(origin);
   }
-  return value;
+  return hosts;
 }
 
 try {
@@ -23,9 +22,7 @@ try {
     if (problem) throw problem;
     process.stdout.write(JSON.stringify(endpoints(document.toJS())));
   } else if (process.argv[2] === "encode") {
-    const data = endpoints(JSON.parse(source));
-    // Preserve extra top-level settings in older files.
-    process.stdout.write(stringify(Object.keys(data).length === 1 ? data.hosts : data));
+    process.stdout.write(stringify(endpoints(JSON.parse(source))));
   } else if (process.argv[2] === "peer-endpoint") {
     process.stdout.write(peerEndpoint(source));
   } else throw new Error("Expected encode, decode or peer-endpoint");
