@@ -25,10 +25,10 @@ function M.path(name, kind)
 	return vim.fs.joinpath(M.root(kind), name .. suffix)
 end
 local decoded_yaml = {}
-function M.yaml(mode, source)
-	local result = vim.system({ "node", vim.fs.joinpath(vim.g.ubipi_root, "pi/scripts/hosts-yaml.mjs"), mode },
+function M.yaml(mode, source, name)
+	local result = vim.system({ "node", vim.fs.joinpath(vim.g.ubipi_root, "pi/scripts/hosts-yaml.mjs"), mode, name },
 		{ stdin = source, text = true }):wait()
-	assert(result.code == 0, result.stderr)
+	if result.code ~= 0 then error(vim.trim(result.stderr), 0) end
 	return result.stdout
 end
 function M.load(name, initial, kind)
@@ -41,7 +41,7 @@ function M.load(name, initial, kind)
 	if kind ~= "config" then return vim.json.decode(source) end
 	local cached = decoded_yaml[path]
 	if not cached or cached.source ~= source then
-		local value = vim.json.decode(M.yaml("decode", source))
+		local value = vim.json.decode(M.yaml("decode", source, name))
 		cached = { source = source, value = value }
 		decoded_yaml[path] = cached
 	end
@@ -67,7 +67,7 @@ function M.update(name, initial, callback, kind)
 			if not answer then return nil, failure end
 			if not vim.deep_equal(before, data) then
 				local source = vim.json.encode(data) .. "\n"
-				if kind == "config" then source = M.yaml("encode", source) end
+				if kind == "config" then source = M.yaml("encode", source, name) end
 				local out = assert(uv.fs_open(temporary, "wx", 384))
 				local wrote, write_error = uv.fs_write(out, source, 0)
 				local synced, sync_error = uv.fs_fsync(out)

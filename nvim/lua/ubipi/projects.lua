@@ -326,8 +326,8 @@ end
 
 local function parse_settings(text)
 	local ok, value = pcall(function() return vim.json.decode(require("ubipi.frontend-store").yaml("decode", text)) end)
-	if not ok then return nil, "Not saved: " .. tostring(value):gsub("^.-Invalid hosts YAML: ", "Invalid YAML: ") end
-	if type(value) ~= "table" or vim.islist(value) and #value > 0 then return nil, "Not saved: expected a settings mapping" end
+	if not ok then return nil, "Not saved: " .. tostring(value) end
+	if type(value) ~= "table" or vim.islist(value) then return nil, "Not saved: expected a settings mapping" end
 	for key in pairs(value) do
 		if not vim.tbl_contains({ "name", "color", "merge", "tools", "repos" }, key) then return nil, "Unknown project setting: " .. tostring(key) end
 	end
