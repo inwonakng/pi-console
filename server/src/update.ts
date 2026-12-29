@@ -16,9 +16,11 @@ function reportError(message: string) {
 }
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
-async function connect(host: RegisteredHost) {
-  const { client, hello } = host.remote ? await LocalClient.openRemote(host.remote)
-    : await LocalClient.open(host.root ?? defaultRoot());
+function open(host: RegisteredHost) {
+  return host.remote ? LocalClient.openRemote(host.remote) : LocalClient.open(host.root ?? defaultRoot());
+}
+
+function updatePeer(host: RegisteredHost, { client, hello }: Awaited<ReturnType<typeof open>>) {
   const { hostId, serviceEpoch, capabilities } = hello;
   if (typeof hostId !== "string" || typeof serviceEpoch !== "string" || host.hostId && host.hostId !== hostId) {
     client.close(); throw new Error("Server identity changed. Check :UbipiHosts first.");
@@ -35,7 +37,7 @@ async function connect(host: RegisteredHost) {
     } };
 }
 
-type Peer = Awaited<ReturnType<typeof connect>>;
+type Peer = ReturnType<typeof updatePeer>;
 async function restart(host: RegisteredHost, peer: Peer, expected: string) {
   const id = randomUUID();
   const { hostId, serviceEpoch } = peer.identity;
@@ -50,7 +52,7 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
     await delay(1000);
     let next: Peer | undefined;
     try {
-      next = await connect({ ...host, hostId });
+      next = updatePeer({ ...host, hostId }, await open(host));
       const receipt = await next.client.request("service.restart.status", { id, serviceEpoch });
       if (!object(receipt) || receipt.id !== id || receipt.serviceEpoch !== serviceEpoch) throw new Error("Unknown restart outcome");
       if (receipt.status === "accepted") continue;
@@ -90,7 +92,11 @@ async function update() {
     progress("Checking hosts...");
     const revisions = new Map<RegisteredHost, { commit: string; tag: string }>();
     await all(enabled, async host => {
-      const peer = await connect(host);
+      const connection = await open(host).catch(error => {
+        progress(`${host.alias}: skipped, not connected (${message(error)})`);
+      });
+      if (!connection) return;
+      const peer = updatePeer(host, connection);
       peers.set(host, peer);
       const { commit, tag, installed, running, upToDate } = await peer.install("check");
       if (typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) || typeof tag !== "string"
@@ -103,12 +109,14 @@ async function update() {
         progress(`${host.alias}: already current (${commit.slice(0, 10)})`);
       } else progress(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
     });
-    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== enabled.length) throw new Error("Duplicate server in :UbipiHosts");
+    const connected = enabled.filter(host => peers.has(host));
+    if (!connected.length) { progress("No connected hosts to update."); return; }
+    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== connected.length) throw new Error("Duplicate server in :UbipiHosts");
     // Stable hosts follow the latest release and nightly hosts their checkout's upstream.
     const [releases, commits] = [true, false].map(stable => new Set([...revisions.values()].filter(({ tag }) => !!tag === stable).map(({ commit }) => commit)));
     if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");
-    const targets = enabled.filter(host => !current.has(host));
-    if (!targets.length) { progress("All enabled hosts are up to date."); return; }
+    const targets = connected.filter(host => !current.has(host));
+    if (!targets.length) { progress("All connected hosts are up to date."); return; }
     const warning = "Idle threads will be saved and stopped. Active work won't be interrupted.";
     const names = targets.map(host => {
       const { commit, tag } = revisions.get(host)!;
@@ -131,7 +139,7 @@ async function update() {
       builds.set(host, buildId);
       progress(`${host.alias}: installed`);
     });
-    await all(enabled, async host => {
+    await all(connected, async host => {
       if (current.has(host)) {
         await peers.get(host)!.client.request("health");
         return;
@@ -144,9 +152,10 @@ async function update() {
       await restart(host, peers.get(host)!, builds.get(host)!);
       progress(`${host.alias}: restarted and verified`);
     }, "Some hosts may have restarted. Inspect and retry.");
-    // The local host is last. Its build is the one that open frontends here can restart into.
-    if (frontend) console.log(JSON.stringify({ type: "updated", commit: revisions.get(enabled.at(-1)!)!.commit }));
-    else console.log("Open installed frontends restart themselves when their host is ready.");
+    if (frontend) {
+      const localHost = connected.find(host => !host.remote && !host.root);
+      if (localHost) console.log(JSON.stringify({ type: "updated", commit: revisions.get(localHost)!.commit }));
+    } else console.log("Open installed frontends restart themselves when their host is ready.");
   } finally { for (const peer of peers.values()) peer.client.close(); }
 }
 
