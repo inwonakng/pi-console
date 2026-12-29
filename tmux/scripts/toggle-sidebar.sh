@@ -16,7 +16,7 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$script_dir/../../bin/env.sh"
 window=$(tmux display-message -p -t "$target" '#{window_id}')
 # Serialize toggles and resize hooks for this window, not the entire server.
-lock="pi-sidebar-${window#@}"
+lock="nvpi-sidebar-${window#@}"
 tmux wait-for -L "$lock"
 release_lock() {
     tmux wait-for -U "$lock"

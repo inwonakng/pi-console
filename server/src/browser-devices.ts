@@ -64,7 +64,7 @@ export class BrowserDevices {
   }
 
   private cookieName(origin: string): string {
-    return `__Host-pi-${digest(JSON.stringify([this.hostId, origin])).slice(0, 32)}`;
+    return `__Host-nvpi-${digest(JSON.stringify([this.hostId, origin])).slice(0, 32)}`;
   }
   authorize(cookie: string | undefined, origin: string): BrowserDevice | undefined {
     if (!cookie) return;

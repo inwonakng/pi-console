@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { beginEpoch, managedSpawn, managedStarted, managedResult, stopManaged } from "./managed-process.mjs";
 
 const script = fileURLToPath(import.meta.url);
-export const LINUX_SESSION_NETWORK_LABEL = "pi-console:linux-session-network";
+export const LINUX_SESSION_NETWORK_LABEL = "nvpi:linux-session-network";
 
 /** Owns only networking. Each workload still gets its own bwrap/seccomp sandbox. */
 export class LinuxSessionNetwork {
@@ -25,12 +25,12 @@ export class LinuxSessionNetwork {
     if (!httpSocketPath || !socksSocketPath) throw new Error("Linux session network requires initialized proxy bridges");
     let registryRoot;
     env = { ...env };
-    if (!env.PI_CONSOLE_PROCESS_REGISTRY || !env.PI_CONSOLE_OWNER_EPOCH) {
-      registryRoot = mkdtempSync(join(tmpdir(), "pi-network-process-"));
-      env.PI_CONSOLE_PROCESS_REGISTRY = join(registryRoot, "processes.sqlite");
-      env.PI_CONSOLE_OWNER_EPOCH = randomUUID();
-      delete env.PI_CONSOLE_PROCESS_JOB;
-      beginEpoch(env.PI_CONSOLE_PROCESS_REGISTRY, env.PI_CONSOLE_OWNER_EPOCH);
+    if (!env.NVPI_PROCESS_REGISTRY || !env.NVPI_OWNER_EPOCH) {
+      registryRoot = mkdtempSync(join(tmpdir(), "nvpi-network-process-"));
+      env.NVPI_PROCESS_REGISTRY = join(registryRoot, "processes.sqlite");
+      env.NVPI_OWNER_EPOCH = randomUUID();
+      delete env.NVPI_PROCESS_JOB;
+      beginEpoch(env.NVPI_PROCESS_REGISTRY, env.NVPI_OWNER_EPOCH);
     }
     let child;
     try {

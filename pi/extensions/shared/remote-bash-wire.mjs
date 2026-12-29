@@ -1,6 +1,6 @@
 // Shared by the bundled extension and service. Neither channel accepts local shell options.
-export const REMOTE_BASH_REQUEST = "pi-console:remote-bash:";
-export const REMOTE_BASH_CANCEL = "pi-console-remote-bash-cancel";
+export const REMOTE_BASH_REQUEST = "nvpi:remote-bash:";
+export const REMOTE_BASH_CANCEL = "nvpi-remote-bash-cancel";
 export const REMOTE_BASH_TIMEOUT = 60;
 export const REMOTE_BASH_MAX_TIMEOUT = 300;
 export const REMOTE_BASH_MAX_OUTPUT = 48 * 1024;

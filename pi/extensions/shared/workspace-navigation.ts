@@ -10,8 +10,8 @@ import { prepareProjectTrust, projectTrustReady } from "./project-trust";
 import { modelReady, preserveModelForSwitch } from "./model-readiness";
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 
-const LOCATION_ENTRY = "pi-workspace-location";
-const CURSOR_ENTRY = "pi-workspace-cursor";
+const LOCATION_ENTRY = "nvpi-workspace-location";
+const CURSOR_ENTRY = "nvpi-workspace-cursor";
 
 export function workspaceCwdNotice(ctx: ExtensionContext): string {
   const cwd = executionCwd(ctx);
@@ -90,7 +90,7 @@ export function publishWorkspaceState(ctx: ExtensionContext): void {
   };
   const branch = state.branch ? ` (${state.branch})` : "";
   ctx.ui.setStatus(
-    "pi-workspace",
+    "nvpi-workspace",
     ctx.mode === "rpc" ? JSON.stringify(state) : `Workspace: ${state.name}${branch}`,
   );
   if (ctx.mode === "rpc") {
@@ -111,9 +111,9 @@ export async function moveToLocation(
   const pendingWorkspaceId = getPendingWorkspaceId();
   const previousCwd = executionCwd(ctx);
   const ownsPending = (previousCwd !== cwd || options.reload === true) && !pendingWorkspaceId;
-  const inPlace = !process.env.PI_SPAWN_AGENT && ctx.mode === "rpc" && ctx.cwd === ctx.sessionManager.getHeader()?.cwd;
+  const inPlace = !process.env.NVPI_SPAWN_AGENT && ctx.mode === "rpc" && ctx.cwd === ctx.sessionManager.getHeader()?.cwd;
   const target = workspaceForContext(cwd, file);
-  const resourceCwd = target?.externalProject || process.env.PI_SPAWN_EXECUTION_CWD ? ctx.sessionManager.getHeader()?.cwd : cwd;
+  const resourceCwd = target?.externalProject || process.env.NVPI_SPAWN_EXECUTION_CWD ? ctx.sessionManager.getHeader()?.cwd : cwd;
   if (!resourceCwd) throw new Error("Missing session home directory.");
   const continuation = options.continueWith ? getWorkspaceContinuation(file) ?? beginWorkspaceContinuation(file) : undefined;
   let currentCtx = ctx;
@@ -159,7 +159,7 @@ export async function moveToLocation(
     }
     if (options.continueWith && !modelReady(nextCtx)) {
       releaseContinuation();
-      nextCtx.ui.notify("Workspace switch completed, but automatic continuation stopped because the selected model is unavailable or its provider is not configured. Select a valid model (in pi-console: <leader>m), then explicitly continue. No prompt was sent or queued.", "error");
+      nextCtx.ui.notify("Workspace switch completed, but automatic continuation stopped because the selected model is unavailable or its provider is not configured. Select a valid model (in nvpi: <leader>m), then explicitly continue. No prompt was sent or queued.", "error");
       return;
     }
     if (options.continueWith && continuation) {
@@ -237,7 +237,7 @@ export async function moveToLocation(
         if (previousCwd !== cwd) {
           setExecutionCwd(ctx, cwd);
           publishServiceMove(ctx);
-          ctx.ui.setStatus("pi-project-trust", JSON.stringify({ state: "ready", cwd, sessionFile: file }));
+          ctx.ui.setStatus("nvpi-project-trust", JSON.stringify({ state: "ready", cwd, sessionFile: file }));
         }
         arrived = true;
         await arrival(ctx, options.sendMessage);
@@ -291,7 +291,7 @@ export async function moveToLocation(
         // Runtime creation can fail after disposing ctx, before a fresh context
         // exists. Publish failure through the captured UI so startup stops waiting.
         try {
-          rpcUi?.setStatus("pi-workspace", JSON.stringify({
+          rpcUi?.setStatus("nvpi-workspace", JSON.stringify({
             cwd: previousCwd, sessionFile: file, transitionPending: false,
             transitionError: getWorkspaceTransitionError(file),
           }));

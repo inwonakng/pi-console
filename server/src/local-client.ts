@@ -61,7 +61,7 @@ export class LocalClient {
     const ws = new WebSocket(url, {
       followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: true, maxPayload: MAX_RESPONSE,
       allowSynchronousEvents: false, createConnection: peerConnection(origin, identity, (fingerprint) => {
-        if (fingerprint !== peer.fingerprint || !current()) throw new Error("Peer TLS identity changed or pairing was revoked; verify in :PiHosts");
+        if (fingerprint !== peer.fingerprint || !current()) throw new Error("Peer TLS identity changed or pairing was revoked; verify in :NvpiHosts");
       }) });
     ws.on("error", () => undefined);
     const abort = () => ws.terminate();

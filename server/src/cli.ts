@@ -75,7 +75,7 @@ function listenerScheme(network: Record<string, unknown>): "http" | "https" | un
 }
 
 function reportStatus(status: Record<string, unknown>, root: string): void {
-  console.log(terminalText("pi-console", "1", process.stdout));
+  console.log(terminalText("nvpi", "1", process.stdout));
   row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.claimPresent ? "Unreachable (owner lock remains)" : status.recoveryRequired ? "Recovery required (ownership remains)" : "Stopped",
     status.running && !status.stopping ? "32" : "33");
   reportStartup(object(status.startup) ? status.startup : { enabled: false });
@@ -99,7 +99,7 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
       for (const url of status.network.urls) if (typeof url === "string" && !/^https?:\/\/(localhost|127\.[\d.]+):/.test(url)) row("Network", url, "36");
     }
     row("Listening", `${status.network.bind}:${status.network.port}`);
-    if (scheme === "https") row("Access", "Paired hosts and approved browsers; manage in :PiHosts", "36");
+    if (scheme === "https") row("Access", "Paired hosts and approved browsers; manage in :NvpiHosts", "36");
     else if (scheme === "http") row("Access", "Unauthenticated HTTP; restart to apply the selected build", "33");
     else row("Access", "Running owner did not report a network transport", "33");
   }
@@ -136,7 +136,7 @@ async function reportStarted(hello: Record<string, unknown>, alreadyRunning = fa
 
 async function managePeer(action: string, client: LocalClient, endpoint: string): Promise<void> {
   if (action === "peer-status") { console.log(JSON.stringify(await client.request("peer.trust.status", { endpoint }))); return; }
-  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Pairing and revocation require a local terminal or :PiHosts");
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Pairing and revocation require a local terminal or :NvpiHosts");
   const abort = new AbortController();
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   prompt.on("SIGINT", () => abort.abort());
@@ -182,7 +182,7 @@ async function manageBrowser(action: string, client: LocalClient, id?: string): 
     console.log(JSON.stringify(await client.request("browser.devices.list")));
     return;
   }
-  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Browser pairing and revocation require a local terminal or :PiHosts");
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Browser pairing and revocation require a local terminal or :NvpiHosts");
   if (action === "revoke-browser" && !id) throw new Error("Use server browsers to find the ID, then pass --device ID");
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   const cancel = new AbortController();
@@ -321,7 +321,7 @@ async function main(): Promise<void> {
   }
   if (action && ["pair", "receive-pair", "peer-status", "revoke-peer", "reset-peer"].includes(action)) {
     const endpoint = flags.get("--peer");
-    if (!endpoint) throw new Error(`Usage: pi-console server ${action} --peer https://HOST:PORT`);
+    if (!endpoint) throw new Error(`Usage: nvpi server ${action} --peer https://HOST:PORT`);
     const { client } = await LocalClient.open(root);
     try { await managePeer(action, client, endpoint); } finally { client.close(); }
     return;
@@ -336,7 +336,7 @@ async function main(): Promise<void> {
     } finally { client.close(); }
     return;
   }
-  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: pi-console server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
+  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: nvpi server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--session ID] [--id COMMAND_ID]");
   const { client, hello } = await LocalClient.open(root);
   try {
     let result: unknown;
@@ -350,7 +350,7 @@ async function main(): Promise<void> {
 }
 void main().catch((error) => {
   // Management refusals are expected outcomes; stacks are for the owner or debugging.
-  console.error(process.argv[2] === "run" || process.env.PI_CONSOLE_DEBUG === "1" || !(error instanceof Error)
+  console.error(process.argv[2] === "run" || process.env.NVPI_DEBUG === "1" || !(error instanceof Error)
     ? error : `Error: ${error.message}`);
   // A failed owner cleanup must terminate, not leave a fenced-but-listening
   // process alive. Claims/SQLite remain; supervisors observe owner death.

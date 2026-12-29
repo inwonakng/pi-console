@@ -21,7 +21,7 @@ async function connect(host: RegisteredHost) {
     : await LocalClient.open(host.root ?? defaultRoot());
   const { hostId, serviceEpoch, capabilities } = hello;
   if (typeof hostId !== "string" || typeof serviceEpoch !== "string" || host.hostId && host.hostId !== hostId) {
-    client.close(); throw new Error("Server identity changed. Check :PiHosts first.");
+    client.close(); throw new Error("Server identity changed. Check :NvpiHosts first.");
   }
   if (!Array.isArray(capabilities) || !capabilities.includes("service.install")) {
     client.close(); throw new Error("Reinstall and restart this server manually to enable updates.");
@@ -63,7 +63,7 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
     } catch (error) { if (!disconnected(error)) throw error; }
     finally { next?.client.close(); }
   }
-  throw new Error("Restart unconfirmed. Inspect Last server restart in :PiHosts.");
+  throw new Error("Restart unconfirmed. Inspect Last server restart in :NvpiHosts.");
 }
 
 async function update() {
@@ -100,7 +100,7 @@ async function update() {
         progress(`${host.alias}: already current (${commit.slice(0, 10)})`);
       } else progress(message(`${host.alias}: running ${running}, installed ${installed}, target ${commit.slice(0, 10)}`));
     });
-    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== enabled.length) throw new Error("Duplicate server in :PiHosts");
+    if (new Set([...peers.values()].map(p => p.identity.hostId)).size !== enabled.length) throw new Error("Duplicate server in :NvpiHosts");
     // Stable hosts follow the latest release and nightly hosts their checkout's upstream.
     const [releases, commits] = [true, false].map(stable => new Set([...revisions.values()].filter(({ tag }) => !!tag === stable).map(({ commit }) => commit)));
     if (releases.size > 1 || commits.size > 1) throw new Error("Hosts resolved different revisions. Check their upstreams and retry.");

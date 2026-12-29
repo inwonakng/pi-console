@@ -1,4 +1,4 @@
-/** Runs pi-console's own Git calls in a sandbox. Git runs commands that a repository's settings name (filters, hooks, merge
+/** Runs nvpi's own Git calls in a sandbox. Git runs commands that a repository's settings name (filters, hooks, merge
  * drivers), and an agent can plant such settings. Here they get no network, no sockets and only the writes the call needs.
  * Node built-ins only: the service imports this file too. */
 import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -192,7 +192,7 @@ function openDirectory(path) {
 }
 /** Where Bash cannot write: in /tmp another process could replace a file between its creation and its use. */
 export function stateDirectory() {
-  const path = join(resolve(process.env.PI_WORKSPACE_ROOT ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi", "workspaces")), "tmp");
+  const path = join(resolve(process.env.NVPI_WORKSPACE_ROOT ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "nvpi", "workspaces")), "tmp");
   mkdirSync(path, { recursive: true });
   return realpathSync(path);
 }
@@ -201,7 +201,7 @@ const QUIET = ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenan
   "-c", "worktree.useRelativePaths=false"]; // Git would record it in the config, which is read-only
 
 /** What a call may write, besides the directories in `writes`. Nothing by default.
- * files: the checkout, without its Git directory.  store: objects, refs/pi with its logs, and .git/lfs.
+ * files: the checkout, without its Git directory.  store: objects, refs/nvpi with its logs, and .git/lfs.
  * index: a linked worktree's own HEAD and index.
  * worktrees: .git/worktrees, to add or remove one.  refs: the whole Git directory apart from its settings, for update-ref.
  * The last two reach files that lead Git to other settings, so hooks are off. The callers only use them where Git then runs no command. */
@@ -222,7 +222,7 @@ function makeDirectories(base, path) {
 /** The writable directories of `store`. LFS makes its own on first use, but cannot where the parent is read-only. */
 function storeDirectories(common) {
   if (present(join(common, "reftable"))) throw new Error(`${common} keeps its refs in the reftable format, which is not supported here`);
-  const paths = ["objects", "refs/pi", "logs/refs/pi"].map((path) => makeDirectories(common, path));
+  const paths = ["objects", "refs/nvpi", "logs/refs/nvpi"].map((path) => makeDirectories(common, path));
   if (directory(join(common, "lfs"))) paths.push(join(common, "lfs"));
   return paths;
 }
@@ -310,10 +310,10 @@ const START_FAILURE = /^(?:bwrap|sandbox-exec): /m;
 /** Never a status: exit 1 means "conflict" or "no" to callers. */
 const notStarted = (reason) => Object.assign(new Error(probed?.ok
   // It worked before, so this can also be output of a command that Git did run.
-  ? `The sandbox for pi-console's Git commands reported that it could not start: ${reason.trim()}`
-  : `The sandbox for pi-console's Git commands could not start, so nothing was run. Access mode full runs them without it. Reason: ${reason.trim()}`), { reason: reason.trim() });
+  ? `The sandbox for nvpi's Git commands reported that it could not start: ${reason.trim()}`
+  : `The sandbox for nvpi's Git commands could not start, so nothing was run. Access mode full runs them without it. Reason: ${reason.trim()}`), { reason: reason.trim() });
 
-/** Commands that run nothing from the settings, as pi-console calls them: `log` without signatures, `commit-tree` without -S. They read no
+/** Commands that run nothing from the settings, as nvpi calls them: `log` without signatures, `commit-tree` without -S. They read no
  * index and no working files; an object missing from a partial clone would run one, which GIT_NO_LAZY_FETCH prevents. */
 const INERT = new Set(["rev-parse", "symbolic-ref", "config", "remote", "var", "branch", "for-each-ref", "merge-base", "rev-list", "log", "ls-tree", "cat-file", "commit-tree"]);
 const subcommand = (args) => args.slice(args.findIndex((arg, index) => !arg.startsWith("-") && !["-c", "-C"].includes(args[index - 1])));

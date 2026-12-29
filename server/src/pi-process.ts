@@ -109,7 +109,7 @@ export class PiProcess {
     const appRoot = realpathSync(options.appRoot);
     const args = options.savedSessionHelper
       ? ["--mode", "rpc", "--no-session", "--no-extensions", "--no-tools", "-e", join(appRoot, "pi", "scripts", "saved-sessions.ts")]
-      : ["--mode", "rpc", "-e", join(appRoot, "pi"), "--pi-console-trust-ui", "--session-dir", options.sessionDirectory];
+      : ["--mode", "rpc", "-e", join(appRoot, "pi"), "--nvpi-trust-ui", "--session-dir", options.sessionDirectory];
     if (options.helper) args.push("--no-session", "-e", join(appRoot, "pi", "scripts", `${options.helper}.ts`));
     else if (!options.savedSessionHelper) {
       if ("file" in options.session) args.push("--session", options.session.file);
@@ -124,14 +124,14 @@ export class PiProcess {
     if (options.assignment?.tools?.length) args.push("--tools", options.assignment.tools.join(","));
     if (options.assignment?.promptFile) args.push("--append-system-prompt", options.assignment.promptFile);
     const env = { ...options.environment };
-    for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "PI_CONSOLE_OVERVIEW", "PI_CONSOLE_SIDEBAR", "PI_CONSOLE_SESSION", "PI_CONSOLE_RESTART_FILE",
-      "PI_SIDE_AGENT", "PI_SPAWN_AGENT", "PI_SPAWN_ACCESS_MODE", "PI_WORKSPACE_ID", "PI_SUBAGENT_NAME", "PI_INTERACTION_MODE", PROJECT_ROLE]) delete env[key];
+    for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "NVPI_OVERVIEW", "NVPI_SIDEBAR", "NVPI_SESSION", "NVPI_RESTART_FILE",
+      "NVPI_SIDE_AGENT", "NVPI_SPAWN_AGENT", "NVPI_SPAWN_ACCESS_MODE", "NVPI_WORKSPACE_ID", "NVPI_SUBAGENT_NAME", "PI_INTERACTION_MODE", PROJECT_ROLE]) delete env[key];
     for (const key of Object.keys(env)) if (key.startsWith("REX_")) delete env[key];
     Object.assign(env, options.assignment?.environment);
-    env.PI_CONSOLE_SERVICE = "1";
+    env.NVPI_SERVICE = "1";
     if (options.role) env[PROJECT_ROLE] = options.role;
-    env.PI_CONSOLE_SESSION_FILE = "file" in options.session ? options.session.file : "";
-    env.PI_WORKSPACE_ROOT = options.workspaceRoot;
+    env.NVPI_SESSION_FILE = "file" in options.session ? options.session.file : "";
+    env.NVPI_WORKSPACE_ROOT = options.workspaceRoot;
     env.PI_BINARY = binary;
     this.remoteBash = new PeerBashSource(options.remoteBash);
     this.interactions = new PiInteractions((request) => {
@@ -192,7 +192,7 @@ export class PiProcess {
     const response = await this.request({ type: "get_state" });
     if (response.command !== "get_state") throw new Error("Pi returned the wrong startup response");
     if (!this.interactions.runtimeSnapshot()?.active) {
-      const error = new Error("Pi worker did not load pi-console's managed lifecycle extension");
+      const error = new Error("Pi worker did not load nvpi's managed lifecycle extension");
       this.fail(error);
       throw error;
     }

@@ -2,7 +2,7 @@ local map = vim.keymap.set
 
 -- window manipulation
 map("n", "<leader>qq", function()
-	require("pi-integration").quit()
+	require("nvpi").quit()
 end, { desc = "Detach or stop" })
 map("n", "<leader>wd", "<cmd>q<cr>", { desc = "Close Window" })
 map("n", "<leader>\\", "<cmd>vsplit<cr>", { desc = "Vertical split" })
@@ -18,19 +18,19 @@ map("n", "<Esc>", "<cmd>nohlsearch<CR>")
 -- Buffer-local q mappings (close popups, etc.) still take precedence.
 map("n", "q", "<Nop>")
 
-map("n", "<leader>cl", "<cmd>PiLogs<cr>", { desc = "Show Pi logs" })
+map("n", "<leader>cl", "<cmd>NvpiLogs<cr>", { desc = "Show nvpi logs" })
 
 -- Conversation-only actions must not start an agent in the overview.
-if not vim.g.pi_overview then
+if not vim.g.nvpi_overview then
 	map("n", "<leader>ci", function()
-		require("pi-integration").show_input()
-	end, { desc = "Pi input" })
+		require("nvpi").show_input()
+	end, { desc = "nvpi input" })
 	map("n", "<leader>ct", function()
-		require("pi-integration").show_transcript()
-	end, { desc = "Pi transcript" })
-	map("n", "<leader>cL", "<cmd>PiResetLayout<cr>", { desc = "Reset Pi layout in current tab" })
+		require("nvpi").show_transcript()
+	end, { desc = "nvpi transcript" })
+	map("n", "<leader>cL", "<cmd>NvpiResetLayout<cr>", { desc = "Reset nvpi layout in current tab" })
 	map("n", "<leader>cs", function()
-		require("pi-integration").toggle_side()
+		require("nvpi").toggle_side()
 	end, { desc = "Open/hide side chat" })
 end
 
@@ -60,7 +60,7 @@ map("n", "<leader>bo", function()
 	end
 	local failed = {}
 	for _, i in ipairs(bufs) do
-		if non_hidden_buffer[i] == nil and not require("pi-integration.pending-picker").owns_buffer(i) then
+		if non_hidden_buffer[i] == nil and not require("nvpi.pending-picker").owns_buffer(i) then
 			local ok, err = pcall(vim.api.nvim_buf_delete, i, {})
 			if not ok then
 				local name = vim.api.nvim_buf_get_name(i)
@@ -69,7 +69,7 @@ map("n", "<leader>bo", function()
 		end
 	end
 	if #failed > 0 then
-		require("pi-integration.logs").notify("Could not close:\n" .. table.concat(failed, "\n"), vim.log.levels.WARN)
+		require("nvpi.logs").notify("Could not close:\n" .. table.concat(failed, "\n"), vim.log.levels.WARN)
 	end
 end, { desc = "delete hidden buffers" })
 

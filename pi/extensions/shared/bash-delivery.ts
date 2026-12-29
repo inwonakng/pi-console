@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { BashJobs } from "./bash-jobs";
 import { serviceUi } from "./service-ui";
 
-const COMPLETION = "pi-bash-completion";
+const COMPLETION = "nvpi-bash-completion";
 export const BASH_INTERRUPT_TITLE = "Stop running background commands too?";
 type StartingMessage = Extract<BeforeAgentStartEvent, { messageType: "custom" }>["message"];
 type Flight = { jobId: string; deliveryId: string; draft: SessionBoundaryDraft; message?: StartingMessage; idleStart?: boolean };
@@ -46,7 +46,7 @@ export class BashDelivery {
     this.flight = undefined;
     // The runner retains drafts while other boundary/start hooks await. Remove
     // the completion body in place so a cancelled delivery never enters context.
-    Object.assign(flight.draft, { type: "custom", customType: "pi-bash-delivery-cancelled", data: { deliveryId: flight.deliveryId } });
+    Object.assign(flight.draft, { type: "custom", customType: "nvpi-bash-delivery-cancelled", data: { deliveryId: flight.deliveryId } });
     if (flight.idleStart && !flight.message) this.cancelledStarts.add(flight.deliveryId);
     if (flight.message) {
       this.cancelStart(flight.message);
@@ -57,7 +57,7 @@ export class BashDelivery {
     }
   }
   private cancelStart(message: StartingMessage): void {
-    message.customType = "pi-bash-delivery-cancelled";
+    message.customType = "nvpi-bash-delivery-cancelled";
     message.content = [];
     message.details = undefined;
   }

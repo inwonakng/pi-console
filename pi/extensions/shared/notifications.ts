@@ -35,7 +35,7 @@ export function promptDisablesNotification(title: string | undefined): boolean {
 		const payload: unknown = JSON.parse(title);
 		return typeof payload === "object" && payload !== null
 			&& "kind" in payload && typeof payload.kind === "string"
-			&& ["pi_confirmation", "pi_compact_select", "pi_input", "pi_approval_preview", "pi_side_dialog"].includes(payload.kind)
+			&& ["nvpi_confirmation", "nvpi_compact_select", "nvpi_input", "nvpi_approval_preview", "nvpi_side_dialog"].includes(payload.kind)
 			&& "notify" in payload && payload.notify === false;
 	} catch {
 		return false;
@@ -84,7 +84,7 @@ function sendNotification(
 	ctx: ExtensionContext,
 	options: Omit<DesktopDelivery, "body">,
 ): boolean {
-	if (process.env.PI_SPAWN_AGENT === "1") {
+	if (process.env.NVPI_SPAWN_AGENT === "1") {
 		return false;
 	}
 	const notification = { id: randomUUID(), title: options.title, kind: options.kind, body: notificationBody(ctx).slice(0, 8192) };
@@ -97,7 +97,7 @@ function sendNotification(
 	return deliverDesktopNotification({ ...notification, onError: options.onError });
 }
 
-export function notifyPiNeedsInput(ctx: ExtensionContext, title = "Pi needs input", allowNotification = true): boolean {
+export function notifyNeedsInput(ctx: ExtensionContext, title = "nvpi needs input", allowNotification = true): boolean {
 	if (!allowNotification || (!serviceManaged(ctx) && !notificationsEnabled())) {
 		return false;
 	}
@@ -106,28 +106,28 @@ export function notifyPiNeedsInput(ctx: ExtensionContext, title = "Pi needs inpu
 		title,
 		kind: "input",
 		onError: (error) => {
-			ctx.ui.notify(`Could not send Pi notification: ${error.message}`, "warning");
+			ctx.ui.notify(`Could not send notification: ${error.message}`, "warning");
 		},
 	});
 }
 
-export function notifyPiToolApproval(ctx: ExtensionContext): boolean {
-	return notifyPiNeedsInput(ctx, "Pi: Tool Approval");
+export function notifyToolApproval(ctx: ExtensionContext): boolean {
+	return notifyNeedsInput(ctx, "nvpi: Tool Approval");
 }
 
-export function notifyPiWorkspaceIntegration(ctx: ExtensionContext): boolean {
-	return notifyPiNeedsInput(ctx, "Pi: Workspace Integration");
+export function notifyWorkspaceIntegration(ctx: ExtensionContext): boolean {
+	return notifyNeedsInput(ctx, "nvpi: Workspace Integration");
 }
 
-export function notifyPiFinished(ctx: ExtensionContext, force = false): boolean {
-	return notifyPiOutcome(ctx, "Pi finished", "completion", force);
+export function notifyFinished(ctx: ExtensionContext, force = false): boolean {
+	return notifyOutcome(ctx, "nvpi finished", "completion", force);
 }
 
-export function notifyPiError(ctx: ExtensionContext): boolean {
-	return notifyPiOutcome(ctx, "Pi error", "error");
+export function notifyError(ctx: ExtensionContext): boolean {
+	return notifyOutcome(ctx, "nvpi error", "error");
 }
 
-export function notifyPiOutcome(ctx: ExtensionContext, title: string, kind: "completion" | "error", force = false): boolean {
+export function notifyOutcome(ctx: ExtensionContext, title: string, kind: "completion" | "error", force = false): boolean {
 	if (!force && !serviceManaged(ctx) && !notificationsEnabled()) {
 		return false;
 	}
@@ -136,7 +136,7 @@ export function notifyPiOutcome(ctx: ExtensionContext, title: string, kind: "com
 		title,
 		kind,
 		onError: (error) => {
-			ctx.ui.notify(`Could not send Pi notification: ${error.message}`, "warning");
+			ctx.ui.notify(`Could not send notification: ${error.message}`, "warning");
 		},
 	});
 }

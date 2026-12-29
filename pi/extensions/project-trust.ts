@@ -6,7 +6,7 @@ import {
   saveConversationTrust, sessionHeaderCwd, trustScope, trustSessionFile, trustState,
 } from "./shared/project-trust";
 
-const STATUS = "pi-project-trust";
+const STATUS = "nvpi-project-trust";
 
 function cancelTransition(ctx: ExtensionContext, error: unknown): { cancel: true } {
   // Even a stale/unavailable UI must not turn a failed check into permission:
@@ -16,8 +16,8 @@ function cancelTransition(ctx: ExtensionContext, error: unknown): { cancel: true
 }
 
 export default function projectTrustExtension(pi: ExtensionAPI) {
-  pi.registerFlag("pi-console-trust-ui", {
-    description: "Enable pi-console's RPC trust setup handshake",
+  pi.registerFlag("nvpi-trust-ui", {
+    description: "Enable nvpi's RPC trust setup handshake",
     type: "boolean",
     default: false,
   });
@@ -28,7 +28,7 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
   pi.on("project_trust", (event) => {
     // Native Pi keeps its own prompt. Managed child workspaces can still inherit
     // their parent's recorded decision without enabling the frontend handshake.
-    if (!frontendTrust() && !process.env.PI_WORKSPACE_ID) return { trusted: "undecided" };
+    if (!frontendTrust() && !process.env.NVPI_WORKSPACE_ID) return { trusted: "undecided" };
     if (frontendTrust()) trustState.ready = false;
     try {
       const decision = resolveProjectTrust(event.cwd, trustSessionFile());
@@ -60,8 +60,8 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
     publish(ctx, trustState.ready ? "ready" : "pending");
   });
 
-  pi.registerCommand("pi-trust-setup", {
-    description: "Complete pi-console project trust setup before releasing agent work",
+  pi.registerCommand("nvpi-trust-setup", {
+    description: "Complete nvpi project trust setup before releasing agent work",
     handler: async (_args, ctx) => {
       if (!frontendTrust()) return;
       trustState.ready = false;
@@ -89,14 +89,14 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
     if (!trustState.ready) return { cancel: true };
     const file = event.targetSessionFile;
     if (!file) {
-      return cancelTransition(ctx, "Use pi-console's new-session action so Pi starts with fresh project trust.");
+      return cancelTransition(ctx, "Use nvpi's new-session action so Pi starts with fresh project trust.");
     }
     try {
       const cwd = trustState.destination?.cwd ?? sessionHeaderCwd(file, ctx.cwd);
       const decision = await chooseProjectTrust(ctx, cwd, file);
       const cached = trustState.applied.get(canonical(cwd));
       if (cached && cached.trusted !== decision) {
-        throw new Error("This directory has a different cached trust decision. Reopen the conversation through pi-console to restart Pi.");
+        throw new Error("This directory has a different cached trust decision. Reopen the conversation through nvpi to restart Pi.");
       }
       trustState.destination = { cwd, sessionFile: file };
     } catch (error) {
@@ -115,7 +115,7 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
       // Pi caches trust by cwd across forks. Authorize carrying a temporary
       // choice before the new runtime can load any project resources.
       const approved = await serviceUi(ctx).confirm(
-        JSON.stringify({ kind: "pi_confirmation", prompt: "Copy conversation-only project trust to the fork?", notify: false }),
+        JSON.stringify({ kind: "nvpi_confirmation", prompt: "Copy conversation-only project trust to the fork?", notify: false }),
         `The new conversation will start ${decision ? "trusted" : "untrusted"} for this project and its managed workspaces.`);
       if (!approved) return { cancel: true };
       trustState.forkDecision = { cwd: trustScope(ctx.cwd, ctx.sessionManager.getSessionFile()).cwd, trusted: decision };
@@ -125,7 +125,7 @@ export default function projectTrustExtension(pi: ExtensionAPI) {
   });
 
   pi.on("input", (event, ctx) => {
-    if (frontendTrust() && !trustState.ready && event.text.trim() !== "/pi-trust-setup") {
+    if (frontendTrust() && !trustState.ready && event.text.trim() !== "/nvpi-trust-setup") {
       ctx.ui.notify("Resolve project trust before sending prompts or commands.", "warning");
       return { action: "handled" };
     }

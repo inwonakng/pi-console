@@ -10,15 +10,15 @@ set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(CDPATH= cd -- "$here/../.." && pwd -P)
-app=$(CDPATH= cd -- "${PI_CONSOLE_APP:-$repo}" && pwd -P)
+app=$(CDPATH= cd -- "${NVPI_APP:-$repo}" && pwd -P)
 out=${SCREENSHOT_OUT:-$repo/assets}
-demo=${SCREENSHOT_ROOT:-/tmp/pi-demo}
+demo=${SCREENSHOT_ROOT:-/tmp/nvpi-demo}
 model_port=${SCREENSHOT_MODEL_PORT:-18490}
 service_port=${SCREENSHOT_SERVICE_PORT:-18443}
 cols=${SCREENSHOT_COLS:-144}
 rows=${SCREENSHOT_ROWS:-36}
 tmux_conf=${SCREENSHOT_TMUX_CONF:-$here/tmux.conf}
-marker=.pi-console-screenshots
+marker=.nvpi-screenshots
 
 [ -d "$here/node_modules/playwright" ] || {
     printf 'Missing screenshot dependencies. Run:\n  npm ci --prefix scripts/screenshots\n  npx --prefix scripts/screenshots playwright install chromium\n' >&2
@@ -39,7 +39,7 @@ if [ "$#" -gt 0 ]; then
     done
     node "$here/render.mjs" check
     mkdir -p "$out"
-    work=$(mktemp -d "${TMPDIR:-/tmp}/pi-shots.XXXXXXXX")
+    work=$(mktemp -d "${TMPDIR:-/tmp}/nvpi-shots.XXXXXXXX")
     fixture_tmux() { tmux -S "$work/tmux" -f /dev/null "$@"; }
     cleanup_fixtures() {
         if [ -S "$work/tmux" ]; then fixture_tmux kill-server; fi
@@ -47,10 +47,10 @@ if [ "$#" -gt 0 ]; then
     }
     trap cleanup_fixtures EXIT
     unset TMUX TMUX_PANE NVIM
-    while read -r name; do unset "$name"; done < <(compgen -e | grep '^PI_')
+    while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(NV)?PI_')
     source "$app/bin/env.sh"
     export XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
-    export NVIM_APPNAME=$PI_CONSOLE_NVIM_APPNAME COLORTERM=truecolor
+    export NVIM_APPNAME=$NVPI_NVIM_APPNAME COLORTERM=truecolor
     cols=${SCREENSHOT_COLS:-136} rows=${SCREENSHOT_ROWS:-42}
     # Wait for the requested content (including asynchronous fzf previews)
     # and a settled frame, not just a running Neovim process.
@@ -86,7 +86,7 @@ if [ "$#" -gt 0 ]; then
 fi
 
 [ -f "$app/server/dist/cli.js" ] && [ -d "$app/pi/node_modules" ] || {
-    printf 'pi-console build missing in %s. Build it (see MAINTAINING.md) or set PI_CONSOLE_APP to an installed release.\n' "$app" >&2
+    printf 'nvpi build missing in %s. Build it (see MAINTAINING.md) or set NVPI_APP to an installed release.\n' "$app" >&2
     exit 1
 }
 if [ -e "$demo" ] && [ ! -e "$demo/$marker" ]; then
@@ -102,14 +102,14 @@ export XDG_DATA_HOME=${XDG_DATA_HOME:-$real_home/.local/share}
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$real_home/.cache}
 export HOME=$demo XDG_CONFIG_HOME=$demo/.config XDG_STATE_HOME=$demo/.local/state
 export COLORTERM=truecolor TERM=xterm-256color
-# Running from inside Pi or pi-console exports PI_* variables. The service CLI
+# Running from inside nvpi exports PI_* and NVPI_* variables. The service CLI
 # reads PI_PROVIDER/PI_MODEL as the worker model, which does not exist in the
 # demo and makes every session fail, so drop them all.
-unset TMUX TMUX_PANE NVIM $(compgen -e | grep '^PI_' || true)
+unset TMUX TMUX_PANE NVIM $(compgen -e | grep -E '^(NV)?PI_' || true)
 
-launcher=(bash "$app/bin/pi-console")
-demo_tmux() { tmux -L pi-console-demo -f "$tmux_conf" "$@"; }
-shot_tmux() { tmux -L pi-console-shot -f /dev/null "$@"; }
+launcher=(bash "$app/bin/nvpi")
+demo_tmux() { tmux -L nvpi-demo -f "$tmux_conf" "$@"; }
+shot_tmux() { tmux -L nvpi-shot -f /dev/null "$@"; }
 scenario() { node "$here/scenario.mjs" "$@"; }
 render() { (cd "$here" && HOME=$real_home node render.mjs "$@"); }
 log() { printf '==> %s\n' "$*" >&2; }
@@ -144,8 +144,8 @@ show_pane() {
 # confirmation. Do not answer for the user; they live in the real data dir.
 conversation_ready() {
     if pane_has "$1" "These plugins will be installed"; then
-        printf 'This pi-console build has not installed its Neovim plugins yet. Launch it once\n(%s), accept the plugin installation, quit, then rerun this script.\n' \
-            "$app/bin/pi-console" >&2
+        printf 'This nvpi build has not installed its Neovim plugins yet. Launch it once\n(%s), accept the plugin installation, quit, then rerun this script.\n' \
+            "$app/bin/nvpi" >&2
         exit 1
     fi
     pane_has "$1" "Send a message to begin."
@@ -178,13 +178,13 @@ render check
 if [ -d "$demo" ]; then cleanup; fi
 rm -rf -- "$demo"
 if [ "${SCREENSHOT_KEEP-}" = 1 ]; then
-    trap 'log "Kept the demo running: tmux -L pi-console-demo attach. The next run stops it."' EXIT
+    trap 'log "Kept the demo running: tmux -L nvpi-demo attach. The next run stops it."' EXIT
 else
     trap cleanup EXIT
 fi
 
 log "Preparing demo home in $demo"
-mkdir -p "$demo/.pi/agent" "$XDG_CONFIG_HOME/pi-console" "$demo/projects/pi-console/docs"
+mkdir -p "$demo/.pi/agent" "$XDG_CONFIG_HOME/nvpi" "$demo/projects/nvpi/docs"
 touch "$demo/$marker"
 node -e '
 const [scenario, port] = process.argv.slice(1);
@@ -199,7 +199,7 @@ console.log(JSON.stringify({ defaultProvider: model.provider, defaultModel: mode
 ' "$here/scenario.json" > "$demo/.pi/agent/settings.json"
 # No default /tmp write grant: the demo lives in /tmp, and file writes should
 # ask for approval so a session shows as Waiting.
-cat > "$XDG_CONFIG_HOME/pi-console/config.yaml" <<'EOF'
+cat > "$XDG_CONFIG_HOME/nvpi/config.yaml" <<'EOF'
 server:
   webui:
     enabled: true
@@ -207,7 +207,7 @@ access-mode:
   write-paths: []
 EOF
 # A host that is never online, for the waiting start. Nothing listens on this port.
-cat > "$XDG_CONFIG_HOME/pi-console/hosts.yaml" <<'EOF'
+cat > "$XDG_CONFIG_HOME/nvpi/hosts.yaml" <<'EOF'
 hosts:
   - hub: true
   - alias: laptop
@@ -215,7 +215,7 @@ hosts:
     permissions: {sessions: true, projects: true, bash: false}
     host_id: 00000000-0000-4000-8000-000000000000
 EOF
-cp "$repo/nvim/lua/pi-integration/history-picker.lua" "$demo/projects/pi-console/history-picker.lua"
+cp "$repo/nvim/lua/nvpi/history-picker.lua" "$demo/projects/nvpi/history-picker.lua"
 
 log "Starting scripted model and service"
 node "$here/fake-model.mjs" "$here/scenario.json" "$model_port" > "$demo/fake-model.log" 2>&1 &
@@ -224,9 +224,9 @@ sleep 0.5
 kill -0 "$model_pid" 2>/dev/null || { printf 'Scripted model failed to start; is port %s in use?\n' "$model_port" >&2; exit 1; }
 "${launcher[@]}" server start --port "$service_port" >/dev/null
 
-demo_tmux new-session -d -s main -x "$cols" -y "$rows" -n editor -c "$demo/projects/pi-console" \
+demo_tmux new-session -d -s main -x "$cols" -y "$rows" -n editor -c "$demo/projects/nvpi" \
     nvim --clean -c 'set number termguicolors' history-picker.lua
-demo_tmux source-file "$app/tmux/pi-console.conf"
+demo_tmux source-file "$app/tmux/nvpi.conf"
 main_pane=$(demo_tmux display-message -p -t main '#{pane_id}')
 
 count=0
@@ -240,7 +240,7 @@ while IFS=$'\t' read -r dir prompt; do
             -c "$demo/projects/$dir" "${launcher[@]}" --new)
     fi
     # Same tab metadata as tmux/scripts/open-agents-window.sh.
-    demo_tmux set-option -wo -t "$pane" @pi_console_tab "{\"pane\":\"$pane\",\"name\":\"New Session\"}"
+    demo_tmux set-option -wo -t "$pane" @nvpi_tab "{\"pane\":\"$pane\",\"name\":\"New Session\"}"
     wait_for "the new conversation in $dir" 60 conversation_ready "$pane" || { show_pane "$pane"; exit 1; }
     demo_tmux send-keys -t "$pane" i
     demo_tmux send-keys -t "$pane" -l -- "$prompt"
@@ -253,7 +253,7 @@ log "Waiting for $count conversations to get titles"
 wait_for "conversation titles" 120 titled_sessions "$count" || {
     "${launcher[@]}" server status --json | scenario diagnose >&2
     printf 'Model requests received: %s. Service log: %s\n' "$(grep -c . "$demo/fake-model.log" || true)" \
-        "$XDG_STATE_HOME/pi-console/service/service.log" >&2
+        "$XDG_STATE_HOME/nvpi/service/service.log" >&2
     exit 1
 }
 
@@ -264,19 +264,19 @@ log "Creating projects and asking a coordinator"
 # exactly what that client displays, including popups and the status line.
 shot_tmux start-server \; set-option -g default-terminal tmux-256color \; \
     set-option -as terminal-features ',*:RGB' \; \
-    new-session -d -x "$cols" -y "$rows" "env -u TMUX tmux -L pi-console-demo attach -t main"
-wait_for "demo client" 10 bash -c '[ -n "$(tmux -L pi-console-demo list-clients -F x)" ]'
+    new-session -d -x "$cols" -y "$rows" "env -u TMUX tmux -L nvpi-demo attach -t main"
+wait_for "demo client" 10 bash -c '[ -n "$(tmux -L nvpi-demo list-clients -F x)" ]'
 client=$(demo_tmux list-clients -F '#{client_name}' | head -n 1)
 work=$demo/captures
 mkdir -p "$work" "$out"
 
 log "Capturing the overview"
 demo_tmux run-shell -b "bash '$app/tmux/scripts/open-agents-overview.sh' '$main_pane' '$client'"
-wait_for "the overview" 30 screen_has "Pi sessions"
+wait_for "the overview" 30 screen_has "nvpi sessions"
 sleep 2
 capture overview
 
-HOME=$real_home PI_CONSOLE_APP="$app" bash "$here/screenshots.sh" regular
+HOME=$real_home NVPI_APP="$app" bash "$here/screenshots.sh" regular
 
 log "Pairing the demo browser and capturing the WebUI"
 IFS=$'\t' read -r _ title < <(scenario conversation)

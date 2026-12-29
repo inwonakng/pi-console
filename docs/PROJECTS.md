@@ -216,7 +216,7 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 ## Branches
 
 ```text
-pi/<project-id>/<thread-name>-<short-id>
+nvpi/<project-id>/<thread-name>-<short-id>
 ```
 
 - One branch per thread per repo. The name is fixed at first push, also when the thread moves to
@@ -236,7 +236,7 @@ pi/<project-id>/<thread-name>-<short-id>
   cannot choose the remote or the ref.
 - Integration creates a new commit, so ancestry cannot show that a branch was merged. Work
   counts as **merged** when its recorded integration was committed, that commit is contained
-  in a remote-tracking ref outside `pi/`, and it was not undone or reverted.
+  in a remote-tracking ref outside `nvpi/`, and it was not undone or reverted.
 - The remote branch is deleted in the background, after an integration or when a workspace is
   entered, once all work published on it is merged. The deletion has a lease on the recorded
   commit. When in doubt the branch is kept.

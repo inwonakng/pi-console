@@ -45,7 +45,7 @@ export async function openPeerIdentity(root: string): Promise<Identity> {
   const key = join(temporary, "key.pem"), cert = join(temporary, "cert.pem"), bundle = join(temporary, "identity.pem");
   try {
     await promisify(execFile)("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-      "-nodes", "-sha256", "-days", "3650", "-subj", "/CN=pi-console/", "-keyout", key, "-out", cert]);
+      "-nodes", "-sha256", "-days", "3650", "-subj", "/CN=nvpi/", "-keyout", key, "-out", cert]);
     await writeFile(bundle, Buffer.concat([await readFile(cert), await readFile(key)]), { mode: 0o600, flag: "wx", flush: true });
     try { await link(bundle, identityFile(root)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
@@ -117,14 +117,14 @@ export function peerConnection(origin: string, identity: Identity, verify: (fing
 
 export function outboundPeer(root: string, endpoint: string): { identity: Identity; peer: TrustedPeer; current: () => boolean } {
   const identity = loadIdentity(root);
-  if (!identity) throw new Error("Local peer identity is missing; start the local server and pair in :PiHosts");
+  if (!identity) throw new Error("Local peer identity is missing; start the local server and pair in :NvpiHosts");
   const usable = () => {
     const entry = registered(endpoint);
     const peer = trust(root, identity).find((item) => item.endpoint === endpoint);
     return entry?.enabled && peer && (!entry.hostId || entry.hostId === peer.hostId) ? peer : undefined;
   };
   const peer = usable();
-  if (!peer) throw new Error("Host is unpaired, disabled or has a conflicting identity pin; use :PiHosts on both hosts");
+  if (!peer) throw new Error("Host is unpaired, disabled or has a conflicting identity pin; use :NvpiHosts on both hosts");
   return { identity, peer, current: () => {
     try { const latest = usable(); return latest?.fingerprint === peer.fingerprint && latest.hostId === peer.hostId; }
     catch { return false; }

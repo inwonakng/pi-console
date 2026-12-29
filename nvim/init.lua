@@ -2,10 +2,10 @@ local source = debug.getinfo(1, "S").source:sub(2)
 local config_root = vim.uv.fs_realpath(vim.fs.dirname(source)) or vim.fs.dirname(source)
 local app_root = vim.fs.dirname(config_root)
 
-vim.g.pi_console_root = app_root
+vim.g.nvpi_root = app_root
 vim.opt.runtimepath:prepend(config_root)
-require("pi-integration.mux.rex-credentials") -- Scrub the launcher credentials before loading plugins.
-require("pi-integration.build-info") -- Capture the launch identity before loading plugins.
+require("nvpi.mux.rex-credentials") -- Scrub the launcher credentials before loading plugins.
+require("nvpi.build-info") -- Capture the launch identity before loading plugins.
 
 -- vim.pack has no separate lockfile path: it uses vim.fn.stdpath("config").
 -- Redirect that Lua lookup without changing XDG_CONFIG_HOME, which user settings
@@ -13,7 +13,7 @@ require("pi-integration.build-info") -- Capture the launch identity before loadi
 local stdpath = vim.fn.stdpath
 local cache_home = vim.env.XDG_CACHE_HOME
 if not cache_home or cache_home == "" then cache_home = vim.fs.joinpath(vim.fn.expand("~"), ".cache") end
-local generated_config = vim.fs.joinpath(cache_home, "pi-console", "nvim", vim.env.NVIM_APPNAME or "nvim")
+local generated_config = vim.fs.joinpath(cache_home, "nvpi", "nvim", vim.env.NVIM_APPNAME or "nvim")
 vim.fn.stdpath = function(kind)
 	if kind == "config" then return generated_config end
 	return stdpath(kind)
@@ -40,6 +40,6 @@ require("config.fzf")
 require("config.treesitter")
 require("config.completion")
 require("config.markdown")
-require("config.pi")
+require("config.nvpi")
 require("config.keymaps")
 require("config.commands")

@@ -43,15 +43,15 @@ function validPreview(data: Record<string, unknown>): boolean {
 /** One bounded operation owns the helper, including its drained managed cleanup.
  * Requests are sequential; no helper survives its operation or admission lane. */
 export async function withSavedSessionHelper<T>(options: HelperOptions, run: (request: SavedSessionRequest) => Promise<T>): Promise<T> {
-  const directory = await mkdtemp(join(tmpdir(), "pi-saved-"));
+  const directory = await mkdtemp(join(tmpdir(), "nvpi-saved-"));
   let worker: PiProcess | undefined;
   let pending: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload | undefined;
   let result: SavedResult | SavedBatchResult | CleanupResult | undefined;
   try {
     const helper = worker = new PiProcess({ ...options, cwd: directory, session: { id: "saved-session-helper" }, savedSessionHelper: true,
-      environment: { ...options.environment, PI_CODING_AGENT_DIR: directory, PI_CONSOLE_SAVED_SESSION_DIR: options.sessionDirectory },
+      environment: { ...options.environment, PI_CODING_AGENT_DIR: directory, NVPI_SAVED_SESSION_DIR: options.sessionDirectory },
       onExit: () => {}, onEvent: event => {
-        if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "pi-saved-session-result") {
+        if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "nvpi-saved-session-result") {
           if (!pending || result) throw new Error("Unexpected or duplicate saved-session result");
           const data: unknown = JSON.parse(event.statusText ?? "null");
           if (!object(data) || !(validFailure(data) || data.success === true && (pending.action === "cleanup"
@@ -66,14 +66,14 @@ export async function withSavedSessionHelper<T>(options: HelperOptions, run: (re
         }
       } });
     const commands = await helper.request({ type: "get_commands" });
-    if (commands.command !== "get_commands" || !commands.data.commands.some(command => command.name === "pi-saved-session"
+    if (commands.command !== "get_commands" || !commands.data.commands.some(command => command.name === "nvpi-saved-session"
       && command.source === "extension" && command.sourceInfo?.path === join(options.appRoot, "pi", "scripts", "saved-sessions.ts"))) throw new Error("Missing fixed saved-session helper capability");
     const request = async (payload: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload) => {
       if (pending) throw new Error("Saved-session helper requests must be sequential");
       pending = payload;
       result = undefined;
       try {
-        const response = await helper.request({ type: "prompt", message: "/pi-saved-session " + JSON.stringify(payload) });
+        const response = await helper.request({ type: "prompt", message: "/nvpi-saved-session " + JSON.stringify(payload) });
         if (response.command !== "prompt" || response.data?.disposition !== "handled" || !result) throw new Error("Saved-session helper outcome is unproven; inspect before any new request");
         return result;
       } finally { pending = undefined; }

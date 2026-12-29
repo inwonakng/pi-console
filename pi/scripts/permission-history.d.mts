@@ -1,4 +1,4 @@
-export const PERMISSION_HISTORY: "pi-permission-history";
+export const PERMISSION_HISTORY: "nvpi-permission-history";
 export type PermissionHistoryItem = {
   version: 1;
   id: string;

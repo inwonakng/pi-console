@@ -14,7 +14,7 @@ export function executionCwd(ctx: ExtensionContext): string {
   if (incoming && manager !== incoming.previous && manager.getSessionFile() === incoming.file) {
     state.directories.set(manager, incoming.cwd);
   }
-  return state.directories.get(manager) ?? (process.env.PI_SPAWN_AGENT && process.env.PI_SPAWN_EXECUTION_CWD || ctx.cwd);
+  return state.directories.get(manager) ?? (process.env.NVPI_SPAWN_AGENT && process.env.NVPI_SPAWN_EXECUTION_CWD || ctx.cwd);
 }
 
 /** Only the execution directory moves; project resources stay bound to the session home. */

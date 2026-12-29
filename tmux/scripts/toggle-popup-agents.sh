@@ -15,7 +15,7 @@ current_session=$(tmux display-message -p -t "$pane_id" '#{session_name}')
 socket_path=$(tmux display-message -p '#{socket_path}')
 owned=$(bash "$script_dir/popup-client.sh" --owned "$socket_path" "$client_name")
 
-if [ "$current_session" = "$PI_CONSOLE_TMUX_SESSION" ]; then
+if [ "$current_session" = "$NVPI_TMUX_SESSION" ]; then
     [ "$owned" != 1 ] || tmux detach-client -t "$client_name"
     exit 0
 fi

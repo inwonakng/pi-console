@@ -1,4 +1,4 @@
-local preview_text = require("pi-integration.preview-text")
+local preview_text = require("nvpi.preview-text")
 
 local fzf_opts = {
 	default = {
@@ -96,15 +96,15 @@ local function add_prompt_preview(select_opts)
 		prefix = prefix .. (prefix ~= "" and "\n\n" or "") .. table.concat(lines, "\n")
 	end
 	local preview, preview_padding, previous_text
-	select_opts.pi_preview_text = function(item)
+	select_opts.nvpi_preview_text = function(item)
 		local text = type(source) == "function" and source(item) or source
 		return prefix .. (prefix ~= "" and text ~= "" and "\n\n" or "") .. text
 	end
 	select_opts.preview_item = function(item)
-		local text = select_opts.pi_preview_text(item)
+		local text = select_opts.nvpi_preview_text(item)
 		local padding = 0
 		local win = require("fzf-lua").win.__SELF()
-		if not select_opts.pi_input_win and win and win:validate_preview() then
+		if not select_opts.nvpi_input_win and win and win:validate_preview() then
 			local height = vim.api.nvim_win_get_height(win.preview_winid)
 			local width = vim.api.nvim_win_get_width(win.preview_winid)
 			padding = math.max(0, math.floor((height - preview_text.rows(text, width)) / 2))
@@ -158,7 +158,7 @@ end
 
 -- Ordinary preview pickers cover the screen. RPC pickers use the input pane.
 local function size_select_picker(select_opts, items, winopts, fit_pane)
-	local input_win = select_opts.pi_input_win
+	local input_win = select_opts.nvpi_input_win
 	local embedded = input_win and vim.api.nvim_win_is_valid(input_win)
 	local available = embedded and vim.api.nvim_win_get_height(input_win) or math.max(1, vim.o.lines - vim.o.cmdheight)
 	local width = embedded and vim.api.nvim_win_get_width(input_win) or vim.o.columns
@@ -172,15 +172,15 @@ local function size_select_picker(select_opts, items, winopts, fit_pane)
 	end
 	if embedded then
 		local preview_rows_needed = 0
-		if select_opts.pi_preview_text then
+		if select_opts.nvpi_preview_text then
 			for _, item in ipairs(items) do
-				preview_rows_needed = math.max(preview_rows_needed, preview_text.rows(select_opts.pi_preview_text(item), width))
+				preview_rows_needed = math.max(preview_rows_needed, preview_text.rows(select_opts.nvpi_preview_text(item), width))
 			end
 		end
 		-- One extra row for the divider between the preview and the choices.
 		local preview_height = preview_rows_needed > 0 and math.min(10, math.max(2, preview_rows_needed)) + 1 or 0
 		local options_full = rows + 2
-		local transcript_win = select_opts.pi_transcript_win
+		local transcript_win = select_opts.nvpi_transcript_win
 		if (fit_pane ~= false or available < 3) and transcript_win and vim.api.nvim_win_is_valid(transcript_win) then
 			local input_pos = vim.api.nvim_win_get_position(input_win)
 			local transcript_pos = vim.api.nvim_win_get_position(transcript_win)
@@ -193,7 +193,7 @@ local function size_select_picker(select_opts, items, winopts, fit_pane)
 				local limit = math.max(3, total - math.max(5, vim.o.winminheight))
 				local target = math.min(limit, math.max(math.floor(total * 0.5), essential))
 				local height = math.min(target, options_full + preview_height)
-				if select_opts.pi_resize_input then select_opts.pi_resize_input(math.max(3, height))
+				if select_opts.nvpi_resize_input then select_opts.nvpi_resize_input(math.max(3, height))
 				else vim.api.nvim_win_set_height(input_win, math.max(3, height)) end
 				available = vim.api.nvim_win_get_height(input_win)
 			end
@@ -215,7 +215,7 @@ local function size_select_picker(select_opts, items, winopts, fit_pane)
 		-- An absolute size of 1 means 100% to fzf-lua; use at least two rows.
 		winopts.preview.vertical = "up:" .. preview
 		winopts.preview.hidden = false
-		if select_opts.pi_select_layout == "compact" then
+		if select_opts.nvpi_select_layout == "compact" then
 			winopts.preview.winopts.number = false
 		end
 	else
@@ -238,23 +238,23 @@ local function update_select_layout(win, fit_pane)
 			win:redraw_preview()
 		end
 	end
-	if win._o._ui_select.pi_input_win then win:SIGWINCH({ "pi-select-layout" }) end
+	if win._o._ui_select.nvpi_input_win then win:SIGWINCH({ "nvpi-select-layout" }) end
 end
 
 -- Run before fzf-lua's resize handler so its absolute preview size still fits.
 -- The pinned fzf-lua provider retains these items/options on the live picker.
 vim.api.nvim_create_autocmd("VimResized", {
-	group = vim.api.nvim_create_augroup("PiSelectPicker", { clear = true }),
+	group = vim.api.nvim_create_augroup("NvpiSelectPicker", { clear = true }),
 	callback = function()
 		update_select_layout(fzf.win.__SELF())
 	end,
 })
 
 vim.api.nvim_create_autocmd("WinResized", {
-	group = "PiSelectPicker",
+	group = "NvpiSelectPicker",
 	callback = function()
 		local win = fzf.win.__SELF()
-		if not win or not win:validate() or not win._o._ui_select or not win._o._ui_select.pi_input_win then return end
+		if not win or not win:validate() or not win._o._ui_select or not win._o._ui_select.nvpi_input_win then return end
 		if not vim.tbl_contains(vim.v.event.windows, win.fzf_winid) then return end
 		-- Preserve manual sizing, except when rearrangement leaves no room for choices.
 		update_select_layout(win, false)
@@ -288,7 +288,7 @@ fzf.register_ui_select(function(select_opts, items)
 			},
 		}
 	end
-	if select_opts.pi_input_win then
+	if select_opts.nvpi_input_win then
 		-- Reuse this window, including a modified draft, without :enew or a new split.
 		winopts.split = function() end
 		winopts.preview.winopts.number = false
@@ -299,11 +299,11 @@ fzf.register_ui_select(function(select_opts, items)
 		size_select_picker(select_opts, items, winopts)
 	end
 	winopts.on_create = function(event)
-		if not select_opts.pi_input_win then disable_picker_clicks(event) end
+		if not select_opts.nvpi_input_win then disable_picker_clicks(event) end
 		-- Reused fzf windows inherit the previous picker's preview visibility.
 		-- Restore this select's layout before fzf-lua renders its preview.
 		local win = fzf.win.__SELF()
-		if select_opts.pi_input_win and win then
+		if select_opts.nvpi_input_win and win then
 			local generate_layout = win.generate_layout
 			win.generate_layout = function(self)
 				local layout = generate_layout(self)
@@ -317,7 +317,7 @@ fzf.register_ui_select(function(select_opts, items)
 				return layout
 			end
 			-- Match fzf's reserved preview rows to the Neovim preview overlay.
-			win.on_SIGWINCH(win._o, "pi-select-layout", function()
+			win.on_SIGWINCH(win._o, "nvpi-select-layout", function()
 				if fzf.win.__SELF() ~= win or not win:validate() or win.closing then return end
 				return "change-preview-window(" .. require("fzf-lua.core").preview_window(win._o, win) .. ")"
 			end)
@@ -334,22 +334,22 @@ fzf.register_ui_select(function(select_opts, items)
 	return {
 		prompt = has_prompt_preview and not winopts.preview.hidden and "Choose > " or select_prompt(select_opts.prompt),
 		winopts = winopts,
-		hls = select_opts.pi_input_win and { preview_normal = "PiInlinePickerPreview", preview_border = "PiPaneBorder" } or nil,
+		hls = select_opts.nvpi_input_win and { preview_normal = "NvpiInlinePickerPreview", preview_border = "NvpiPaneBorder" } or nil,
 		fzf_opts = picker_fzf_opts,
 		keymap = picker_keymap,
 		previewer = select_opts.previewer,
-		pi_request_id = select_opts.pi_request_id,
-		pi_on_failure = select_opts.pi_on_failure,
-		pi_select_layout = select_opts.pi_select_layout,
+		nvpi_request_id = select_opts.nvpi_request_id,
+		nvpi_on_failure = select_opts.nvpi_on_failure,
+		nvpi_select_layout = select_opts.nvpi_select_layout,
 	}
 end)
 
 -- Guard both vim.ui.select and direct providers (including the session picker).
 -- Check before replacing fzf-lua's singleton so a pending RPC dialog survives.
-local pending_picker = require("pi-integration.pending-picker")
+local pending_picker = require("nvpi.pending-picker")
 local ui_select = vim.ui.select
 vim.ui.select = function(items, opts, on_choice)
-	if not pending_picker.can_open(opts.pi_request_id) then
+	if not pending_picker.can_open(opts.nvpi_request_id) then
 		on_choice(nil)
 		return
 	end
@@ -358,12 +358,12 @@ end
 local core = require("fzf-lua.core")
 local run_fzf = core.fzf
 core.fzf = function(contents, opts)
-	if not pending_picker.can_open(opts and opts.pi_request_id) then
+	if not pending_picker.can_open(opts and opts.nvpi_request_id) then
 		return nil, nil
 	end
 	local selected, code = run_fzf(contents, opts)
 	-- A killed/failed fzf process does not dispatch vim.ui.select's callback.
-	if not selected and opts and opts.pi_on_failure then opts.pi_on_failure() end
+	if not selected and opts and opts.nvpi_on_failure then opts.nvpi_on_failure() end
 	return selected, code
 end
 

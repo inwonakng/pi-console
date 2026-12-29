@@ -79,14 +79,14 @@ local function enter_mode(mode, keymaps)
 end
 
 local function resize_height(amount)
-	local side = require("pi-integration.side")
+	local side = require("nvpi.side")
 	if vim.api.nvim_get_current_win() == side.input_window() then
 		side.adjust_input_height(amount)
 		return
 	end
 	local current = vim.fn.winnr()
 	-- The non-focusable footer is skipped by directional window navigation.
-	if vim.fn.winnr("j") == current and vim.fn.bufwinid("pi://status") ~= -1 then
+	if vim.fn.winnr("j") == current and vim.fn.bufwinid("nvpi://status") ~= -1 then
 		-- Move the boundary above this pane so footer restoration cannot undo the resize.
 		local above = vim.fn.winnr("k")
 		if above ~= current then
@@ -115,13 +115,13 @@ function M.enter_resize()
 end
 
 local function move_window(direction)
-	local side = require("pi-integration.side")
+	local side = require("nvpi.side")
 	if side.contains_window(vim.api.nvim_get_current_win()) then
 		side.move(direction)
 		return
 	end
 	vim.cmd("wincmd " .. direction)
-	require("pi-integration").restore_status_footer()
+	require("nvpi").restore_status_footer()
 end
 
 function M.enter_move()

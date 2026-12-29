@@ -5,7 +5,7 @@ const sessionPath = value => typeof value === "string" && /^\/#sessions\/[\w-]{1
 self.addEventListener("push", event => {
   let data;
   try { data = event.data?.json(); } catch { /* Always display a visible notification. */ }
-  event.waitUntil(self.registration.showNotification(typeof data?.title === "string" ? data.title : "pi-console", {
+  event.waitUntil(self.registration.showNotification(typeof data?.title === "string" ? data.title : "nvpi", {
     body: typeof data?.body === "string" ? data.body : "A session needs your attention.",
     icon: "/apple-touch-icon.png",
     ...(typeof data?.tag === "string" && { tag: data.tag }),
@@ -21,7 +21,7 @@ self.addEventListener("notificationclick", event => {
       const url = new URL(client.url);
       if (url.origin !== self.location.origin || url.pathname !== "/") continue;
       // Preserve open tabs and drafts instead of navigating/reloading the page.
-      client.postMessage({ type: "pi-console-notification", path });
+      client.postMessage({ type: "nvpi-notification", path });
       await client.focus();
       return;
     }

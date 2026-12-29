@@ -7,8 +7,8 @@ import { resolveProjectTrust } from "../extensions/shared/project-trust";
 import { modelReady } from "../extensions/shared/model-readiness";
 
 export default function hostOptions(pi: ExtensionAPI): void {
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
-  pi.registerCommand("pi-host-options", {
+  if (process.env.NVPI_SERVICE !== "1") return;
+  pi.registerCommand("nvpi-host-options", {
     description: "Read initialized host options and commands without starting a conversation",
     handler: async (args, ctx) => {
       if (args !== "directory-selected" && args !== "directory-required") throw new Error("Invalid host options request");
@@ -24,7 +24,7 @@ export default function hostOptions(pi: ExtensionAPI): void {
         ? [...available, model] : available;
       if (models.length > 10_000) throw new Error("Model count exceeds limit");
       // Enumerate initialized resources only; never dispatch a discovered command.
-      const commands = pi.getCommands().filter(command => command.name !== "pi-host-options");
+      const commands = pi.getCommands().filter(command => command.name !== "nvpi-host-options");
       if (commands.length > 10_000) throw new Error("Command count exceeds limit");
       const result = {
         commands: commands.map(command => ({ name: command.name, source: command.source,
@@ -43,7 +43,7 @@ export default function hostOptions(pi: ExtensionAPI): void {
       };
       const output = JSON.stringify(result);
       if (Buffer.byteLength(output) > 1024 * 1024) throw new Error("Host metadata exceeds limit");
-      ctx.ui.setStatus("pi-host-options-result", output);
+      ctx.ui.setStatus("nvpi-host-options-result", output);
     },
   });
 }

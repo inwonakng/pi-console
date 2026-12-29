@@ -1,9 +1,9 @@
 vim.api.nvim_create_autocmd("FileType", {
-	group = vim.api.nvim_create_augroup("PiMarkdownLinks", { clear = true }),
+	group = vim.api.nvim_create_augroup("NvpiMarkdownLinks", { clear = true }),
 	pattern = "markdown",
 	callback = function(args)
 		vim.keymap.set("n", "<CR>", function()
-			if not require("pi-integration").follow_markdown_link() then
+			if not require("nvpi").follow_markdown_link() then
 				vim.cmd("normal! " .. vim.v.count1 .. vim.keycode("<CR>"))
 			end
 		end, { buffer = args.buf, silent = true, desc = "Follow Markdown link" })
@@ -26,7 +26,7 @@ do
 	if conceal_count == 1 and label_count == 1 then
 		vim.treesitter.query.set("markdown_inline", "highlights", query)
 	else
-		vim.notify("pi-console: markdown_inline highlights changed; [text] stays concealed", vim.log.levels.WARN)
+		vim.notify("nvpi: markdown_inline highlights changed; [text] stays concealed", vim.log.levels.WARN)
 	end
 end
 
@@ -43,7 +43,7 @@ require("render-markdown").setup({
 	debounce = 0,
 	on = {
 		render = function(ctx)
-			require("pi-integration").on_transcript_rendered(ctx.buf)
+			require("nvpi").on_transcript_rendered(ctx.buf)
 		end,
 	},
 	pipe_table = {
@@ -53,7 +53,7 @@ require("render-markdown").setup({
 		enabled = false,
 	},
 	ignore = function(buf)
-		return vim.api.nvim_buf_get_name(buf):match("pi://input$") ~= nil
+		return vim.api.nvim_buf_get_name(buf):match("nvpi://input$") ~= nil
 	end,
 	overrides = {
 		buftype = {
@@ -66,80 +66,80 @@ require("render-markdown").setup({
 		sign = false,
 		setext = false,
 		custom = {
-			pi_user_you = {
+			nvpi_user_you = {
 				pattern = "You%s*$",
 				icon = "󰭹 ",
-				background = "PiUserHeader",
-				foreground = "PiUserHeader",
+				background = "NvpiUserHeader",
+				foreground = "NvpiUserHeader",
 			},
-			pi_user_user = {
+			nvpi_user_user = {
 				pattern = "User%s*$",
 				icon = "󰭹 ",
-				background = "PiUserHeader",
-				foreground = "PiUserHeader",
+				background = "NvpiUserHeader",
+				foreground = "NvpiUserHeader",
 			},
-			pi_task = {
+			nvpi_task = {
 				pattern = "Task%s*$",
 				icon = "󰭹 ",
-				background = "PiUserHeader",
-				foreground = "PiUserHeader",
+				background = "NvpiUserHeader",
+				foreground = "NvpiUserHeader",
 			},
-			pi_prompt = {
+			nvpi_prompt = {
 				pattern = "Prompt%s*$",
 				icon = "󰭹 ",
-				background = "PiUserHeader",
-				foreground = "PiUserHeader",
+				background = "NvpiUserHeader",
+				foreground = "NvpiUserHeader",
 			},
-			pi_assignment = {
+			nvpi_assignment = {
 				pattern = "Assignment%s*$",
 				icon = "󰭹 ",
-				background = "PiUserHeader",
-				foreground = "PiUserHeader",
+				background = "NvpiUserHeader",
+				foreground = "NvpiUserHeader",
 			},
-			pi_orchestrator = {
+			nvpi_orchestrator = {
 				pattern = "Orchestrator%s*$",
 				icon = "󰚩 ",
-				background = "PiOrchestratorHeader",
-				foreground = "PiOrchestratorHeader",
+				background = "NvpiOrchestratorHeader",
+				foreground = "NvpiOrchestratorHeader",
 			},
-			pi_coordinator = {
+			nvpi_coordinator = {
 				pattern = "Coordinator%s*$",
 				icon = "󰚩 ",
-				background = "PiOrchestratorHeader",
-				foreground = "PiOrchestratorHeader",
+				background = "NvpiOrchestratorHeader",
+				foreground = "NvpiOrchestratorHeader",
 			},
-			pi_thread_report = {
+			nvpi_thread_report = {
 				pattern = "Report from .+ · .+ · %a+%s*$",
 				icon = "󰚩 ",
-				background = "PiOrchestratorHeader",
-				foreground = "PiOrchestratorHeader",
+				background = "NvpiOrchestratorHeader",
+				foreground = "NvpiOrchestratorHeader",
 			},
-			pi_thread_summary = {
+			nvpi_thread_summary = {
 				pattern = "Summary of your conversation in .+ · .+$",
 				icon = "󰚩 ",
-				background = "PiOrchestratorHeader",
-				foreground = "PiOrchestratorHeader",
+				background = "NvpiOrchestratorHeader",
+				foreground = "NvpiOrchestratorHeader",
 			},
-			pi_instructions = {
+			nvpi_instructions = {
 				pattern = "Instructions%s*$",
-				background = "PiInstructionHeader",
-				foreground = "PiInstructionHeader",
+				background = "NvpiInstructionHeader",
+				foreground = "NvpiInstructionHeader",
 			},
-			pi_error = {
+			nvpi_error = {
 				pattern = "Error%s*$",
-				background = "PiErrorHeader",
-				foreground = "PiErrorHeader",
+				background = "NvpiErrorHeader",
+				foreground = "NvpiErrorHeader",
 			},
-			pi_aborted = {
+			nvpi_aborted = {
 				pattern = "Aborted%s*$",
-				background = "PiErrorHeader",
-				foreground = "PiErrorHeader",
+				background = "NvpiErrorHeader",
+				foreground = "NvpiErrorHeader",
 			},
-			pi_assistant = {
+			nvpi_assistant = {
 				pattern = "Assistant%s*$",
 				icon = "󰚩 ",
-				background = "PiAssistantHeader",
-				foreground = "PiAssistantHeader",
+				background = "NvpiAssistantHeader",
+				foreground = "NvpiAssistantHeader",
 			},
 		},
 	},

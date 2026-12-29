@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "pi-console",
-  "short_name": "pi-console",
+  "name": "nvpi",
+  "short_name": "nvpi",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

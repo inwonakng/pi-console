@@ -32,11 +32,11 @@ export type ThreadBranch = {
 };
 export type UnpushedCommit = { oid: string; subject: string };
 
-/** `refs/heads/pi/<project>/<thread-name>-<short-id>`. Thread names can contain anything, so only ASCII letters and digits are kept. */
+/** `refs/heads/nvpi/<project>/<thread-name>-<short-id>`. Thread names can contain anything, so only ASCII letters and digits are kept. */
 export function threadBranchRef({ projectId, name, threadId }: Pick<ProjectThread, "projectId" | "name" | "threadId">): string {
   const slug = name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "thread";
   // The end of an ID is random in every UUID version; the start can be a timestamp.
-  const ref = `refs/heads/pi/${projectId}/${slug}-${threadId.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(-8)}`;
+  const ref = `refs/heads/nvpi/${projectId}/${slug}-${threadId.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(-8)}`;
   if (spawnSync("git", ["check-ref-format", ref]).status !== 0) throw new Error(`Not a valid branch name: ${ref}`);
   return ref;
 }
@@ -44,7 +44,7 @@ export function threadBranchRef({ projectId, name, threadId }: Pick<ProjectThrea
 /** Whether a ref has the form that threadBranchRef gives it. Nothing else is ever deleted or checked out. The project in it can
  * be an earlier one of its thread. */
 export function isThreadBranchRef(ref: string): boolean {
-  return /^refs\/heads\/pi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref);
+  return /^refs\/heads\/nvpi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref);
 }
 
 /** Host and path of a remote, however it is written, so that SSH and HTTPS forms of one repository match. Only a URL with a
@@ -90,13 +90,13 @@ export function sameRepository(left: string, right: string): boolean {
  * count as the remote, because it can start from a commit that was never pushed anywhere else. */
 export function commitMerged(root: string, oid: string): boolean {
   const refs = text(root, ["for-each-ref", `--contains=${oid}`, "--format=%(refname)", "refs/remotes/"]).split("\n")
-    .filter((ref) => ref && !ref.includes("/pi/"));
+    .filter((ref) => ref && !ref.includes("/nvpi/"));
   // A revert can name an abbreviated commit, so its message is compared here.
   const reverted = (commit: string): boolean => text(root, ["log", "--no-show-signature", "--format=%H%n%B%x00", "--extended-regexp",
-    `--grep=^(Pi-Reverts: |This reverts commit )${commit.slice(0, 7)}`, "HEAD", ...refs, `^${commit}`, "--"]).split("\0").some((entry) => {
+    `--grep=^(Nvpi-Reverts: |This reverts commit )${commit.slice(0, 7)}`, "HEAD", ...refs, `^${commit}`, "--"]).split("\0").some((entry) => {
     const [later, ...message] = entry.trim().split("\n");
     return message.some((line) => {
-      const named = /^(?:Pi-Reverts: |This reverts commit )([0-9a-f]{7,64})\b/.exec(line)?.[1];
+      const named = /^(?:Nvpi-Reverts: |This reverts commit )([0-9a-f]{7,64})\b/.exec(line)?.[1];
       return !!named && commit.startsWith(named);
     }) && !reverted(later!);
   });
@@ -112,11 +112,11 @@ export function plainMerge(root: string): { args: string[]; env: NodeJS.ProcessE
   const driverKeys = (args: string[] = [], env?: NodeJS.ProcessEnv) => config([...args, "config", "-z", "--list", "--name-only"], env)
     .split("\0").filter((key) => /^merge\.[^]*\.driver$/.test(key));
   const drivers = [...new Set(["merge.union.driver", ...driverKeys()])];
-  const env = { ...process.env, PI_PLAIN_DRIVER: PLAIN_DRIVER };
+  const env = { ...process.env, NVPI_PLAIN_DRIVER: PLAIN_DRIVER };
   const args = ["--no-replace-objects", "-c", "merge.default=text", "-c", "merge.renames=true", "-c", "merge.renameLimit=0",
     "-c", "merge.directoryRenames=conflict", "-c", "merge.renormalize=false",
     // Unlike -c, this also takes names that contain "=".
-    ...drivers.map((key) => `--config-env=${key}=PI_PLAIN_DRIVER`)];
+    ...drivers.map((key) => `--config-env=${key}=NVPI_PLAIN_DRIVER`)];
   let overridden = false;
   try {
     const entries = config([...args, "config", "-z", "--list"], env).split("\0");

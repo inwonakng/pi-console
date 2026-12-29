@@ -71,7 +71,7 @@ export function subagentProtectedRoots(): string[] {
 export function subagentWriteBlock(path: string): string | undefined {
   if ([...historyCleanupWorktrees.values()].some(root => pathInside(root, path))) return "Worktree cleanup is pending.";
   return (globalState[STATE_KEY]?.protectedRoots() ?? []).some((root) => pathInside(root, path))
-    ? process.env.PI_SPAWN_WORKER_ID ? "Call workspace with action=enter before editing this repository."
+    ? process.env.NVPI_SPAWN_WORKER_ID ? "Call workspace with action=enter before editing this repository."
       : "A child owns an unresolved contribution in this repository. Accept or explicitly discard it before parent repository writes."
     : undefined;
 }

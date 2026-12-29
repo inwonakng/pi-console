@@ -33,7 +33,7 @@ import {
   type IntegrationMode,
 } from "./shared/integration-state";
 import { getInteractionMode } from "./shared/interaction-mode";
-import { notifyPiWorkspaceIntegration } from "./shared/notifications";
+import { notifyWorkspaceIntegration } from "./shared/notifications";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, workspaceCwdNotice } from "./shared/workspace-navigation";
@@ -88,7 +88,7 @@ type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo", "publish"]);
 
 // Workers move into a worktree the orchestrator owns and integrates.
-const worker = !!process.env.PI_SPAWN_WORKER_ID;
+const worker = !!process.env.NVPI_SPAWN_WORKER_ID;
 const WORKER_GUIDANCE = [
   "With write access and no worktree, call workspace with action=enter as the only tool call in that response before editing the repository. Wait for the cwd switch. Reuse that worktree for the rest of the assignment and its corrections.",
   "Workers can only use action=enter (without other parameters) and action=status. The orchestrator integrates or discards your changes after spawn_report.",
@@ -206,7 +206,7 @@ function displayLabel(state: WorkspaceDisplayState): string {
   return `${state.name}${branch}`;
 }
 
-const MODE_NOTICE = "pi-workspace-integration-mode";
+const MODE_NOTICE = "nvpi-workspace-integration-mode";
 
 function integrationNotice() {
   const content = {
@@ -220,7 +220,7 @@ function integrationNotice() {
 function publishIntegrationMode(ctx: ExtensionContext): void {
   const mode = getIntegrationMode();
   ctx.ui.setStatus(
-    "pi-integration-mode",
+    "nvpi-integration-mode",
     ctx.mode === "rpc" ? `Integration: ${mode}` : INTEGRATION_ICONS[mode],
   );
 }
@@ -318,10 +318,10 @@ function workspaceList(offset = 0, limit = 20) {
   const lines = records.length > 0
     ? [`Workspaces ${offset + 1}-${offset + records.length} of ${all.length} (newest first):`,
       ...records.map((record) => `${record.id} | session: ${record.sessionId ?? "unknown"}`)]
-    : [all.length === 0 ? "No Pi workspaces." : `No workspaces at offset ${offset} (${all.length} total).`];
-  lines.push("Details: workspace action=status id=<workspace-id>, or /pi-workspace status <workspace-id>.");
+    : [all.length === 0 ? "No nvpi workspaces." : `No workspaces at offset ${offset} (${all.length} total).`];
+  lines.push("Details: workspace action=status id=<workspace-id>, or /nvpi-workspace status <workspace-id>.");
   if (nextOffset !== null) {
-    lines.push(`Next page: workspace action=list offset=${nextOffset} limit=${limit}, or /pi-workspace list ${nextOffset} ${limit}.`);
+    lines.push(`Next page: workspace action=list offset=${nextOffset} limit=${limit}, or /nvpi-workspace list ${nextOffset} ${limit}.`);
   }
   return { text: lines.join("\n"), details: { records, total: all.length, offset, limit, nextOffset } };
 }
@@ -336,7 +336,7 @@ async function confirmDestructive(
   if (!alwaysConfirm && getIntegrationMode() !== "ask") return true;
   if (getInteractionMode(ctx) === "interactive") {
     const dialogTitle = ctx.mode === "rpc"
-      ? JSON.stringify({ kind: "pi_confirmation", prompt: title, resumable: true })
+      ? JSON.stringify({ kind: "nvpi_confirmation", prompt: title, resumable: true })
       : title;
     return serviceUi(ctx).confirm(dialogTitle, message, { signal: ctx.signal });
   }
@@ -410,12 +410,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     }
     runtimeCancellation = new AbortController();
     restoreIntegrationMode(ctx);
-    const envWorkspaceId = process.env.PI_WORKSPACE_ID;
+    const envWorkspaceId = process.env.NVPI_WORKSPACE_ID;
     if (envWorkspaceId) {
       const record = loadWorkspace(envWorkspaceId);
       const missing = !record || !record.retained || !existsSync(record.worktreePath);
       setExpectedWorkspaceMissing(missing ? envWorkspaceId : undefined);
-    } else if (!process.env.PI_SPAWN_EXECUTION_CWD) {
+    } else if (!process.env.NVPI_SPAWN_EXECUTION_CWD) {
       setExpectedWorkspaceMissing(undefined);
       try {
         const location = activeLocation(ctx);
@@ -428,10 +428,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           publishWorkspaceContinuation(ctx, workspaceId);
           // A restore switch emits session_start before its replacement callback returns.
           // Defer the return so it does not start a nested session replacement.
-          setTimeout(() => queueCommand(pi, `/pi-workspace-return ${workspaceId}`), 0);
+          setTimeout(() => queueCommand(pi, `/nvpi-workspace-return ${workspaceId}`), 0);
         } else if (!pendingId && location.cwd !== executionCwd(ctx)) {
           setPendingWorkspace(location.workspace?.id ?? "restore");
-          queueCommand(pi, "/pi-workspace-restore");
+          queueCommand(pi, "/nvpi-workspace-restore");
         }
       } catch (error) {
         ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
@@ -519,7 +519,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (getAccessMode() === "readonly") throw new Error("Workspace entry is blocked in readonly mode.");
     if (getAccessMode() === "full" || loadSessionSetting(ctx, key) === true) return;
     const approved = await confirmDestructive(ctx, "Enter an external project?",
-      `Allow workspaces for ${root} in this conversation? Pi may fetch and fast-forward this checkout before creating a Git worktree. Integration and pushing follow your integration mode.`, undefined, true);
+      `Allow workspaces for ${root} in this conversation? nvpi may fetch and fast-forward this checkout before creating a Git worktree. Integration and pushing follow your integration mode.`, undefined, true);
     if (!approved || ctx.signal?.aborted || getAccessMode() === "readonly") throw new Error("External project entry was not approved.");
     saveSessionSetting(pi, key, true);
   };
@@ -528,7 +528,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const file = sessionFile(ctx);
       const continuation = getWorkspaceContinuation(file);
       const record = loadWorkspace(args.trim());
-      const owned = worker ? record?.kind === "child" && record.id === process.env.PI_WORKSPACE_ID
+      const owned = worker ? record?.kind === "child" && record.id === process.env.NVPI_WORKSPACE_ID
         : record?.kind === "task" && sameSessionFile(record.sourceSessionFile, sessionFile(ctx));
       if (!record || !owned || !record.retained || isWorkspaceFinalized(record)) {
         setPendingWorkspace(undefined);
@@ -555,7 +555,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return moved;
       } catch (error) {
         // A worker outside its worktree stays barred from the orchestrator's checkout.
-        if (worker) delete process.env.PI_WORKSPACE_ID;
+        if (worker) delete process.env.NVPI_WORKSPACE_ID;
         const pendingContinuation = getWorkspaceContinuation(file);
         if (!pendingContinuation || pendingContinuation === continuation) {
           const transitionPending = getPendingWorkspaceId() !== undefined;
@@ -570,10 +570,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         throw error;
       }
   };
-  pi.registerCommand("pi-workspace-enter", { description: "Internal command that moves the current session into its task worktree",
+  pi.registerCommand("nvpi-workspace-enter", { description: "Internal command that moves the current session into its task worktree",
     handler: async (args, ctx) => { await enterWorkspace(args, ctx); } });
 
-  pi.registerCommand("pi-workspace-restore", {
+  pi.registerCommand("nvpi-workspace-restore", {
     description: "Restore the current branch's execution workspace after resuming Pi",
     handler: async (_args, ctx) => {
       const file = sessionFile(ctx);
@@ -661,17 +661,17 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         throw error;
       }
   };
-  pi.registerCommand("pi-workspace-return", { description: "Internal command that returns this session to its origin checkout",
+  pi.registerCommand("nvpi-workspace-return", { description: "Internal command that returns this session to its origin checkout",
     handler: async (args, ctx) => { await returnWorkspace(args, ctx); } });
 
-  pi.registerCommand("pi-workspace-publish", {
+  pi.registerCommand("nvpi-workspace-publish", {
     description: "Publish the current workspace state to the active host",
     handler: async (_args, ctx) => {
       restoreWorkspace({ reason: "resume" }, ctx);
     },
   });
 
-  pi.registerCommand("pi-workspace-review", {
+  pi.registerCommand("nvpi-workspace-review", {
     description: "Review the current session's workspace diff",
     handler: async (_args, ctx) => {
       const record = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
@@ -708,12 +708,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   registerServiceOperation(pi, "integration.set", ({ mode }, ctx) => applyIntegrationMode(mode, ctx));
   registerServiceOperation(pi, "integration.cycle", ({ modes }, ctx) => applyIntegrationMode(modes[(modes.indexOf(getIntegrationMode()) + 1) % modes.length]!, ctx));
 
-  pi.registerCommand("pi-integration-mode", {
-    description: "Set workspace integration, push and discard policy: /pi-integration-mode ask|allowed|allowed-push",
+  pi.registerCommand("nvpi-integration-mode", {
+    description: "Set workspace integration, push and discard policy: /nvpi-integration-mode ask|allowed|allowed-push",
     handler: async (args, ctx) => {
       const requestedMode = parseIntegrationMode(args);
       if (!requestedMode) {
-        ctx.ui.notify("Usage: /pi-integration-mode ask|allowed|allowed-push", "warning");
+        ctx.ui.notify("Usage: /nvpi-integration-mode ask|allowed|allowed-push", "warning");
         publishIntegrationMode(ctx);
         return;
       }
@@ -723,7 +723,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerCommand("pi-workspace", {
+  pi.registerCommand("nvpi-workspace", {
     description: "Show workspace details (status [id]) or a compact page (list [offset] [limit])",
     handler: async (args, ctx) => {
       const [action = "status", first, second, ...extra] = args.trim() ? args.trim().split(/\s+/) : [];
@@ -745,7 +745,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         return;
       }
-      ctx.ui.notify("Usage: /pi-workspace status [id] | list [offset] [limit]", "warning");
+      ctx.ui.notify("Usage: /nvpi-workspace status [id] | list [offset] [limit]", "warning");
     },
   });
 
@@ -805,14 +805,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (worker) {
         if (action !== "enter") throw new Error("Workers can only enter or inspect a workspace; the orchestrator integrates and discards changes.");
         if (Object.keys(params).some(key => key !== "action")) throw new Error("Workers enter the orchestrator's workspace; action=enter takes no other parameters.");
-        const assigned = process.env.PI_WORKSPACE_ID;
+        const assigned = process.env.NVPI_WORKSPACE_ID;
         if (assigned) return { content: [{ type: "text", text: `Already in workspace ${assigned}.` }], details: loadWorkspace(assigned) };
         assertBashTransitionAllowed();
         const record = loadWorkspace(await requestWorkerWorkspace(ctx, signal));
         if (!record) throw new Error("The orchestrator's workspace record is unavailable.");
-        process.env.PI_WORKSPACE_ID = record.id;
+        process.env.NVPI_WORKSPACE_ID = record.id;
         publishWorkspaceContinuation(ctx, record.id);
-        queueCommand(pi, `/pi-workspace-enter ${record.id}`);
+        queueCommand(pi, `/nvpi-workspace-enter ${record.id}`);
         return { content: [{ type: "text", text: `Workspace ${record.label} is ready. Cwd switch to ${record.workspaceCwd} is queued; wait before using repository tools.` }], details: record, terminate: true };
       }
       if (params.commitMessage !== undefined && action !== "integrate") throw new Error("commitMessage only applies to action=integrate.");
@@ -856,14 +856,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         };
         publishWorkspaceContinuation(ctx, record.id);
         if (move) await move("enter", record.id);
-        else queueCommand(pi, `/pi-workspace-enter ${record.id}`);
+        else queueCommand(pi, `/nvpi-workspace-enter ${record.id}`);
         return { content: [{ type: "text", text: `Prepared reversal of ${record.reverts.commit}. Review and verify before integrating; integration creates a new commit, never rewrites history. Ignored-file changes from the original integration are not reversed.\n\n${formatWorkspaceRecord(record)}\n\nCwd switch queued; wait before using repository tools.` }], details: record, terminate: true };
       }
       if (action === "enter") {
         const source = sessionFile(ctx);
         if (!source) throw new Error("Task workspaces require a persisted Pi session.");
         const active = taskForCurrentContext(ctx);
-        if (process.env.PI_SPAWN_AGENT || (!active && workspaceForContext(executionCwd(ctx), source))) {
+        if (process.env.NVPI_SPAWN_AGENT || (!active && workspaceForContext(executionCwd(ctx), source))) {
           throw new Error("Assigned workers and unrelated worktrees cannot enter task workspaces.");
         }
         const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
@@ -932,7 +932,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         publishWorkspaceContinuation(ctx, record.id);
         if (move) await move("enter", record.id);
-        else queueCommand(pi, `/pi-workspace-enter ${record.id}`);
+        else queueCommand(pi, `/nvpi-workspace-enter ${record.id}`);
         return {
           content: [{
             type: "text",
@@ -969,7 +969,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!commitMessage && selected.reverts) {
           commitMessage = `Revert ${selected.reverts.commit.slice(0, 12)}\n\n${selected.reverts.reason}`;
         }
-        const requestMessage = () => serviceUi(ctx).input(JSON.stringify({ kind: "pi_input", prompt: "Commit message: what changed and why?", resumable: true }), undefined, { signal: ctx.signal });
+        const requestMessage = () => serviceUi(ctx).input(JSON.stringify({ kind: "nvpi_input", prompt: "Commit message: what changed and why?", resumable: true }), undefined, { signal: ctx.signal });
         if (shouldCommit && !commitMessage) {
           if (getInteractionMode(ctx) !== "interactive") throw new Error("Automatic integration commits require commitMessage; retain the workspace until one is provided.");
           commitMessage = await requestMessage();
@@ -988,13 +988,13 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             const pushNote = canPush ? `Push destination: ${plan.target.label}.` + (plan.ahead
               ? ` Pushing also publishes ${plan.ahead} existing unpushed commit${plan.ahead === 1 ? "" : "s"}.` : "") : "";
             if (firstPrompt) {
-              notifyPiWorkspaceIntegration(ctx);
+              notifyWorkspaceIntegration(ctx);
               firstPrompt = false;
             }
             const prompt = `Apply ${selected.label} to ${selected.destinationRoot}?${commitMessage ? `\n\nCreate local commit:\n${commitMessage}` : ""}${ignoredReviewNote(selected)}${selected.includedIgnoredFiles?.length ? "\nIgnored-file updates stay outside the commit and Git undo." : ""}`;
             decision = await serviceUi(ctx).select(
               JSON.stringify({
-                kind: "pi_compact_select", prompt, notify: false, resumable: true,
+                kind: "nvpi_compact_select", prompt, notify: false, resumable: true,
                 preview: pushNote ? `${pushNote}\n\n${preview}` : preview, preview_kind: "workspace_summary",
               }),
               [localAction, ...(canPush ? [PUSH_ACTION] : []), REVIEW_ACTION, RETURN_ACTION],
@@ -1054,7 +1054,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (result) ctx.ui.notify(result.message, result.status === "pushed" ? "info" : "warning");
         publishWorkspaceContinuation(ctx, integrated.id);
         if (move) await move("return", integrated.id);
-        else queueCommand(pi, `/pi-workspace-return ${integrated.id}`);
+        else queueCommand(pi, `/nvpi-workspace-return ${integrated.id}`);
         return {
           content: [{
             type: "text",
@@ -1084,7 +1084,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       let confirmed: boolean, deleteBranch = false;
       if (unmerged && getIntegrationMode() === "ask" && getInteractionMode(ctx) === "interactive") {
         const others = unmerged.records.length - 1;
-        const decision = await serviceUi(ctx).select(JSON.stringify({ kind: "pi_compact_select", notify: false, resumable: true,
+        const decision = await serviceUi(ctx).select(JSON.stringify({ kind: "nvpi_compact_select", notify: false, resumable: true,
           preview: contents,
           prompt: `${question}\n\nThis thread published work that is not merged:\n- repository: ${unmerged.repo}\n- ref: ${unmerged.ref}\n- commit: ${unmerged.commit}${others ? `\nThe branch also has work from ${others} other workspace${others === 1 ? "" : "s"} of this thread.` : ""}` }),
         [DISCARD_KEEP_ACTION, DISCARD_DELETE_ACTION, RETURN_ACTION], { signal: ctx.signal });
@@ -1107,7 +1107,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           publishWorkspaceContinuation(ctx, prepared.id);
         });
         if (move) await move("return", prepared.id);
-        else queueCommand(pi, `/pi-workspace-return ${prepared.id}`);
+        else queueCommand(pi, `/nvpi-workspace-return ${prepared.id}`);
         return {
           content: [{
             type: "text",

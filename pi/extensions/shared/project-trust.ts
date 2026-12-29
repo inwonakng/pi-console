@@ -16,7 +16,7 @@ type TrustState = {
   ready: boolean;
   forkDecision?: { cwd: string; trusted: boolean };
 };
-const key = Symbol.for("pi-console.project-trust");
+const key = Symbol.for("nvpi.project-trust");
 const globals = globalThis as typeof globalThis & { [key]?: TrustState };
 export const trustState = globals[key] ??= { applied: new Map(), ready: false };
 
@@ -24,7 +24,7 @@ export function frontendTrust(): boolean {
   // Flag values are not installed until after project_trust. Inspect only our
   // explicit frontend flag here; unlike an environment marker it cannot leak
   // into Pi processes launched by tools or subagents.
-  return process.argv.includes("--pi-console-trust-ui");
+  return process.argv.includes("--nvpi-trust-ui");
 }
 
 export function projectTrustReady(): boolean {
@@ -45,14 +45,14 @@ export function canonical(path: string): string {
 
 export function trustSessionFile(): string | undefined {
   return trustState.destination?.sessionFile ?? trustState.sessionFile
-    ?? (process.env.PI_CONSOLE_SESSION_FILE || undefined);
+    ?? (process.env.NVPI_SESSION_FILE || undefined);
 }
 
 // Reuse Pi's locked, canonical-path store for conversation metadata too. A
 // separate store per session avoids read/modify/write races between frontends.
 function conversationStore(sessionFile: string): ProjectTrustStore {
   const id = createHash("sha256").update(canonical(sessionFile)).digest("hex");
-  return new ProjectTrustStore(join(getAgentDir(), "pi-console", "session-trust", id));
+  return new ProjectTrustStore(join(getAgentDir(), "nvpi", "session-trust", id));
 }
 
 export function trustScope(cwd: string, sessionFile?: string): { cwd: string; sessionFile?: string } {
@@ -62,7 +62,7 @@ export function trustScope(cwd: string, sessionFile?: string): { cwd: string; se
   const owned = record.kind === "task"
     ? !!sessionFile && sameSessionFile(record.sourceSessionFile, sessionFile)
     : (!!sessionFile && sameSessionFile(record.targetSessionFile, sessionFile))
-      || process.env.PI_WORKSPACE_ID === record.id;
+      || process.env.NVPI_WORKSPACE_ID === record.id;
   // Merely living under workspace storage or sharing a Git repository is not authority.
   if (!owned) return { cwd, sessionFile };
   const visited = new Set<string>();
@@ -120,7 +120,7 @@ export async function chooseProjectTrust(ctx: ExtensionContext, cwd: string, ses
   const selected = await serviceUi(ctx).select(
     `Trust project folder?\n${scope.cwd}${canonical(cwd) !== scope.cwd ? `\nWorkspace: ${cwd}` : ""}`
       + "\n\nThis allows Pi to load project settings and resources, install missing project packages, and execute project extensions."
-      + "\nManaged workspaces inherit this project's decision. Conversation-only decisions survive restarts in pi-console.",
+      + "\nManaged workspaces inherit this project's decision. Conversation-only decisions survive restarts in nvpi.",
     choices,
   );
   const store = new ProjectTrustStore(getAgentDir());

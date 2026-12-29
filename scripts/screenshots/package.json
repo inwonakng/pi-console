@@ -1,5 +1,5 @@
 {
-  "name": "pi-console-screenshots",
+  "name": "nvpi-screenshots",
   "private": true,
   "type": "module",
   "description": "Development-only README screenshot generator",

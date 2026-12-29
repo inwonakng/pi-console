@@ -7,10 +7,10 @@ type Selection = { provider: string; id: string; model?: Model; thinkingLevel?: 
 type Readiness = { ready: boolean; requested?: Selection };
 type PendingSelection = { file: string; selection: Selection };
 
-export const MODEL_READINESS_STATUS = "pi-console-model-readiness";
+export const MODEL_READINESS_STATUS = "nvpi-model-readiness";
 
 // Only plain selection data crosses replacement; old Pi APIs/contexts never do.
-const key = Symbol.for("pi-console.model-readiness");
+const key = Symbol.for("nvpi.model-readiness");
 const globals = globalThis as typeof globalThis & {
   [key]?: { pending?: PendingSelection; results: WeakMap<ExtensionContext["sessionManager"], Readiness> };
 };
@@ -109,7 +109,7 @@ export async function initializeModelReadiness(pi: ExtensionAPI, ctx: ExtensionC
 
 export function modelReady(ctx: ExtensionContext): boolean {
   const selected = ctx.model;
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return validModel(selected) && ctx.modelRegistry.hasConfiguredAuth(selected);
+  if (process.env.NVPI_SERVICE !== "1") return validModel(selected) && ctx.modelRegistry.hasConfiguredAuth(selected);
   const result = state.results.get(ctx.sessionManager);
   return result?.ready === true && validModel(selected) && selected.provider === result.requested?.provider
     && selected.id === result.requested.id && ctx.modelRegistry.hasConfiguredAuth(selected);

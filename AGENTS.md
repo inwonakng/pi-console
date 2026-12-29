@@ -3,12 +3,15 @@ This project contains the configurations necessary to implement a nvim-based fro
 ## Repository layout
 
 ```text
-bin/pi-console          launcher
+bin/nvpi                launcher
 nvim/                   dedicated Neovim configuration and RPC client
 pi/                     installable Pi extension package
-tmux/pi-console.conf    sourceable tmux integration
+server/                 service that owns sessions, projects and host connections
+web/                    browser frontend
+tmux/nvpi.conf          sourceable tmux integration
 tmux/scripts/           popup and session helpers
-scripts/                 development installer and uninstaller
+rex/                    Rex integration
+scripts/                installer, uninstaller and release scripts
 ```
 
 ## Coding best practice

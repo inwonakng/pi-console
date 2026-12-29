@@ -8,12 +8,12 @@ export const endpoint = (root: string): string => join(root, "service.sock");
 export const shellQuote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
 /** Mentions --root only for a non-default profile. */
 export const serverCommand = (root: string, action: string): string =>
-  `pi-console server ${action}`
+  `nvpi server ${action}`
   + (root === defaultRoot() ? "" : ` --root ${shellQuote(root)}`);
 export const reconcileCommand = (root: string): string => serverCommand(root, "reconcile");
 export const applicationRoot = (): string => fileURLToPath(new URL("../../", import.meta.url));
 // Service profiles are HOME-based, independent of XDG_STATE_HOME; --root is explicit.
-export const defaultRoot = (): string => join(homedir(), ".local/state/pi-console/service");
+export const defaultRoot = (): string => join(homedir(), ".local/state/nvpi/service");
 // Managed snapshot names carry the full commit even on older servers. The
 // service build ID includes local paths and cannot be compared across hosts.
 export function snapshotCommit(appRoot: unknown): string | undefined {
@@ -32,7 +32,7 @@ export async function serviceInstallation(appRoot: string): Promise<{
 }> {
   const root = await realpath(appRoot);
   let managed = true;
-  try { await readFile(join(root, ".pi-console-install"), "utf8"); }
+  try { await readFile(join(root, ".nvpi-install"), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; managed = false; }
   const versions = dirname(root);
   if (!managed || !versions.endsWith("/versions")) return { owner: root, application: root };

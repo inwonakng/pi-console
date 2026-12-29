@@ -58,7 +58,7 @@ export class PeerPairing {
   private hello(a: Attempt, tls: TLSSocket): void {
     if (!this.live(a)) return;
     try {
-      const key = tls.exportKeyingMaterial(4, "EXPORTER-pi-console-host-pair-v1", Buffer.alloc(0));
+      const key = tls.exportKeyingMaterial(4, "EXPORTER-nvpi-host-pair-v1", Buffer.alloc(0));
       a.code = String(key.readUInt32BE() % 100_000_000).padStart(8, "0");
       a.ws!.send(JSON.stringify({ type: "hello", hostId: this.localHostId }));
     } catch { this.stop(a, "Pairing TLS session is unavailable"); }

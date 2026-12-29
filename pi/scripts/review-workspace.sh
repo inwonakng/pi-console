@@ -24,8 +24,8 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
 cd "$worktree"
 unset NVIM NVIM_LISTEN_ADDRESS NVIM_APPNAME
-export PI_WORKSPACE_BASELINE=$baseline_commit
+export NVPI_WORKSPACE_BASELINE=$baseline_commit
 # Empty in live review, even if the parent process had a historical review set.
-export PI_WORKSPACE_REVIEW_AFTER=$after_commit
-export PI_WORKSPACE_REVIEW_LUA="$script_dir/review-workspace.lua"
-NVIM_NO_PERSISTENCE=1 nvim -c "lua dofile(vim.env.PI_WORKSPACE_REVIEW_LUA)"
+export NVPI_WORKSPACE_REVIEW_AFTER=$after_commit
+export NVPI_WORKSPACE_REVIEW_LUA="$script_dir/review-workspace.lua"
+NVIM_NO_PERSISTENCE=1 nvim -c "lua dofile(vim.env.NVPI_WORKSPACE_REVIEW_LUA)"

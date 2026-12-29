@@ -58,13 +58,13 @@ export class PiInteractions {
       this.pendingBytes += bytes;
       return;
     }
-    if (event.method !== "setStatus" || (event.statusKey !== "pi-console-runtime" && event.statusKey !== "pi-console-dialog")) return;
+    if (event.method !== "setStatus" || (event.statusKey !== "nvpi-runtime" && event.statusKey !== "nvpi-dialog")) return;
     if (typeof event.statusText !== "string") throw new Error("Missing managed Pi lifecycle status");
     let status: unknown;
     try { status = JSON.parse(event.statusText); }
     catch { throw new Error("Invalid JSON in managed Pi lifecycle status"); }
     if (!object(status)) throw new Error("Invalid managed Pi lifecycle status");
-    if (event.statusKey === "pi-console-runtime") {
+    if (event.statusKey === "nvpi-runtime") {
       this.applyRuntime(status);
     } else {
       if (status.state !== "closed" || typeof status.id !== "string" || typeof status.runtimeId !== "string"

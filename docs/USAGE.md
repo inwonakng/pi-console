@@ -1,7 +1,7 @@
 # User guide
 
 For installation, start with the [README](../README.md). For development and
-releases, see [Maintaining pi-console](../MAINTAINING.md).
+releases, see [Maintaining nvpi](../MAINTAINING.md).
 
 - [Conversation controls](#conversation-controls)
 - [Sessions and dialogs](#sessions-and-dialogs)
@@ -17,16 +17,16 @@ releases, see [Maintaining pi-console](../MAINTAINING.md).
 
 ## Launch and service controls
 
-`pi-console` ensures the local service and selects the invocation directory.
+`nvpi` ensures the local service and selects the invocation directory.
 The first prompt creates a session; an unused frontend creates none.
 `--overview` and `--sidebar` show discovery without creating a conversation.
 `--resume ID` attaches to a live service conversation or restarts a stopped one.
 It does not start a replacement owner when the target is unavailable.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:PiHosts` / `<leader>ch` manages local profiles and paired HTTPS hosts.
+by the service. `:NvpiHosts` / `<leader>ch` manages local profiles and paired HTTPS hosts.
 Select a host, then "Attach current frontend" to switch this conversation frontend to it.
-`:PiCd` / `<leader>cD` chooses a directory on that host. These selections leave existing
+`:NvpiCd` / `<leader>cD` chooses a directory on that host. These selections leave existing
 sessions running. After [pairing](#pair-hosts), explicit remote launches accept
 `--remote https://HOST:8443`; remote creation selects a directory on that host, never
 this machine's cwd. The service listens on all IPv4 interfaces, port `8443` by default.
@@ -72,7 +72,7 @@ even after the workspace has been cleaned up.
 To stop the current run, press Escape twice in the transcript buffer.
 
 Pi compacts model context automatically when it is nearly full. To hand off an
-idle session, use `<leader>cH` or `:PiHandoff` in Neovim, or **Handoff** under
+idle session, use `<leader>cH` or `:NvpiHandoff` in Neovim, or **Handoff** under
 **Session settings > Session actions** in the web UI. You can add optional instructions. Writing the
 briefing runs as a normal turn in the source session and can reuse its prompt cache.
 While it runs, you can't submit or queue input. Use the normal Stop action to
@@ -89,7 +89,7 @@ history remains viewable. Resolve any child workspaces before handing off.
 
 ### Side conversations
 
-Use `<leader>cs` or `:PiSide` to open the most recently used side chat for this
+Use `<leader>cs` or `:NvpiSide` to open the most recently used side chat for this
 main session, creating one if needed. Use the same key to hide it.
 It has a transcript float above an editable input float. Normal Vim editing,
 including Escape and macro recording, remains available. In normal mode,
@@ -103,15 +103,15 @@ agent keeps working; neither side prompts nor answers enter its model context.
 
 The first side prompt references the finalized main-history point. Follow-ups
 retain that context even as the main conversation advances. In either side buffer,
-normal-mode `<leader>cn` (or `:PiSideNew`) creates another side chat with fresh
+normal-mode `<leader>cn` (or `:NvpiSideNew`) creates another side chat with fresh
 main context, preserving the previous chat's history and draft. Inside either
-side window, `<leader>s` (or `:PiSides`) opens the side-chat picker, with recent
+side window, `<leader>s` (or `:NvpiSides`) opens the side-chat picker, with recent
 message previews. Enter switches chats; Ctrl-x deletes the selected chat after
 confirmation. Outside side windows, `<leader>s` still picks main sessions.
 
 Only one side chat runs at a time. Switching or starting a new chat while it is
 running asks whether to abort it and move; cancelling leaves it running.
-`:PiSideAbort` stops only the side run. Abort a running chat before deleting it.
+`:NvpiSideAbort` stops only the side run. Abort a running chat before deleting it.
 Side chats receive automatic titles using the normal title-model settings.
 
 All side chats are saved in `<parent-session-file>.side.json` and restored on
@@ -127,21 +127,21 @@ A different main session has its own side chats. Stop side work before restartin
 
 ### Restarting
 
-Use `<leader>cr` or `:PiConsoleRestart` to restart only the frontend in the same
+Use `<leader>cr` or `:NvpiRestart` to restart only the frontend in the same
 terminal, retaining the selection, drafts and unresolved request IDs. Execution
 continues independently. Attach/reconnect automatically acquires control if unclaimed;
 otherwise it stays view-only. Mutations are never replayed.
-This requires launching through `pi-console`. Installed frontends restart into the
+This requires launching through `nvpi`. Installed frontends restart into the
 latest installed release; source checkouts reload their own files.
 
 After an update, open installed frontends restart themselves once their host runs
 the newly installed build. Unsaved regular files and workspace file edits ask
-before being discarded; other unsent drafts stay available in `:PiDrafts`.
+before being discarded; other unsent drafts stay available in `:NvpiDrafts`.
 
-To explicitly restart the selected Pi session, use `<leader>cR` or `:PiRestart`.
-To change the running service release, use `pi-console server restart`; active
+To explicitly restart the selected Pi session, use `<leader>cR` or `:NvpiRestartThread`.
+To change the running service release, use `nvpi server restart`; active
 work refuses unless interruption is explicitly authorized. Check frontend identity
-with `:PiConsoleVersion`, and service builds with `pi-console server status`.
+with `:NvpiVersion`, and service builds with `nvpi server status`.
 
 ## Sessions and dialogs
 
@@ -208,7 +208,7 @@ bound to `<prefix>o` so I don't have to remember where each conversation lives.
 When I want to pick up an older conversation, I search for it here and check
 the transcript preview before opening it. Like the other pickers, this uses
 [fzf-lua](https://github.com/ibhagwan/fzf-lua). Search uses ripgrep regex over
-the displayed title, directory, and timestamp; `/projects/pi-console` matches that directory.
+the displayed title, directory, and timestamp; `/projects/nvpi` matches that directory.
 You can also select several sessions at once to archive or delete them.
 
 </details>
@@ -277,7 +277,7 @@ Freehand input uses the same pane: Ctrl+Enter or Ctrl+s submits in normal or
 insert mode; Ctrl+q cancels. Answering, cancellation, or expiry restores the input
 draft and pane height. Esc Esc in the transcript aborts Pi and clears its pending
 action. Side-conversation requests use the side input pane; its windows stay open
-until you answer, cancel, or abort side work. `:PiPending` focuses the action, or
+until you answer, cancel, or abort side work. `:NvpiPending` focuses the action, or
 shows an inspect-only view for viewers.
 This presentation also works for
 standard dialogs from other extensions. The question tool itself is supplied by a
@@ -304,7 +304,7 @@ For the browser, see the [web UI](../web/README.md#behavior).
 
 ### Set up the hub
 
-Choose one machine that is usually on. In `:PiHosts` on that machine, select the built-in
+Choose one machine that is usually on. In `:NvpiHosts` on that machine, select the built-in
 local host, choose **Make project hub**, then **Restart server**. Or edit its
 [hosts file](#configuration):
 
@@ -317,7 +317,7 @@ hosts:
 ```
 
 Set `hub: true` on the entry without `remote` or `root`. If one exists, edit it rather than
-adding another. Restart with `pi-console server restart`.
+adding another. Restart with `nvpi server restart`.
 Remove any old `server.projects` section from the general settings file.
 
 On other machines, register the hub as a remote host and [pair](#pair-hosts). They discover
@@ -351,7 +351,7 @@ repos:
   A list of `+name` and `-name` entries changes the defaults instead. For example,
   `[+workspace]` turns on the [workspace tool](#bundled-pi-extensions) for this project.
 
-A project needs no repository. Its threads then start in a directory that pi-console keeps
+A project needs no repository. Its threads then start in a directory that nvpi keeps
 for the project on each host.
 
 Here and in the instructions, `:w` saves to the hub. If someone changed the same text
@@ -412,7 +412,7 @@ report now. If there is nothing new or nothing worth keeping, no report is made.
 
 The summary is written by a model of the provider that the thread used last, by default the
 cheapest one. Set `thread-report.provider-models` on the thread's host to choose another; see the
-[example configuration](../pi/pi-console-config.example.yaml).
+[example configuration](../pi/config.example.yaml).
 
 ### Threads on other hosts
 
@@ -429,7 +429,7 @@ or instructions require the hub.
 ### Publish a branch
 
 When another host needs unfinished work, a thread can push its active workspace to a branch
-of its own, `pi/<project>/<thread-name>-<short-id>`. Ask for it, or let the agent use
+of its own, `nvpi/<project>/<thread-name>-<short-id>`. Ask for it, or let the agent use
 `workspace action=publish`. This integrates nothing and leaves your checkout alone. The
 remote must belong to one of the project's repositories, and a branch that someone else
 changed is not overwritten.
@@ -450,7 +450,7 @@ yourself. Archiving or deleting the thread keeps the branch. Discarding a worksp
 about it, and keeps it when no question is shown, as in integration mode `allowed`.
 
 Undo and revert do not bring back a deleted branch. Its last commit stays in your checkout
-for at least 7 days, in `refs/pi/workspaces/<id>/thread-branch`.
+for at least 7 days, in `refs/nvpi/workspaces/<id>/thread-branch`.
 
 ### Check on another host
 
@@ -471,7 +471,7 @@ began, nothing is run and the thread that asked is told so.
 Run this once to enable the shortcuts:
 
 ```sh
-pi-console tmux setup
+nvpi tmux setup
 ```
 
 Setup backs up changed configuration and adds a managed block to `~/.tmux.conf`
@@ -492,7 +492,7 @@ conversations running. The overview lists conversations from any session on the
 same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
-`pi-console` there. `<leader>cN` opens a new conversation tab
+`nvpi` there. `<leader>cN` opens a new conversation tab
 in that same tmux session, inheriting the current host, workspace directory and project.
 Its worker starts immediately; closing it before any work is accepted removes the unused session. `<prefix>G` always
 creates in the central agents session and opens its popup when invoked
@@ -525,8 +525,8 @@ request. The overview and history picker keep the full title. Both labels are
 saved with the conversation and restored on reopen.
 
 Existing sessions without a slug keep the truncated-title fallback; reopening
-one does not request a model call. Use `/pi-retitle` to regenerate both labels.
-An explicit Pi rename (`/pi-title` or `/pi-rename`) clears the previous slug and
+one does not request a model call. Use `/nvpi-retitle` to regenerate both labels.
+An explicit Pi rename (`/nvpi-title` or `/nvpi-rename`) clears the previous slug and
 uses the new title until regenerated. Failed generation keeps the existing
 labels, or uses the deterministic title fallback for an untitled conversation.
 
@@ -545,9 +545,9 @@ time, detach and reattach existing tmux clients. Graphics need the
 
 ## Configuration
 
-Machine-specific hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/pi-console/hosts.yaml`.
+Machine-specific hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/nvpi/hosts.yaml`.
 Add hosts directly in the file
-or use `:PiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
+or use `:NvpiHosts` to manage connections. Connection changes are picked up automatically. Changing the [hub role](#set-up-the-hub) requires a server restart:
 
 ```yaml
 hosts:
@@ -567,7 +567,7 @@ to remove trust. Revoke previously approved browsers separately.
 
 ### Pair hosts
 
-Start both servers. In `:PiHosts`, add the other machine as an
+Start both servers. In `:NvpiHosts`, add the other machine as an
 **HTTPS peer** on each machine (or select an existing entry and choose **Pair host**).
 In the pairing float, press `r` (**Receive pairing**) on one machine, then `s` (**Start pairing**)
 on the other. Compare the codes aloud or through another channel you trust. On each machine,
@@ -583,8 +583,8 @@ Legacy `http://` entries keep their host and port and are always dialed over TLS
 Old service ID pins are still checked. Upgrade and restart both servers before pairing;
 there is no plaintext fallback.
 
-For headless hosts, register the entries in YAML and run `pi-console server receive-pair
---peer https://OTHER:8443` on one machine and `pi-console server pair --peer https://OTHER:8443`
+For headless hosts, register the entries in YAML and run `nvpi server receive-pair
+--peer https://OTHER:8443` on one machine and `nvpi server pair --peer https://OTHER:8443`
 on the other. Compare and type the displayed
 code on both terminals. `server peer-status`, `revoke-peer`, and `reset-peer` take the same
 `--peer` option.
@@ -608,8 +608,8 @@ unconfirmed, check the destination before trying again.
 
 ### General settings
 
-Copy [the example configuration](../pi/pi-console-config.example.yaml) to
-`${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml` and change
+Copy [the example configuration](../pi/config.example.yaml) to
+`${XDG_CONFIG_HOME:-~/.config}/nvpi/config.yaml` and change
 only the settings you need. Pi-owned settings remain in Pi's
 agent directory. Access and integration settings apply on the execution host.
 The main defaults are:
@@ -657,7 +657,7 @@ Foreground Bash is unchanged. Jobs have independent stdout/stderr logs, survive 
 detach, and stop when their owning runtime ends. No interactive stdin or PTY is
 provided. Permission-mode changes affect subsequent admissions, not running jobs.
 
-In Neovim, use `:PiJobs` or `<leader>cj`. Select a job for details:
+In Neovim, use `:NvpiJobs` or `<leader>cj`. Select a job for details:
 
 - `j`: wait for completion; `s`: stop (also works while waiting).
 - `c`: cancel only the join wait, leaving the command running.
@@ -665,16 +665,16 @@ In Neovim, use `:PiJobs` or `<leader>cj`. Select a job for details:
   `n` next, `p` first, `r` refresh from the beginning, `q` close.
 - `r`: refresh details; `l`: return to the list; `q` / Escape: close.
 
-Job controls require session control (`:PiControl`). Running commands have their
+Job controls require session control (`:NvpiControl`). Running commands have their
 own count in the statusline and overview/session list, separate from subagents.
 Unresolved cleanup is shown separately and continues to block destructive actions.
 Viewing and UI/native waits do not consume an agent notification. Explicit stops
 cancel automatic notification, including when the caller cancels its wait for
 cleanup. The agent's inspection of a finished job consumes its notification.
 
-Native Pi offers `/pi-jobs list [offset]`, `status <jobId>`,
+Native Pi offers `/nvpi-jobs list [offset]`, `status <jobId>`,
 `output <jobId> [stdout|stderr] [byteOffset]`, `join <jobId>`, `stop <jobId>`, and
-`cancel-wait <waitId>` (all prefixed with `/pi-jobs`). Join prints its wait ID and
+`cancel-wait <waitId>` (all prefixed with `/nvpi-jobs`). Join prints its wait ID and
 leaves commands available. These commands use notifications, not transcript entries.
 
 Interrupt stops the agent before asking whether to stop its background commands.
@@ -728,7 +728,7 @@ These operations also do not run a `reference-transaction` hook, and fail in a p
 when they need an object that is not there yet. Repositories in the reftable format, or
 where `.git`, `.git/objects`, `.git/refs` or `.git/HEAD` is a symbolic link, are refused. If Pi
 is killed while it changes your checkout, Git stops halfway: some files may be missing, and
-`.git/index.lock` may be left behind. Git's snapshot under `refs/pi/workspaces/` keeps the content.
+`.git/index.lock` may be left behind. Git's snapshot under `refs/nvpi/workspaces/` keeps the content.
 
 ### Auto mode
 
@@ -873,7 +873,7 @@ these files in the worktree: integration applies the Git patch first, then copie
 the selected ignored files separately, without committing them. It refuses to
 overwrite independently created destination files.
 
-`workspace action=status` (or `/pi-workspace status`) includes host-side Git
+`workspace action=status` (or `/nvpi-workspace status`) includes host-side Git
 status for the worktree and origin after this session's sandbox commands finish
 cleanup. Use it to check unexpected files reported by sandboxed `git status`:
 Linux sandbox protection placeholders can appear only in the command's view.
@@ -893,7 +893,7 @@ approved tasks. Discover role/model defaults with `spawn_control action=models`.
 See [orchestration and role models](ORCHESTRATION.md) for the YAML schema,
 selection precedence, sequential writing/review, and personal-skill migration.
 
-The matching bundle loads through `pi-console`, not plain `pi`. Do not register another copy globally: duplicate
+The matching bundle loads through `nvpi`, not plain `pi`. Do not register another copy globally: duplicate
 tool registrations can conflict.
 
 Question, todo, web-search, and LiteLLM extensions must be installed separately
@@ -940,7 +940,7 @@ If your tmux configuration does not already handle graphics passthrough, add:
 
 ```tmux
 # Adjust this path for a custom installation or development checkout.
-source-file "$HOME/.local/share/pi-console/current/tmux/graphics.conf"
+source-file "$HOME/.local/share/nvpi/current/tmux/graphics.conf"
 ```
 
 Reload your main tmux configuration and reopen the popup. This optional file
@@ -948,6 +948,6 @@ enables passthrough and installs hooks for nested tmux clients. Its settings
 affect every application on that server. Use your own graphics hooks or this
 file, not both.
 
-`pi-console tmux setup` does not enable graphics or remove hooks left by older
+`nvpi tmux setup` does not enable graphics or remove hooks left by older
 installations. After removing old hooks from your configuration, they remain
 active until removed from the running server or the server exits.

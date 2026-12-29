@@ -1050,7 +1050,7 @@ function restoreRuns(parentSessionFile: string | undefined): SpawnRun[] {
 }
 
 export default function spawnExtension(pi: ExtensionAPI) {
-  if (process.env.PI_SPAWN_AGENT === "1") {
+  if (process.env.NVPI_SPAWN_AGENT === "1") {
     registerWorkerProtocol(pi);
     return;
   }
@@ -1116,7 +1116,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
   };
 
   const publishSpawnStatus = () => {
-    ui?.setStatus("pi-spawn-runs", JSON.stringify(spawnStatusPayload()));
+    ui?.setStatus("nvpi-spawn-runs", JSON.stringify(spawnStatusPayload()));
   };
 
   const signalChange = (run: SpawnRun) => {
@@ -1562,7 +1562,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     try {
       const choice = await serviceUi(ctx).select(
         JSON.stringify({
-          kind: "pi_compact_select",
+          kind: "nvpi_compact_select",
           prompt: `There are running subagents. Continuing will stop them. Continue ${action}?`,
           notify: false,
         }),
@@ -1684,7 +1684,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (input.signal.aborted) abortListener();
       }
 
-      pi.appendEntry("pi-spawn-owner", { runId: id, workspaceId: run.worktree?.workspaceId });
+      pi.appendEntry("nvpi-spawn-owner", { runId: id, workspaceId: run.worktree?.workspaceId });
       run.ownerEntryId = sessionManager?.getLeafId() ?? undefined;
       recordAssignmentPost("orchestrator", run.id, input.prompt);
       writeStatus(run);
@@ -1963,7 +1963,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const startRun = async (run: SpawnRun, params: NonNullable<SpawnRun["launch"]>) => {
     if (retired) throw new Error("Cannot launch subagent from a retired runtime");
     run.launch = params;
-    if (!ui) throw new Error("Workers require a pi-console service session");
+    if (!ui) throw new Error("Workers require an nvpi service session");
     const resourceCwd = runtimeContext && executionCwd(runtimeContext) !== runtimeContext.cwd ? runtimeContext.cwd : undefined;
     const sessionCwd = run.sessionCwd ??= resourceCwd ?? run.childCwd;
     const tools = run.profile?.tools;
@@ -2289,10 +2289,10 @@ export default function spawnExtension(pi: ExtensionAPI) {
   /** Writing needs parent authority, the single writer slot, and a parent task workspace. */
   const assertCanWrite = (accessMode: AccessMode, ctx: ExtensionContext, self?: SpawnRun) => {
     if (accessMode === "full" && getAccessMode() !== "full") {
-      throw new Error("full-mode subagents require parent access mode full. Run /pi-mode full before delegating unrestricted work.");
+      throw new Error("full-mode subagents require parent access mode full. Run /nvpi-mode full before delegating unrestricted work.");
     }
     if (!allowsWorkspaceWrites()) {
-      throw new Error("Writing or isolated subagents require parent access mode edit, auto or full. Run /pi-mode edit before delegating edit work.");
+      throw new Error("Writing or isolated subagents require parent access mode edit, auto or full. Run /nvpi-mode edit before delegating edit work.");
     }
     const writer = [...runs.values()].find(run => run !== self && ownsWriter(run));
     if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
@@ -2476,7 +2476,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if (retired) throw new Error("Cannot launch subagent from a retired runtime");
-      if (process.env.PI_CONSOLE_SERVICE !== "1" || ctx.mode !== "rpc") throw new Error("Workers require a pi-console service session");
+      if (process.env.NVPI_SERVICE !== "1" || ctx.mode !== "rpc") throw new Error("Workers require an nvpi service session");
       if (!validSlug(params.slug)) throw new Error("Invalid spawn slug: use 1–4 lowercase words of letters or numbers joined by single hyphens.");
       const title = typeof params.title === "string" ? cleanTitle(params.title) : "";
       if (!title) throw new Error("Invalid spawn title: provide a non-empty descriptive title.");

@@ -2,7 +2,7 @@
 local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
 vim.opt.runtimepath:prepend(root .. "/nvim")
 local action, socket = arg[1], assert(arg[2], "Missing tmux socket")
-local registry = assert(require("pi-integration.backends.tmux-registry")(socket))
+local registry = assert(require("nvpi.backends.tmux-registry")(socket))
 
 local function tmux(args)
 	local result = vim.system(vim.list_extend({ "tmux", "-S", socket }, args), { text = true }):wait(2000)
@@ -15,7 +15,7 @@ if action == "reserve" then
 	assert(registry:reserve(pane, pid, role, { cwd = cwd }))
 elseif action == "overview" then
 	-- Compare whole names inside tmux, so a user's title cannot inject a record.
-	local managed = '#{||:#{==:#{window_name},Pi-Overview},#{||:#{==:#{window_name},󰕮 Overview},#{==:#{window_name},󰕮}}}'
+	local managed = '#{||:#{==:#{window_name},󰕮 Overview},#{==:#{window_name},󰕮}}'
 	local panes = tmux({ "list-panes", "-s", "-t", "=" .. assert(arg[3]), "-f", "#{!=:#{pane_dead},1}",
 		"-F", "#{window_id}\t#{pane_id}\t" .. managed })
 	local entries = assert(registry:entries())

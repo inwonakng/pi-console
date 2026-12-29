@@ -2,15 +2,15 @@
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-app_root=$PI_CONSOLE_APP_ROOT
+app_root=$NVPI_APP_ROOT
 # Keep this path in step with mux/restore.lua's Rex restore argv.
-if [ -f "$app_root/.pi-console-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
+if [ -f "$app_root/.nvpi-install" ] && [ "$(basename -- "$(dirname -- "$app_root")")" = versions ]; then
     app_root="$(dirname -- "$(dirname -- "$app_root")")/current"
 fi
 
 case "${REX_SERVER-}" in
     ''|local|unix:///*|/*) ;;
-    *) printf 'Pi Console supports local Rex servers only.\n' >&2; exit 1 ;;
+    *) printf 'nvpi supports local Rex servers only.\n' >&2; exit 1 ;;
 esac
 
 # A server launched by Rex.app need not inherit the interactive shell's PATH.
@@ -24,10 +24,10 @@ else
 fi
 
 if [ "$1" = setup ]; then
-    node "$script_dir/setup-config.mjs" "$app_root/rex/pi-console.lua" "$rex"
+    node "$script_dir/setup-config.mjs" "$app_root/rex/nvpi.lua" "$rex"
     args=(--autostart=false)
     if [ -n "${REX_SERVER-}" ]; then args+=(--server "$REX_SERVER"); fi
     exec "$rex" "${args[@]}" config reload
 fi
 
-exec nvim --headless -u NONE -i NONE -l "$script_dir/action.lua" "$rex" "$app_root/bin/pi-console" "$@"
+exec nvim --headless -u NONE -i NONE -l "$script_dir/action.lua" "$rex" "$app_root/bin/nvpi" "$@"

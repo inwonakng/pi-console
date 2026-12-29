@@ -39,8 +39,8 @@ function preview(path: string, snapshot = { all: listWorkspaces(), command: tras
     retained: record.retained, worktreePath: record.worktreePath, resultPatchPath: record.resultPatchPath })) };
 }
 export default function savedSessions(pi: ExtensionAPI) {
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
-  pi.registerCommand("pi-saved-session", {
+  if (process.env.NVPI_SERVICE !== "1") return;
+  pi.registerCommand("nvpi-saved-session", {
     description: "Saved session preview and confirmed deletion",
     handler: async (args, ctx) => {
       let mutated = false;
@@ -49,13 +49,13 @@ export default function savedSessions(pi: ExtensionAPI) {
         if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid saved-session request");
         const p = input as Record<string, unknown>;
         // Session paths are derived from the catalog by the owner, never forwarded from a frontend.
-        const directory = process.env.PI_CONSOLE_SAVED_SESSION_DIR;
+        const directory = process.env.NVPI_SAVED_SESSION_DIR;
         if (p.action === "cleanup") {
           if (!directory || typeof p.cutoff !== "number" || !Array.isArray(p.protectedSessions) || !Array.isArray(p.protectedCwds)
             || ![...p.protectedSessions, ...p.protectedCwds].every(path => typeof path === "string" && path.startsWith("/"))
             || Object.keys(p).some(key => !["action", "cutoff", "protectedSessions", "protectedCwds"].includes(key))) throw new Error("Invalid workspace cleanup request");
           const result = await cleanupWorkspaces(p.cutoff, p.protectedSessions, p.protectedCwds);
-          ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true, ...result }));
+          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, ...result }));
           return;
         }
         if (p.action === "previews") {
@@ -72,7 +72,7 @@ export default function savedSessions(pi: ExtensionAPI) {
               return { sessionId, result: { success: false, mutated: false, error: error instanceof Error ? error.message : String(error) } };
             }
           });
-          ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true, sessions }));
+          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, sessions }));
           return;
         }
         if (!directory || typeof p.sessionId !== "string" || !/^[\w-]{1,128}$/.test(p.sessionId)
@@ -82,7 +82,7 @@ export default function savedSessions(pi: ExtensionAPI) {
         const current = preview(path);
         if (p.action === "preview") {
           const { command: _command, fileVersion: _fileVersion, sideVersion: _sideVersion, ...data } = current;
-          ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true, ...data }));
+          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, ...data }));
           return;
         }
         const deleting = p.action === "delete";
@@ -99,7 +99,7 @@ export default function savedSessions(pi: ExtensionAPI) {
           if (removed.lifecycle === "cleanup_failed") throw new Error(`Could not remove ${record.label}; session file kept. Earlier cleanup may have succeeded. ${removed.integrationReason ?? ""}`);
         }
         if (!deleting) {
-          ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true }));
+          ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true }));
           return;
         }
         if (linked(path).length || stamp(path) !== current.fileVersion || sideStamp(path) !== current.sideVersion) throw new Error("Session/side conversation/workspaces changed during cleanup; session file kept.");
@@ -124,9 +124,9 @@ export default function savedSessions(pi: ExtensionAPI) {
             catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
           }
         } finally { if (sideFile !== undefined) closeSync(sideFile); closeSync(file); }
-        ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: true, deleted: true, mode: current.mode }));
+        ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: true, deleted: true, mode: current.mode }));
       } catch (error) {
-        ctx.ui.setStatus("pi-saved-session-result", JSON.stringify({ success: false, mutated, error: error instanceof Error ? error.message : String(error) }));
+        ctx.ui.setStatus("nvpi-saved-session-result", JSON.stringify({ success: false, mutated, error: error instanceof Error ? error.message : String(error) }));
       }
     },
   });

@@ -18,7 +18,7 @@ const csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const fullDocument = /^(?:<!doctype|<html)/i.test(html.trimStart());
 const css = fullDocument ? '' : readFileSync(new URL('../../web/html-preview.css', import.meta.url), 'utf8');
 const document = fullDocument ? html : `<!doctype html><html data-theme="${theme}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${css}</style></head><body>${html}</body></html>`;
-const profile = mkdtempSync(join(tmpdir(), 'pi-html-preview-'));
+const profile = mkdtempSync(join(tmpdir(), 'nvpi-html-preview-'));
 const chrome = spawn(browser, [
   '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`,
   '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
@@ -68,7 +68,7 @@ function send(method, params = {}, sessionId) {
 }
 
 async function render() {
-  const url = 'https://pi-html-preview.invalid/';
+  const url = 'https://nvpi-html-preview.invalid/';
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);

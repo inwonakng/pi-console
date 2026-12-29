@@ -11,10 +11,10 @@ import { repositoryWriteRoots } from "./workspace";
 import { PROJECT_MESSAGE, WORKER_REQUEST, type ProjectPost, type TeamDelivery } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
-export const SPAWN_PROTOCOL_TITLE = "pi-spawn-protocol:";
-export const SPAWN_PERMISSION_CANCEL = "pi-spawn-permission-cancel";
-export const SPAWN_PERMISSION_FINISH = "pi-spawn-permission-finish";
-export const SPAWN_AUTHORITY_ACK = "pi-spawn-authority-ack";
+export const SPAWN_PROTOCOL_TITLE = "nvpi-spawn-protocol:";
+export const SPAWN_PERMISSION_CANCEL = "nvpi-spawn-permission-cancel";
+export const SPAWN_PERMISSION_FINISH = "nvpi-spawn-permission-finish";
+export const SPAWN_AUTHORITY_ACK = "nvpi-spawn-authority-ack";
 export const WORKER_TOOLS = ["spawn_report", "team"];
 export type WorkerLifetime = "bounded" | "conversational";
 export type WorkerExecution = "working" | "waiting_parent" | "waiting_user" | "idle" | "closing" | "closed" | "failed" | "cancelled";
@@ -68,7 +68,7 @@ export function registerTeamProtocol(pi: ExtensionAPI, worker?: { id: string; as
     return { changed: true };
   });
 
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  if (process.env.NVPI_SERVICE !== "1") return;
   if (!worker) registerSchedules(pi);
 
   pi.registerTool({
@@ -152,7 +152,7 @@ export function agentContext(sender: { kind: "parent" | "worker"; id: string }, 
 
 // Entering a workspace replaces the Pi session and re-creates extensions, but
 // the process keeps its assignment.
-const assignmentKey = Symbol.for("pi-console.worker-assignment");
+const assignmentKey = Symbol.for("nvpi.worker-assignment");
 const globals = globalThis as typeof globalThis & { [assignmentKey]?: { id?: string; reported: boolean } };
 const current = globals[assignmentKey] ??= { reported: false };
 
@@ -162,14 +162,14 @@ async function exchange(operation: WorkerOperation | WorkerWorkspaceOperation, c
   if (!raw) throw new Error("Parent request cancelled or transport closed");
   const reply = JSON.parse(raw) as { version: number; sender: { kind: string; id: string }; workerId: string; assignmentId: string;
     text?: string; workspaceId?: string; error?: string };
-  if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== process.env.PI_SPAWN_PARENT_ID
+  if (reply.version !== 1 || reply.sender?.kind !== "parent" || reply.sender.id !== process.env.NVPI_SPAWN_PARENT_ID
     || reply.workerId !== operation.workerId || reply.assignmentId !== operation.assignmentId) throw new Error("Incorrect parent acknowledgement");
   return reply;
 }
 
 /** The orchestrator creates and owns the worktree; the worker only moves into it. */
 export async function requestWorkerWorkspace(ctx: ExtensionContext, signal?: AbortSignal): Promise<string> {
-  const workerId = process.env.PI_SPAWN_WORKER_ID;
+  const workerId = process.env.NVPI_SPAWN_WORKER_ID;
   if (!workerId || !current.id || current.reported) throw new Error("Workspace entry requires an active assignment");
   const reply = await exchange({ version: 1, workerId, assignmentId: current.id, operation: "workspace" }, ctx, signal);
   if (!reply.workspaceId) throw new Error(reply.error ?? "The orchestrator did not provide a workspace");
@@ -178,8 +178,8 @@ export async function requestWorkerWorkspace(ctx: ExtensionContext, signal?: Abo
 
 /** Installed only in managed children; uses supported RPC dialogs as a private transport. */
 export function registerWorkerProtocol(pi: ExtensionAPI): void {
-  const workerId = process.env.PI_SPAWN_WORKER_ID;
-  const parentId = process.env.PI_SPAWN_PARENT_ID;
+  const workerId = process.env.NVPI_SPAWN_WORKER_ID;
+  const parentId = process.env.NVPI_SPAWN_PARENT_ID;
   if (!workerId || !parentId) return; // Side conversations are not assignment workers.
   const ensureTools = () => pi.setActiveTools([...new Set([...pi.getActiveTools().filter((name) => name !== "spawn" && name !== "spawn_control"), ...WORKER_TOOLS])]);
   pi.on("session_start", (_event, ctx) => {
@@ -188,7 +188,7 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     const cwd = executionCwd(ctx);
     let roots: string[] | undefined;
     registerSubagentRuntime(Symbol("worker runtime"), () => false, () => undefined,
-      () => process.env.PI_WORKSPACE_ID || getAccessMode() === "readonly" ? [] : roots ??= repositoryWriteRoots(cwd));
+      () => process.env.NVPI_WORKSPACE_ID || getAccessMode() === "readonly" ? [] : roots ??= repositoryWriteRoots(cwd));
   });
   pi.on("before_agent_start", ensureTools);
   pi.on("tool_call", (event) => {
@@ -212,8 +212,8 @@ export function registerWorkerProtocol(pi: ExtensionAPI): void {
     },
   });
   registerTeamProtocol(pi, { id: workerId, assignment: () => current.id });
-  const runtimeId = process.env.PI_SPAWN_RUNTIME_ID;
-  const parentRuntimeId = process.env.PI_SPAWN_PARENT_RUNTIME_ID;
+  const runtimeId = process.env.NVPI_SPAWN_RUNTIME_ID;
+  const parentRuntimeId = process.env.NVPI_SPAWN_PARENT_RUNTIME_ID;
   if (runtimeId && parentRuntimeId) {
     pi.registerCommand("spawn-authority", {
       description: "Runtime-only authority synchronization",

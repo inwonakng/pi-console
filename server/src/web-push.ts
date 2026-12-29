@@ -201,7 +201,7 @@ export class WebPushNotifications {
         if (this.stopped || !this.browsers.active(device.browserId) || current?.subscription !== device.subscription || !current.sessions.includes(session)) return;
         try {
           await webpush.sendNotification(device.subscription, message, { TTL: 3600, urgency: "high", timeout: 10000,
-            vapidDetails: { ...this.keys, subject: "https://github.com/inwonakng/pi-console" } });
+            vapidDetails: { ...this.keys, subject: "https://github.com/inwonakng/nvpi" } });
         } catch (error) {
           const status = object(error) ? error.statusCode : undefined;
           if (status === 404 || status === 410) {

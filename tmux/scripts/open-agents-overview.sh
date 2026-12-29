@@ -19,7 +19,7 @@ client_name=${2-}
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
 source "$repo_root/bin/env.sh"
-launcher="$repo_root/bin/pi-console"
+launcher="$repo_root/bin/nvpi"
 socket=$(tmux display-message -p -t "$pane_id" '#{socket_path}')
 registry() {
     nvim --headless -u NONE -i NONE -l "$script_dir/registry.lua" "$@"
@@ -28,7 +28,7 @@ registry() {
 overview_name='󰕮 '
 
 # Serialize discovery and creation, but never hold the lock while attached.
-lock_name="pi-overview-$PI_CONSOLE_TMUX_SESSION"
+lock_name="nvpi-overview-$NVPI_TMUX_SESSION"
 tmux wait-for -L "$lock_name"
 release_lock() {
     tmux wait-for -U "$lock_name"
@@ -37,22 +37,22 @@ trap release_lock EXIT
 
 overview_info=
 session_exists=0
-if tmux has-session -t "=$PI_CONSOLE_TMUX_SESSION" 2>/dev/null; then
+if tmux has-session -t "=$NVPI_TMUX_SESSION" 2>/dev/null; then
     session_exists=1
-    overview_info=$(registry overview "$socket" "$PI_CONSOLE_TMUX_SESSION")
+    overview_info=$(registry overview "$socket" "$NVPI_TMUX_SESSION")
 fi
 
 if [ -z "$overview_info" ]; then
     current_path=$(tmux display-message -p -t "$pane_id" '#{pane_current_path}')
     format=$'#{window_id}\t#{pane_id}\t#{pane_pid}'
     if [ "$session_exists" -eq 1 ]; then
-        overview_info=$(tmux new-window -d -P -F "$format" -t "=$PI_CONSOLE_TMUX_SESSION:" -n "$overview_name" -c "$current_path" bash "$launcher" --overview)
+        overview_info=$(tmux new-window -d -P -F "$format" -t "=$NVPI_TMUX_SESSION:" -n "$overview_name" -c "$current_path" bash "$launcher" --overview)
     else
-        overview_info=$(tmux new-session -d -P -F "$format" -s "$PI_CONSOLE_TMUX_SESSION" -n "$overview_name" -c "$current_path" bash "$launcher" --overview)
+        overview_info=$(tmux new-session -d -P -F "$format" -s "$NVPI_TMUX_SESSION" -n "$overview_name" -c "$current_path" bash "$launcher" --overview)
     fi
     IFS=$'\t' read -r overview_id overview_pane overview_pid <<< "$overview_info"
     if ! registry reserve "$socket" "$overview_pane" "$overview_pid" overview; then
-        printf 'pi-console: overview opened, but could not reserve pane %s\n' "$overview_pane" >&2
+        printf 'nvpi: overview opened, but could not reserve pane %s\n' "$overview_pane" >&2
     fi
 else
     IFS=$'\t' read -r overview_id overview_pane rename_overview <<< "$overview_info"
@@ -70,12 +70,12 @@ if [ "$ensure_only" -eq 1 ]; then
 fi
 
 current_session=$(tmux display-message -p -t "$pane_id" '#{session_name}')
-if [ "$current_session" = "$PI_CONSOLE_TMUX_SESSION" ] && [ "$pane_id" = "$overview_pane" ]; then
+if [ "$current_session" = "$NVPI_TMUX_SESSION" ] && [ "$pane_id" = "$overview_pane" ]; then
     exec bash "$script_dir/toggle-popup-agents.sh" "$pane_id" "$client_name"
 fi
 
 tmux select-window -t "$overview_id" \; select-pane -t "$overview_pane"
 
-if [ "$current_session" != "$PI_CONSOLE_TMUX_SESSION" ]; then
+if [ "$current_session" != "$NVPI_TMUX_SESSION" ]; then
     exec bash "$script_dir/attach-agents.sh" "$pane_id" "$client_name"
 fi

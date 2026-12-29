@@ -26,7 +26,7 @@ export type HostResourcesOptions = {
 };
 
 export type HostResources = ResourceManifest & {
-  /** Canonical private profile; defaults to HOME/.local/state/pi-console/service
+  /** Canonical private profile; defaults to HOME/.local/state/nvpi/service
    * on both Linux and macOS, independent of release directories and XDG overrides. */
   readonly root: string;
   readonly appRoot: string;
@@ -57,7 +57,7 @@ export async function prepareHostResources(options: HostResourcesOptions): Promi
   const bundledRoot = join(appRoot, "pi");
   if (!(await lstat(bundledRoot)).isDirectory()) throw new Error("Bundled Pi resources must be a directory");
   const packageRoot = await installedPackage(binary);
-  const rootPath = resolve(options.root ?? join(environment.HOME!, ".local", "state", "pi-console", "service"));
+  const rootPath = resolve(options.root ?? join(environment.HOME!, ".local", "state", "nvpi", "service"));
   await mkdir(rootPath, { recursive: true, mode: 0o700 });
   const profile = await lstat(rootPath);
   if (!profile.isDirectory() || profile.uid !== process.getuid?.() || (profile.mode & 0o077) !== 0) {
@@ -82,7 +82,7 @@ function hostEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (value === undefined) continue;
     if (/^(?:NVIM|VIM|TMUX|REX_)/.test(key) || key === "OSC7577_TOKEN"
       || /^(?:ITERM|KITTY)_/.test(key)
-      || /^(?:PI_CONSOLE_|PI_SIDE_|PI_SPAWN_|PI_WORKSPACE_|PI_SUBAGENT_)/.test(key)
+      || /^NVPI_(?!(?:NOTIFICATION|COMPLETION|PERMISSION|ERROR)_)/.test(key)
       || ["PI_BINARY", "PI_SESSION_DIR", "PI_INTERACTION_MODE", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "WINDOWID"].includes(key)) continue;
     environment[key] = value;
   }

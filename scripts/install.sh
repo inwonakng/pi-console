@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -eu
 
-repository=https://github.com/inwonakng/pi-console.git
-releases_api=https://api.github.com/repos/inwonakng/pi-console/releases/latest
-install_root=${PI_CONSOLE_INSTALL_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/pi-console"}
-bin_dir=${PI_CONSOLE_BIN_DIR:-"$HOME/.local/bin"}
+repository=https://github.com/inwonakng/nvpi.git
+releases_api=https://api.github.com/repos/inwonakng/nvpi/releases/latest
+install_root=${NVPI_INSTALL_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/nvpi"}
+bin_dir=${NVPI_BIN_DIR:-"$HOME/.local/bin"}
 install_root=${install_root%/}
 bin_dir=${bin_dir%/}
 requested_version=
@@ -44,7 +44,7 @@ install_finish() {
 
 install_start() {
     exec 3>&2 4>&1
-    install_log=$(mktemp "${TMPDIR:-/tmp}/pi-console-install-log.XXXXXX")
+    install_log=$(mktemp "${TMPDIR:-/tmp}/nvpi-install-log.XXXXXX")
     install_tty=no
     if [ -t 3 ] && [ "${TERM:-}" != dumb ]; then install_tty=yes; fi
     install_color= install_error= install_reset=
@@ -87,12 +87,12 @@ done
 [ "$nightly" = no ] || [ -z "$requested_version" ] || fail 'Use either --version or --nightly.'
 checkout=
 if [ "$nightly" = yes ]; then
-    checkout=${PI_CONSOLE_UPDATE_CHECKOUT-}
+    checkout=${NVPI_UPDATE_CHECKOUT-}
     if [ -z "$checkout" ]; then
         [ -n "${BASH_SOURCE[0]:-}" ] || fail 'Run --nightly from a checkout: scripts/install.sh --nightly'
         checkout=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
     fi
-    [ "$(git -C "$checkout" rev-parse --show-toplevel)" = "$checkout" ] || fail "Not a pi-console checkout: $checkout"
+    [ "$(git -C "$checkout" rev-parse --show-toplevel)" = "$checkout" ] || fail "Not an nvpi checkout: $checkout"
 fi
 
 # This installer is intentionally self-contained so it can be piped to bash.
@@ -123,7 +123,7 @@ install_lock="$install_root.install-lock"
 mkdir -- "$install_lock" 2>/dev/null || fail "Installer already running or stale lock: $install_lock (remove only after confirming no installer is running)."
 trap 'status=$?; rmdir -- "$install_lock" || status=$?; install_finish "$status"' EXIT
 mode=$requested_mode
-marker="$install_root/.pi-console-install"
+marker="$install_root/.nvpi-install"
 if [ -d "$install_root" ]; then
     [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(value "$marker" layout)" = versioned ] \
         || fail "Refusing an unowned installation directory: $install_root"
@@ -133,9 +133,9 @@ if [ -d "$install_root" ]; then
         case "$link" in versions/*) valid_release "${link#versions/}" || fail 'Invalid current link.' ;; *) fail 'Unmanaged current link.' ;; esac
         selected="$install_root/$link"
         [ ! -L "$selected" ] && [ -d "$selected" ] \
-            && [ ! -L "$selected/.pi-console-install" ] && [ -f "$selected/.pi-console-install" ] \
+            && [ ! -L "$selected/.nvpi-install" ] && [ -f "$selected/.nvpi-install" ] \
             || fail 'Invalid selected runtime.'
-        mode=${mode:-$(value "$selected/.pi-console-install" mode)}
+        mode=${mode:-$(value "$selected/.nvpi-install" mode)}
     elif [ -e "$install_root/current" ]; then
         fail "Refusing unmanaged path: $install_root/current"
     fi
@@ -165,7 +165,7 @@ const { execFileSync } = require("node:child_process");
 const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const scratch = mkdtempSync(join(tmpdir(), "pi-console-prerequisites-"));
+const scratch = mkdtempSync(join(tmpdir(), "nvpi-prerequisites-"));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
 const run = (bin, args, input) => execFileSync(bin, args, { env, input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
 function version(bin, minimum, pattern) {
@@ -203,16 +203,16 @@ try {
 } finally { rmSync(scratch, { recursive: true, force: true }); }
 NODE
 mkdir -p "$bin_dir"
-staging=$(mktemp -d "$(dirname -- "$install_root")/.pi-console-install.XXXXXX")
+staging=$(mktemp -d "$(dirname -- "$install_root")/.nvpi-install.XXXXXX")
 trap 'status=$?; rm -rf -- "$staging" && rmdir -- "$install_lock" || status=$?; install_finish "$status"' EXIT
 source_dir="$staging/source"
 
 # Preflight the command before downloads.
-printf '#!/usr/bin/env bash\n# Managed by the pi-console installer.\nexec %q "$@"\n' "$install_root/current/bin/pi-console" >"$staging/pi-console"
-chmod 755 "$staging/pi-console"
-path="$bin_dir/pi-console"
+printf '#!/usr/bin/env bash\n# Managed by the nvpi installer.\nexec %q "$@"\n' "$install_root/current/bin/nvpi" >"$staging/nvpi"
+chmod 755 "$staging/nvpi"
+path="$bin_dir/nvpi"
 if [ -e "$path" ] || [ -L "$path" ]; then
-    [ ! -L "$path" ] && [ -f "$path" ] && cmp -s "$path" "$staging/pi-console" \
+    [ ! -L "$path" ] && [ -f "$path" ] && cmp -s "$path" "$staging/nvpi" \
         || fail "Refusing to replace an unrelated command: $path"
 fi
 
@@ -225,8 +225,8 @@ if [ "$nightly" = yes ]; then
     [ -z "$changes" ] || dirty=1
     install_progress 30 'Copying checkout snapshot'
     mkdir "$source_dir"
-    if [ -n "${PI_CONSOLE_UPDATE_COMMIT-}" ]; then
-        [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] && [ "$dirty" = 0 ] || fail 'Checkout changed during update.'
+    if [ -n "${NVPI_UPDATE_COMMIT-}" ]; then
+        [ "$commit" = "$NVPI_UPDATE_COMMIT" ] && [ "$dirty" = 0 ] || fail 'Checkout changed during update.'
         # Use only the pushed tree, never ignored files or edits made while copying.
         git -C "$checkout" archive -o "$staging/source.tar" "$commit" bin nvim pi server tmux rex scripts web
     else
@@ -255,10 +255,10 @@ NODE
     git clone --quiet --depth 1 --branch "$install_ref" "$repository" "$source_dir"
     commit=$(git -C "$source_dir" rev-parse HEAD)
     valid_commit "$commit" || fail 'Git returned an invalid commit.'
-    [ -z "${PI_CONSOLE_UPDATE_COMMIT-}" ] || [ "$commit" = "$PI_CONSOLE_UPDATE_COMMIT" ] || fail 'Release changed during update.'
+    [ -z "${NVPI_UPDATE_COMMIT-}" ] || [ "$commit" = "$NVPI_UPDATE_COMMIT" ] || fail 'Release changed during update.'
 fi
-[ -f "$source_dir/bin/pi-console" ] && [ -f "$source_dir/bin/env.sh" ] && [ -f "$source_dir/scripts/build-runtime.sh" ] \
-    || fail 'The selected source is not a compatible pi-console version.'
+[ -f "$source_dir/bin/nvpi" ] && [ -f "$source_dir/bin/env.sh" ] && [ -f "$source_dir/scripts/build-runtime.sh" ] \
+    || fail 'The selected source is not a compatible nvpi version.'
 install_progress 50 "Building $mode runtime"
 bash "$source_dir/scripts/build-runtime.sh"
 if [ "$mode" = full ]; then
@@ -271,7 +271,7 @@ rm -rf -- "$source_dir/.git"
 channel=stable
 if [ "$nightly" = yes ]; then channel=nightly; fi
 printf 'channel=%s\nref=%s\ncommit=%s\ndirty=%s\nsource=%s\ncheckout=%s\nmode=%s\nbin_dir=%s\n' \
-    "$channel" "$install_ref" "$commit" "$dirty" "$repository" "$checkout" "$mode" "$bin_dir" >"$source_dir/.pi-console-install"
+    "$channel" "$install_ref" "$commit" "$dirty" "$repository" "$checkout" "$mode" "$bin_dir" >"$source_dir/.nvpi-install"
 # Every activation gets a fresh immutable directory, including same-commit mode changes.
 release="$commit-$mode-${staging##*.}"
 
@@ -289,5 +289,5 @@ case "$(uname -s)" in
     Darwin) mv -fh -- "$staging/current" "$install_root/current" ;;
     *) mv -fT -- "$staging/current" "$install_root/current" ;;
 esac
-mv -f -- "$staging/pi-console" "$bin_dir/pi-console"
+mv -f -- "$staging/nvpi" "$bin_dir/nvpi"
 install_complete "$release"

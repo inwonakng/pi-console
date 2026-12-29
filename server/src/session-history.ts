@@ -61,8 +61,8 @@ export async function savedHistoryPreview(context: ResourceContext, workerHistor
 }
 
 // Private worker wire contract; public snapshot paging is handled separately.
-export const HISTORY_COMMAND = "pi-console-history-read";
-export const HISTORY_STATUS = "pi-console-history-result";
+export const HISTORY_COMMAND = "nvpi-history-read";
+export const HISTORY_STATUS = "nvpi-history-result";
 export const HISTORY_RESULT_BYTES = 80 * 1024 * 1024 - 64 * 1024;
 export type HistoryKind = "projection" | "entries" | "tree" | "treeEntries";
 export type HistoryIdentity = { version: 1; invocationId: string; runtimeId: string; sessionId: string; sessionFile: string; kind: HistoryKind };

@@ -20,11 +20,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SideRpc, updateSidePartial, type SideRpcEvent } from "./shared/side-rpc";
-import { notifyPiNeedsInput, notifyPiOutcome } from "./shared/notifications";
+import { notifyNeedsInput, notifyOutcome } from "./shared/notifications";
 import { deterministicTitle, modelTitle } from "./auto-title";
 
-const JOURNAL = "pi-side-conversation";
-const BOUNDARY = "pi-side-context-boundary";
+const JOURNAL = "nvpi-side-conversation";
+const BOUNDARY = "nvpi-side-context-boundary";
 
 type Source = {
   capturedAt: string;
@@ -196,7 +196,7 @@ function refreshMessages(g: Generation): void {
 }
 
 export default function sideExtension(pi: ExtensionAPI) {
-  if (process.env.PI_SIDE_AGENT === "1" || process.env.PI_SPAWN_AGENT === "1") return;
+  if (process.env.NVPI_SIDE_AGENT === "1" || process.env.NVPI_SPAWN_AGENT === "1") return;
   let current: Generation | undefined;
   let conversations = new Map<string, Generation>();
   let transition: Promise<void> | undefined;
@@ -266,7 +266,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       permissions.items = permissions.items.map(item => item.state === "pending"
         ? { ...item, state: "cancelled", reason: "Side conversation stopped without a recorded permission decision." } : item);
     }
-    g.ctx.ui.setStatus("pi-side", JSON.stringify({
+    g.ctx.ui.setStatus("nvpi-side", JSON.stringify({
       parentSessionFile: g.parentSessionFile,
       id: g.id,
       title: g.title,
@@ -368,16 +368,16 @@ export default function sideExtension(pi: ExtensionAPI) {
     const dialogId = randomUUID();
     let title: Record<string, unknown>;
     try { title = JSON.parse(request.title); }
-    catch { title = { kind: "pi_side_dialog", title: `Side: ${request.title}` }; }
+    catch { title = { kind: "nvpi_side_dialog", title: `Side: ${request.title}` }; }
     if (!title || typeof title !== "object" || Array.isArray(title)) {
-      title = { kind: "pi_side_dialog", title: `Side: ${request.title}` };
+      title = { kind: "nvpi_side_dialog", title: `Side: ${request.title}` };
     }
-    // The child cannot publish desktop notifications (PI_SPAWN_AGENT), so the parent
+    // The child cannot publish desktop notifications (NVPI_SPAWN_AGENT), so the parent
     // notifies here. notify:false keeps the generic prompt handler from adding another.
     const taggedTitle = JSON.stringify({ ...title, notify: false, sideDialogId: dialogId, sideConversationId: g.id });
     g.dialogIds.add(dialogId);
     publish(g);
-    notifyPiNeedsInput(g.ctx, title.kind === "pi_approval_preview" ? "Pi side chat: Tool Approval" : "Pi side chat needs input");
+    notifyNeedsInput(g.ctx, title.kind === "nvpi_approval_preview" ? "nvpi side chat: Tool Approval" : "nvpi side chat needs input");
     try {
       let value: string | boolean | undefined;
       // Managed children publish closure themselves; do not restart their timer
@@ -478,8 +478,8 @@ export default function sideExtension(pi: ExtensionAPI) {
         publish(g);
         // User aborts and stale or replaced side chats need no alert.
         if (current === g && owns(g) && !g.cancelled && g.stopReason && g.stopReason !== "aborted") {
-          if (g.stopReason === "error") notifyPiOutcome(g.ctx, "Pi side chat error", "error");
-          else notifyPiOutcome(g.ctx, "Pi side chat finished", "completion");
+          if (g.stopReason === "error") notifyOutcome(g.ctx, "nvpi side chat error", "error");
+          else notifyOutcome(g.ctx, "nvpi side chat finished", "completion");
         }
         g.stopReason = undefined;
       }, (error) => {
@@ -501,7 +501,7 @@ export default function sideExtension(pi: ExtensionAPI) {
         state(g);
       }
       const seed = materialize(g.ctx, g.reference, g.id);
-      g.directory = mkdtempSync(join(tmpdir(), "pi-side-"));
+      g.directory = mkdtempSync(join(tmpdir(), "nvpi-side-"));
       g.file = join(g.directory, "session.jsonl");
       writeFileSync(g.file, [seed.header, ...seed.entries, ...g.entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 });
       const promptFile = join(g.directory, "system-prompt.md");
@@ -790,7 +790,7 @@ export default function sideExtension(pi: ExtensionAPI) {
       }
       if (g.running) { reject("Side conversation is busy; the prompt was not queued."); return; }
       if (g.pendingPrompt || g.child?.stopped) {
-        reject("The previous side request was interrupted or could not start. Use :PiSideNew before sending another prompt.");
+        reject("The previous side request was interrupted or could not start. Use :NvpiSideNew before sending another prompt.");
         return;
       }
       if (typeof request.message !== "string" || !request.message.trim()) { reject("Side prompt must not be empty."); return; }

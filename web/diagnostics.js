@@ -1,5 +1,5 @@
 // Local, bounded diagnostics. Only random transport UUIDs may cross the real-ID boundary; never record messages, payloads or URLs.
-const STORAGE_KEY = "pi-console.connection-diagnostics.v1";
+const STORAGE_KEY = "nvpi.connection-diagnostics.v1";
 const LIMIT = 300;
 const MAX_STORED_LENGTH = 256 * 1024;
 const integer = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= 0 && value <= max;
@@ -81,7 +81,7 @@ export function clearDiagnostics() {
 export async function exportDiagnostics() {
   try {
     const contents = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), events }, null, 2);
-    const filename = "pi-console-diagnostics.json";
+    const filename = "nvpi-diagnostics.json";
     if (!preferDownload && typeof File === "function" && typeof navigator.canShare === "function" && typeof navigator.share === "function") {
       const file = new File([contents], filename, { type: "application/json" });
       let canShare = false;

@@ -114,7 +114,7 @@ async function review(ctx: ExtensionContext, input: string, signal?: AbortSignal
 	const provider = ctx.model?.provider;
 	if (!provider) throw new Error("no active model provider");
 	const configured = configuredModels(ctx, "auto-permission", provider);
-	if (!configured) throw new Error(`no classifier model is configured for ${provider} (set auto-permission.provider-models in your pi-console config file)`);
+	if (!configured) throw new Error(`no classifier model is configured for ${provider} (set auto-permission.provider-models in your nvpi config file)`);
 	const { models, failures } = configured;
 	for (const model of models) {
 		const timeout = AbortSignal.timeout(MODEL_TIMEOUT_MS);

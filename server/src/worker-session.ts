@@ -44,9 +44,9 @@ export class WorkerSession {
   options(root: string): PiProcessOptions["assignment"] {
     const w = this.launch;
     return { tools: w.tools, promptFile: w.profile ? join(root, "runs", w.id, "subagent-prompt.md") : undefined,
-      environment: { PI_SPAWN_AGENT: "1", PI_SPAWN_EXECUTION_CWD: w.executionCwd, PI_SPAWN_WORKER_ID: w.id,
-        PI_SPAWN_PARENT_ID: this.parentId, PI_SPAWN_RUNTIME_ID: w.runtimeId, PI_SPAWN_PARENT_RUNTIME_ID: w.parentRuntimeId,
-        PI_SPAWN_ACCESS_MODE: w.accessMode, PI_INTERACTION_MODE: "noninteractive", PI_SUBAGENT_NAME: w.name, PI_WORKSPACE_ID: w.workspaceId } };
+      environment: { NVPI_SPAWN_AGENT: "1", NVPI_SPAWN_EXECUTION_CWD: w.executionCwd, NVPI_SPAWN_WORKER_ID: w.id,
+        NVPI_SPAWN_PARENT_ID: this.parentId, NVPI_SPAWN_RUNTIME_ID: w.runtimeId, NVPI_SPAWN_PARENT_RUNTIME_ID: w.parentRuntimeId,
+        NVPI_SPAWN_ACCESS_MODE: w.accessMode, PI_INTERACTION_MODE: "noninteractive", NVPI_SUBAGENT_NAME: w.name, NVPI_WORKSPACE_ID: w.workspaceId } };
   }
 
   private emit(event: unknown): void {
@@ -65,13 +65,13 @@ export class WorkerSession {
 
   event(event: PiEvent, reply: (value?: string) => void): boolean {
     if (event.type === "extension_ui_request") {
-      if (event.method === "input" && event.title.startsWith("pi-spawn-protocol:")) {
+      if (event.method === "input" && event.title.startsWith("nvpi-spawn-protocol:")) {
         this.dialogs.set(event.id, reply);
         this.emit(event);
         return true;
       }
-      if (event.method === "setStatus" && event.statusKey.startsWith("pi-spawn-")) {
-        if (event.statusKey === "pi-spawn-authority-ack") this.authority = event;
+      if (event.method === "setStatus" && event.statusKey.startsWith("nvpi-spawn-")) {
+        if (event.statusKey === "nvpi-spawn-authority-ack") this.authority = event;
         else this.emit(event);
         return true;
       }

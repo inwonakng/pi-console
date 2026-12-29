@@ -6,7 +6,7 @@ import { assertOwnSettings, gitAsync } from "../../pi/extensions/shared/git-sand
 import { serviceBuild, serviceInstallation } from "./service-paths.js";
 
 const exec = promisify(execFile);
-const repository = "https://github.com/inwonakng/pi-console.git";
+const repository = "https://github.com/inwonakng/nvpi.git";
 const sha = /^[0-9a-f]{40}$/;
 const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
   GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" };
@@ -17,7 +17,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 async function release(root: string) {
-  const response = await fetch("https://api.github.com/repos/inwonakng/pi-console/releases/latest");
+  const response = await fetch("https://api.github.com/repos/inwonakng/nvpi/releases/latest");
   if (!response.ok) throw new Error(`GitHub release lookup failed (HTTP ${response.status})`);
   const { draft, prerelease, tag_name: tag } = await response.json();
   if (draft || prerelease || typeof tag !== "string" || !/^v\d+(\.\d+)+$/.test(tag)) throw new Error("Invalid published release");
@@ -60,7 +60,7 @@ async function upstream(cwd: string) {
 }
 
 async function marker(path: string) {
-  const data = await readFile(join(path, ".pi-console-install"), "utf8");
+  const data = await readFile(join(path, ".nvpi-install"), "utf8");
   const field = (name: string) => data.match(new RegExp(`^${name}=(.+)$`, "m"))?.[1] ?? "";
   return { channel: field("channel"), commit: field("commit"), mode: field("mode"), bin: field("bin_dir"),
     checkout: field("checkout"), source: field("source"), dirty: field("dirty") === "1", ref: field("ref") };
@@ -94,8 +94,8 @@ export async function planInstall(appRoot: string) {
       const script = join(selected, "scripts/install.sh");
       try {
         await exec("bash", [script, ...(nightly ? ["--nightly"] : ["--version", tag])], { cwd: root, env: { ...env,
-          PI_CONSOLE_INSTALL_DIR: root, PI_CONSOLE_BIN_DIR: current.bin,
-          PI_CONSOLE_UPDATE_COMMIT: commit, PI_CONSOLE_UPDATE_CHECKOUT: current.checkout } });
+          NVPI_INSTALL_DIR: root, NVPI_BIN_DIR: current.bin,
+          NVPI_UPDATE_COMMIT: commit, NVPI_UPDATE_CHECKOUT: current.checkout } });
       } catch (error) {
         const log = (error as { stderr?: string }).stderr?.match(/Full installation log: (.+)/)?.[1];
         throw new Error(log ? `Installation failed. See ${log} on this host.` : "Installation failed. Check installer prerequisites and service PATH.");

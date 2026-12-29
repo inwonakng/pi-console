@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import type { ManagedBashHooks } from "./managed-bash";
 import type { ManagedExit } from "../../scripts/managed-process.mjs";
 
-export const BASH_JOBS_STATUS = "pi-bash-jobs";
+export const BASH_JOBS_STATUS = "nvpi-bash-jobs";
 const PAGE_BYTES = 16 * 1024;
 const ID = /^[A-Za-z0-9_-]{22}$/;
 export type BashJobState = "starting" | "running" | "terminal" | "unresolved";
@@ -520,14 +520,14 @@ export function initializeBashJobs(ctx: ExtensionContext): BashJobs {
   const file = ctx.sessionManager.getSessionFile();
   const sessionId = ctx.sessionManager.getSessionId();
   let root: string;
-  if (process.env.PI_SIDE_AGENT === "1") {
+  if (process.env.NVPI_SIDE_AGENT === "1") {
     const parentFile = ctx.sessionManager.getHeader()?.parentSession;
     if (!parentFile) throw new Error("Side Bash jobs require their owning parent session record");
     const parent = parentSessionIdentity(parentFile);
     root = sideBashJobDirectory(parent.file, parent.id, sessionId);
   } else {
     root = file ? join(dirname(file), ".bash-jobs", createHash("sha256").update(sessionId).digest("hex"))
-      : mkdtempSync(join(tmpdir(), "pi-bash-jobs-"));
+      : mkdtempSync(join(tmpdir(), "nvpi-bash-jobs-"));
   }
   const jobs = new BashJobs(sessionId, root);
   const publish = () => {

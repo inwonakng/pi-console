@@ -49,7 +49,7 @@ function parseProviderModels(value, section) {
 export function readExtensionSettings() {
 	const root = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	if (!isAbsolute(root)) throw new Error("XDG_CONFIG_HOME must be absolute");
-	const path = join(root, "pi-console", "config.yaml");
+	const path = join(root, "nvpi", "config.yaml");
 	let source;
 	try {
 		source = readFileSync(path, "utf8");
@@ -169,7 +169,7 @@ export function readExtensionSettings() {
 			}
 			if (Object.hasOwn(accessMode, "temp-dir-prefix")) {
 				const prefix = requirePath(accessMode["temp-dir-prefix"], "access-mode.temp-dir-prefix");
-				if (prefix.endsWith("/")) throw new Error("access-mode.temp-dir-prefix must include a directory-name prefix, for example /tmp/pi-console-");
+				if (prefix.endsWith("/")) throw new Error("access-mode.temp-dir-prefix must include a directory-name prefix, for example /tmp/nvpi-");
 				parsedAccessMode["temp-dir-prefix"] = prefix;
 			}
 			if (Object.hasOwn(accessMode, "macos-denial-monitor")) {

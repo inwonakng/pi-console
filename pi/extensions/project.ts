@@ -121,7 +121,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
 
 /** What a session knows about its project, and the coordinator's tools. */
 export default function projectExtension(pi: ExtensionAPI): void {
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  if (process.env.NVPI_SERVICE !== "1") return;
   if (process.env[PROJECT_ROLE] === "coordinator") registerCoordinatorTools(pi);
   pi.on("session_shutdown", () => setProjectRunContext());
   // Asked for on every run: the project can change, and the session can move to another one.

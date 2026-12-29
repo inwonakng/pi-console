@@ -3,8 +3,8 @@ local script_dir = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
 local layout = dofile(script_dir .. "/sidebar-layout.lua")
 local app_root = vim.fs.dirname(vim.fs.dirname(script_dir))
 vim.opt.runtimepath:prepend(app_root .. "/nvim")
-local open_registry = require("pi-integration.backends.tmux-registry")
-local sidebar_hook = require("pi-integration.backends.tmux-sidebar")
+local open_registry = require("nvpi.backends.tmux-registry")
+local sidebar_hook = require("nvpi.backends.tmux-sidebar")
 
 local function tmux(args)
 	local command = { "tmux" }
@@ -28,7 +28,7 @@ local function run(mode, target, companion)
 		if pane == companion then companion_present = true end
 		local entry = dead == "0" and entries[pane]
 		if sidebar_hook.is_companion(pane, recorded, entry) then
-			assert(not sidebar, "Window contains multiple Pi sidebars; close the extra sidebar first")
+			assert(not sidebar, "Window contains multiple nvpi sidebars; close the extra sidebar first")
 			sidebar = pane
 		end
 	end
@@ -80,12 +80,12 @@ local function run(mode, target, companion)
 
 	local min_w = layout.minimum(root)
 	local width = math.min(34, math.floor(root.w / 3), root.w - min_w - 1)
-	assert(width >= 20, "Terminal is too narrow for the Pi sidebar (needs 20 columns plus the existing panes)")
+	assert(width >= 20, "Terminal is too narrow for the nvpi sidebar (needs 20 columns plus the existing panes)")
 	-- Check all subtree minimums before creating a process or modifying panes.
 	layout.add(vim.deepcopy(root), 0, width)
 	local cwd = tmux({ "display-message", "-p", "-t", target, "#{pane_current_path}" })
 	local launch = { "split-window", mode == "toggle" and "-fhb" or "-fhbd", "-l", tostring(width), "-P", "-F", "#{pane_id}\t#{pane_pid}",
-		"-e", "PI_CONSOLE_SIDEBAR_COMPANION=1", "-t", target, "-c", cwd, "bash", app_root .. "/bin/pi-console", "--sidebar" }
+		"-e", "NVPI_SIDEBAR_COMPANION=1", "-t", target, "-c", cwd, "bash", app_root .. "/bin/nvpi", "--sidebar" }
 	local created, pid = tmux(launch):match("^(%%%d+)\t(%d+)$")
 	assert(created, "tmux did not return the sidebar pane ID and PID")
 	local ok, err = pcall(function()
@@ -103,7 +103,7 @@ end
 
 local ok, err = pcall(run, arg[1], arg[2], arg[3])
 if not ok then
-	local message = "Pi sidebar: " .. tostring(err)
+	local message = "nvpi sidebar: " .. tostring(err)
 	io.stderr:write(message .. "\n")
 	pcall(tmux, { "display-message", message })
 	os.exit(1)

@@ -9,10 +9,10 @@ import { registerFirstModelOutputTimeout } from "./shared/first-model-output";
 
 /** Extra lifecycle status for service-owned RPC workers; ordinary Pi is unchanged. */
 export default function serviceExtension(pi: ExtensionAPI): void {
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  if (process.env.NVPI_SERVICE !== "1") return;
   registerFirstModelOutputTimeout(pi);
   pi.on("before_agent_start", event => {
-    event.systemPromptOptions.promptGuidelines.push("pi-console renders HTML previews in assistant responses. Use the html-preview skill when a visual would communicate more clearly than text.");
+    event.systemPromptOptions.promptGuidelines.push("nvpi renders HTML previews in assistant responses. Use the html-preview skill when a visual would communicate more clearly than text.");
   });
   registerServiceHistory(pi);
   pi.on("session_before_switch", (_event, ctx) => {

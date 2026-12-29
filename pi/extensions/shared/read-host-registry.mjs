@@ -38,13 +38,13 @@ export function peerEndpoint(value) {
 function registryPath() {
 	const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	if (!isAbsolute(config)) throw new Error("XDG_CONFIG_HOME must be absolute");
-	return join(config, "pi-console", "hosts.yaml");
+	return join(config, "nvpi", "hosts.yaml");
 }
 
 function pinsPath() {
 	const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
 	if (!isAbsolute(state)) throw new Error("XDG_STATE_HOME must be absolute");
-	return join(state, "pi-console", "frontend", "host-identities.json");
+	return join(state, "nvpi", "frontend", "host-identities.json");
 }
 const pinKeyFor = (remote, root) => remote === undefined && root === undefined ? "local"
 	: "endpoint:" + digest(JSON.stringify([remote || "", root || ""]));

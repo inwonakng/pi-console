@@ -9,7 +9,7 @@ export { pathInside, resolveToolPath } from "./paths";
 import { accessGeneration, accessRevision, advanceAccessRevision, getAccessMode, getScratchDirectory, invalidateAccessAuthority, onAccessInvalidated, parentAccessRevision, type AccessMode } from "./access-state";
 import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { getInteractionMode } from "./interaction-mode";
-import { notifyPiToolApproval } from "./notifications";
+import { notifyToolApproval } from "./notifications";
 import { reviewPermission } from "./auto-permission";
 import { projectMemory } from "./project-memory";
 
@@ -84,7 +84,7 @@ export function registerAdmissionRouter(router: AdmissionRouter): void { state.a
  * Do not revalidate live mode after it: subsequent changes are future-only. */
 export async function admitPermissionSnapshot(ctx: ExtensionContext, snapshot: PermissionSnapshot): Promise<boolean> {
   assertPermissionSnapshot(snapshot);
-  if (!process.env.PI_SPAWN_WORKER_ID) return false;
+  if (!process.env.NVPI_SPAWN_WORKER_ID) return false;
   if (!state.admissionRouter) throw new Error("Worker admission transport is unavailable");
   await state.admissionRouter(ctx, snapshot);
   return true;
@@ -96,7 +96,7 @@ type HistoryRuntime = {
   ctx: ExtensionContext;
   pending: Set<(reason: string) => void>;
 };
-const key = Symbol.for("pi-console.permissions");
+const key = Symbol.for("nvpi.permissions");
 type PermissionState = {
   grants: Permission[];
   scheduleGrants?: Set<string>;
@@ -391,7 +391,7 @@ export function requestPermission(
     const question = options?.question;
     if (!question && hasPermission(permission, authorityCwd)) return authorization();
     if (!question && getAccessMode() === "readonly") throw new Error(`${permission.kind} access is blocked in readonly mode: ${scopeLabel}`);
-    if (state.router && process.env.PI_SPAWN_WORKER_ID) {
+    if (state.router && process.env.NVPI_SPAWN_WORKER_ID) {
       const contents = typeof userPreview === "function" ? userPreview() : userPreview;
       const routed = await state.router({ ...ctx, signal }, { permission, tool, preview: modelPreview, cwd: canonicalPath(ctx.cwd), remember }, contents);
       assertCurrent();
@@ -439,13 +439,13 @@ export function requestPermission(
     options?.onPrompt?.();
     const contents = typeof userPreview === "function" ? userPreview() : userPreview;
     const title = JSON.stringify({
-      kind: "pi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
+      kind: "nvpi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
       request: reviewNote ? `[${reviewNote}] ${summary}` : summary, directory: ctx.cwd,
       path: permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket"
         ? permission.scope : undefined,
       preview_filetype: contents.filetype, preview: contents.text, provenance: options?.provenance,
     });
-    notifyPiToolApproval(ctx);
+    notifyToolApproval(ctx);
     const sessionChoice = permission.kind === "unsandboxed"
       ? "Allow this command outside the sandbox for this session"
       : permission.kind === "network" ? "Allow network for this session" : "Allow for session";

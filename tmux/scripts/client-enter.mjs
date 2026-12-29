@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const [action, socket, pane, name, clientPid] = process.argv.slice(2);
-const option = "@pi_console_input";
+const option = "@nvpi_input";
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 const vimQuote = (value) => "'" + value.replaceAll("'", "''") + "'";
 function tmux(args, allowMissing = false) {
@@ -21,7 +21,7 @@ function tmux(args, allowMissing = false) {
 
 function install() {
     const current = tmux(["list-keys", "-T", "root", "Enter"], true);
-    const installed = tmux(["show-options", "-gqv", "@pi_console_enter_binding"]);
+    const installed = tmux(["show-options", "-gqv", "@nvpi_enter_binding"]);
     if (current !== installed) {
         // list-keys produces a sourceable command. Keep its command body intact,
         // including command lists and format expansion in the original binding.
@@ -29,18 +29,18 @@ function install() {
             ? current.replace(/^bind-key\s+(?:-r\s+)?-T\s+root\s+Enter\s+/, "")
             : "send-keys Enter";
         if (fallback === current && current) throw new Error("Cannot preserve root Enter binding: " + current);
-        tmux(["set-option", "-g", "@pi_console_enter_fallback", fallback]);
+        tmux(["set-option", "-g", "@nvpi_enter_fallback", fallback]);
     }
-    const fallback = tmux(["show-options", "-gqv", "@pi_console_enter_fallback"]) || "send-keys Enter";
+    const fallback = tmux(["show-options", "-gqv", "@nvpi_enter_fallback"]) || "send-keys Enter";
     let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
     // Neovim invokes this from its resolved snapshot; saved bindings must follow updates.
-    if (path.basename(path.dirname(root)) === "versions" && existsSync(path.join(root, ".pi-console-install"))) {
+    if (path.basename(path.dirname(root)) === "versions" && existsSync(path.join(root, ".nvpi-install"))) {
         root = path.join(path.dirname(root), "..", "current");
     }
     const helper = `node ${shellQuote(path.join(root, "tmux/scripts/client-enter.mjs"))}`;
     const command = `${helper} --enter #{q:socket_path} #{q:pane_id} #{q:client_name} #{q:client_pid}`;
     tmux(["bind-key", "-T", "root", "Enter", "if-shell", "-F", `#{!=:#{${option}},}`, "run-shell " + shellQuote(command), fallback]);
-    tmux(["set-option", "-g", "@pi_console_enter_binding", tmux(["list-keys", "-T", "root", "Enter"])]);
+    tmux(["set-option", "-g", "@nvpi_enter_binding", tmux(["list-keys", "-T", "root", "Enter"])]);
 }
 
 function enter() {
@@ -62,9 +62,9 @@ function enter() {
     }
     const context = { name, pid: Number(clientPid), pane };
     const argument = JSON.stringify({ context, owner: registration.pid });
-    const expression = `luaeval('require("pi-integration.backends.tmux-input").enqueue(vim.json.decode(_A))', ${vimQuote(argument)})`;
+    const expression = `luaeval('require("nvpi.backends.tmux-input").enqueue(vim.json.decode(_A))', ${vimQuote(argument)})`;
     // Serialize trigger/context pairs from different clients sharing the pane.
-    const lock = `pi-console-enter-${pane}`;
+    const lock = `nvpi-enter-${pane}`;
     tmux(["wait-for", "-L", lock]);
     let result;
     try {
@@ -82,8 +82,8 @@ function enter() {
         // through the status line: a nonzero run-shell exit opens a tmux output
         // view that captures subsequent keys, even after the RPC has timed out.
         const message = result.error?.code === "ETIMEDOUT"
-            ? "pi-console: Enter timed out; the editor did not respond"
-            : "pi-console: could not deliver Enter to the overview";
+            ? "nvpi: Enter timed out; the editor did not respond"
+            : "nvpi: could not deliver Enter to the overview";
         tmux(["display-message", "-c", name, message]);
     }
 }
@@ -93,9 +93,9 @@ try {
     if (action === "--install") {
         // Several overview/sidebar processes can register at once. Serialize
         // preservation of the old binding so our wrapper never saves itself.
-        tmux(["wait-for", "-L", "pi-console-enter-install"]);
+        tmux(["wait-for", "-L", "nvpi-enter-install"]);
         try { install(); }
-        finally { tmux(["wait-for", "-U", "pi-console-enter-install"]); }
+        finally { tmux(["wait-for", "-U", "nvpi-enter-install"]); }
     } else enter();
 } catch (error) {
     console.error(error.message);

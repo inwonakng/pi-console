@@ -185,7 +185,7 @@ async function runUnsandboxed(
   admit: () => Promise<void>,
 ): Promise<{ exitCode: number | null }> {
   assertAuthority();
-  if (subagentProtectedRoots().length) throw new Error(process.env.PI_SPAWN_WORKER_ID
+  if (subagentProtectedRoots().length) throw new Error(process.env.NVPI_SPAWN_WORKER_ID
     ? "Unsandboxed Bash requires a worktree. Call workspace with action=enter first."
     : "Unsandboxed Bash is blocked while a child owns an unresolved contribution.");
   const authorization = await requestPermission(ctx, { kind: "unsandboxed", scope: command, cwd }, "bash",
@@ -465,7 +465,7 @@ export function createAccessControlledBashOperations(
 export async function initializeBashSandbox(ctx: ExtensionContext): Promise<void> {
   const settings = readExtensionSettings()["access-mode"];
   const prefix = resolveToolPath(settings?.["temp-dir-prefix"]
-    ?? join(tmpdir(), "pi-console-sandbox-"), ctx.cwd);
+    ?? join(tmpdir(), "nvpi-sandbox-"), ctx.cwd);
   // Let an unresolved idle barrier reject outside the fallback handler. It is
   // not safe to reset that manager, remove its scratch, or claim it unavailable.
   await withBashIdle(async () => {

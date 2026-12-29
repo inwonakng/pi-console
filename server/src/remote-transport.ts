@@ -121,7 +121,7 @@ export class RemoteListener {
         let body = readFileSync(join(web.root, file));
         // Inline only the shared, trusted CSS. Preview markup cannot fetch any stylesheet.
         if (path === previewFramePath) {
-          body = Buffer.from(body.toString("utf8").replace("{{PI_CONSOLE_PREVIEW_CSS}}", () => previewCss.toString("utf8")));
+          body = Buffer.from(body.toString("utf8").replace("{{NVPI_PREVIEW_CSS}}", () => previewCss.toString("utf8")));
         }
         assets.set(path, { body, type });
       }

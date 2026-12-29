@@ -6,7 +6,7 @@ Without an orchestration request, ordinary task handling stays unchanged. For su
 
 ## Configure models
 
-Use `${XDG_CONFIG_HOME:-~/.config}/pi-console/config.yaml`. The existing validated reader reloads settings on demand; unknown keys, malformed YAML, missing provider/model fields, and invalid IDs are errors. An absent file or omitted role inherits the next default.
+Use `${XDG_CONFIG_HOME:-~/.config}/nvpi/config.yaml`. The existing validated reader reloads settings on demand; unknown keys, malformed YAML, missing provider/model fields, and invalid IDs are errors. An absent file or omitted role inherits the next default.
 
 ```yaml
 subagents:
@@ -46,7 +46,7 @@ These defaults select spawned workers only. Select/save the orchestrator's paren
 
 Profiles resolve bundled -> personal -> trusted project overrides. Discovery uses the supported Pi model registry and configured-auth availability check, never credential contents. Availability means registered with configured authentication, not that a remote request has succeeded. Invalid YAML fails the discovery call; an unavailable role remains visible with its error.
 
-Worker list/status results, status artifacts, and `pi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Worker list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
+Worker list/status results, status artifacts, and `nvpi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Worker list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
 
 ## Change an existing worker
 

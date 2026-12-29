@@ -3,8 +3,8 @@
 local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
 vim.opt.runtimepath:prepend(root .. "/nvim")
 local socket = assert(arg[1], "Missing tmux socket")
-local registry = assert(require("pi-integration.backends.tmux-registry")(socket))
-local tabs = require("pi-integration.backends.tmux-tabs")
+local registry = assert(require("nvpi.backends.tmux-registry")(socket))
+local tabs = require("nvpi.backends.tmux-tabs")
 local function run(args, raw)
 	local result = vim.system(vim.list_extend({ "tmux", "-S", socket }, args), { text = true }):wait(2000)
 	if result.code ~= 0 then return nil, vim.trim(result.stderr or "") end
@@ -18,7 +18,7 @@ if next(records) then
 	for pane in panes:gmatch("%%%d+") do live[pane] = true end
 	registry:entries(records, live)
 end
-local windows, err = run({ "list-windows", "-a", "-F", "#{window_id}\t#{@pi_console_tab}" })
+local windows, err = run({ "list-windows", "-a", "-F", "#{window_id}\t#{@nvpi_tab}" })
 if not windows then error(err) end
 local seen = {}
 for line in windows:gmatch("[^\n]+") do

@@ -2,9 +2,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { serviceManaged } from "./shared/service-ui";
 import {
 	notificationsEnabled,
-	notifyPiError,
-	notifyPiFinished,
-	notifyPiNeedsInput,
+	notifyError,
+	notifyFinished,
+	notifyNeedsInput,
 	promptDisablesNotification,
 	parseNotificationMode,
 	setNotificationsEnabled,
@@ -17,7 +17,7 @@ import { getPendingWorkspaceId } from "./shared/workspace";
 const NOTIFICATIONS_SETTING = "notifications";
 
 function setStatus(ctx: ExtensionContext): void {
-	ctx.ui.setStatus("pi-notifications", notificationsEnabled() ? "notify on" : "notify off");
+	ctx.ui.setStatus("nvpi-notifications", notificationsEnabled() ? "notify on" : "notify off");
 }
 
 function restoreNotifications(ctx: ExtensionContext): void {
@@ -69,7 +69,7 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", (event) => {
-		handoff = event.messageType === "custom" && event.message.customType === "pi-handoff-request";
+		handoff = event.messageType === "custom" && event.message.customType === "nvpi-handoff-request";
 	});
 
 	pi.on("agent_end", (event) => {
@@ -78,8 +78,8 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 
 	pi.on("ui_prompt_start", (event, ctx) => {
 		// The orchestrator's worker channel uses input dialogs as private transport.
-		if (promptDisablesNotification(event.title) || event.title?.startsWith("pi-console-worker:")) return;
-		const notified = notifyPiNeedsInput(ctx, undefined, !questionNotification?.notified);
+		if (promptDisablesNotification(event.title) || event.title?.startsWith("nvpi-worker:")) return;
+		const notified = notifyNeedsInput(ctx, undefined, !questionNotification?.notified);
 		if (questionNotification && notified) questionNotification.notified = true;
 	});
 
@@ -90,21 +90,21 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 		finalStopReason = undefined;
 		handoff = false;
 		if (stopReason === "error") {
-			notifyPiError(ctx);
+			notifyError(ctx);
 			return;
 		}
 		if (wasHandoff || !stopReason || stopReason === "aborted" || getPendingWorkspaceId()) {
 			return;
 		}
-		notifyPiFinished(ctx);
+		notifyFinished(ctx);
 	});
 
-	pi.registerCommand("pi-notify", {
-		description: "Toggle desktop notifications for Pi completion, errors and requests for user input: /pi-notify [on|off|toggle|test]",
+	pi.registerCommand("nvpi-notify", {
+		description: "Toggle desktop notifications for completion, errors and requests for user input: /nvpi-notify [on|off|toggle|test]",
 		handler: async (args, ctx) => {
 			if (args.trim().toLowerCase() === "test") {
-				if (notifyPiFinished(ctx, true)) {
-					ctx.ui.notify("Sent Pi test notification", "info");
+				if (notifyFinished(ctx, true)) {
+					ctx.ui.notify("Sent test notification", "info");
 				}
 				return;
 			}
@@ -115,7 +115,7 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 			}
 			const mode = parseNotificationMode(args);
 			if (mode === undefined) {
-				ctx.ui.notify("Usage: /pi-notify [on|off|toggle|test]", "warning");
+				ctx.ui.notify("Usage: /nvpi-notify [on|off|toggle|test]", "warning");
 				return;
 			}
 
@@ -126,7 +126,7 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 			}
 			if (enabled !== wasEnabled) saveSessionSetting(pi, NOTIFICATIONS_SETTING, enabled);
 			setStatus(ctx);
-			ctx.ui.notify(`Pi notifications: ${enabled ? "on" : "off"}`, "info");
+			ctx.ui.notify(`Notifications: ${enabled ? "on" : "off"}`, "info");
 		},
 	});
 }

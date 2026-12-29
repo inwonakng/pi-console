@@ -199,7 +199,7 @@ async function reportModels(ctx: ExtensionContext, entries: SessionEntry[], sign
   if (configured) return configured;
   const cheapest = cheapestModel(ctx, provider);
   if (cheapest) return { models: [cheapest], failures: [] };
-  throw new Error(`no available text model with catalog pricing for ${provider}, the provider this thread used; check its credentials or set thread-report.provider-models in your pi-console config file`);
+  throw new Error(`no available text model with catalog pricing for ${provider}, the provider this thread used; check its credentials or set thread-report.provider-models in your nvpi config file`);
 }
 
 /** Undefined if the model found nothing worth keeping. */
@@ -251,10 +251,10 @@ async function report(ctx: ExtensionContext, request: Request, closing: AbortSig
 }
 
 export default function threadReport(pi: ExtensionAPI): void {
-  if (process.env.PI_CONSOLE_SERVICE !== "1") return;
+  if (process.env.NVPI_SERVICE !== "1") return;
   const closing = new AbortController();
   pi.on("session_shutdown", () => closing.abort());
-  pi.registerCommand("pi-thread-report", {
+  pi.registerCommand("nvpi-thread-report", {
     description: "Sum up a part of a saved thread without starting a conversation",
     handler: async (args, ctx) => {
       let result: Result | { status: "failed"; error: string; reason: string };
@@ -263,7 +263,7 @@ export default function threadReport(pi: ExtensionAPI): void {
         const message = error instanceof Error ? error.message : String(error);
         result = { status: "failed", error: message.slice(0, 1024), reason: (error instanceof ModelFailure ? error.reason : message).slice(0, 1024) };
       }
-      ctx.ui.setStatus("pi-thread-report-result", JSON.stringify(result));
+      ctx.ui.setStatus("nvpi-thread-report-result", JSON.stringify(result));
     },
   });
 }

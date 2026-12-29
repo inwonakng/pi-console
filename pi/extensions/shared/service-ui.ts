@@ -2,8 +2,8 @@ import { executionCwd } from "./execution-cwd";
 import type { ExtensionContext, ExtensionUIDialogOptions, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 
-export const SERVICE_RUNTIME_STATUS = "pi-console-runtime";
-export const SERVICE_DIALOG_STATUS = "pi-console-dialog";
+export const SERVICE_RUNTIME_STATUS = "nvpi-runtime";
+export const SERVICE_DIALOG_STATUS = "nvpi-dialog";
 
 export type ServiceDialogTag = { id: string; runtimeId: string; deadline?: number };
 
@@ -16,11 +16,11 @@ type Runtime = {
 
 // A managed Pi process owns one conversation. Keep this across extension reloads,
 // like the existing access/workspace state, but replace it at each runtime start.
-const key = Symbol.for("pi-console.service-ui");
+const key = Symbol.for("nvpi.service-ui");
 const globals = globalThis as typeof globalThis & { [key]?: Runtime };
 
 export function serviceManaged(ctx: ExtensionContext): boolean {
-  return process.env.PI_CONSOLE_SERVICE === "1" && ctx.mode === "rpc";
+  return process.env.NVPI_SERVICE === "1" && ctx.mode === "rpc";
 }
 
 /** Read the existing identity; command validation must never start a runtime. */
@@ -74,7 +74,7 @@ function taggedTitle(title: string, tag: ServiceDialogTag): string {
   let data: unknown;
   try { data = JSON.parse(title); } catch { /* Plain titles remain visible inside the envelope. */ }
   const payload = data && typeof data === "object" && !Array.isArray(data)
-    ? data : { kind: "pi_service_dialog", title };
+    ? data : { kind: "nvpi_service_dialog", title };
   return JSON.stringify({ ...payload, serviceDialog: tag });
 }
 
