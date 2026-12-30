@@ -312,6 +312,7 @@ details.project-note { display: block; padding-block: 0; }
 .transcript details:is([data-kind="thinking"], [data-kind="skill"]) > summary { color: var(--thinking); }
 .transcript details[data-kind="toolCall"] > summary, .transcript .tool-output > summary { color: var(--tool); }
 .transcript details[data-error="true"] > summary { color: var(--danger); }
+.message > .activity-group:last-child { margin-bottom: 0; }
 .transcript .activity-group > .activity-content { padding: 2px 14px 12px; }
 .activity-content > .assistant-part + .assistant-part { margin-top: 8px; }
 .transcript details > :not(summary) { margin: 0; padding: 12px 14px; }

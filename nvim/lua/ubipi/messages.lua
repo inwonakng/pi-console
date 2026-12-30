@@ -37,17 +37,19 @@ local function message_role_title(message, state)
 	return role:gsub("^%l", string.upper)
 end
 
-local function add_message_separator(lines, has_body)
-	if has_body then
-		vim.list_extend(lines, { "", "---", "" })
-	else
-		table.insert(lines, "")
-	end
-end
-
 local function remove_trailing_blank(lines)
 	while lines[#lines] and lines[#lines]:match("^%s*$") do
 		table.remove(lines)
+	end
+end
+
+local function add_message_separator(lines, has_body)
+	if has_body then
+		-- Activity rows and some message texts already end with a blank line.
+		remove_trailing_blank(lines)
+		vim.list_extend(lines, { "", "---", "" })
+	else
+		table.insert(lines, "")
 	end
 end
 
@@ -541,7 +543,9 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			cache.checkpoint.messages = prefix
 		end
 		local message = visible[index]
+		-- Rendering can remove trailing blank lines, so start from the last visible one.
 		local first_row = #lines + 1
+		while first_row > 1 and lines[first_row - 1]:match("^%s*$") do first_row = first_row - 1 end
 		local role = message.role or message.type
 		local appended = false
 		local rendered_kind = nil
@@ -670,7 +674,7 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 		end
 		if appended then
 			if message.messageKey and (role == "user" or role == "assistant") then
-				while first_row < #lines and lines[first_row] == "" do first_row = first_row + 1 end
+				while first_row < #lines and lines[first_row]:match("^%s*$") do first_row = first_row + 1 end
 				anchors[first_row] = message.messageKey
 			end
 			has_body = true
