@@ -149,27 +149,21 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		vim.b[buf].ubipi_project_buffer = key
 		-- Wiping on close makes :q refuse while there are unsaved changes.
 		vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "wipe", false
-		local form
+
 		local title = " " .. kind:gsub("^%l", string.upper) .. " of " .. M.label(project):gsub("%%", "%%%%")
 		local function input_lines()
-			return form and to_lines(render(form.draft)) or vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+			return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 		end
 		local function load(lines)
-			if form then form.close(); form = nil end
 			vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines or to_lines(render(project)))
 			vim.bo[buf].filetype, vim.bo[buf].modified = filetype, lines ~= nil
-			if vim.api.nvim_win_is_valid(win) then vim.wo[win].winbar = title .. "  :w save  :q close" end
+			if vim.api.nvim_win_is_valid(win) then vim.wo[win].winbar = title .. "  :w save" .. (kind == "settings" and "  :ProjectActions" or "") .. "  :q close" end
 		end
-		local function raw()
-			if not form then return end
-			local modified = vim.bo[buf].modified
-			load(input_lines())
-			vim.bo[buf].modified = modified
+		load(draft and draft.value.input_lines)
+		if kind == "settings" then
+			require("ubipi.settings-yaml").attach(buf, "project")
+			require("ubipi.project-settings").actions(buf, project, notify)
 		end
-		if kind == "settings" and not draft then
-			form = require("ubipi.project-settings").open(buf, project, raw, notify)
-			vim.wo[win].winbar = title .. "  Enter edit  :w save  :q close"
-		else load(draft and draft.value.input_lines) end
 
 		-- Closing the pane does not ask, so unsaved text is also kept on disk, with the version it
 		-- was last in line with. A conflict that is not saved yet is then reported again.
@@ -189,7 +183,6 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		local sent_on, uncertain, other = nil, draft ~= nil, nil
 		-- Not wiped when hidden: Neovim crashes when :only or :tabclose wipes both buffers of a diff.
 		local function show_current()
-			raw()
 			other = other or vim.api.nvim_create_buf(false, true)
 			vim.bo[other].modifiable = true
 			vim.api.nvim_buf_set_lines(other, 0, -1, false, to_lines(render(project)))
@@ -298,22 +291,14 @@ function M.edit_instructions(id)
 end
 
 local function settings_text(project)
-	local store = require("ubipi.frontend-store")
-	return store.yaml("encode", vim.json.encode({ name = project.name, color = project.color,
-		merge = project.merge, tools = project.tools, repos = project.repos }))
+	return require("ubipi.settings-yaml").encode({ name = project.name, color = project.color,
+		merge = project.merge, tools = project.tools, repos = project.repos })
 end
 
 local function parse_settings(text)
-	local ok, value = pcall(function() return vim.json.decode(require("ubipi.frontend-store").yaml("decode", text)) end)
-	if not ok then return nil, "Not saved: " .. tostring(value) end
-	if type(value) ~= "table" or vim.islist(value) then return nil, "Not saved: expected a settings mapping" end
-	for key in pairs(value) do
-		if not vim.tbl_contains({ "name", "color", "merge", "tools", "repos" }, key) then return nil, "Unknown project setting: " .. tostring(key) end
-	end
-	for _, key in ipairs({ "tools", "repos" }) do
-		if value[key] == nil or value[key] == vim.NIL then value[key] = {} end
-	end
-	if value.merge == nil or value.merge == vim.NIL then value.merge = "ask" end
+	local value, err = require("ubipi.settings-yaml").parse("project", text)
+	if not value then return nil, err end
+	value.tools, value.repos, value.merge = value.tools or {}, value.repos or {}, value.merge or "ask"
 	return value
 end
 

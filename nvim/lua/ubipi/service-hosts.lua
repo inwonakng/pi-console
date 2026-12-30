@@ -1312,6 +1312,7 @@ local network_api = {
 	request = M.network_request, refresh = M.refresh, find = M.find, status = function() return network end,
 	local_host = function() return hosts["local"] end,
 }
+function M.measure_storage(project) settings.measure(network_api, project) end
 local function add_host() settings.pair(network_api, false) end
 local function show_hosts(choices, callback)
 	vim.ui.select(choices, { prompt = "Hosts", ubipi_select_layout = "compact", format_item = function(host)
@@ -1448,6 +1449,7 @@ function M.picker(on_attach)
 	table.insert(choices, { alias = "+ Add host", run = add_host })
 	table.insert(choices, { alias = "+ Receive pairing", run = function() settings.pair(network_api, true) end })
 	table.insert(choices, { alias = "Network settings", run = function() settings.open(network_api) end })
+	table.insert(choices, { alias = "Network actions", run = function() settings.actions(network_api) end })
 	show_hosts(choices, function(host) host_actions(host, on_attach) end)
 end
 vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()

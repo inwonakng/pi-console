@@ -125,6 +125,7 @@ cmp.setup({
 	sources = {
 		default = function()
 			if is_owner_directory_prompt() then return { "ubipi_directories" } end
+			if vim.b.ubipi_schema then return { "lsp" } end
 			if vim.api.nvim_buf_get_name(0) == "ubipi://input" then
 				return { "ubipi_commands", "ubipi_zotero", "ubipi_files", "buffer" }
 			end

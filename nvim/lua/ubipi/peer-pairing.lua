@@ -35,61 +35,63 @@ end
 
 function M.open(api, status, receive, endpoint)
 	local title = receive and "Receive pairing" or "Add host"
-	vim.cmd("tabnew")
-	local buf = vim.api.nvim_get_current_buf()
-	vim.api.nvim_buf_set_name(buf, "ubipi://hosts/" .. title .. " (" .. buf .. ")")
-	vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "wipe", false
-	vim.wo.wrap, vim.wo.linebreak = true, true
-	vim.wo.winbar = " " .. title .. "  Enter select  :q close"
-	local draw = ui.view(buf)
-	local pair, merge, preview, winner, message, busy
+	local yaml = require("ubipi.settings-yaml")
+	local host = api.local_host()
+	local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
+	local entries = ui.entries(status)
+	local own = vim.iter(entries):find(function(entry) return entry.hostId == status.self end)
+	local config = { ["local"] = own.remote or urls[1] or "https://" }
+	if not receive then config.remote = endpoint or "https://" end
+	local text = "# Pairing lets you preview a network merge. Confirm only after comparing codes.\n"
+		.. "# local: this machine's reachable HTTPS address.\n" .. yaml.encode(config)
+	local buf, render, pair, merge, preview, winner, busy
 	local host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
 	local function valid() return vim.api.nvim_buf_is_valid(buf) end
-	local render
-
-	local function error_(text)
-		message = text
-		if valid() then render() end
+	local function error_(message)
+		vim.notify(message, vim.log.levels.WARN, { title = title })
 	end
 	local function applied(ok, result)
 		busy = false
 		if not valid() then return end
 		if not ok then return error_(result.message) end
-		message, pair = nil, result
+		pair = result
 		if result.preview and not preview then
 			preview, winner = result.preview, result.preview.candidateHubs[1].hostId
 		end
 		render()
 	end
-	local function begin(remote)
-		preview, winner = nil, nil
-		host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
-		busy = true; render()
-		api.request("peer.pair.start", { receive = receive, endpoint = remote }, applied)
-	end
-	local function address()
-		for _, host in ipairs(status.registry.members) do if host.hostId == status.self then return host.remote end end
-	end
-	local function setup()
-		local host = api.local_host()
-		local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
-		ui.input("HTTPS address reachable by the other network", urls[1] or "https://", function(remote)
-			local draft = ui.entries(status)
-			for _, member in ipairs(draft) do if member.hostId == status.self then member.remote = remote end end
-			busy = true; render()
-			api.request("hub.edit", { base = { group = status.registry.group, generation = status.registry.generation }, hosts = draft }, function(ok, result)
+	local function start(_, value)
+		if busy then return error_("Pairing request in progress") end
+		if merge or pair and pair.state ~= "failed" then return render(true) end
+		local tick = vim.api.nvim_buf_get_changedtick(buf)
+		local function begin()
+			if not valid() then return end
+			if vim.api.nvim_buf_get_changedtick(buf) ~= tick then
 				busy = false
-				if not valid() then return end
-				if not ok then return error_(result.message) end
+				return error_("Addresses changed. Check them and write again to pair.")
+			end
+			busy, preview, winner = true, nil, nil
+			host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
+			api.request("peer.pair.start", { receive = receive, endpoint = value.remote }, function(ok, result)
+				if ok and valid() and vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false end
+				applied(ok, result)
+			end)
+		end
+		if value["local"] == own.remote then return begin() end
+		ui.confirm("Update address and pair", "Set this machine's address to " .. value["local"] .. "?", function()
+			if not valid() or vim.api.nvim_buf_get_changedtick(buf) ~= tick then return end
+			local previous = own.remote
+			own.remote, busy = value["local"], true
+			api.request("hub.edit", { base = { group = status.registry.group, generation = status.registry.generation }, hosts = entries }, function(ok, result)
+				if not ok then own.remote, busy = previous, false; return error_(result.message) end
+				status.registry.generation = result.generation
 				api.refresh()
-				api.request("hub.status", {}, function(loaded, fresh)
-					if not valid() then return end
-					if not loaded then return error_(fresh.message) end
-					status, message = fresh, nil; render()
-				end)
+				begin()
 			end)
 		end)
 	end
+	local kind = receive and "receive" or "add"
+	buf = yaml.tab("ubipi://hosts/" .. kind .. "-" .. vim.uv.hrtime() .. ".yaml", title .. "  :w start pairing  :Pairing actions", kind, text, start)
 	local function cancel()
 		api.request("peer.pair.cancel", { id = pair.id }, applied)
 	end
@@ -159,17 +161,22 @@ function M.open(api, status, receive, endpoint)
 					peerGeneration = preview.peer.generation, hostRenames = host_renames, projectRenames = project_renames, confirmed = true }, function(ok, result)
 					busy = false
 					if not valid() then return end
-					if ok then message = nil; merge_update(result) else error_(result.message) end
+					if ok then merge_update(result) else error_(result.message) end
 				end)
 			end)
 		end) end
 	end
-	render = function()
-		if not valid() then return end
-		draw(function(row)
-			row(title, nil, "Title")
-			if message then row(message, nil, "WarningMsg") end
-			if busy then row("Working..."); return end
+	render = function(manual)
+		if not valid() or busy then return end
+		if not manual then
+			if vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode() ~= "n" then
+				return vim.notify(title .. " updated. Use :Pairing in its tab to review.")
+			end
+			if not merge and pair and (pair.state == "waiting" or pair.state == "confirmed") then
+				return vim.notify(title .. ": waiting for the other machine. Use :Pairing to cancel.")
+			end
+		end
+		ui.menu(title, function(row)
 			if merge then
 				ui.merge_actions(row, api.request, merge, merge_update, error_)
 			elseif preview and pair.state ~= "failed" then
@@ -186,7 +193,7 @@ function M.open(api, status, receive, endpoint)
 					row("Pairing lets you preview merging both networks. Compare the code before confirming.")
 				end
 				row("Codes match", function()
-					ui.confirm("Confirm code", "Confirm only if both machines show the same code.", function()
+					ui.confirm("Confirm code", "Confirm only if both machines show " .. pair.code .. ".", function()
 						busy = true; render(); api.request("peer.pair.confirm", { id = pair.id, code = pair.code }, applied)
 					end)
 				end)
@@ -196,23 +203,17 @@ function M.open(api, status, receive, endpoint)
 					row("Code confirmed. The other side can now preview and confirm the merge.")
 				else
 					row(pair.state == "confirmed" and "Confirmed here. Waiting for the other machine or the merge preview."
-						or receive and ("Ready at " .. (address() or "the configured address") .. ". Choose Add host on the other machine.")
+						or receive and ("Ready at " .. own.remote .. ". Choose Add host on the other machine.")
 						or "Waiting for a code. Choose Receive pairing on the other machine.")
 					row("Cancel pairing", cancel)
 				end
 			else
 				if pair and pair.message then row(pair.message, nil, "WarningMsg") end
-				row("Adding a host merges both networks. To add only that machine, first use Leave network there.")
-				if not address() then
-					row("This machine needs a reachable address before pairing.")
-					local host = api.local_host()
-					for _, url in ipairs(host and host.hello and host.hello.network.urls or {}) do row(url, nil, "Comment") end
-					row("Set reachable HTTPS address", setup)
-				elseif receive then row("Arm Receive pairing", function() begin() end)
-				else row("Dial host", function() ui.input("Other machine's HTTPS address", endpoint or "https://", begin) end) end
+				row("Check the addresses, then :w to start pairing.")
 			end
 		end)
 	end
+	vim.api.nvim_buf_create_user_command(buf, "Pairing", function() render(true) end, {})
 	local function poll()
 		if not valid() then return end
 		if not busy and merge and not vim.tbl_contains({ "installed", "failed", "idle", "recovered" }, merge.state) then
@@ -227,7 +228,7 @@ function M.open(api, status, receive, endpoint)
 		end
 		vim.defer_fn(poll, 1000)
 	end
-	render(); poll()
+	poll()
 end
 
 return M

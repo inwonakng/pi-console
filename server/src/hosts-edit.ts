@@ -64,7 +64,7 @@ function plan(registry: Registry, values: unknown[], structured: boolean, caller
   const left = targets.filter((target) => !matched.has(target));
   for (const item of open) {
     const address = item.remote && left.find(({ remote }) => remote === item.remote), name = left.find(({ alias }) => alias === item.alias);
-    if (address && name && address !== name) fail(`${item.alias} has the address of ${address.alias}. Change one at a time, or use the form`);
+    if (address && name && address !== name) fail(`${item.alias} has the address of ${address.alias}. Change one at a time, or use Edit host`);
   }
   match((target, item) => item.remote !== undefined && target.remote === item.remote);
   match((target, item) => target.alias === item.alias);
@@ -84,7 +84,7 @@ function plan(registry: Registry, values: unknown[], structured: boolean, caller
       ...(item.enabled === false ? { enabled: false } : {}), ...(item.replicate === false ? { replicate: false } : {}) }];
   });
   // It may be one host whose name and address both changed.
-  if (!structured && open.size && members.length < registry.members.length) fail("This removes a host and adds another. Save the two changes separately, or use the form");
+  if (!structured && open.size && members.length < registry.members.length) fail("This removes a host and adds another. Save the two changes separately, or use Edit host");
   const waiting = (item: HostEntry): PendingHost => {
     if (item.hub) fail(`${hub.alias} is the hub. Use Set as hub to move it; editing hub: true does not`);
     if (item.enabled === false || item.replicate === false) fail(`${item.alias} has not joined yet, so it cannot be disabled`);
