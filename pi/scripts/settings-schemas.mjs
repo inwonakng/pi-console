@@ -1,3 +1,5 @@
+import { configSchema } from "../extensions/shared/config-schema.mjs";
+
 // The editor and the write path use the same closed set of keys. The hub still
 // checks identities, permissions, revisions and network-wide constraints.
 const mapping = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
@@ -11,6 +13,7 @@ const host = {
 };
 const local = { ...endpoint, description: "This machine's HTTPS address, reachable from the other network." };
 export const schemas = {
+  ubipi: configSchema,
   project: mapping({
     name: { ...text, maxLength: 128, description: "Display name of this project." },
     color: { type: "string", pattern: "^#[0-9a-f]{6}$", description: 'Quoted lowercase hex color, e.g. "#89b4fa".' },

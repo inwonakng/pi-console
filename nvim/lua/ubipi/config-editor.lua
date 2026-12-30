@@ -1,0 +1,104 @@
+local store = require("ubipi.frontend-store")
+local M = {}
+
+local function attach(buf, kind)
+	vim.b[buf].ubipi_schema = kind
+	vim.bo[buf].expandtab, vim.bo[buf].shiftwidth, vim.bo[buf].softtabstop = true, 2, 2
+	local capabilities = vim.lsp.protocol.make_client_capabilities()
+	capabilities.textDocument.completion.completionItem.snippetSupport = true
+	vim.lsp.start({
+		name = "ubipi-settings",
+		cmd = { "node", vim.fs.joinpath(vim.g.ubipi_root, "pi/scripts/settings-lsp.mjs"), "--stdio" },
+		root_dir = vim.g.ubipi_root,
+		capabilities = capabilities,
+		get_language_id = function(id) return vim.b[id].ubipi_schema end,
+		on_attach = function(client)
+			vim.diagnostic.config({ virtual_text = true }, vim.lsp.diagnostic.get_namespace(client.id))
+		end,
+	}, { bufnr = buf })
+end
+
+function M.encode(value)
+	return store.yaml("encode", vim.json.encode(value))
+end
+
+-- Validate the actual write, even if the language server is still starting.
+local function parse(kind, text)
+	local ok, value = pcall(function() return vim.json.decode(store.yaml("settings", text, kind)) end)
+	if not ok then return nil, "Not saved: " .. tostring(value) end
+	return value
+end
+
+function M.focus(key)
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.b[buf].ubipi_editor == key then
+			local win = vim.fn.win_findbuf(buf)[1]
+			if win then vim.api.nvim_set_current_win(win) else vim.cmd("tab sbuffer " .. buf) end
+			return buf
+		end
+	end
+end
+
+local function file_callbacks(path)
+	local original
+	local function load()
+		original = store.read_config_text(path)
+		return original or ""
+	end
+	local function save(buf, _, source)
+		local ok, err = store.save_config_text(path, original, source)
+		if not ok then return vim.notify("Not saved: " .. err, vim.log.levels.WARN) end
+		original = source
+		vim.bo[buf].modified = false
+	end
+	return load, save
+end
+
+-- Use path for local YAML. Service editors provide a stable name, load() -> text
+-- and save(buf, validated value, source). Only the service knows when a save
+-- has succeeded and may clear 'modified'. A key can outlive a display name.
+function M.open(opts)
+	local name = opts.path or opts.name
+	local key = opts.key or name
+	local existing = M.focus(key)
+	if existing then return existing end
+	local load, save = opts.load, opts.save
+	if opts.path then load, save = file_callbacks(opts.path) end
+	local text = load()
+	vim.cmd("tabnew")
+	local buf = vim.api.nvim_get_current_buf()
+	vim.api.nvim_buf_set_name(buf, name)
+	vim.b[buf].ubipi_editor = key
+	vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "wipe", false
+	local function show(source)
+		local lines = vim.split(source:gsub("\n$", ""), "\n", { plain = true })
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+		vim.bo[buf].modified = false
+	end
+	show(text)
+	vim.bo[buf].filetype = opts.filetype or "yaml"
+	vim.wo.winbar = " " .. opts.title:gsub("%%", "%%%%") .. "  " .. (opts.hint or ":w save") .. "  :q close"
+	if opts.schema then attach(buf, opts.schema) end
+	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function(event)
+		if event.file ~= name then
+			if opts.copy then return opts.copy(event.file) end
+			return vim.notify("Use :w without a filename", vim.log.levels.WARN)
+		end
+		local source = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
+		local value, err
+		if opts.schema then
+			value, err = parse(opts.schema, source)
+			if not value then return vim.notify(err, vim.log.levels.WARN) end
+		end
+		save(buf, value, source)
+	end })
+	vim.api.nvim_create_autocmd({ "FileWriteCmd", "FileAppendCmd" }, { buffer = buf, callback = function()
+		vim.notify("Use :w to save all settings", vim.log.levels.WARN)
+	end })
+	if opts.path or opts.reload then
+		vim.api.nvim_create_autocmd("BufReadCmd", { buffer = buf, callback = function() show(load()) end })
+	end
+	return buf
+end
+
+return M

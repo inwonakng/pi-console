@@ -35,7 +35,10 @@ end
 
 function M.open(api, status, receive, endpoint)
 	local title = receive and "Receive pairing" or "Add host"
-	local yaml = require("ubipi.settings-yaml")
+	local editor = require("ubipi.config-editor")
+	local kind = receive and "receive" or "add"
+	local name = "ubipi://hosts/" .. kind .. ".yaml"
+	if editor.focus(name) then return end
 	local host = api.local_host()
 	local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
 	local entries = ui.entries(status)
@@ -43,7 +46,7 @@ function M.open(api, status, receive, endpoint)
 	local config = { ["local"] = own.remote or urls[1] or "https://" }
 	if not receive then config.remote = endpoint or "https://" end
 	local text = "# Pairing lets you preview a network merge. Confirm only after comparing codes.\n"
-		.. "# local: this machine's reachable HTTPS address.\n" .. yaml.encode(config)
+		.. "# local: this machine's reachable HTTPS address.\n" .. editor.encode(config)
 	local buf, render, pair, merge, preview, winner, busy
 	local host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
 	local function valid() return vim.api.nvim_buf_is_valid(buf) end
@@ -90,8 +93,8 @@ function M.open(api, status, receive, endpoint)
 			end)
 		end)
 	end
-	local kind = receive and "receive" or "add"
-	buf = yaml.tab("ubipi://hosts/" .. kind .. "-" .. vim.uv.hrtime() .. ".yaml", title .. "  :w start pairing  :Pairing actions", kind, text, start)
+	buf = editor.open({ name = name, title = title, hint = ":w start pairing  :Pairing actions", schema = kind,
+		load = function() return text end, save = start })
 	local function cancel()
 		api.request("peer.pair.cancel", { id = pair.id }, applied)
 	end

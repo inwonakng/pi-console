@@ -2,6 +2,7 @@
 -- edits quote the revision they are based on.
 local hosts = require("ubipi.service-hosts")
 local drafts = require("ubipi.service-drafts")
+local editor = require("ubipi.config-editor")
 local M = {}
 
 local function notify(message, level)
@@ -131,38 +132,17 @@ local function to_lines(text) return vim.split((text:gsub("\n$", "")), "\n", { p
 -- text and `parse` turns the text into its fields. A conflicting save keeps the user's text.
 local function edit_buffer(id, kind, action, filetype, render, parse)
 	local key = "ubipi://project/" .. id .. "/" .. kind
-	local existing = vim.iter(vim.api.nvim_list_bufs()):find(function(buf) return vim.b[buf].ubipi_project_buffer == key end)
-	if existing then
-		local win = vim.fn.win_findbuf(existing)[1]
-		if win then vim.api.nvim_set_current_win(win) else vim.cmd("tab sbuffer " .. existing) end
-		return
-	end
+	if editor.focus(key) then return end
 	local function open(project, host_id, draft)
 		-- A draft continues from the version it was based on, so saving it detects later changes.
 		if draft then project = draft.value.project end
-		vim.cmd("tabnew")
-		local buf, win = vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
+		local buf
 		-- The tab line shows this name. Hand-edited projects can share one.
 		local name = "ubipi://project/" .. M.label(project) .. "/" .. kind
 		if vim.fn.bufexists(name) == 1 then name = name .. " (" .. id .. ")" end
-		vim.api.nvim_buf_set_name(buf, name)
-		vim.b[buf].ubipi_project_buffer = key
-		-- Wiping on close makes :q refuse while there are unsaved changes.
-		vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "wipe", false
 
-		local title = " " .. kind:gsub("^%l", string.upper) .. " of " .. M.label(project):gsub("%%", "%%%%")
 		local function input_lines()
 			return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-		end
-		local function load(lines)
-			vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines or to_lines(render(project)))
-			vim.bo[buf].filetype, vim.bo[buf].modified = filetype, lines ~= nil
-			if vim.api.nvim_win_is_valid(win) then vim.wo[win].winbar = title .. "  :w save" .. (kind == "settings" and "  :ProjectActions" or "") .. "  :q close" end
-		end
-		load(draft and draft.value.input_lines)
-		if kind == "settings" then
-			require("ubipi.settings-yaml").attach(buf, "project")
-			require("ubipi.project-settings").actions(buf, project, notify)
 		end
 
 		-- Closing the pane does not ask, so unsaved text is also kept on disk, with the version it
@@ -193,11 +173,10 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			vim.wo[side].winbar = " Current version on the hub (read-only)"
 			for _, target in ipairs({ mine, side }) do vim.api.nvim_win_call(target, function() vim.cmd("diffthis") end) end
 		end
-		local function save()
+		local function save(_, value, source)
 			if sent_on and not sent_on.closed then return notify("Still saving") end
 			local lines, tick = input_lines(), vim.api.nvim_buf_get_changedtick(buf)
-			local fields, err = parse(table.concat(lines, "\n") .. "\n")
-			if not fields then return notify(err) end
+			local fields = parse(value or source)
 			local function changes()
 				if vim.deep_equal(lines, to_lines(render(project))) then return end
 				local changed = {}
@@ -220,7 +199,8 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 					local same = render(current) == render(project)
 					project, uncertain = current, false
 					if not changes() then done(saved)
-					elseif same then save()
+					elseif same and vim.api.nvim_buf_get_changedtick(buf) == tick then save(buf, value, source)
+					elseif same then notify("Newer edits remain. Use :w to save them.")
 					else
 						show_current()
 						notify("Not saved: the " .. kind .. " changed on the hub. Merge from the version beside yours, then :w again.")
@@ -258,13 +238,14 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			if ok then notify("Wrote a copy to " .. file .. "; nothing was saved to the hub", vim.log.levels.INFO)
 			else notify("Nothing written: " .. tostring(err)) end
 		end
-		vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function(event)
-			if event.file == name then save() else copy(event.file) end
-		end })
-		vim.api.nvim_create_autocmd({ "FileWriteCmd", "FileAppendCmd" }, { buffer = buf, callback = function()
-			notify("Nothing written: use :w to save all of the text, or :w FILE for a copy")
-		end })
-		vim.api.nvim_create_autocmd("BufReadCmd", { buffer = buf, callback = function() load() end })
+		buf = editor.open({
+			name = name, key = key, title = kind:gsub("^%l", string.upper) .. " of " .. M.label(project),
+			filetype = filetype, schema = kind == "settings" and "project" or nil,
+			hint = kind == "settings" and ":w save  :ProjectActions" or nil,
+			load = function() return render(project) end, save = save, copy = copy, reload = true,
+		})
+		if draft then vim.api.nvim_buf_set_lines(buf, 0, -1, false, draft.value.input_lines) end
+		if kind == "settings" then require("ubipi.project-settings").actions(buf, project, notify) end
 		-- Not on VimLeavePre: when the terminal closes, the buffers are already empty there.
 		vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, { buffer = buf, callback = function()
 			if backup_scheduled then return end
@@ -291,13 +272,11 @@ function M.edit_instructions(id)
 end
 
 local function settings_text(project)
-	return require("ubipi.settings-yaml").encode({ name = project.name, color = project.color,
+	return editor.encode({ name = project.name, color = project.color,
 		merge = project.merge, tools = project.tools, repos = project.repos })
 end
 
-local function parse_settings(text)
-	local value, err = require("ubipi.settings-yaml").parse("project", text)
-	if not value then return nil, err end
+local function parse_settings(value)
 	value.tools, value.repos, value.merge = value.tools or {}, value.repos or {}, value.merge or "ask"
 	return value
 end

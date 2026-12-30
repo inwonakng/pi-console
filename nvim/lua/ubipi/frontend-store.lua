@@ -47,8 +47,7 @@ function M.load(name, initial, kind)
 	end
 	return vim.deepcopy(cached.value)
 end
-function M.update(name, initial, callback, kind)
-	local path = M.path(name, kind)
+local function replace(path, kind, prepare)
 	local ok, result, message, code = pcall(function()
 		-- Save through config symlinks, preserving the links themselves.
 		if kind == "config" and uv.fs_lstat(path) then path = assert(uv.fs_realpath(path)) end
@@ -61,13 +60,9 @@ function M.update(name, initial, callback, kind)
 		end
 		local temporary = path .. "." .. uv.os_getpid() .. ".tmp"
 		local updated, value, detail = pcall(function()
-			local data = M.load(name, initial, kind)
-			local before = vim.deepcopy(data)
-			local answer, failure = callback(data)
+			local answer, failure, source = prepare(path)
 			if not answer then return nil, failure end
-			if not vim.deep_equal(before, data) then
-				local source = vim.json.encode(data) .. "\n"
-				if kind == "config" then source = M.yaml("encode", source, name) end
+			if source then
 				local out = assert(uv.fs_open(temporary, "wx", 384))
 				local wrote, write_error = uv.fs_write(out, source, 0)
 				local synced, sync_error = uv.fs_fsync(out)
@@ -84,5 +79,34 @@ function M.update(name, initial, callback, kind)
 	end)
 	if not ok then return nil, tostring(result) end
 	return result, message, code
+end
+function M.update(name, initial, callback, kind)
+	return replace(M.path(name, kind), kind, function()
+		local data = M.load(name, initial, kind)
+		local before = vim.deepcopy(data)
+		local answer, failure = callback(data)
+		if not answer then return nil, failure end
+		if vim.deep_equal(before, data) then return answer end
+		local source = vim.json.encode(data) .. "\n"
+		if kind == "config" then source = M.yaml("encode", source, name) end
+		return answer, nil, source
+	end)
+end
+
+-- Compare raw text under the same lock as structured updates. Preserve comments
+-- and allow invalid files to be opened for repair without parsing them first.
+function M.read_config_text(path)
+	local stat, err, code = uv.fs_stat(path)
+	if not stat then if code == "ENOENT" then return nil end; error(err) end
+	assert(stat.type == "file", "Expected a file: " .. path)
+	return table.concat(vim.fn.readfile(path, "b"), "\n")
+end
+function M.save_config_text(path, original, source)
+	return replace(path, "config", function(target)
+		local current = M.read_config_text(target)
+		if current == source then return true end
+		if current ~= original then return nil, "File changed on disk. Your edits are intact. Use :e! to discard them and reload." end
+		return true, nil, source
+	end)
 end
 return M

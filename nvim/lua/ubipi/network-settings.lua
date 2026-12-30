@@ -1,5 +1,5 @@
 local M = {}
-local yaml = require("ubipi.settings-yaml")
+local editor = require("ubipi.config-editor")
 local editors = {}
 
 function M.choose(prompt, choices, done)
@@ -158,20 +158,13 @@ function M.change_host(api, status, member, action)
 	end)
 end
 
-local function focus(key)
-	local buf = editors[key]
-	if not buf or not vim.api.nvim_buf_is_valid(buf) then return false end
-	local win = vim.fn.win_findbuf(buf)[1]
-	if win then vim.api.nvim_set_current_win(win) else vim.cmd("tab sbuffer " .. buf) end
-	return true
-end
-
 function M.open(api, host_id, file_text)
 	local key = host_id or "network"
-	if not file_text and focus(key) then return end
+	local name = "ubipi://hosts/" .. key .. ".yaml"
+	if not file_text and editor.focus(name) then return end
 	api.request("hub.status", {}, function(ok, status)
 		if not ok then return warn(status.message) end
-		if focus(key) then
+		if editor.focus(name) then
 			if file_text then warn("Close Network settings before opening the file draft.") end
 			return
 		end
@@ -183,7 +176,7 @@ function M.open(api, host_id, file_text)
 			local host = entries[index]
 			title = "Host: " .. host.alias
 			kind = #status.registry.members == 1 and "standalone" or "host"
-			text = yaml.encode({ alias = host.alias, remote = host.remote, enabled = host.enabled ~= false, replicate = host.replicate ~= false })
+			text = editor.encode({ alias = host.alias, remote = host.remote, enabled = host.enabled ~= false, replicate = host.replicate ~= false })
 		end
 		local saving = false
 		local function save(buf, value, source)
@@ -219,7 +212,8 @@ function M.open(api, host_id, file_text)
 				if not unchanged then warn("Submitted version saved. Newer edits remain unsaved.") end
 			end)
 		end
-		local buf = yaml.tab("ubipi://hosts/" .. key .. ".yaml", title .. "  :w save  :NetworkActions", kind, text, save)
+		local buf = editor.open({ name = name, title = title, hint = ":w save  :NetworkActions", schema = kind,
+			load = function() return text end, save = save })
 		editors[key] = buf
 		vim.bo[buf].modified = file_text ~= nil and file_text ~= status.text
 		vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, callback = function() editors[key] = nil end })

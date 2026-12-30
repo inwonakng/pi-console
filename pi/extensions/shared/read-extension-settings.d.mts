@@ -42,4 +42,5 @@ export interface ExtensionSettings {
 	};
 }
 
+export function parseExtensionSettings(source: string): ExtensionSettings;
 export function readExtensionSettings(): ExtensionSettings;
