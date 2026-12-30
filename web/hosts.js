@@ -40,22 +40,36 @@ function addressInputs(value, changed, label = "Endpoint") {
 }
 const entries = status => [...status.registry.members, ...status.registry.pending].map(({ fingerprint, remote, ...host }) => ({ ...host, ...addressFields(remote) }));
 const base = status => ({ group: status.registry.group, generation: status.registry.generation });
-const labels = { cancel: "Cancel merge", complete: "Complete merge", discard: "Discard staged merge", recover: "Recover previous network" };
+const mergeStatus = {
+  merging: "Merging networks in the background. No action needed.",
+  prepared: "Waiting for the other hub to confirm the merge.",
+  committed: "Finishing the merge.",
+  waiting: "Waiting for the merged network to sync.",
+  cancelling: "Trying to stop the merge.",
+  installed: "Networks merged successfully.",
+  recovered: "Previous network restored.",
+  failed: "Merge failed.",
+  idle: "No merge in progress.",
+};
+const labels = { cancel: "Stop merge", complete: "Complete merge", discard: "Discard staged merge", recover: "Recover previous network" };
 const refreshStates = new Set(["installed", "idle", "recovered"]);
 const size = bytes => bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1048576).toFixed(1)} MiB`;
 
 function mergeActions(parent, state, request, run, changed) {
-  if (!state || state.state === "idle") return;
-  parent.append(el("p", `Merge: ${state.state}${state.message ? ` (${state.message})` : ""}`, "network-signal"));
+  if (!state) return;
+  const message = el("p", mergeStatus[state.state] ?? state.state, "network-signal");
+  if (state.message) message.textContent += " " + state.message;
+  message.setAttribute("role", "status");
+  parent.append(message);
   if (state.warning) parent.append(warning(state.warning));
   const actions = group();
   for (const action of state.actions) {
     if (!labels[action]) continue;
-    actions.append(button(labels[action], () => run(async () => {
+    const execute = () => run(async () => {
       const recover = action === "recover";
       const question = recover ? "Restore the previous network on this machine? Hosts already in the merged network may need to pair again."
         : `${labels[action]}?${state.warning ? `\n\n${state.warning}` : ""}`;
-      if (!confirm(question)) return;
+      if (action !== "cancel" && !confirm(question)) return;
       const method = `hub.merge.${action}`;
       let result = await request(method, { id: state.id }, 130000);
       if (recover && result.warning) {
@@ -63,7 +77,16 @@ function mergeActions(parent, state, request, run, changed) {
         result = await request(method, { id: state.id, confirmed: true }, 130000);
       }
       await changed(result);
-    }), action === "discard" ? "danger" : ""));
+    });
+    if (action === "cancel") {
+      const stop = button(labels[action], () => {
+        const choices = Array.from(actions.children);
+        const proceed = button("Continue merging", () => { actions.replaceChildren(...choices); stop.focus(); }, "primary");
+        actions.replaceChildren(el("span", "Stop the merge?"), proceed, button(labels[action], execute, "danger"));
+        proceed.focus();
+      }, "quiet");
+      actions.append(stop);
+    } else actions.append(button(labels[action], execute, action === "discard" ? "danger" : ""));
   }
   parent.append(actions);
 }
@@ -145,7 +168,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
       if (force || JSON.stringify(currentMerge) !== JSON.stringify(merge)) {
         currentMerge = merge;
         mergeNote.replaceChildren();
-        mergeActions(mergeNote, merge, request, run, async () => { await refresh(); await load(true); });
+        if (merge?.state !== "idle") mergeActions(mergeNote, merge, request, run, async () => { await refresh(); await load(true); });
       }
     } finally { loading = false; }
   }
@@ -285,6 +308,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
   function openPair(receive, host) {
     if (dirty || raw || busy) { say("Save or discard your draft before pairing.", true); return; }
     pair = { receive, target: { endpoint: host?.endpoint, port: host?.port }, status, hostRenames: Object.create(null), projectRenames: Object.create(null), busy: false };
+    $("network-pair-close").textContent = "Close";
     $("network-pair-title").textContent = receive ? "Receive pairing" : "Add host";
     pairSay(""); renderPair(); pairDialog.showModal();
   }
@@ -302,7 +326,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
     session.attempt = result;
     if (result.preview && !session.preview) {
       session.preview = result.preview;
-      session.winner = result.preview.candidateHubs[0].hostId;
+      session.winner = undefined;
     }
     renderPair();
   }
@@ -321,9 +345,13 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
     const focusKey = document.activeElement?.dataset?.networkFocus;
     pairBody.replaceChildren();
     if (session.merge) {
-      mergeActions(pairBody, session.merge, request, pairRun, async result => {
+      const { state } = session.merge;
+      const finished = refreshStates.has(state) || state === "failed";
+      $("network-pair-close").textContent = finished ? "Close" : "Continue in background";
+      mergeActions(pairBody, finished ? { ...session.merge, actions: [] } : session.merge, request, pairRun, async result => {
         session.merge = result; renderPair(); await refresh(); await load(true);
       });
+      if (state === "installed") pairBody.append(el("p", "Hub: " + session.hubName));
       return;
     }
     if (attempt?.state === "paired" && session.preview) {
@@ -383,12 +411,27 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
       if (!side.projects.length) section.append(el("p", "No projects", "muted"));
       networks.append(section);
     }
-    const hub = el("select"); hub.dataset.networkFocus = "hub";
-    for (const candidate of preview.candidateHubs) hub.add(new Option(`${candidate.alias} (${candidate.remote})`, candidate.hostId));
-    hub.value = winner;
-    hub.onchange = () => { session.winner = hub.value; session.hostRenames = Object.create(null); session.projectRenames = Object.create(null); renderPair(); };
-    pairBody.append(networks, labeled("Hub that stays", hub));
-    for (const same of preview.sharedProjects) pairBody.append(warning(`Same project ID: ${same.localName ?? same.id} / ${same.peerName ?? same.id}. The staying hub keeps its copy; the other copy is backed up.`));
+    const hubs = el("fieldset", "", "network-entry network-hubs");
+    hubs.append(el("legend", "Which hub should the merged network use?"));
+    for (const [i, candidate] of preview.candidateHubs.entries()) {
+      const radio = el("input");
+      radio.type = "radio"; radio.name = "hub"; radio.value = candidate.hostId;
+      radio.dataset.networkFocus = candidate.hostId;
+      radio.checked = winner === candidate.hostId;
+      radio.onchange = () => {
+        session.winner = candidate.hostId;
+        session.hostRenames = Object.create(null); session.projectRenames = Object.create(null);
+        renderPair();
+      };
+      const label = el("label", "", "network-check");
+      const action = i === 0 ? "Keep this network's hub" : "Follow the other network's hub";
+      label.append(radio, el("span", `${action} (${candidate.alias})`));
+      hubs.append(label);
+    }
+    pairBody.append(hubs, el("p", "Either choice merges all machines and projects from both networks."), networks);
+    if (!winner) return;
+    const hub = preview.candidateHubs.find(candidate => candidate.hostId === winner);
+    for (const same of preview.sharedProjects) pairBody.append(warning(`Same project ID: ${same.localName ?? same.id} / ${same.peerName ?? same.id}. The selected hub keeps its copy; the other copy is backed up.`));
     const losing = winner === preview.candidateHubs[0].hostId ? "peer" : "local";
     const blockers = preview.blockers.filter(blocker => blocker.code !== "running_coordinators" || blocker.side === losing);
     for (const blocker of blockers) pairBody.append(warning(blocker.message));
@@ -417,8 +460,9 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
     }
     rename(rows.hosts, hostRenames, hostKey, "Host alias");
     rename(rows.projects, projectRenames, projectKey, "Project name");
-    const merge = button("Confirm merge", () => pairRun(async () => {
-      if (!confirm("Merge all listed machines and projects? All machines in both networks can control each other. Worker threads stay on their machines.")) return;
+    const merge = button("Add host", () => pairRun(async () => {
+      if (!confirm(`Merge all listed machines and projects using ${hostRenames[winner] || hub.alias} as hub? All machines in both networks can control each other. Worker threads stay on their machines.`)) return;
+      session.hubName = hostRenames[winner] || hub.alias;
       session.merge = await request("hub.merge.start", { id: attempt.id, winner, hostRenames, projectRenames,
         localGeneration: preview.local.generation, peerGeneration: preview.peer.generation, confirmed: true });
       renderPair();

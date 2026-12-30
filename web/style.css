@@ -506,6 +506,8 @@ dialog p { font-size: 12px; margin-top: 10px; }
 .network-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .network-inputs, .network-preview { display: grid; gap: 4px 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }
 .network-actions label.network-check { display: inline-flex; gap: 8px; min-height: 44px; align-items: center; }
+.network-hubs label.network-check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; color: var(--text); cursor: pointer; }
+.network-hubs input { flex-shrink: 0; }
 .network-check input { width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; accent-color: var(--accent); }
 #network-form pre { max-height: 28dvh; overflow: auto; border: 1px solid var(--border); padding: 8px; }
 #network-form textarea { max-height: 46dvh; }

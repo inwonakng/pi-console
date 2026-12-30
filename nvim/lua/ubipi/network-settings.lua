@@ -9,8 +9,8 @@ function M.choose(prompt, choices, done)
 	end)
 end
 
-function M.confirm(action, warning, done)
-	M.choose(warning, { "Cancel", action }, function(choice) if choice == action then done() end end)
+function M.confirm(action, warning, done, back)
+	M.choose(warning, { back or "Cancel", action }, function(choice) if choice == action then done() end end)
 end
 
 function M.input(label, default, done)
@@ -46,10 +46,26 @@ function M.menu(title, build)
 	end)
 end
 
+local merge_status = {
+	merging = "Merging networks in the background. No action needed.",
+	prepared = "Waiting for the other hub to confirm the merge.",
+	committed = "Finishing the merge.",
+	waiting = "Waiting for the merged network to sync.",
+	cancelling = "Trying to stop the merge.",
+	installed = "Networks merged successfully.",
+	recovered = "Previous network restored.",
+	failed = "Merge failed.",
+	idle = "No merge in progress.",
+}
+
+function M.merge_status(merge)
+	return (merge_status[merge.state] or "Merge: " .. merge.state) .. (merge.message and (" " .. merge.message) or "")
+end
+
 function M.merge_actions(row, request, merge, changed, failed)
-	local labels = { cancel = "Cancel merge", complete = "Complete merge", discard = "Discard staged merge", recover = "Recover previous network" }
+	local labels = { cancel = "Stop merge", complete = "Complete merge", discard = "Discard staged merge", recover = "Recover previous network" }
 	if not merge or merge.state == "idle" then return end
-	row("Merge: " .. merge.state .. (merge.message and (" - " .. merge.message) or ""), nil, "Title")
+	row(M.merge_status(merge), nil, "Title")
 	if merge.warning then row(merge.warning, nil, "WarningMsg") end
 	for _, action in ipairs(merge.actions or {}) do
 		if labels[action] then
@@ -57,7 +73,7 @@ function M.merge_actions(row, request, merge, changed, failed)
 			row(label, function()
 				local method = "hub.merge." .. action
 				M.confirm(label, action == "recover" and "Restore the previous network on this machine? Hosts already in the merged network may need to pair again."
-					or merge.warning or (label .. "?"), function()
+					or (label .. "?") .. (merge.warning and ("\n" .. merge.warning) or ""), function()
 					request(method, { id = merge.id }, function(ok, result)
 						if not ok then return failed(result.message) end
 						if action == "recover" and result.warning then
@@ -68,7 +84,7 @@ function M.merge_actions(row, request, merge, changed, failed)
 							end)
 						else changed(result) end
 					end)
-				end)
+				end, action == "cancel" and "Continue merging" or nil)
 			end)
 		end
 	end

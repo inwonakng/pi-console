@@ -51,7 +51,7 @@ function M.open(api, status, receive, endpoint)
 	local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
 	local entries = ui.entries(status)
 	local own = vim.iter(entries):find(function(entry) return entry.hostId == status.self end)
-	local buf, render, pair, merge, preview, winner, busy
+	local buf, render, pair, merge, preview, hub, busy
 	local here = fields(own.remote or urls[1])
 	local automatic = receive and not own.remote
 	local instruction = "On the new host, run: ubipi server receive-pair"
@@ -77,7 +77,7 @@ function M.open(api, status, receive, endpoint)
 		if not ok then return error_(result.message) end
 		pair = result
 		if result.preview and not preview then
-			preview, winner = result.preview, result.preview.candidateHubs[1].hostId
+			preview = result.preview
 		end
 		render()
 	end
@@ -90,7 +90,7 @@ function M.open(api, status, receive, endpoint)
 				busy = false
 				return error_("Addresses changed. Check them and write again to pair.")
 			end
-			busy, preview, winner = true, nil, nil
+			busy, preview, hub = true, nil, nil
 			host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
 			local payload = receive and { receive = true } or { receive = false, endpoint = value.endpoint, port = value.port or 8443 }
 			api.request("peer.pair.start", payload, function(ok, result)
@@ -104,7 +104,8 @@ function M.open(api, status, receive, endpoint)
 		if not address then return begin() end
 		local port = address.port or 8443
 		if (own.remote or own.endpoint) and here.endpoint == address.endpoint and (here.port or 8443) == port then return begin() end
-		ui.confirm("Update endpoint and pair", "Set this machine's endpoint to " .. address.endpoint .. " on port " .. port .. "?", function()
+		ui.choose("Set this machine's endpoint to " .. address.endpoint .. " on port " .. port .. "?", { "Update endpoint and pair", "Go back" }, function(choice)
+			if choice == "Go back" then return end
 			if not valid() or vim.api.nvim_buf_get_changedtick(buf) ~= tick then return end
 			local previous = own.remote
 			own.remote, own.endpoint, own.port, busy = nil, address.endpoint, port, true
@@ -131,14 +132,34 @@ function M.open(api, status, receive, endpoint)
 	local function cancel()
 		api.request("peer.pair.cancel", { id = pair.id }, applied)
 	end
+	local function finished()
+		return vim.tbl_contains({ "installed", "failed", "idle", "recovered" }, merge.state)
+	end
 	local function merge_update(result)
 		if not vim.deep_equal(merge, result) then
 			merge = result
-			render()
+			local message = ui.merge_status(merge)
+			if result.state == "installed" then message = message .. " Hub: " .. (host_renames[hub.hostId] or hub.alias) end
+			if not finished() then message = message .. " Use :Pairing for details and actions." end
+			vim.notify(message, result.state == "failed" and vim.log.levels.WARN or vim.log.levels.INFO, { title = title })
 			if result.state == "installed" or result.state == "recovered" or result.state == "idle" then api.refresh() end
 		end
 	end
 	local function plan(row)
+		if not hub then
+			row("Which hub should the merged network use?")
+			row("Either choice merges all machines and projects from both networks.")
+			for i, candidate in ipairs(preview.candidateHubs) do
+				local action = i == 1 and "Keep this network's hub" or "Follow the other network's hub"
+				row(action .. " (" .. candidate.alias .. ")", function()
+					hub = candidate
+					render()
+				end)
+			end
+			return
+		end
+		local winner = hub.hostId
+		row("Merge all listed machines and projects? All machines in both networks can control each other. Worker threads stay on their machines.")
 		for _, key in ipairs({ "local", "peer" }) do
 			local side = preview[key]
 			row(key == "local" and "Your network" or "Other network", nil, "Title")
@@ -149,18 +170,9 @@ function M.open(api, status, receive, endpoint)
 			if #side.projects == 0 then row("No projects.") end
 			for _, project in ipairs(side.projects) do row("Project: " .. (project.name or project.id) .. (project.archived and " [Archived]" or "")) end
 		end
-		row("Staying hub: " .. (winner == preview.candidateHubs[1].hostId and preview.candidateHubs[1].alias or preview.candidateHubs[2].alias), function()
-			local names = {}
-			for i, hub in ipairs(preview.candidateHubs) do names[i] = hub.alias .. " (" .. hub.remote .. ")" end
-			ui.choose("Choose the hub that stays", names, function(choice)
-				winner = preview.candidateHubs[choice == names[1] and 1 or 2].hostId
-				host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
-				render()
-			end)
-		end)
 		for _, project in ipairs(preview.sharedProjects) do
 			row("Same project ID: " .. (project.localName or project.id) .. " / " .. (project.peerName or project.id)
-				.. ". The staying hub keeps its copy; the other copy is backed up.", nil, "WarningMsg")
+				.. ". The selected hub keeps its copy; the other copy is backed up.", nil, "WarningMsg")
 		end
 		local blocked = false
 		for _, blocker in ipairs(preview.blockers) do
@@ -190,17 +202,20 @@ function M.open(api, status, receive, endpoint)
 		end
 		names(hosts, host_renames, "Host alias", function(value) return value end)
 		names(projects, project_renames, "Project name", vim.fn.tolower)
-		if not blocked then row("Confirm merge", function()
-			ui.confirm("Merge networks", "Merge all listed machines and projects? All machines in both networks can control each other. Worker threads stay on their machines.", function()
-				busy = true; render()
-				api.request("hub.merge.start", { id = pair.id, winner = winner, localGeneration = preview["local"].generation,
-					peerGeneration = preview.peer.generation, hostRenames = host_renames, projectRenames = project_renames, confirmed = true }, function(ok, result)
-					busy = false
-					if not valid() then return end
-					if ok then merge_update(result) else error_(result.message) end
-				end)
+		if not blocked then row("Add host using " .. (host_renames[winner] or hub.alias) .. " as hub", function()
+			busy = true
+			api.request("hub.merge.start", { id = pair.id, winner = winner, localGeneration = preview["local"].generation,
+				peerGeneration = preview.peer.generation, hostRenames = host_renames, projectRenames = project_renames, confirmed = true }, function(ok, result)
+				busy = false
+				if not valid() then return end
+				if ok then merge_update(result) else error_(result.message) end
 			end)
 		end) end
+		row("Change hub", function()
+			hub = nil
+			host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
+			render()
+		end)
 	end
 	render = function(manual)
 		if not valid() or busy then return end
@@ -214,6 +229,8 @@ function M.open(api, status, receive, endpoint)
 		end
 		ui.menu(title, function(row)
 			if merge then
+				if finished() then return row(ui.merge_status(merge)) end
+				row("Continue in background", function() end)
 				ui.merge_actions(row, api.request, merge, merge_update, error_)
 			elseif preview and pair.state ~= "failed" then
 				plan(row); row("Cancel pairing", cancel)
@@ -229,11 +246,11 @@ function M.open(api, status, receive, endpoint)
 					row("Pairing lets you preview merging both networks. Compare the code before confirming.")
 				end
 				local id, code = pair.id, pair.code
-				row("Decline pairing", cancel)
 				row("Codes match", function()
 					busy = true
 					api.request("peer.pair.confirm", { id = id, code = code }, applied)
 				end)
+				row("Decline pairing", cancel)
 			elseif pair and pair.state ~= "failed" then
 				if pair.state == "paired" then
 					row("Code confirmed. The other side can now preview and confirm the merge.")
@@ -253,9 +270,10 @@ function M.open(api, status, receive, endpoint)
 	vim.api.nvim_buf_create_user_command(buf, "Pairing", function() render(true) end, {})
 	local function poll()
 		if not valid() then return end
-		if not busy and merge and not vim.tbl_contains({ "installed", "failed", "idle", "recovered" }, merge.state) then
+		if not busy and merge and not finished() then
+			local current = merge
 			api.request("hub.merge.status", { id = pair.id }, function(ok, result)
-				if not valid() then return end
+				if not valid() or current ~= merge then return end
 				if ok then merge_update(result) else error_(result.message) end
 			end, true)
 		elseif not busy and not merge and pair and pair.state ~= "failed" and not (receive and pair.state == "paired") then

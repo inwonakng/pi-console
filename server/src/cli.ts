@@ -196,7 +196,7 @@ async function chooseMerge(client: LocalClient, prompt: ReturnType<typeof create
   const [local, peer] = preview.candidateHubs;
   if (!object(local) || !object(peer)) throw new Error("Invalid candidate hubs");
   const ask = (q: string) => prompt.question(q, { signal });
-  const choice = (await ask(`Keep 1) ${local.alias} (${local.remote}) or 2) ${peer.alias} (${peer.remote})? [1/2, Enter cancels]: `)).trim();
+  const choice = (await ask(`Which hub should the merged network use?\n1) Keep this network's hub: ${local.alias} (${local.remote})\n2) Follow the other network's hub: ${peer.alias} (${peer.remote})\n[1/2, Enter cancels]: `)).trim();
   if (choice !== "1" && choice !== "2") return;
   const winner = choice === "1" ? local.hostId : peer.hostId;
   const hostRenames: Record<string, string> = Object.create(null), projectRenames: Record<string, string> = Object.create(null);
