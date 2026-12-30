@@ -92,7 +92,6 @@ function M.toggle(ctx)
 		"- `:UbipiUpdate` check all enabled hosts, then confirm once to update them. Progress stays in one float; `q` hides it without cancelling and `:UbipiUpdate` reopens it. Open frontends restart into the new build when their host does. Dev hosts follow remote `main`. You get a warning before replacing a local build. Stable hosts follow the latest release.",
 		"- `:UbipiRestart` restart the frontend using the latest installed build.",
 		"- `:UbipiRestartThread` restart this thread process using the running server build; interrupts active work.",
-		"- `:UbipiConfig` edit local config.yaml with completion and validation. Save with `:w`. Restart the service for server changes.",
 		"- `:UbipiHosts` pick a host for actions or edit its YAML with Edit host. Network settings edits the full list. Save with `:w`. In Add host or Receive pairing, `:w` starts pairing and `:Pairing` shows actions. Network actions includes unfinished merges. Set as hub moves the hub; Leave network makes this machine its own hub again. Host actions attach or reconnect a host. Restart server applies the installed build on a chosen host; force interruption requires separate confirmation, and saved threads stay stopped. Last server restart inspects the latest outcome.",
 		"- `:UbipiManagement` inspect overview management outcomes.",
 		"- `:UbipiNew` create a thread in the original directory. Its process starts immediately; unused windows are cleaned up on close.",

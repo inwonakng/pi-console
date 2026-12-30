@@ -3341,10 +3341,6 @@ function M.open(restore)
 	vim.env.UBIPI_INITIAL_PROJECT, vim.env.UBIPI_INITIAL_DRAFT_FILE = nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
-	vim.api.nvim_create_user_command("UbipiConfig", function()
-		require("ubipi.config-editor").open({ title = "ubipi settings", schema = "ubipi",
-			path = require("ubipi.frontend-store").path("config", "config") })
-	end, { desc = "Edit local ubipi settings" })
 	vim.api.nvim_create_user_command("UbipiUpdate", require("ubipi.service-hosts").update_all,
 		{ desc = "Update enabled ubipi hosts that are not current" })
 	if M.config.role ~= "thread" then
