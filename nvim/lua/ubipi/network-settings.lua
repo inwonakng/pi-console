@@ -1,6 +1,6 @@
 local M = {}
 local ns = vim.api.nvim_create_namespace("ubipi-network-settings")
-local open_buf
+local open_buf, focus_host
 
 function M.choose(prompt, choices, done)
 	vim.ui.select(choices, { prompt = prompt, ubipi_select_layout = "compact" }, function(choice)
@@ -23,14 +23,12 @@ local function lines(text)
 end
 
 local function show_text(title, text)
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = buf })
-	vim.cmd("botright split")
-	vim.api.nvim_win_set_buf(0, buf)
+	vim.cmd("tabnew")
+	local buf = vim.api.nvim_get_current_buf()
+	vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "wipe", false
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines(text))
 	vim.bo[buf].filetype, vim.bo[buf].modifiable = "yaml", false
-	vim.wo.winbar = title
-	vim.keymap.set("n", "q", "<cmd>close<CR>", { buffer = buf })
+	vim.wo.winbar = title .. "  :q close"
 end
 
 function M.view(buf)
@@ -40,10 +38,11 @@ function M.view(buf)
 		actions = {}
 		local function row(text, action, hl)
 			for index, line in ipairs(lines(text)) do
-				rows[#rows + 1] = (action and index == 1 and "  [Enter] " or "  ") .. line
+				rows[#rows + 1] = (hl == "Title" and "  " or "    ") .. line
 				if index == 1 then actions[#rows] = action end
 				marks[#rows] = hl or (action and "Special" or "Normal")
 			end
+			return #rows
 		end
 		build(row)
 		local modified = vim.bo[buf].modified
@@ -135,19 +134,57 @@ local function storage(api, render, enabled)
 	end)
 end
 
-function M.open(api)
+local function warn(message)
+	vim.notify(message, vim.log.levels.WARN, { title = "ubipi Hosts" })
+end
+
+local function has_draft()
+	return open_buf and vim.api.nvim_buf_is_valid(open_buf) and vim.bo[open_buf].modified
+end
+
+function M.pair(api, receive, endpoint)
+	if has_draft() then return warn("Save or discard your host changes before pairing") end
+	api.request("hub.status", {}, function(ok, status)
+		if not ok then return warn(status.message) end
+		if not status.file then return warn("This separate service profile cannot merge networks.") end
+		if status.mergeWaiting then return warn("Finish the pending merge in Network settings first.") end
+		require("ubipi.peer-pairing").open(api, status, receive, endpoint)
+	end)
+end
+
+function M.can_transfer(status, member)
+	return not member.hub and member.enabled ~= false and member.replicate ~= false and not status.mergeWaiting
+end
+
+function M.change_host(api, status, member, action)
+	if has_draft() then return warn("Save or discard the draft before changing the network") end
+	if action ~= "Set as hub" and action ~= "Remove host" then return end
+	local transfer = action == "Set as hub"
+	local warning = transfer and ("Transfer the hub to " .. member.alias .. "? Stop coordinators first and keep both hosts online. Worker threads stay where they are.")
+		or ("Remove " .. member.alias .. " from the network? Local files stay on that machine.")
+	M.confirm(action, warning, function()
+		api.request("hub.change", { action = transfer and "transfer" or "remove", hostId = member.hostId,
+			revision = status.revision, confirmed = true }, function(ok, result)
+			if not ok then return warn(result.message) end
+			api.refresh()
+		end)
+	end)
+end
+
+function M.open(api, host_id)
 	if open_buf and vim.api.nvim_buf_is_valid(open_buf) then
-		local win = vim.fn.bufwinid(open_buf)
-		if win ~= -1 then vim.api.nvim_set_current_win(win) else vim.api.nvim_set_current_buf(open_buf) end
+		local win = vim.fn.win_findbuf(open_buf)[1]
+		if win then vim.api.nvim_set_current_win(win) else vim.cmd("tab sbuffer " .. open_buf) end
+		if host_id then focus_host(host_id) end
 		return
 	end
-	local buf = vim.api.nvim_create_buf(true, false)
+	vim.cmd("tabnew")
+	local buf = vim.api.nvim_get_current_buf()
 	open_buf = buf
 	vim.api.nvim_buf_set_name(buf, "ubipi://hosts")
-	vim.cmd("keepalt split")
-	vim.api.nvim_win_set_buf(0, buf)
 	vim.wo.wrap, vim.wo.linebreak = true, true
-	vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "hide", false
+	vim.wo.winbar = " Network settings  Enter edit  :w save  :q close"
+	vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "wipe", false
 	vim.bo[buf].filetype = "ubipi-network-settings"
 	local draw = M.view(buf)
 	local status, merge, draft, error_text, conflict, measured
@@ -156,7 +193,7 @@ function M.open(api)
 	local function valid() return vim.api.nvim_buf_is_valid(buf) end
 	local function report(message)
 		error_text = message
-		vim.notify(message, vim.log.levels.WARN, { title = "ubipi Hosts" })
+		warn(message)
 		if valid() and not raw then render() end
 	end
 	load = function()
@@ -247,20 +284,23 @@ function M.open(api)
 		if vim.bo[buf].modified then M.confirm("Discard YAML draft", "Discard your unsaved YAML edits?", reset) else reset() end
 	end
 	vim.api.nvim_buf_create_user_command(buf, "HostsForm", form, {})
-	local function pair(receive, endpoint)
-		if dirty or saving then return report("Save or discard your host changes before pairing") end
-		require("ubipi.peer-pairing").open(api, status, receive, endpoint, function() if valid() then load() end end)
+	local host_rows = {}
+	focus_host = function(id)
+		if raw then return warn("Use :HostsForm to return to the host fields.") end
+		local win = vim.fn.win_findbuf(buf)[1]
+		if win and host_rows[id] then vim.api.nvim_win_set_cursor(win, { host_rows[id], 0 }) end
 	end
 	render = function()
 		if raw or not valid() then return end
+		host_rows = {}
 		draw(function(row)
-			row("Hosts", nil, "Title")
+			row("Network settings", nil, "Title")
 			if error_text then row(error_text, nil, "WarningMsg") end
 			if not status or not draft then row("Connect to the local service, then refresh."); row("Refresh", load); return end
 			for _, member in ipairs(status.registry.members) do
 				if member.hub then row(member.alias .. " is the hub | Network version " .. status.registry.generation); break end
 			end
-			row("Use Enter to edit a row. Save the full draft with :w.", nil, "Comment")
+
 			if status.issue then row(status.issue, nil, "WarningMsg") end
 			if status.problem then row(status.problem.message, nil, "WarningMsg") end
 			if #status.inactive > 0 then row("Inactive project copies (kept on disk): " .. table.concat(status.inactive, ", "), nil, "WarningMsg") end
@@ -290,13 +330,14 @@ function M.open(api)
 				row(member.alias .. " [" .. state .. (member.hub and ", Hub" or "") .. "]", nil, "Title")
 				if host and host.error and not host.connected and member.enabled ~= false then row(host.error, nil, "WarningMsg") end
 				local function field(title, key, fallback)
-					row(title .. ": " .. (member[key] or "Not set"), function()
+					local line = row(title .. ": " .. (member[key] or "Not set"), function()
 						M.input(title, member[key] or fallback, function(value)
 							if saving or draft[index] ~= member then return report("Hosts changed. Select the field again.") end
 							member[key] = value ~= "" and value or (key == "alias" and "" or nil)
 							edit()
 						end)
 					end)
+					if key == "alias" and member.hostId then host_rows[member.hostId] = line end
 				end
 				field("Alias", "alias", "")
 				field("HTTPS address", "remote", "https://")
@@ -306,17 +347,13 @@ function M.open(api)
 					end or nil)
 				end
 				if waiting then
-					if status.file and not status.mergeWaiting then row("Pair this address", function() pair(false, member.remote) end) end
+					if status.file and not status.mergeWaiting then row("Pair this address", function() M.pair(api, false, member.remote) end) end
 				else
 					flag("Enabled", "enabled", not own and not member.hub)
 					flag("Replicate", "replicate", not member.hub)
-					if not member.hub and member.enabled ~= false and member.replicate ~= false and not status.mergeWaiting then
-						row("Set as hub", function()
-							write_action("Set as hub", "hub.change", { action = "transfer", hostId = member.hostId, revision = status.revision, confirmed = true },
-								"Transfer the hub to " .. member.alias .. "? Stop coordinators first and keep both hosts online. Worker threads stay where they are.")
-						end)
+					if M.can_transfer(status, member) then
+						row("Set as hub", function() M.change_host(api, status, member, "Set as hub") end)
 					end
-					if host then row("Host actions", function() api.on_host(host) end) end
 				end
 				if not own and not member.hub then row("Remove from list", function()
 					if saving then return end
@@ -340,8 +377,8 @@ function M.open(api)
 			row("Refresh", load)
 			if not status.file then row("This separate service profile cannot merge networks.", nil, "Comment")
 			elseif not status.mergeWaiting then
-				row("Add host (pair and merge networks)", function() pair(false) end)
-				row("Receive pairing", function() pair(true) end)
+				row("Add host (pair and merge networks)", function() M.pair(api, false) end)
+				row("Receive pairing", function() M.pair(api, true) end)
 			end
 			if status.activation and status.issue and not status.mergeWaiting and status.hub ~= status.self then
 				row("Recover hub from local replica", function()
@@ -360,8 +397,8 @@ function M.open(api)
 			row("Measure project storage", function() storage(api, function(rows) if valid() and not raw then measured = rows; render() end end, valid) end)
 			for _, text in ipairs(measured or {}) do row(text) end
 		end)
+		if host_id and draft then focus_host(host_id); host_id = nil end
 	end
-	vim.keymap.set("n", "q", function() if not raw then vim.cmd("hide") end end, { buffer = buf, desc = "Hide Hosts" })
 	local function poll()
 		if not valid() then return end
 		if not saving and vim.fn.bufwinid(buf) ~= -1 then load() end

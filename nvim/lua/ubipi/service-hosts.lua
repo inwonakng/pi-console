@@ -1307,7 +1307,29 @@ local function preferred_host(project_id)
 	if preferred or not project then return preferred end
 	return hub_host()
 end
-local function pick_host(callback, on_all, project_id)
+local settings = require("ubipi.network-settings")
+local network_api = {
+	request = M.network_request, refresh = M.refresh, find = M.find, status = function() return network end,
+	local_host = function() return hosts["local"] end,
+}
+local function add_host() settings.pair(network_api, false) end
+local function show_hosts(choices, callback)
+	vim.ui.select(choices, { prompt = "Hosts", ubipi_select_layout = "compact", format_item = function(host)
+		if host.run then return host.alias end
+		local status = host.target.enabled == false and "disabled"
+			or host.connected and "connected" or host.connecting and "connecting" or "disconnected"
+		local label = host.alias
+		if M.is_hub(host.host_id) then
+			label = "\27[1;36m" .. label .. " [Hub]\27[0m"
+		end
+		return label .. " [" .. status .. "]"
+	end }, function(host)
+		if not host then return end
+		if host.run then return host.run() end
+		callback(host)
+	end)
+end
+function M.select_host(callback, on_all, project_id)
 	M.start()
 	local choices = sorted_hosts()
 	local preferred = project_id and preferred_host(project_id)
@@ -1319,28 +1341,13 @@ local function pick_host(callback, on_all, project_id)
 	for index, host in ipairs(choices) do
 		if host.key == preferred then table.insert(choices, 1, table.remove(choices, index)); break end
 	end
-	if on_all then table.insert(choices, 1, { alias = "All hosts (connected)", all = true }) end
-	table.insert(choices, { alias = "+ Add host", add = true })
-	vim.ui.select(choices, { prompt = "Hosts", format_item = function(host)
-		if host.all or host.add then return host.alias end
-		local status = host.target.enabled == false and "disabled"
-			or host.connected and "connected" or host.connecting and "connecting" or "disconnected"
-		local label = host.alias
-		if M.is_hub(host.host_id) then
-			label = "\27[1;36m" .. label .. " [Hub]\27[0m"
-		end
-		return label .. " [" .. status .. "]"
-	end }, function(host)
-		if not host then return end
-		if host.all then on_all(); return end
-		if host.add then M.picker(); return end
+	if on_all then table.insert(choices, 1, { alias = "All hosts (connected)", run = on_all }) end
+	table.insert(choices, { alias = "+ Add host", run = add_host })
+	show_hosts(choices, function(host)
 		local saved, err = store.update("last-host", vim.empty_dict(), function(data) data.key = host.key; return true end)
 		if not saved then require("ubipi.logs").add("warn", tostring(err)) end
-		callback(host)
+		with_connected_host(host, callback)
 	end)
-end
-function M.select_host(callback, on_all, project_id)
-	pick_host(function(host) with_connected_host(host, callback) end, on_all, project_id)
 end
 local function restart_supported(host)
 	return host.connected and vim.tbl_contains(host.hello.capabilities or {}, "service.restart")
@@ -1412,25 +1419,36 @@ local function last_restart(host)
 		notify(restart_message(host, receipt))
 	end)
 end
+local function host_actions(host, on_attach)
+	local actions = { "Reconnect", "Restart server", "Last server restart" }
+	if host.key == "local" then vim.list_extend(actions, { "Pair browser", "Manage paired browsers" }) end
+	if on_attach then table.insert(actions, 1, "Attach current frontend") end
+	local status = network
+	local member = status and vim.iter(status.registry.members):find(function(entry) return entry.hostId == host.host_id end)
+	if member then
+		table.insert(actions, "Edit host")
+		if settings.can_transfer(status, member) then table.insert(actions, "Set as hub") end
+		if not member.hub and member.hostId ~= status.self and not status.mergeWaiting then table.insert(actions, "Remove host") end
+	end
+	settings.choose(host.alias, actions, function(action)
+		if hosts[host.key] ~= host then return tell("Host no longer available") end
+		if action == "Reconnect" then stop(host); host.retry_at = nil; M.refresh()
+		elseif action == "Restart server" then restart_server(host, false)
+		elseif action == "Last server restart" then last_restart(host)
+		elseif action == "Pair browser" then pair_browser(host)
+		elseif action == "Manage paired browsers" then browser_devices(host)
+		elseif action == "Attach current frontend" then with_connected_host(host, on_attach)
+		elseif action == "Edit host" then settings.open(network_api, member.hostId)
+		else settings.change_host(network_api, status, member, action) end
+	end)
+end
 function M.picker(on_attach)
 	M.start()
-	require("ubipi.network-settings").open({
-		request = M.network_request, refresh = M.refresh, find = M.find, status = function() return network end,
-		local_host = function() return hosts["local"] end,
-		on_host = function(host)
-			local actions = { "Reconnect", "Restart server", "Last server restart" }
-			if host.key == "local" then vim.list_extend(actions, { "Pair browser", "Manage paired browsers" }) end
-			if on_attach then table.insert(actions, 1, "Attach current frontend") end
-			vim.ui.select(actions, { prompt = host.alias }, function(action)
-				if action == "Reconnect" then stop(host); host.retry_at = nil; M.refresh()
-				elseif action == "Restart server" then restart_server(host, false)
-				elseif action == "Last server restart" then last_restart(host)
-				elseif action == "Pair browser" then pair_browser(host)
-				elseif action == "Manage paired browsers" then browser_devices(host)
-				elseif action == "Attach current frontend" then with_connected_host(host, on_attach) end
-			end)
-		end,
-	})
+	local choices = sorted_hosts()
+	table.insert(choices, { alias = "+ Add host", run = add_host })
+	table.insert(choices, { alias = "+ Receive pairing", run = function() settings.pair(network_api, true) end })
+	table.insert(choices, { alias = "Network settings", run = function() settings.open(network_api) end })
+	show_hosts(choices, function(host) host_actions(host, on_attach) end)
 end
 vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
 	if timer then timer:stop(); timer:close(); timer = nil end
