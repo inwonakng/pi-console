@@ -19,19 +19,19 @@ export type DialerClaim = TrustedPeer & { alias: string };
 export type PairPreview = { preview: unknown; expiresAt: number; release: () => Promise<void> };
 type Attempt = { id: string; actor: string; endpoint?: string; expiresAt: number; state: State; receive: boolean; timer: NodeJS.Timeout;
   abort: AbortController; ws?: WebSocket; code?: string; peer?: DialerClaim; remoteConfirmed?: boolean; message?: string;
-  names: string[]; preview?: PairPreview; commitment?: string; nonceA?: string; nonceB?: string; working?: boolean };
+  names: string[]; needsEndpoint: boolean; proposedEndpoint?: string; preview?: PairPreview; commitment?: string; nonceA?: string; nonceB?: string; working?: boolean };
 
 /** Verifies a pairing on one TLS connection. No pairing grants access as a network member. */
 export class PeerPairing {
   private attempt?: Attempt;
   constructor(private readonly identity: PeerIdentity, private readonly localHostId: string,
-    private readonly offer: (peer: DialerClaim, expiresAt: number, signal: AbortSignal) => Promise<unknown>,
+    private readonly offer: (peer: DialerClaim, expiresAt: number, signal: AbortSignal, proposedEndpoint?: string) => Promise<unknown>,
     private readonly preview: (peer: DialerClaim, offer: unknown, signal: AbortSignal, id: string, actor: string) => Promise<PairPreview>) {}
 
   start(actor: string, endpoint: string | undefined, self: Member, names: string[]): unknown {
     if (this.attempt && this.live(this.attempt)) throw new CommandError("resource_conflict", "A pairing is already open; cancel it before starting another");
     const a: Attempt = { id: randomUUID(), actor, endpoint, expiresAt: Date.now() + PAIR_MS, state: "waiting", receive: !endpoint,
-      names, abort: new AbortController(), timer: setTimeout(() => this.stop(a, "Pairing expired"), PAIR_MS) };
+      names, needsEndpoint: !self.remote, abort: new AbortController(), timer: setTimeout(() => this.stop(a, "Pairing expired"), PAIR_MS) };
     this.attempt = a;
     if (endpoint) {
       try {
@@ -43,7 +43,7 @@ export class PeerPairing {
         this.bind(a, ws, () => tls, () => fingerprint);
         ws.once("open", () => {
           a.nonceA = randomBytes(32).toString("hex");
-          this.send(a, { type: "commit", commitment: digest(Buffer.from(a.nonceA, "hex")), hostId: self.hostId, alias: self.alias, endpoint: self.remote });
+          this.send(a, { type: "commit", commitment: digest(Buffer.from(a.nonceA, "hex")), hostId: self.hostId, alias: self.alias, endpoint: self.remote, receiverEndpoint: endpoint });
         });
       } catch (error) { this.stop(a, problem(error)); }
     }
@@ -88,6 +88,10 @@ export class PeerPairing {
         };
         if (a.receive && a.state === "waiting" && !a.commitment && m.type === "commit" && nonce(m.commitment)) {
           identify(peerEndpoint(m.endpoint), hostAlias(m.alias));
+          if (a.needsEndpoint) {
+            if (!m.receiverEndpoint) throw new Error("Update the initiating host or set this machine's endpoint before pairing");
+            a.proposedEndpoint = peerEndpoint(m.receiverEndpoint);
+          }
           a.commitment = m.commitment;
           a.nonceB = randomBytes(32).toString("hex");
           this.send(a, { type: "challenge", nonce: a.nonceB, hostId: this.localHostId });
@@ -149,7 +153,7 @@ export class PeerPairing {
   private completeReceiver(a: Attempt): void {
     if (!a.receive || a.state !== "confirmed" || !a.remoteConfirmed || a.working) return;
     a.working = true;
-    void this.offer(a.peer!, a.expiresAt, a.abort.signal).then(offer => {
+    void this.offer(a.peer!, a.expiresAt, a.abort.signal, a.proposedEndpoint).then(offer => {
       if (this.live(a)) { this.send(a, { type: "offer", offer }); this.paired(a); }
     }, error => {
       if (!this.live(a)) return;
@@ -185,7 +189,8 @@ export class PeerPairing {
     return { id: a.id, endpoint: a.endpoint, expiresAt: a.expiresAt, state: a.state, receive: a.receive,
       ...(a.state === "compare" && { code: a.code, hostId: a.peer?.hostId,
         ...(a.receive && { claimedAlias: a.peer?.alias, claimedEndpoint: a.peer?.endpoint, networkNames: a.names,
-          consequence: "The other side chooses the hub and names. After merging, all machines in both networks can control each other." }) }),
+          consequence: (a.proposedEndpoint ? `The merge will use ${a.proposedEndpoint} for this machine. ` : "")
+            + "The other side chooses the hub and names. After merging, all machines in both networks can control each other." }) }),
       ...(a.state === "paired" && { hostId: a.peer?.hostId, preview: a.preview?.preview }), ...(a.message && { message: a.message }) };
   }
 }

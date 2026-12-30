@@ -1431,7 +1431,8 @@ local function host_actions(host, on_attach)
 		if settings.can_transfer(status, member) then table.insert(actions, "Set as hub") end
 		if not member.hub and member.hostId ~= status.self and not status.mergeWaiting then table.insert(actions, "Remove host") end
 	end
-	settings.choose(host.alias, actions, function(action)
+	vim.ui.select(actions, { prompt = host.alias, ubipi_select_layout = "compact" }, function(action)
+		if not action then return M.picker(on_attach) end
 		if hosts[host.key] ~= host then return tell("Host no longer available") end
 		if action == "Reconnect" then stop(host); host.retry_at = nil; M.refresh()
 		elseif action == "Restart server" then restart_server(host, false)

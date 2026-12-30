@@ -740,8 +740,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     trust = new PeerTrust(options.root, hubSync.identity);
     merge = new HubMerge(owner, hubSync, addresses.urls);
     await merge.state.open();
-    pairing = new PeerPairing(hubSync.identity, owner.hostId,
-      (peer, expiresAt, signal) => merge.offer(peer, expiresAt, signal), (receiver, offer, signal, id, actor) => merge.preview(receiver, offer, signal, id, actor));
+    pairing = new PeerPairing(hubSync.identity, owner.hostId, merge.offer.bind(merge), merge.preview.bind(merge));
     desktop = await DesktopNotifications.open(options.root, settings.notifications?.default !== "disabled");
     try {
       const stat = await lstat(path);

@@ -3,7 +3,7 @@ import { object } from "./pi-records.js";
 import { validDisplayName } from "./project-definition.js";
 import { CommandError } from "./thread-commands.js";
 
-export type MergeSide = { version: number; registry: Registry; projects: { id: string; name?: string; archived: boolean }[];
+export type MergeSide = { version: number; registry: Registry; proposedEndpoint?: string; projects: { id: string; name?: string; archived: boolean }[];
   blockers: { code: string; message: string }[] };
 export type Plan = { winner: string; hostRenames: Record<string, string>; projectRenames: Record<string, string>; localGeneration: number; peerGeneration: number };
 export const pendingKey = (remote: string) => `pending:${remote}`;
@@ -20,13 +20,21 @@ export function readPlan(p: Record<string, unknown>): Plan {
   return { winner: p.winner, localGeneration: Number(p.localGeneration), peerGeneration: Number(p.peerGeneration), hostRenames: names(p.hostRenames), projectRenames: names(p.projectRenames, true) };
 }
 
+// Keep the original registry for revision checks and recovery until the merge commits.
+export function mergeRegistry({ registry, proposedEndpoint }: MergeSide): Registry {
+  if (!proposedEndpoint) return registry;
+  const hub = hubOf(registry);
+  if (registry.members.length !== 1 || hub.remote) return bad("Only a standalone hub without an endpoint can use the dialed address");
+  return validateRegistry({ ...registry, members: [{ ...hub, remote: proposedEndpoint }] });
+}
+
 export function plannedMerge(local: MergeSide, peer: MergeSide, plan: Plan, mergeId: string) {
   const a = hubOf(local.registry), c = hubOf(peer.registry);
   if (a.hostId === c.hostId || ![a.hostId, c.hostId].includes(plan.winner)) return bad("Choose one of the two hubs");
   if (local.version !== peer.version || local.registry.generation !== plan.localGeneration || peer.registry.generation !== plan.peerGeneration) {
     throw new CommandError("resource_conflict", "The version or generation changed. Preview both networks again.");
   }
-  const [win, lose] = plan.winner === a.hostId ? [local, peer] : [peer, local], w = win.registry, l = lose.registry;
+  const [win, lose] = plan.winner === a.hostId ? [local, peer] : [peer, local], w = mergeRegistry(win), l = mergeRegistry(lose);
   for (const [side, loser] of [[win, false], [lose, true]] as const) for (const b of side.blockers) {
     if (b.code !== "running_coordinators" || loser) throw new CommandError("resource_conflict", b.message);
   }

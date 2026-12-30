@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import { MergeLink } from "./merge-link.js";
 import { MergeState, validMergeId, type Job } from "./merge-state.js";
-import { pendingKey, plannedMerge, readPlan, type MergeSide } from "./merge-plan.js";
+import { mergeRegistry, pendingKey, plannedMerge, readPlan, type MergeSide } from "./merge-plan.js";
 export { MERGE_FRAME, MERGE_PATH } from "./merge-link.js";
 import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import type { HostOwner } from "./host-owner.js";
@@ -51,7 +51,7 @@ function readOffer(value: unknown): Offer {
   return { sessionId: value.sessionId, expiresAt: value.expiresAt, hub: trusted(value.hub) };
 }
 
-function readSide(value: unknown): Side {
+function readSide(value: unknown, offer?: Offer): Side {
   if (!object(value) || typeof value.version !== "number" || !Array.isArray(value.projects) || !Array.isArray(value.blockers)) throw new Error("Invalid merge preview");
   const projects = value.projects.map((p: unknown): Project => {
     if (!object(p) || !validProjectId(p.id) || typeof p.archived !== "boolean" || p.name !== undefined && typeof p.name !== "string") throw new Error("Invalid project in merge preview");
@@ -61,11 +61,12 @@ function readSide(value: unknown): Side {
     if (!object(b) || typeof b.code !== "string" || typeof b.message !== "string") throw new Error("Invalid blocker in merge preview");
     return { code: b.code, message: b.message };
   });
-  return { version: value.version, registry: validateRegistry(value.registry), projects, blockers };
+  const registry = validateRegistry(value.registry);
+  return { version: value.version, registry, projects, blockers, proposedEndpoint: hubOf(registry).remote ? undefined : offer?.hub.endpoint };
 }
 
 export function mergePreview(local: Side, peer: Side) {
-  const l = local.registry, r = peer.registry, a = hubOf(l), c = hubOf(r);
+  const l = local.registry, r = mergeRegistry(peer), a = hubOf(l), c = hubOf(r);
   const blockers: Blocker[] = [...local.blockers.map(b => ({ ...b, side: "local" as const })), ...peer.blockers.map(b => ({ ...b, side: "peer" as const }))];
   if (local.version !== peer.version) blockers.push({ code: "incompatible_version", message: "These hubs use incompatible merge versions. Update both before merging." });
   const related = l.lineage.some(({ group }) => group === r.group) || r.lineage.some(({ group }) => group === l.group);
@@ -101,9 +102,9 @@ export function mergePreview(local: Side, peer: Side) {
   for (const x of hostRows(l)) for (const y of hostRows(r)) if (x.id !== y.id && x.alias === y.alias && (x.id.startsWith("pending:") || y.id.startsWith("pending:"))) {
     hostClashes.push({ name: x.alias, localHostId: x.id, peerHostId: y.id });
   }
-  const view = ({ registry, projects }: Side) => ({ group: registry.group, generation: registry.generation,
+  const view = (registry: Registry, projects: Project[]) => ({ group: registry.group, generation: registry.generation,
     machines: registry.members.map(({ fingerprint: _fingerprint, ...member }) => member), pending: registry.pending, projects });
-  return { local: view(local), peer: view(peer), candidateHubs: [a, c].map(({ hostId, alias, remote }) => ({ hostId, alias, remote })),
+  return { local: view(l, local.projects), peer: view(r, peer.projects), candidateHubs: [a, c].map(({ hostId, alias, remote }) => ({ hostId, alias, remote })),
     hostClashes, projectClashes, sharedProjects, blockers };
 }
 
@@ -118,35 +119,36 @@ export class HubMerge {
   }
   private get network() { return requireNetwork(this.owner.hubData.catalog.root); }
 
-  private requireAddress() {
+  private requireAddress(proposedEndpoint?: string) {
     const hub = hubOf(this.network.registry);
-    if (!hub.remote) throw new CommandError("invalid_command", `Set ${hub.alias}'s endpoint before pairing. Listener addresses: ${this.addresses.join(", ")}`);
-    return { hostId: hub.hostId, fingerprint: hub.fingerprint, endpoint: hub.remote };
+    const endpoint = hub.remote ?? proposedEndpoint;
+    if (!endpoint) throw new CommandError("invalid_command", `Set ${hub.alias}'s endpoint before pairing. Listener addresses: ${this.addresses.join(", ")}`);
+    return { hostId: hub.hostId, fingerprint: hub.fingerprint, endpoint };
   }
   async ready(receive: boolean) {
     const hub = await this.sync.pairingHub().catch(error => { throw new CommandError("resource_unavailable", message(error)); });
-    this.requireAddress();
+    if (!receive) this.requireAddress();
     if ((!receive && hub.hostId !== this.owner.hostId) || hub.hostId === this.owner.hostId && !this.sync.mergeReady) {
       throw new CommandError("resource_unavailable", "The hub is not synced and active yet. Try pairing again in a moment.");
     }
     return this.network.registry;
   }
 
-  async offer(peer: DialerClaim, expiresAt: number, signal: AbortSignal): Promise<Offer> {
+  async offer(peer: DialerClaim, expiresAt: number, signal: AbortSignal, proposedEndpoint?: string): Promise<Offer> {
     const hub = await this.sync.pairingHub();
     const p = { ...peer, expiresAt };
     signal.throwIfAborted();
-    return hub.hostId === this.owner.hostId ? this.admit(p, this.owner.hostId, () => signal.throwIfAborted())
+    return hub.hostId === this.owner.hostId ? this.admit(p, this.owner.hostId, () => signal.throwIfAborted(), proposedEndpoint)
       : readOffer(await this.sync.pairingRequest(hub, "hub.merge.admit", p, signal));
   }
 
-  async admit(p: Record<string, unknown>, receiver: string, admission: () => void): Promise<Offer> {
+  async admit(p: Record<string, unknown>, receiver: string, admission: () => void, proposedEndpoint?: string): Promise<Offer> {
     const dialer = { ...trusted(p), alias: hostAlias(p.alias) };
     if (typeof p.expiresAt !== "number" || p.expiresAt <= Date.now() || p.expiresAt > Date.now() + SESSION_MS + 10_000) throw new CommandError("invalid_command", "Pairing expired");
     const before = this.network.registry, revision = revisionOf(before), member = memberOf(before, receiver);
     if (!member || member.enabled === false || !this.sync.mergeReady) throw new CommandError("resource_unavailable", "The receiving hub is not synced and active or does not list the receiver");
     if (this.current()) throw new CommandError("resource_conflict", "The receiving hub is already waiting for a merge");
-    const hub = this.requireAddress();
+    const hub = this.requireAddress(proposedEndpoint);
     if (!await answersAt(dialer.endpoint, dialer.fingerprint)) throw new CommandError("resource_unavailable", `The initiating hub does not answer with its verified identity at ${dialer.endpoint}`);
     admission();
     if (Date.now() >= p.expiresAt || revisionOf(this.network.registry) !== revision || !this.sync.mergeReady) throw new CommandError("resource_conflict", "Pairing expired or the receiving network changed. Try again.");
@@ -184,14 +186,15 @@ export class HubMerge {
     if (this.state.locked || session && session !== except) blockers.push({ code: "merge_waiting", message: `${hubOf(registry).alias} is already waiting for a merge.` });
     const running = this.owner.runningCoordinators();
     if (running.length) blockers.push({ code: "running_coordinators", message: `Stop the running coordinators if this hub will move: ${running.map(id => list.find(p => p.id === id)?.name ?? id).join(", ")}.` });
-    return { version: VERSION, registry, projects: list, blockers };
+    return { version: VERSION, registry, projects: list, blockers, proposedEndpoint: hubOf(registry).remote ? undefined : except?.offer.hub.endpoint };
   }
 
   async preview(receiver: DialerClaim, offered: unknown, signal: AbortSignal, id: string, actor: string): Promise<PairPreview> {
     const offer = readOffer(offered);
     const reply = await this.ask(offer, "hub.merge.preview", signal);
-    const peer = readSide(reply), hub = hubOf(peer.registry), d = memberOf(peer.registry, receiver.hostId);
+    const peer = readSide(reply, offer), hub = hubOf(mergeRegistry(peer)), d = memberOf(peer.registry, receiver.hostId);
     if (hub.hostId !== offer.hub.hostId || hub.fingerprint !== offer.hub.fingerprint || hub.remote !== offer.hub.endpoint
+      || (peer.proposedEndpoint && (receiver.hostId !== hub.hostId || receiver.endpoint !== peer.proposedEndpoint))
       || !d || d.enabled === false || d.fingerprint !== receiver.fingerprint) throw new Error("The receiving hub does not list the machine just verified, or its own identity changed");
     const local = await this.side();
     signal.throwIfAborted();
@@ -257,7 +260,7 @@ export class HubMerge {
         async (method, p) => this.work(job, link!, method, p));
       run.link = link;
       const checked = await link.call("hub.merge.begin", { sessionId: offer.sessionId, job });
-      const peer = readSide(checked);
+      const peer = readSide(checked, offer);
       if (revisionOf(peer.registry) !== revisionOf(job.peer.registry)) throw new Error("Peer registry changed; preview again");
       sameProjects(job.peer, peer);
       job.peer = peer;

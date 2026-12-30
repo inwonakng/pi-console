@@ -53,10 +53,19 @@ function M.open(api, status, receive, endpoint)
 	local own = vim.iter(entries):find(function(entry) return entry.hostId == status.self end)
 	local buf, render, pair, merge, preview, winner, busy
 	local here = fields(own.remote or urls[1])
-	local config = receive and here or fields(endpoint)
-	if not receive and not own.remote then config["local"] = here end
+	local automatic = receive and not own.remote
+	local instruction = "On the new host, run: ubipi server receive-pair"
 	local text = "# Pairing lets you preview a network merge. Confirm only after comparing codes.\n"
-		.. "# Use a hostname or IP address. HTTPS port defaults to 8443.\n" .. editor.encode(config)
+	if automatic then
+		text = text .. "# Write with :w to receive. The merge will use the address entered on the other machine.\n"
+	else
+		local config = receive and here or fields(endpoint)
+		if not receive then
+			text = text .. "# " .. instruction .. "\n"
+			if not own.remote then config["local"] = here end
+		end
+		text = text .. "# Use a hostname or IP address. HTTPS port defaults to 8443.\n" .. editor.encode(config)
+	end
 	local host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
 	local function valid() return vim.api.nvim_buf_is_valid(buf) end
 	local function error_(message)
@@ -90,6 +99,7 @@ function M.open(api, status, receive, endpoint)
 				applied(ok, result)
 			end)
 		end
+		if automatic then return begin() end
 		local address = receive and value or value["local"]
 		if not address and not own.remote and not own.endpoint then return error_("Keep the suggested local endpoint or enter a reachable one here.") end
 		if not address then return begin() end
@@ -108,8 +118,9 @@ function M.open(api, status, receive, endpoint)
 			end)
 		end)
 	end
-	buf = editor.open({ name = name, title = title, hint = ":w start pairing  :Pairing actions", schema = kind,
+	buf = editor.open({ name = name, title = title, hint = ":w start pairing  :Pairing actions", schema = not automatic and kind,
 		load = function() return text end, save = start })
+	if automatic then vim.bo[buf].modifiable = false end
 	local function cancel()
 		api.request("peer.pair.cancel", { id = pair.id }, applied)
 	end
@@ -221,13 +232,14 @@ function M.open(api, status, receive, endpoint)
 					row("Code confirmed. The other side can now preview and confirm the merge.")
 				else
 					row(pair.state == "confirmed" and "Confirmed here. Waiting for the other machine or the merge preview."
-						or receive and ("Ready at " .. here.endpoint .. ":" .. (here.port or 8443) .. ". Choose Add host on the other machine.")
-						or "Waiting for a code. Choose Receive pairing on the other machine.")
+						or receive and "Ready. Choose Add host on the other machine."
+						or instruction)
 					row("Cancel pairing", cancel)
 				end
 			else
 				if pair and pair.message then row(pair.message, nil, "WarningMsg") end
-				row("Check the addresses, then :w to start pairing.")
+				if not receive then row(instruction) end
+				row(automatic and "Use :w to receive pairing." or "Check the addresses, then :w to start pairing.")
 			end
 		end)
 	end

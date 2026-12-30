@@ -6,7 +6,7 @@ import { HubReplica } from "./hub-replica.js";
 import type { HubSync } from "./hub-sync.js";
 import { hubOf, isFingerprint, requireNetwork, revisionOf, UndecidedNetwork, validateRegistry, type Registry } from "./network.js";
 import type { TrustedPeer } from "./peer-trust.js";
-import { plannedMerge, type MergeSide, type Plan } from "./merge-plan.js";
+import { mergeRegistry, plannedMerge, type MergeSide, type Plan } from "./merge-plan.js";
 import { object } from "./pi-records.js";
 import { MergeLink } from "./merge-link.js";
 import { CommandError } from "./thread-commands.js";
@@ -108,7 +108,7 @@ export class MergeState {
       if (r.phase === "committed") await this.install(r);
       else {
         const { lose } = plannedMerge(r.job.local, r.job.peer, r.job.plan, r.job.id);
-        const outcome = await this.peerOutcome(peerOf(lose.registry), r.job.id);
+        const outcome = await this.peerOutcome(peerOf(mergeRegistry(lose)), r.job.id);
         if (outcome === "committed" || outcome === "installed") await this.install(r);
         else if (outcome === "unknown") await this.clear(r.job.id);
       }
@@ -126,7 +126,7 @@ export class MergeState {
     if (this.processing) return fail("Another merge command is running");
     this.processing = true;
     try {
-      const { lose } = plannedMerge(r.job.local, r.job.peer, r.job.plan, id), loser = peerOf(lose.registry);
+      const { lose } = plannedMerge(r.job.local, r.job.peer, r.job.plan, id), loser = peerOf(mergeRegistry(lose));
       if (method === "cancel") {
         if (r.phase !== "prepared") return fail("Merge is already committed");
         this.readyToDecide = false;
