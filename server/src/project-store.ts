@@ -21,6 +21,8 @@ const MEMORY_ERRORS = 20;
 const SCAN_MS = 2000;
 /** On a mirror: the hub's contentRevision, present only while the copy is complete. */
 const MIRROR_FILE = ".mirror";
+/** In place of the revision: a copy from a network this machine is no longer in. It stays on disk and is not a project here. */
+const INACTIVE = "inactive";
 
 type Memory = { name: string; summary: string; digest: string; bytes: number };
 type Content = {
@@ -44,12 +46,15 @@ export type Project = ProjectDefinition & {
   memoryErrors?: string[];
 };
 export type ProjectSummary = { id: string; name: string; color: string; repos: ProjectRepo[]; archived?: true; memoryErrors?: string[] }
-  | { id: string; error: string };
+  /** `name` is the last one that could be read. */
+  | { id: string; name?: string; error: string };
 
 const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const missing = (error: unknown): boolean => object(error) && error.code === "ENOENT";
 const unavailable = (message: string) => new CommandError("resource_unavailable", message);
 const encodedBytes = (content: string): number => Buffer.byteLength(JSON.stringify(content));
+/** Names that differ only in case count as the same. */
+const sameName = (left: string, right: string): boolean => left.normalize().toLowerCase() === right.normalize().toLowerCase();
 const indexText = (memories: { name: string; summary: string }[]): string => memories.map(({ name, summary }) => `- [${name}](${name}.md): ${summary}\n`).join("");
 
 // Catppuccin Frappé accents without red, which already means error.
@@ -105,7 +110,7 @@ async function ensureDirectory(path: string, label: string): Promise<void> {
 /** Project files under one host's service root. Only the hub changes them; other hosts hold its copy.
  * Reads go back to disk, so hand edits take effect without a restart. */
 export class ProjectStore {
-  private readonly cache = new Map<string, { signature: string; content: Content } | { signature: string; error: Error }>();
+  private readonly cache = new Map<string, { signature: string; content: Content } | { signature: string; error: Error; name?: string }>();
   private work: Promise<unknown> = Promise.resolve();
   private scanning?: Promise<void>;
   private scannedAt = -Infinity;
@@ -114,6 +119,7 @@ export class ProjectStore {
   readonly repositories: ProjectRepositories;
   private readonly root: string;
   private isHub = false;
+  private readonly inactiveIds = new Set<string>();
   get hub(): boolean { return this.isHub; }
 
   constructor(serviceRoot: string) {
@@ -123,15 +129,42 @@ export class ProjectStore {
 
   disableHub(): void { this.isHub = false; this.scannedAt = -Infinity; this.cache.clear(); }
 
-  enableHub(): Promise<void> {
+  /** The copies this machine held as a member are the projects from now on. */
+  async enableHub(): Promise<void> {
+    await this.serial(() => this.eachDirectory(async (id) => {
+      const marker = join(this.root, id, MIRROR_FILE);
+      try {
+        const text = await readText(marker, MIRROR_FILE, 128);
+        if (text !== undefined && text !== INACTIVE) { await rm(marker); await syncDirectory(join(this.root, id)); }
+      } catch (error) { console.error(JSON.stringify({ type: "project_activation_error", projectId: id, message: String(error) })); }
+    })).catch((error: unknown) => console.error(JSON.stringify({ type: "project_scan_error", message: String(error) })));
     this.isHub = true;
-    return this.refresh();
+    this.scannedAt = -Infinity;
+    await this.refresh();
   }
+
+  /** Before this machine starts a network of its own: what it only copied from another hub stays on disk, inactive.
+   * A member owns no project, so there "all" are copies, and "unmarked" ones are left from when it was the hub. */
+  deactivate(which: "copies" | "unmarked" | "all"): Promise<void> {
+    return this.serial(() => this.eachDirectory(async (id) => {
+      const marker = join(this.root, id, MIRROR_FILE);
+      const marked = await lstat(marker).then(() => true, (error: unknown) => { if (missing(error)) return false; throw error; });
+      if (which === "all" || marked === (which === "copies")) await replacePrivateFile(marker, INACTIVE);
+    }));
+  }
+
+  private async eachDirectory(run: (id: string) => Promise<void>): Promise<void> {
+    await ensureDirectory(this.root, "projects/");
+    for (const entry of await readdir(this.root, { withFileTypes: true })) if (entry.isDirectory() && validProjectId(entry.name)) await run(entry.name);
+  }
+
+  /** Copies left out of the hub's projects, from the last scan. */
+  get inactive(): string[] { return [...this.inactiveIds].sort(); }
 
   /** From the last scan. A malformed project is listed with its error. */
   summaries(): ProjectSummary[] {
     return [...this.cache].sort(([left], [right]) => left < right ? -1 : 1).map(([id, entry]) => {
-      if ("error" in entry) return { id, error: entry.error.message.slice(0, 512) };
+      if ("error" in entry) return { id, ...(entry.name === undefined ? {} : { name: entry.name }), error: `${entry.error.message.slice(0, 512)} (in projects/${id}/)` };
       const { definition: { name, color, repos, archived }, memoryErrors } = entry.content;
       return { id, name, color, repos, ...(archived ? { archived } : {}), ...(memoryErrors.length ? { memoryErrors } : {}) };
     });
@@ -145,6 +178,8 @@ export class ProjectStore {
 
   /** False only after a complete scan: an unreadable project still exists. */
   exists(id: string): boolean { return !!this.scanFailure || this.cache.has(id); }
+
+  get scanProblem(): string | undefined { return this.scanFailure; }
 
   /** Whether there may be any project, including malformed and archived ones. */
   get any(): boolean { return !!this.scanFailure || this.cache.size > 0; }
@@ -168,17 +203,30 @@ export class ProjectStore {
     if (!this.hub) return Promise.resolve(); // Only the hub lists projects.
     if (performance.now() - this.scannedAt < SCAN_MS) return this.scanning ?? Promise.resolve();
     return this.scanning ??= this.serial(async () => {
-      await ensureDirectory(this.root, "projects/");
-      const entries = await readdir(this.root, { withFileTypes: true });
-      const ids = entries.filter((entry) => validProjectId(entry.name) && (entry.isDirectory() || entry.isSymbolicLink())).map(({ name }) => name);
-      for (const id of this.cache.keys()) if (!ids.includes(id)) this.cache.delete(id);
-      for (const id of ids) await this.load(id).catch(() => undefined); // Recorded for summaries.
+      await this.scan();
       this.scanFailure = undefined;
     }).catch((error: unknown) => {
       const message = String(error);
       if (message !== this.scanFailure) console.error(JSON.stringify({ type: "project_scan_error", message }));
       this.scanFailure = message;
     }).finally(() => { this.scannedAt = performance.now(); this.scanning = undefined; });
+  }
+
+  /** A scan that starts after this call. What leaves this host must include the latest hand edits. */
+  async refreshNow(): Promise<void> {
+    await this.scanning;
+    this.scannedAt = -Infinity;
+    await this.refresh();
+  }
+
+  private async scan(): Promise<void> {
+    await ensureDirectory(this.root, "projects/");
+    const entries = await readdir(this.root, { withFileTypes: true });
+    const ids = entries.filter((entry) => validProjectId(entry.name) && (entry.isDirectory() || entry.isSymbolicLink())).map(({ name }) => name);
+    for (const id of this.cache.keys()) if (!ids.includes(id)) this.cache.delete(id);
+    this.inactiveIds.clear();
+    // Also a hub that finishes a merge before it opens leaves inactive copies out.
+    for (const id of ids) await this.load(id, true).catch(() => undefined); // Recorded for summaries.
   }
 
   read(id: string): Promise<Project> {
@@ -201,11 +249,12 @@ export class ProjectStore {
 
   edit(edit: ProjectEdit, admission: () => void): Promise<Project> {
     return this.change(async () => {
-      const id = edit.projectId;
-      if (edit.action === "create") await this.create(edit, admission);
-      else {
-        const { source, revision } = await this.load(id);
+      const id = edit.action === "create" ? await this.create(edit, admission) : edit.projectId;
+      if (edit.action !== "create") {
+        const { source, revision, definition } = await this.load(id);
         if (edit.expectedRevision !== revision) throw new CommandError("resource_conflict", "Project changed since it was read; review the current version and edit again");
+        // Hand edits can repeat a name. Such a project can still be changed.
+        if (edit.action === "update" && edit.name !== undefined && edit.name !== definition.name) await this.requireFreeName(edit.name, id);
         admission();
         if (edit.action === "instructions") await replacePrivateFile(join(this.root, id, "INSTRUCTIONS.md"), edit.instructions);
         else {
@@ -256,11 +305,68 @@ export class ProjectStore {
 
   /** Replace this host's copy unless it is current. Files outside it, such as home/, stay as they are. */
   mirror({ projectId: id, contentRevision, content }: ProjectMirror, admission: () => void): Promise<{ current: boolean }> {
-    if (this.hub) return Promise.reject(new CommandError("unsupported_command", "The hub's own projects are not a mirror"));
+    return this.writeMirror({ projectId: id, contentRevision, content }, admission, false);
+  }
+
+  async scanMerge(): Promise<void> { await this.serial(() => this.scan()); }
+
+  async mergeRename(names: Map<string, string>): Promise<void> {
+    await this.serial(async () => {
+      await this.scan();
+      const waiting = new Set(names.keys());
+      for (const [id, wanted] of names) {
+        waiting.delete(id);
+        if (!this.cache.has(id)) continue;
+        const path = join(this.root, id, "project.yaml"), source = await readText(path, "project.yaml", DEFINITION_BYTES);
+        if (!source) continue;
+        await replacePrivateFile(path, this.encode(source, { name: this.mergeName(id, wanted, waiting) }));
+        await this.scan();
+      }
+    });
+  }
+
+  /** Projects in `waiting` give up their current name. */
+  private mergeName(id: string, wanted: string, waiting?: Set<string>): string {
+    const used = (n: string) => this.summaries().some(p => p.id !== id && !waiting?.has(p.id) && p.name && sameName(n, p.name));
+    let name = wanted;
+    for (let i = 2; used(name); i++) {
+      const suffix = ` (${i})`;
+      const chars = Array.from(wanted);
+      while (Buffer.byteLength(chars.join("") + suffix) > 128) chars.pop();
+      name = chars.join("") + suffix;
+    }
+    return name;
+  }
+
+  async mergeProject(mirror: ProjectMirror, wanted: string | undefined, install: boolean): Promise<void> {
+    const id = mirror.projectId, dir = join(this.root, id);
+    const check = async (path: string) => {
+      const st = await lstat(path).catch(e => { if (e.code !== "ENOENT") throw e; });
+      if (st && (!st.isDirectory() || st.uid !== process.getuid?.())) throw new Error(`Invalid destination for project ${id}: ${path}`);
+    };
+    await check(dir);
+    await check(join(dir, "memory"));
+    await check(join(dir, "coordinator"));
+    const memory = join(dir, "memory");
+    const files = [join(dir, "project.yaml"), join(dir, "INSTRUCTIONS.md"), join(dir, MIRROR_FILE), join(memory, "MEMORY.md"),
+      ...(mirror.content?.memories.map(m => join(memory, `${m.name}.md`)) ?? [])];
+    for (const path of files) {
+      const st = await lstat(path).catch(e => { if (e.code !== "ENOENT") throw e; });
+      if (st && (!st.isFile() || st.uid !== process.getuid?.())) throw new Error(`Invalid destination project file: ${path}`);
+    }
+    if (!mirror.content || mirror.content.memories.some(m => !memorySummary(m.content))) throw new Error(`Unreadable project ${id}`);
+    if (!install) return;
+    await this.scanMerge();
+    mirror.content.definition.name = this.mergeName(id, wanted ?? mirror.content.definition.name);
+    await this.writeMirror(mirror, () => undefined, true);
+  }
+
+  private writeMirror({ projectId: id, contentRevision, content }: ProjectMirror, admission: () => void, merge: boolean): Promise<{ current: boolean }> {
     return this.serial(async () => {
+      if (this.hub && !merge) throw new CommandError("unsupported_command", "The hub's own projects are not a mirror");
       const directory = join(this.root, id), marker = join(directory, MIRROR_FILE), memory = join(directory, "memory");
       await ensureDirectory(this.root, "projects/");
-      if (await readText(marker, MIRROR_FILE, 128).catch((error: unknown) => {
+      if (!merge && await readText(marker, MIRROR_FILE, 128).catch((error: unknown) => {
         if (error instanceof CommandError) return undefined;
         throw error;
       }) === contentRevision) return { current: true };
@@ -275,8 +381,8 @@ export class ProjectStore {
       admission();
       await ensureDirectory(directory, "Project");
       await ensureDirectory(memory, "memory/");
-      await rm(marker, { force: true });
-      await syncDirectory(directory);
+      // Keep any inactive marker until all project files are installed.
+      if (!merge) { await rm(marker, { force: true }); await syncDirectory(directory); }
       await replacePrivateFile(join(directory, "project.yaml"), source);
       await replacePrivateFile(join(directory, "INSTRUCTIONS.md"), instructions);
       for (const { name, content } of memories) await replacePrivateFile(join(memory, `${name}.md`), content);
@@ -284,7 +390,8 @@ export class ProjectStore {
       const kept = new Set(["MEMORY.md", ...memories.map(({ name }) => `${name}.md`)]);
       for (const name of await readdir(memory)) if (name.endsWith(".md") && !kept.has(name)) await rm(join(memory, name), { recursive: true });
       await syncDirectory(memory);
-      await replacePrivateFile(marker, contentRevision);
+      if (merge) { await rm(marker, { force: true }); await syncDirectory(directory); }
+      else await replacePrivateFile(marker, contentRevision);
       return { current: true };
     });
   }
@@ -313,11 +420,18 @@ export class ProjectStore {
     return path;
   }
 
-  private async create(edit: ProjectEdit & { action: "create" }, admission: () => void): Promise<void> {
-    const { action: _action, projectId: id, name, instructions = "", ...settings } = edit;
-    await ensureDirectory(this.root, "projects/");
-    const exists = () => new CommandError("resource_conflict", "A project with this ID already exists");
-    if (await lstat(join(this.root, id)).catch((error: unknown) => { if (!missing(error)) throw error; })) throw exists();
+  /** Not `resource_conflict`: clients answer that by reading the project and saving again. */
+  private async requireFreeName(name: string, id?: string): Promise<void> {
+    await this.scan(); // Hand edits count too.
+    const taken = this.summaries().find((project) => project.id !== id && project.name !== undefined && sameName(project.name, name));
+    if (taken) throw new CommandError("invalid_command", `${"archived" in taken ? "An archived" : "Another"} project is already named ${JSON.stringify(taken.name)}. Choose another name`);
+  }
+
+  /** Returns the new ID. A client that did not get it can safely ask again: the name is taken by then. */
+  private async create(edit: ProjectEdit & { action: "create" }, admission: () => void): Promise<string> {
+    const { action: _action, name, instructions = "", ...settings } = edit;
+    await this.requireFreeName(name);
+    const id = randomUUID();
     const colors = this.summaries().flatMap((project) => "color" in project ? [project.color] : []);
     const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", tools: [], repos: [], ...settings });
     // Publish a complete directory in one rename.
@@ -330,9 +444,9 @@ export class ProjectStore {
       await replacePrivateFile(join(temporary, "INSTRUCTIONS.md"), instructions);
       await replacePrivateFile(join(temporary, "memory", "MEMORY.md"), "");
       admission();
-      try { await rename(temporary, join(this.root, id)); }
-      catch (error) { throw object(error) && ["ENOTEMPTY", "EEXIST", "ENOTDIR"].includes(String(error.code)) ? exists() : error; }
+      await rename(temporary, join(this.root, id));
       await syncDirectory(this.root);
+      return id;
     } finally { await rm(temporary, { recursive: true, force: true }); }
   }
 
@@ -356,14 +470,28 @@ export class ProjectStore {
   }
 
   /** Reparse only when a file's identity changed. I/O errors can clear without that, so they are always retried. */
-  private async load(id: string): Promise<Content> {
+  private async load(id: string, hub = this.hub): Promise<Content> {
     await ensureDirectory(this.root, "projects/");
     const directory = join(this.root, id);
+    if (hub) {
+      const marker = await readText(join(directory, MIRROR_FILE), MIRROR_FILE, 128).catch(() => "unreadable");
+      if (marker === INACTIVE) {
+        this.cache.delete(id);
+        this.inactiveIds.add(id);
+        throw unavailable("This is a copy of a project from another network");
+      }
+      // Listed with its error, so that its pending work waits instead of failing like that of a deleted project.
+      if (marker !== undefined) {
+        const error = unavailable("This copy could not be activated; remove its .mirror file");
+        this.cache.set(id, { signature: "", error, name: this.lastName(id) });
+        throw error;
+      }
+    }
     let signature: string, names: string[];
     try { ({ signature, names } = await this.inspect(directory)); }
     catch (error) {
       if (missing(error)) { this.cache.delete(id); throw unavailable("Unknown project"); }
-      this.cache.set(id, { signature: "", error: asError(error) });
+      this.cache.set(id, { signature: "", error: asError(error), name: this.lastName(id) });
       throw error;
     }
     const cached = this.cache.get(id);
@@ -376,9 +504,14 @@ export class ProjectStore {
       this.cache.set(id, { signature: retry ? "" : signature, content });
       return content;
     } catch (error) {
-      this.cache.set(id, { signature: error instanceof CommandError ? signature : "", error: asError(error) });
+      this.cache.set(id, { signature: error instanceof CommandError ? signature : "", error: asError(error), name: this.lastName(id) });
       throw error;
     }
+  }
+
+  private lastName(id: string): string | undefined {
+    const cached = this.cache.get(id);
+    return cached && ("error" in cached ? cached.name : cached.content.definition.name);
   }
 
   private async inspect(directory: string): Promise<{ signature: string; names: string[] }> {

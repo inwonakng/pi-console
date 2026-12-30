@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { readHostRegistry, type RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { hostname } from "node:os";
+import { memberOf, otherHosts, readNetwork } from "./network.js";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
 import { defaultRoot, snapshotCommit } from "./service-paths.js";
+
+/** This machine has no `remote`. */
+type UpdateHost = { alias: string; enabled: boolean; hostId?: string; remote?: string };
 
 const frontend = process.argv[2] === "--frontend";
 function progress(message: string) {
@@ -16,11 +20,11 @@ function reportError(message: string) {
 }
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
-function open(host: RegisteredHost) {
-  return host.remote ? LocalClient.openRemote(host.remote) : LocalClient.open(host.root ?? defaultRoot());
+function open(host: UpdateHost) {
+  return host.remote ? LocalClient.openRemote(defaultRoot(), host.hostId!) : LocalClient.open(defaultRoot());
 }
 
-function updatePeer(host: RegisteredHost, { client, hello }: Awaited<ReturnType<typeof open>>) {
+function updatePeer(host: UpdateHost, { client, hello }: Awaited<ReturnType<typeof open>>) {
   const { hostId, serviceEpoch, capabilities } = hello;
   if (typeof hostId !== "string" || typeof serviceEpoch !== "string" || host.hostId && host.hostId !== hostId) {
     client.close(); throw new Error("Server identity changed. Check :UbipiHosts first.");
@@ -38,7 +42,7 @@ function updatePeer(host: RegisteredHost, { client, hello }: Awaited<ReturnType<
 }
 
 type Peer = ReturnType<typeof updatePeer>;
-async function restart(host: RegisteredHost, peer: Peer, expected: string) {
+async function restart(host: UpdateHost, peer: Peer, expected: string) {
   const id = randomUUID();
   const { hostId, serviceEpoch } = peer.identity;
   const disconnected = (error: unknown) => ["service_disconnected", "websocket_closed", "ECONNRESET", "ENOENT", "ECONNREFUSED", "EPIPE"]
@@ -69,17 +73,16 @@ async function restart(host: RegisteredHost, peer: Peer, expected: string) {
 }
 
 async function update() {
-  const local = await LocalClient.open(defaultRoot()).catch(() => undefined);
-  local?.client.close();
-  const origins = local?.hello.localOrigins;
-  const hosts = readHostRegistry(true, Array.isArray(origins) ? origins : []);
+  const network = readNetwork(defaultRoot());
+  const hosts: UpdateHost[] = [{ alias: network && memberOf(network.registry, network.hostId)?.alias || hostname(), enabled: true, hostId: network?.hostId },
+    ...network ? otherHosts(network) : []];
   for (const host of hosts) if (!host.enabled) progress(`${host.alias}: disabled, excluded`);
   const enabled = hosts.filter(host => host.enabled).sort((a, b) => Number(!!b.remote) - Number(!!a.remote));
   if (!enabled.length) throw new Error("No enabled hosts");
-  const current = new Set<RegisteredHost>();
-  const peers = new Map<RegisteredHost, Peer>();
-  const builds = new Map<RegisteredHost, string>();
-  async function all(targets: RegisteredHost[], action: (host: RegisteredHost) => Promise<void>,
+  const current = new Set<UpdateHost>();
+  const peers = new Map<UpdateHost, Peer>();
+  const builds = new Map<UpdateHost, string>();
+  async function all(targets: UpdateHost[], action: (host: UpdateHost) => Promise<void>,
     failure = "No restarts requested. Fix the problem and retry.") {
     let failed = false;
     await Promise.all(targets.map(async host => {
@@ -90,7 +93,7 @@ async function update() {
   }
   try {
     progress("Checking hosts...");
-    const revisions = new Map<RegisteredHost, { commit: string; tag: string; replacesLocal: boolean }>();
+    const revisions = new Map<UpdateHost, { commit: string; tag: string; replacesLocal: boolean }>();
     await all(enabled, async host => {
       const connection = await open(host).catch(error => {
         progress(`${host.alias}: skipped, not connected (${message(error)})`);
@@ -159,7 +162,7 @@ async function update() {
       progress(`${host.alias}: restarted and verified`);
     }, "Some hosts may have restarted. Inspect and retry.");
     if (frontend) {
-      const localHost = connected.find(host => !host.remote && !host.root);
+      const localHost = connected.find(host => !host.remote);
       if (localHost) console.log(JSON.stringify({ type: "updated", commit: revisions.get(localHost)!.commit }));
     } else console.log("Open installed frontends restart themselves when their host is ready.");
   } finally { for (const peer of peers.values()) peer.client.close(); }

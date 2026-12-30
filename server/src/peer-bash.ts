@@ -1,12 +1,11 @@
 import { userInfo } from "node:os";
 import { WebSocket, type RawData } from "ws";
 import { managedSpawn, managedResult, stopManaged } from "../../pi/scripts/managed-process.mjs";
-import { peerEndpoint, readHostRegistry } from "../../pi/extensions/shared/read-host-registry.mjs";
 import {
   REMOTE_BASH_CANCEL, REMOTE_BASH_REQUEST, REMOTE_BASH_MAX_OUTPUT, REMOTE_BASH_MAX_LINES,
   remoteBashCommand, remoteBashHost, remoteBashResult, type RemoteBashResult,
 } from "../../pi/extensions/shared/remote-bash-wire.mjs";
-import { localOrigins } from "./local-origins.js";
+import { otherHosts, requireNetwork } from "./network.js";
 import { outboundPeer, peerConnection } from "./peer-trust.js";
 import { object, type PiEvent } from "./pi-records.js";
 
@@ -18,12 +17,11 @@ const CLEANUP_MS = 15000;
 const TRUST_MS = 750;
 const UUID = /^[a-f0-9-]{36}$/;
 
-const aliasEndpoint = (alias: string): string => {
-  const matches = readHostRegistry(true, localOrigins).filter(entry => entry.alias === alias);
-  if (matches.length !== 1) throw new Error(matches.length ? "Ambiguous host alias" : "Unknown host alias");
-  const entry = matches[0]!;
-  if (!entry.enabled || !entry.remote) throw new Error("Host alias is disabled or is not a remote peer");
-  return peerEndpoint(entry.remote);
+const aliasHost = (root: string, alias: string): string => {
+  const host = otherHosts(requireNetwork(root)).find((entry) => entry.alias === alias);
+  if (!host) throw new Error("Unknown host alias");
+  if (!host.enabled) throw new Error("Host alias is disabled");
+  return host.hostId;
 };
 
 function frame(data: RawData, binary: boolean): Record<string, unknown> {
@@ -125,8 +123,7 @@ export class PeerBashSource {
   }
 
   private async prepare(flight: Flight, { root, check }: SourceOptions): Promise<void> {
-    const endpoint = aliasEndpoint(flight.host);
-    const { identity, peer, current } = outboundPeer(root, endpoint);
+    const { identity, peer, current } = outboundPeer(root, aliasHost(root, flight.host)), { endpoint } = peer;
     const url = new URL(PEER_BASH_PATH, endpoint); url.protocol = "wss:";
     const ws = new WebSocket(url, { handshakeTimeout: PREPARE_MS, followRedirects: false,
       perMessageDeflate: false, maxPayload: PEER_BASH_FRAME, createConnection: peerConnection(endpoint, identity, fingerprint => {
@@ -136,7 +133,7 @@ export class PeerBashSource {
     flight.ws = ws;
     const admission = () => {
       check(flight.runtimeId);
-      if (!current() || aliasEndpoint(flight.host) !== endpoint) throw new Error("Remote Bash peer authorization changed");
+      if (!current() || aliasHost(root, flight.host) !== peer.hostId) throw new Error("Remote Bash peer authorization changed");
     };
     const tick = setInterval(() => {
       try { admission(); }
@@ -147,7 +144,7 @@ export class PeerBashSource {
     flight.dispose = () => { clearInterval(tick); clearTimeout(deadline); };
     let hello: Record<string, unknown>;
     try { hello = await receive(ws, flight.abort.signal, PREPARE_MS); }
-    catch { throw new Error("Remote Bash peer is offline or refused the connection; check that both hosts are paired and enabled"); }
+    catch { throw new Error("Remote Bash peer is offline or refused the connection; check that it is running and enabled"); }
     if (hello.version !== VERSION || hello.hostId !== peer.hostId || Object.keys(hello).length !== 2) {
       throw new Error("Incompatible remote Bash peer identity or protocol");
     }

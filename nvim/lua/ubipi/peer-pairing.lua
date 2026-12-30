@@ -1,212 +1,244 @@
-local transport = require("ubipi.service-connection")
+local ui = require("ubipi.network-settings")
 local M = {}
-local active_win, cancel_active
-local cancelling = {}
 
-function M.open(opts)
-	if active_win and vim.api.nvim_win_is_valid(active_win) then
-		vim.api.nvim_set_current_win(active_win)
-		return
-	end
-
-	local target = opts.endpoint(opts.remote)
-	local function direct_origin(value)
-		if not vim.startswith(value:lower(), "https://") then return end
-		local ok, origin = pcall(opts.endpoint, value)
-		if not ok or origin == target then return end
-		local host = origin:match("^https://(%b[])") or origin:match("^https://([^:]+)")
-		if host then host = host:gsub("%.$", "") end
-		if not host or host == "localhost" or host:match("%.localhost$") or host == "localhost.localdomain"
-			or host:match("^127%.") or host == "0.0.0.0" or host == "[::]" or host == "[::1]"
-			or host:match("^%[::ffff:7f%x%x:") then return end
-		return origin
-	end
-
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].bufhidden = "wipe"
-	local width = math.max(1, math.min(88, vim.o.columns - 4))
-	local height = math.max(1, math.min(17, vim.o.lines - 4))
-	local win = vim.api.nvim_open_win(buf, true, {
-		relative = "editor", width = width, height = height,
-		row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
-		col = math.max(0, math.floor((vim.o.columns - width) / 2) - 1),
-		style = "minimal", border = "rounded", title = " Pair host ", footer = " q / Esc: Cancel ",
-	})
-	active_win = win
-	vim.wo[win].wrap, vim.wo[win].linebreak = true, true
-
-	local phase, message, origin = "ready", "", nil
-	local connection, attempt, starting, dismissed, receive, code
-	local function command()
-		if not origin then return end
-		local arg = origin:match("^[%w.:/_%-]+$") and origin or vim.fn.shellescape(origin)
-		return "ubipi server receive-pair --peer " .. arg
-	end
-	local function render()
-		if dismissed then return end
-		local lines = { "Pair with " .. opts.label, "" }
-		if code then vim.list_extend(lines, { "Verification code: " .. code, "" }) end
-		if message ~= "" then
-			vim.list_extend(lines, vim.split(message, "\n", { plain = true }))
-			table.insert(lines, "")
+-- Use the winner's entry when a previously merged machine or project is in both lists.
+local function merge_rows(preview, winner)
+	local local_wins = winner == preview.candidateHubs[1].hostId
+	local first, second = preview["local"], preview.peer
+	if not local_wins then first, second = second, first end
+	local hosts, projects, host_ids, project_ids, addresses = {}, {}, {}, {}, {}
+	for _, side in ipairs({ first, second }) do
+		for _, host in ipairs(side.machines) do
+			if not host_ids[host.hostId] then
+				host_ids[host.hostId] = true
+				if host.remote then addresses[host.remote] = true end
+				hosts[#hosts + 1] = { id = host.hostId, name = host.alias, side = side }
+			end
 		end
-		if phase == "ready" then
-			vim.list_extend(lines, {
-				"On the other machine, run this command or choose Receive pairing in :UbipiHosts:", "",
-				command() or ("No local HTTPS origin available yet. Check ubipi server status, then press e to enter it."), "",
-				"[e] Edit this machine's HTTPS origin" .. (origin and "   [c] Copy command" or ""),
-				"Use this machine's direct HTTPS origin and listener port, as registered and enabled on the other machine. Don't use the WebUI proxy address.", "",
-				"Then [s] Start pairing, or [r] Receive pairing to wait here instead.",
-			})
-		elseif phase == "compare" then
-			vim.list_extend(lines, {
-				"A paired host can run commands as your user and approve browsers.",
-				"Confirm on both machines only if the codes match.", "",
-				"Does this code match the one on the other machine?",
-				"[y] Yes, pair   [n] No, cancel",
-			})
-		end
-		vim.bo[buf].modifiable = true
-		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-		vim.bo[buf].modifiable = false
-		vim.api.nvim_win_set_cursor(win, { 1, 0 })
-	end
-	local function view(next_phase, text, next_code)
-		if phase == next_phase and message == text and code == next_code then return end
-		phase, message, code = next_phase, text, next_code
-		render()
-	end
-	local function suggest_origin()
-		if dismissed or origin then return end
-		local network = opts.local_network()
-		if not network then vim.defer_fn(suggest_origin, 400); return end
-		for _, url in ipairs(network.urls or {}) do
-			origin = direct_origin(url)
-			if origin then
-				if phase == "ready" then render() end
-				return
+		for _, project in ipairs(side.projects) do
+			if not project_ids[project.id] then
+				project_ids[project.id] = true
+				projects[#projects + 1] = { id = project.id, name = project.name, side = side }
 			end
 		end
 	end
-
-	local function close_connection()
-		local opened = connection
-		connection, attempt, starting = nil, nil, false
-		if opened then
-			cancelling[opened] = nil
-			opened.close()
-		end
-	end
-	local function cancel_attempt()
-		if attempt and not connection.closed then
-			connection.request("peer.pair.cancel", { id = attempt }, close_connection, true)
-		elseif not starting then close_connection() end
-	end
-	local function dismiss()
-		if dismissed then return end
-		dismissed = true
-		active_win, cancel_active = nil, nil
-		-- If start was sent, wait for its ID before cancelling the server-side attempt.
-		if connection then cancelling[connection] = true end
-		cancel_attempt()
-	end
-	cancel_active = dismiss
-	vim.api.nvim_create_autocmd("WinClosed", { pattern = tostring(win), once = true, callback = dismiss })
-	vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = dismiss })
-
-	local function failed(text)
-		close_connection()
-		if not dismissed then view("ready", text) end
-	end
-	local function status(opened, ok, result)
-		if connection ~= opened then return end
-		if not ok then failed(result.message or "Pairing request failed."); return end
-		if result.state == "failed" then failed(result.message or "Pairing failed."); return end
-		if result.state == "paired" then
-			close_connection()
-			view("paired", "Paired with " .. opts.label)
-			vim.api.nvim_win_set_config(win, { footer = " q / Esc: Close " })
-			opts.on_paired()
-			return
-		elseif result.state == "compare" then
-			view("compare", "", result.code)
-		elseif result.state == "confirmed" then
-			view("confirmed", "Confirmed locally. Waiting for " .. opts.label .. " to confirm...", code)
-		else
-			view("waiting", receive and "Ready to receive pairing. Start pairing on the other machine."
-				or "Waiting for a code. Set the other machine to Receive pairing first.")
-		end
-		local polled_phase = phase
-		local function current() return connection == opened and not dismissed and phase == polled_phase end
-		vim.defer_fn(function()
-			if not current() then return end
-			opened.request("peer.pair.status", { id = attempt }, function(success, reply)
-				if current() then status(opened, success, reply) end
-			end, true)
-		end, 400)
-	end
-	local function start(as_receiver)
-		if phase ~= "ready" or connection then return end
-		receive = as_receiver
-		view("opening", "Connecting to the local server...")
-		local opened
-		-- Pairing administration always uses this machine's private Unix socket.
-		opened = transport.open({}, function(record)
-			if connection ~= opened then return end
-			if record.type == "hello" then
-				starting = true
-				opened.request("peer.pair.start", { endpoint = opts.remote, receive = receive }, function(ok, result)
-					starting = false
-					if ok then attempt = result.id end
-					if dismissed then cancel_attempt() else status(opened, ok, result) end
-				end, true)
-			elseif record.type == "disconnected" then
-				failed("Local server unavailable: " .. tostring(record.message))
+	for _, side in ipairs({ first, second }) do
+		for _, host in ipairs(side.pending) do
+			if not addresses[host.remote] then
+				addresses[host.remote] = true
+				hosts[#hosts + 1] = { id = "pending:" .. host.remote, name = host.alias, side = side }
 			end
-		end)
-		connection = opened
+		end
 	end
-	local function map(key, description, handler)
-		vim.keymap.set("n", key, handler, { buffer = buf, silent = true, desc = description })
-	end
-	map("s", "Start pairing", function() start(false) end)
-	map("r", "Receive pairing", function() start(true) end)
-	map("e", "Edit local HTTPS origin", function()
-		if phase ~= "ready" then return end
-		vim.ui.input({ prompt = "This machine's direct HTTPS origin as registered on the other machine: ", default = origin }, function(value)
-			if not value or dismissed or phase ~= "ready" then return end
-			local updated = direct_origin(vim.trim(value))
-			if updated then origin, message = updated, ""
-			else message = "Enter this machine's reachable HTTPS origin, including the port if needed." end
-			render()
-		end)
-	end)
-	map("c", "Copy receive-pair command", function()
-		local text = phase == "ready" and command()
-		if not text then return end
-		vim.fn.setreg('"', text, "v")
-		vim.fn.setreg("+", text, "v")
-	end)
-	map("y", "Confirm that the host pairing codes match", function()
-		if phase ~= "compare" then return end
-		local opened = connection
-		view("confirming", "Confirming pairing...", code)
-		opened.request("peer.pair.confirm", { id = attempt, code = code }, function(success, reply)
-			if not dismissed then status(opened, success, reply) end
-		end, true)
-	end)
-	local function close() vim.api.nvim_win_close(win, true) end
-	map("n", "Decline pairing", function() if phase == "compare" then close() end end)
-	map("q", "Cancel pairing", close)
-	map("<Esc>", "Cancel pairing", close)
-	render()
-	suggest_origin()
+	return hosts, projects
 end
 
-vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
-	if cancel_active then cancel_active() end
-	-- Let pending start and cancel replies arrive before Neovim stops the bridge.
-	if next(cancelling) then vim.wait(300, function() return next(cancelling) == nil end, 10) end
-end })
+function M.open(api, status, receive, endpoint, done)
+	local parent_win = vim.api.nvim_get_current_win()
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_name(buf, "ubipi://pair/" .. vim.uv.hrtime())
+	vim.bo[buf].bufhidden = "wipe"
+	vim.cmd("botright split")
+	vim.api.nvim_win_set_buf(0, buf)
+	vim.wo.wrap, vim.wo.linebreak = true, true
+	local draw = ui.view(buf)
+	local pair, merge, preview, winner, message, busy
+	local host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
+	local function valid() return vim.api.nvim_buf_is_valid(buf) end
+	local render
+	local function changed()
+		api.refresh(); done()
+	end
+	local function error_(text)
+		message = text
+		if valid() then render() end
+	end
+	local function applied(ok, result)
+		busy = false
+		if not valid() then return end
+		if not ok then return error_(result.message) end
+		message, pair = nil, result
+		if result.preview and not preview then
+			preview, winner = result.preview, result.preview.candidateHubs[1].hostId
+		end
+		render()
+	end
+	local function begin(remote)
+		preview, winner = nil, nil
+		host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
+		busy = true; render()
+		api.request("peer.pair.start", { receive = receive, endpoint = remote }, applied)
+	end
+	local function address()
+		for _, host in ipairs(status.registry.members) do if host.hostId == status.self then return host.remote end end
+	end
+	local function setup()
+		local host = api.local_host()
+		local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
+		ui.input("HTTPS address reachable by the other network", urls[1] or "https://", function(remote)
+			local draft = ui.entries(status)
+			for _, member in ipairs(draft) do if member.hostId == status.self then member.remote = remote end end
+			busy = true; render()
+			api.request("hub.edit", { base = { group = status.registry.group, generation = status.registry.generation }, hosts = draft }, function(ok, result)
+				busy = false
+				if not valid() then return end
+				if not ok then return error_(result.message) end
+				changed()
+				api.request("hub.status", {}, function(loaded, fresh)
+					if not valid() then return end
+					if not loaded then return error_(fresh.message) end
+					status, message = fresh, nil; render()
+				end)
+			end)
+		end)
+	end
+	local function close()
+		vim.cmd("close")
+		if vim.api.nvim_win_is_valid(parent_win) then vim.api.nvim_set_current_win(parent_win) end
+	end
+	local function cancel()
+		if pair and pair.id and (not merge or merge.state == "failed") and pair.state ~= "failed" and not (receive and pair.state == "paired") then
+			api.request("peer.pair.cancel", { id = pair.id }, applied)
+		else close() end
+	end
+	local function merge_update(result)
+		if not vim.deep_equal(merge, result) then
+			merge = result
+			render()
+			if result.state == "installed" or result.state == "recovered" or result.state == "idle" then changed() end
+		end
+	end
+	local function plan(row)
+		for _, key in ipairs({ "local", "peer" }) do
+			local side = preview[key]
+			row(key == "local" and "Your network" or "Other network", nil, "Title")
+			for _, host in ipairs(side.machines) do
+				row("Host: " .. host.alias .. (host.hub and " [Hub]" or "") .. " | " .. (host.remote or "address not set"))
+			end
+			for _, host in ipairs(side.pending) do row("Waiting: " .. host.alias .. " | " .. host.remote) end
+			if #side.projects == 0 then row("No projects.") end
+			for _, project in ipairs(side.projects) do row("Project: " .. (project.name or project.id) .. (project.archived and " [Archived]" or "")) end
+		end
+		row("Staying hub: " .. (winner == preview.candidateHubs[1].hostId and preview.candidateHubs[1].alias or preview.candidateHubs[2].alias), function()
+			local names = {}
+			for i, hub in ipairs(preview.candidateHubs) do names[i] = hub.alias .. " (" .. hub.remote .. ")" end
+			ui.choose("Choose the hub that stays", names, function(choice)
+				winner = preview.candidateHubs[choice == names[1] and 1 or 2].hostId
+				host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
+				render()
+			end)
+		end)
+		for _, project in ipairs(preview.sharedProjects) do
+			row("Same project ID: " .. (project.localName or project.id) .. " / " .. (project.peerName or project.id)
+				.. ". The staying hub keeps its copy; the other copy is backed up.", nil, "WarningMsg")
+		end
+		local blocked = false
+		for _, blocker in ipairs(preview.blockers) do
+			local losing = winner == preview.candidateHubs[1].hostId and "peer" or "local"
+			if blocker.code ~= "running_coordinators" or blocker.side == losing then
+				blocked = true; row(blocker.message, nil, "WarningMsg")
+			end
+		end
+		local hosts, projects = merge_rows(preview, winner)
+		local function names(items, renames, label, normalize)
+			local counts = {}
+			for _, item in ipairs(items) do
+				local key = normalize(renames[item.id] or item.name or "")
+				counts[key] = (counts[key] or 0) + 1
+			end
+			for _, item in ipairs(items) do
+				local name = renames[item.id] or item.name or ""
+				local clash = counts[normalize(name)] > 1 or name == ""
+				if clash or renames[item.id] then
+					blocked = blocked or clash
+					row(label .. " in " .. (item.side == preview["local"] and "your" or "the other") .. " network: " .. name
+						.. (clash and " (choose a distinct name)" or ""), function()
+						ui.input("New " .. label:lower(), name, function(value) renames[item.id] = value; render() end)
+					end, clash and "WarningMsg" or nil)
+				end
+			end
+		end
+		names(hosts, host_renames, "Host alias", function(value) return value end)
+		names(projects, project_renames, "Project name", vim.fn.tolower)
+		if not blocked then row("Confirm merge", function()
+			ui.confirm("Merge networks", "Merge all listed machines and projects? All machines in both networks can control each other. Worker threads stay on their machines.", function()
+				busy = true; render()
+				api.request("hub.merge.start", { id = pair.id, winner = winner, localGeneration = preview["local"].generation,
+					peerGeneration = preview.peer.generation, hostRenames = host_renames, projectRenames = project_renames, confirmed = true }, function(ok, result)
+					busy = false
+					if not valid() then return end
+					if ok then message = nil; merge_update(result) else error_(result.message) end
+				end)
+			end)
+		end) end
+	end
+	render = function()
+		draw(function(row)
+			row(receive and "Receive pairing" or "Add host", nil, "Title")
+			if message then row(message, nil, "WarningMsg") end
+			if busy then row("Working..."); return end
+			if merge then
+				ui.merge_actions(row, api.request, merge, merge_update, error_)
+				row("Close", close)
+			elseif preview and pair.state ~= "failed" then
+				plan(row); row("Cancel pairing", cancel)
+			elseif pair and pair.state == "compare" then
+				row("Compare this code with the other machine: " .. pair.code, nil, "Title")
+				row("Presented host ID: " .. pair.hostId)
+				if receive then
+					row("Claimed hub: " .. pair.claimedAlias .. " | " .. pair.claimedEndpoint)
+					row("Your network: " .. table.concat(pair.networkNames, ", "))
+					row(pair.consequence, nil, "WarningMsg")
+				else
+					row("Dialed address: " .. pair.endpoint)
+					row("Pairing lets you preview merging both networks. Compare the code before confirming.")
+				end
+				row("Codes match", function()
+					ui.confirm("Confirm code", "Confirm only if both machines show the same code.", function()
+						busy = true; render(); api.request("peer.pair.confirm", { id = pair.id, code = pair.code }, applied)
+					end)
+				end)
+				row("Decline pairing", cancel)
+			elseif pair and pair.state ~= "failed" then
+				if pair.state == "paired" then
+					row("Code confirmed. The other side can now preview and confirm the merge.")
+					row("Close", close)
+				else
+					row(pair.state == "confirmed" and "Confirmed here. Waiting for the other machine or the merge preview."
+						or receive and ("Ready at " .. (address() or "the configured address") .. ". Choose Add host on the other machine.")
+						or "Waiting for a code. Choose Receive pairing on the other machine.")
+					row("Cancel pairing", cancel)
+				end
+			else
+				if pair and pair.message then row(pair.message, nil, "WarningMsg") end
+				row("Adding a host merges both networks. To add only that machine, first use Leave network there.")
+				if not address() then
+					row("This machine needs a reachable address before pairing.")
+					local host = api.local_host()
+					for _, url in ipairs(host and host.hello and host.hello.network.urls or {}) do row(url, nil, "Comment") end
+					row("Set reachable HTTPS address", setup)
+				elseif receive then row("Arm Receive pairing", function() begin() end)
+				else row("Dial host", function() ui.input("Other machine's HTTPS address", endpoint or "https://", begin) end) end
+				row("Close", close)
+			end
+		end)
+	end
+	vim.keymap.set("n", "q", function() if not busy then cancel() end end, { buffer = buf, desc = "Cancel pairing or close" })
+	local function poll()
+		if not valid() then return end
+		if not busy and merge and not vim.tbl_contains({ "installed", "failed", "idle", "recovered" }, merge.state) then
+			api.request("hub.merge.status", { id = pair.id }, function(ok, result)
+				if not valid() then return end
+				if ok then merge_update(result) else error_(result.message) end
+			end, true)
+		elseif not busy and not merge and pair and pair.state ~= "failed" and not (receive and pair.state == "paired") then
+			api.request("peer.pair.status", { id = pair.id }, function(ok, result)
+				if valid() and not busy and not merge and (not ok or not vim.deep_equal(pair, result)) then applied(ok, result) end
+			end, true)
+		end
+		vim.defer_fn(poll, 1000)
+	end
+	render(); poll()
+end
 
 return M

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { object } from "./pi-records.js";
 import type { ScheduleCheck, ScheduledWake } from "../../pi/extensions/shared/team.mjs";
 
 type Schedule = {
@@ -36,6 +37,10 @@ function describe({ id, message, next, every, until, maxRuns, once, check, count
   return { id, message, state, next: new Date(next).toISOString(), every: every && `${every / 1000}s`,
     until: until && new Date(until).toISOString(), maxRuns, once, check, count, last };
 }
+
+export type ScheduleRow = { id: string; thread: string; due: number | null; data: string };
+export const scheduleRow = (value: unknown): value is ScheduleRow => object(value) && typeof value.id === "string" && typeof value.thread === "string"
+  && (value.due === null || Number.isSafeInteger(value.due)) && typeof value.data === "string";
 
 /** One service owns the catalog. Persist each decision before handing work to Pi. */
 export class Schedules {
@@ -130,6 +135,37 @@ export class Schedules {
       this.pause(item, reason);
       this.save(item);
     }
+  }
+
+  /** Moved with a coordinator as they are. No runtime is live then, so a schedule in the middle of a run continues like after a
+   * crash: the history that moves along shows whether its message was delivered. */
+  rows(threads: string[]): ScheduleRow[] {
+    return threads.flatMap(thread => this.db.prepare("SELECT id,thread,due,data FROM schedules WHERE thread=? ORDER BY id").all(thread) as ScheduleRow[]);
+  }
+
+  checkMergeRows(rows: ScheduleRow[]): void {
+    const seen = new Set<string>(), uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+    const find = this.db.prepare("SELECT thread FROM schedules WHERE id=?");
+    for (const row of rows) {
+      const s: unknown = JSON.parse(row.data);
+      if (!object(s) || !uuid.test(row.id) || seen.has(row.id) || s.id !== row.id || s.thread !== row.thread || !uuid.test(row.thread)
+        || typeof s.message !== "string" || Buffer.byteLength(s.message) > 256 * 1024 || typeof s.once !== "boolean"
+        || !["waiting", "checking", "running", "paused", "done"].includes(String(s.state))
+        || ![s.next, s.count, s.attempt].every(v => Number.isSafeInteger(v) && Number(v) >= 0)
+        || [s.every, s.until, s.maxRuns].some(v => v !== undefined && (!Number.isSafeInteger(v) || Number(v) <= 0))
+        || (s.run !== undefined && (typeof s.run !== "string" || !uuid.test(s.run)))
+        || row.due !== (s.state === "paused" || s.state === "done" ? null : s.next)) throw new Error("Invalid coordinator schedule");
+      if (s.check !== undefined) checkSpec(s.check);
+      const old = find.get(row.id);
+      if (old && old.thread !== row.thread) throw new Error("A coordinator schedule ID belongs to another thread");
+      seen.add(row.id);
+    }
+  }
+
+  /** Within the catalog's transaction. */
+  replace(thread: string, rows: ScheduleRow[]): void {
+    this.db.prepare("DELETE FROM schedules WHERE thread=?").run(thread);
+    for (const { id, due, data } of rows) this.db.prepare("INSERT INTO schedules VALUES(?,?,?,?)").run(id, thread, due, data);
   }
 
   due(): string[] {

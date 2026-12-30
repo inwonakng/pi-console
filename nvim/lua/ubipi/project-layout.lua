@@ -44,7 +44,7 @@ function M.sections(entries, projects)
 		for _, key in ipairs(ordered(state.threads[id], keys)) do
 			if by_key[key] then table.insert(sorted, by_key[key]) end
 		end
-		table.insert(sections, { id = id, name = project and (project.name or id) or "No project", project = project, entries = sorted })
+		table.insert(sections, { id = id, name = project and project.name or "No project", project = project, entries = sorted })
 	end
 	for _, id in ipairs(ordered(state.projects, ids)) do
 		if by_id[id] then append(id, by_id[id]) end

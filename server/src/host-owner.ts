@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
-import { INSTRUCTIONS_BYTES, projectEdit, validInstructions, validHostId, validMemoryName, validProjectId } from "./project-definition.js";
+import { INSTRUCTIONS_BYTES, projectEdit, validInstructions, validMemoryName, validProjectId } from "./project-definition.js";
 import { checkHostName, checkRequest, checkTarget, checkTexts } from "./project-thread-requests.js";
 import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
 import { projectRunContext, publishingThread, threadToolSelection, type ProjectThreadToolSelection } from "./project-context.js";
@@ -43,6 +43,7 @@ import { HelperUnresolved, runHelper } from "./unsaved-helper.js";
 import { isNative, nativeCommand, readCommand, validRead, type NativeOperation } from "./thread-operations.js";
 import { isBundled, BASH_TRANSITION_COMMAND, type BashTransitionPayload, BUNDLED_SOURCES, OPERATION_RESULT, operationCommand, operationResult, type BundledOperation, type OperationResult } from "./thread-bundled.js";
 import { bashOperation } from "./thread-bash.js";
+import { requireNetwork } from "./network.js";
 import { executePeerBash } from "./peer-bash.js";
 import { threadFailure, logThreadFailure, type ThreadFailure } from "./thread-diagnostics.js";
 
@@ -174,15 +175,59 @@ export class HostOwner {
   private readonly branches: ProjectThreadBranches;
   private hub?: ProjectHub;
   private transferring = false;
+  /** Set after a start as hub until it is known that no other host took over meanwhile. No coordinator starts before that. */
+  private unconfirmed?: { done: Promise<void>; resolve: () => void };
   get hubData() { return { catalog: this.catalog, projects: this.projects, database: this.projectDatabase }; }
 
-  freezeHub(): void {
-    if (!this.hub || this.transferring || this.hostAdmitting || this.catalog.listSummaries().some(row => row.role &&
-      (this.lookup(row.id) || this.catalog.get(row.id).acceptedQueue?.length))) {
-      throw new Error("Stop the coordinators and drain their queues before transferring the hub");
+  /** Resolves once no exchange with a host is running. The caller must always call finishTransfer(), unless it is unknown
+   * which hub is active. */
+  async freezeHub(): Promise<void> {
+    if (!this.mergeHubActive || this.hostAdmitting || this.runningCoordinators().length) {
+      throw new CommandError("thread_busy", "Stop the coordinators and let their queued messages finish before moving the hub");
     }
     this.transferring = true;
-    this.hub.close();
+    this.hub!.close();
+    await this.hub!.idle();
+  }
+
+  async installMerge(install: () => Promise<void>): Promise<void> {
+    const hub = this.hub;
+    const resume = !!hub || this.transferring;
+    if (hub) {
+      this.transferring = true;
+      hub.close();
+      await hub.idle();
+      this.hub = undefined;
+    }
+    // Leave the hub paused if durable installation has not finished; the next retry resumes it.
+    await install();
+    if (resume) {
+      this.transferring = false;
+      if (this.shutdownStarted) return;
+      if (this.projectHub) this.startHub();
+      else await this.promote(); // It was held back since the start.
+    }
+  }
+
+  get mergeHubActive(): boolean { return !!this.hub && !this.transferring && !this.shutdownStarted; }
+  get mergeHubConfirmed(): boolean { return !this.unconfirmed; }
+  runningCoordinators(): string[] {
+    return this.catalog.listSummaries().flatMap(row => row.role && (this.lookup(row.id) || this.catalog.get(row.id).acceptedQueue?.length) ? [row.projectId!] : []);
+  }
+
+  confirmHub(): void {
+    this.unconfirmed?.resolve();
+    this.unconfirmed = undefined;
+    this.hub?.wake();
+  }
+
+  /** Not in the admission lane, which would keep the hub from stepping down. */
+  private async hubConfirmed(): Promise<void> {
+    if (!this.unconfirmed) return;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new CommandError("thread_busy",
+      "Still checking whether another host became the hub. Try again in a moment")), 15000); });
+    try { await Promise.race([this.unconfirmed.done, late]); } finally { clearTimeout(timer); }
   }
 
   finishTransfer(committed: boolean): void {
@@ -251,7 +296,7 @@ export class HostOwner {
 
   /** Owner-local display projection only; never subscribes to subagents or other hosts. */
   summaries(): HostSummaries {
-    const records = this.catalog.listSummaries().filter(row => !row.role || this.projectHub);
+    const records = this.catalog.listSummaries().filter(row => !row.role || this.projectHub && this.projects.exists(row.projectId!));
     const projects = this.projects.hub ? this.projects.summaries().map((project) => {
       const coordinator = records.find((record) => record.role === "coordinator" && record.projectId === project.id);
       return { ...project, ...(coordinator ? { coordinatorThreadId: coordinator.id } : {}), ...this.hub?.projectFields(project.id) };
@@ -290,33 +335,49 @@ export class HostOwner {
     if (this.transferring) throw new Error("Hub transfer in progress");
     const edit = projectEdit(input);
     this.assertOpen();
-    const project = await this.projects.edit(edit, () => { this.assertOpen(); admission(); });
-    this.hub?.changed();
-    return project;
+    this.hostAdmitting++;
+    try {
+      const project = await this.projects.edit(edit, () => { this.assertOpen(); admission(); });
+      this.hub?.changed();
+      return project;
+    } finally { this.hostAdmitting--; }
   }
 
   private scheduleTimer?: NodeJS.Timeout;
   private readonly waking = new Set<string>();
 
-  // The shared registry can identify the hub only after our TLS listener is live.
   private startHub(): void {
     this.hub = new ProjectHub(new HubStore(this.projectDatabase), this.projects, this.catalog, { hostId: this.hostId, projectThreads: this.projectThreads,
-        lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries() });
+        lookup: (id) => this.lookup(id), openCoordinator: (id) => this.openCoordinator(id, () => undefined), summaries: () => this.summaries(),
+        confirmed: () => !this.unconfirmed });
     this.hub.open();
   }
 
   async promote(): Promise<void> {
     await this.projects.enableHub();
+    // Also after a crash in Leave, and at the first start of a former member.
+    const inactive = new Set(this.projects.inactive);
+    if (inactive.size) await this.catalog.leaveProjects((id) => inactive.has(id));
     this.startHub();
   }
 
-  async openProjects(hub: boolean): Promise<void> {
+  /** `unconfirmed`: another host may have taken over; confirmHub() follows. `installing`: the hub waits for installMerge(). */
+  async openProjects(hub: boolean, unconfirmed: boolean, installing: boolean): Promise<void> {
+    if (hub && unconfirmed) {
+      let resolve!: () => void;
+      const done = new Promise<void>((settle) => { resolve = settle; });
+      this.unconfirmed = { done, resolve };
+    }
     this.projectThreads.open();
-    if (hub) await this.promote();
+    if (installing) this.transferring = true;
+    else if (hub) await this.promote();
     this.scheduleTimer ??= setInterval(() => {
       if (this.draining || this.closing) return;
       for (const id of this.catalog.schedules.due()) {
         if (this.waking.has(id)) continue;
+        // A coordinator's schedules run on the hub only. Rows left on a former hub, or with an inactive copy, wait.
+        const record = this.catalog.find(id);
+        if (record?.role && (!this.projectHub || this.transferring || this.unconfirmed || this.projects.inactive.includes(record.projectId!))) continue;
         this.waking.add(id);
         // Admit opening a subagent alongside other host operations. Never hold the lane for a check or dialog.
         void this.wakeThread(id).catch(error => {
@@ -395,7 +456,7 @@ export class HostOwner {
     if (call === "thread") return this.projectThread(caller);
     if (call === "check_target") {
       checkTexts(params);
-      return this.checkTarget(caller, params);
+      return (await this.checkTarget(caller, params)).alias;
     }
     if (call === "check") {
       if (typeof requestId !== "string" || !requestId) throw new Error("Invalid project request");
@@ -439,21 +500,26 @@ export class HostOwner {
     return publishingThread(this.projects, this.catalog.getMetadata(caller.id), caller.name);
   }
 
-  /** The host a check would run on, by name where that is known. Other hosts accept an unknown name, and the hub answers the thread. */
-  private async checkTarget(caller: OwnedThread, { repo, host }: Record<string, unknown>): Promise<string> {
+  /** The host a check would run on. Resolved here: the name can mean another host once the hub collects the request. */
+  private async checkTarget(caller: OwnedThread, { repo, host }: Record<string, unknown>): Promise<{ hostId: string; alias: string }> {
     if (typeof repo !== "string") throw new CommandError("invalid_command", "Name a project repository");
     const check = { repo, host: checkHostName(host) };
     const { projectId } = await this.projectThread(caller);
     const { repos } = await this.projects.requireActive(projectId);
-    return this.hub ? this.hub.checkHost(repos, check, this.hostId).alias
-      : checkTarget(repos, check, this.hostId, (wanted) => ({ alias: wanted, ...(validHostId(wanted) ? { hostId: wanted } : {}) })).alias;
+    if (this.hub) return this.hub.checkHost(repos, check, this.hostId);
+    const { members } = requireNetwork(this.catalog.root).registry;
+    return checkTarget(repos, check, this.hostId, (wanted) => {
+      const member = members.find(({ hostId, alias }) => hostId === wanted || alias === wanted);
+      if (!member || member.enabled === false) throw new CommandError("resource_unavailable", `The host ${JSON.stringify(wanted)} is ${member ? "disabled in Hosts" : "not a member of the network"}`);
+      return member;
+    });
   }
 
   /** Store a thread's request for a check, for the hub to collect. */
   private async requestCheck(caller: OwnedThread, requestId: string, params: Record<string, unknown>): Promise<void> {
     const { threadId, projectId, name } = await this.projectThread(caller);
     const check = checkRequest({ ...params, name: name.trim().slice(0, 200) || "Unnamed thread" });
-    await this.checkTarget(caller, check);
+    check.host = (await this.checkTarget(caller, check)).hostId;
     this.projectThreads.requestCheck({ id: requestUuid(caller.id, "check", requestId), projectId, threadId, time: new Date().toISOString(), check });
     this.hub?.changed();
   }
@@ -501,7 +567,8 @@ export class HostOwner {
   threadReady(): void { this.projectThreads.wake(); this.hub?.wake(); }
 
   /** Lookup and creation share the host admission lane, so concurrent callers get one thread. */
-  openCoordinator(projectId: unknown, admission: () => void): Promise<{ threadId: string }> {
+  async openCoordinator(projectId: unknown, admission: () => void): Promise<{ threadId: string }> {
+    await this.hubConfirmed();
     if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
     if (!this.projects.hub || this.transferring) throw new CommandError("unsupported_command", "Coordinators run on the hub");
     this.assertOpen();
@@ -793,6 +860,7 @@ export class HostOwner {
     if (this.savedMutations.has(id)) throw new CommandError("thread_busy", "Saved-thread operation in progress; resume explicitly after inspecting its outcome");
     const record = this.catalog.get(id);
     if (record.role && (!this.projectHub || this.transferring)) throw new Error("Coordinators run on the active hub");
+    if (record.role && this.unconfirmed) throw new CommandError("thread_busy", "Checking whether another host became the hub. Try again in a moment");
     if (record.archived || record.deleted) throw new CommandError("thread_unavailable", "Explicitly unarchive before resuming; deleted threads cannot resume");
     const previous = this.threads.get(id);
     if (record.parentThreadId && !assignment) {

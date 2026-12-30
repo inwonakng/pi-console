@@ -4,19 +4,9 @@ local transport = require("ubipi.service-connection")
 local mux = require("ubipi.mux")
 local M = {}
 local hosts, started, timer = {}, false, nil
-local forgotten_explicit = {}
 local reminder_checked = {}
 local pending_deletions = {}
-local initial = {}
-local peer_endpoints = {}
-local function peer_endpoint(remote)
-	if not peer_endpoints[remote] then peer_endpoints[remote] = store.yaml("peer-endpoint", remote) end
-	return peer_endpoints[remote]
-end
-local function same_endpoint(a, b)
-	if a.remote and b.remote then return a.remote == b.remote or peer_endpoint(a.remote) == peer_endpoint(b.remote) end
-	return not a.remote and not b.remote and a.root == b.root
-end
+local network, reading_network, announced_inactive
 local function notify(message) require("ubipi.logs").notify(tostring(message), vim.log.levels.WARN, { title = "ubipi hosts" }) end
 -- The outcome of something the user just asked for, also shown in the sidebar.
 local function tell(message) require("ubipi.logs").notify(tostring(message), vim.log.levels.WARN, { title = "ubipi hosts", show = true }) end
@@ -34,10 +24,11 @@ local function thread_label(host, thread_id)
 	end
 	return "Thread"
 end
--- The default order of projects, the same as in the web UI.
+-- The default order of projects, the same as in the web UI. An invalid project can lack a name.
 local function by_name(projects)
+	for _, project in ipairs(projects) do project.name = project.name or "Unreadable project" end
 	table.sort(projects, function(a, b)
-		local left, right = vim.fn.tolower(a.name or a.id), vim.fn.tolower(b.name or b.id)
+		local left, right = vim.fn.tolower(a.name), vim.fn.tolower(b.name)
 		if left ~= right then return left < right end
 		return a.id < b.id
 	end)
@@ -53,109 +44,6 @@ local function outcome_label(receipt)
 	if result.enabled ~= nil then table.insert(lines, result.enabled and "Enabled" or "Disabled") end
 	if result.changed ~= nil then table.insert(lines, result.changed and "Changed" or "Unchanged") end
 	return table.concat(lines, "\n")
-end
-local function target_key(target)
-	if not target.remote and not target.root then return "local" end
-	return "endpoint:" .. vim.fn.sha256(vim.json.encode({ target.remote or "", target.root or "" }))
-end
-local function identities()
-	local data = store.load("host-identities", vim.empty_dict())
-	assert(type(data) == "table", "Invalid saved host identities")
-	for key, identity in pairs(data) do
-		assert(type(key) == "string" and type(identity) == "string" and identity ~= "", "Invalid saved host identity")
-	end
-	return data
-end
-local function normalize(data, for_write)
-	assert(type(data) == "table" and vim.islist(data), "Invalid hosts file: " .. store.path("hosts", "config"))
-	local saved, seen, hub = identities(), {}, false
-	for i, target in ipairs(data) do
-		local prefix = "Invalid host entry " .. i .. ": "
-		assert(type(target) == "table", prefix .. "expected a mapping")
-		assert(target.remote == nil or type(target.remote) == "string", prefix .. "remote must be an HTTPS origin")
-		assert(target.root == nil or type(target.root) == "string" and target.root:sub(1, 1) == "/", prefix .. "root must be absolute")
-		assert(not (target.remote and target.root), prefix .. "choose remote or root")
-		assert(target.alias == nil or type(target.alias) == "string" and not target.alias:find("%c"), prefix .. "alias must be text")
-		assert(target.enabled == nil or type(target.enabled) == "boolean", prefix .. "enabled must be boolean")
-		assert(target.host_id == nil or type(target.host_id) == "string" and target.host_id ~= "", prefix .. "invalid legacy host_id")
-		target.key = target_key(target)
-		assert(target.hub == nil or not target.root and type(target.hub) == "boolean", prefix .. "invalid hub setting")
-		assert(not (target.hub and hub), prefix .. "only one host can be the hub")
-		hub = hub or target.hub
-		assert(not seen[target.key], prefix .. "duplicate endpoint")
-		seen[target.key] = true
-		if not for_write then
-			target.shared = nil
-			target.alias = target.alias and target.alias:match("%S") and target.alias or target.remote or target.root or "localhost"
-		end
-		target.host_id = saved[target.key] or target.host_id
-	end
-	return data, saved
-end
-local function config()
-	return normalize(store.load("hosts", initial, "config"))
-end
-local function shared_registry()
-	local path = store.path("hosts", "config")
-	return vim.fn.filereadable(path) == 1 and (vim.fn.readfile(path, "", 1)[1] or ""):match("^# ubipi ")
-end
-local function update(callback)
-	if shared_registry() then notify("Manage shared hosts through the hub"); return end
-	local ok, err = store.update("hosts", initial, function(data)
-		normalize(data, true)
-		-- Retain legacy pins before removing their fields from the YAML.
-		local saved, err = store.update("host-identities", vim.empty_dict(), function(pins)
-			for _, target in ipairs(data) do
-				if target.host_id and not pins[target.key] then pins[target.key] = target.host_id end
-			end
-			return true
-		end)
-		if not saved then return nil, err end
-		local answer, failure = callback(data)
-		if not answer then return nil, failure end
-		normalize(data, true)
-		for _, target in ipairs(data) do target.key, target.host_id = nil, nil end
-		return answer
-	end, "config")
-	if not ok then notify(err) end
-	return ok
-end
-local host_changed = "Host configuration changed; select it again in Hosts"
-local function current_entry(data, selected, register)
-	local unregistered = selected.unsaved or selected.implicit
-	for _, entry in ipairs(data) do
-		if entry.key == selected.key or unregistered and same_endpoint(entry, selected) then
-			if unregistered or entry.host_id ~= selected.host_id then return nil, host_changed end
-			return entry
-		end
-	end
-	if register and unregistered then
-		local entry = { alias = selected.alias, remote = selected.remote, root = selected.root }
-		table.insert(data, entry)
-		return entry
-	end
-	return nil, host_changed
-end
-local function update_entry(selected, mutate)
-	return update(function(data)
-		local entry, err = current_entry(data, selected, true)
-		if not entry then return nil, err end
-		return mutate(entry)
-	end)
-end
-local function save_identity(target, identity, replace)
-	local key = target_key(target)
-	local loaded, saved = pcall(identities)
-	if not loaded then return nil, tostring(saved) end
-	if saved[key] == identity then return true end
-	return store.update("host-identities", vim.empty_dict(), function(data)
-		local previous = data[key] or target.host_id
-		if previous and previous ~= identity and not replace then
-			return nil, "Endpoint service identity changed; confirm the replacement in Hosts before attaching"
-		end
-		data[key] = identity
-		return true
-	end)
 end
 local function flush_cache(host)
 	if not host.cache_dirty or host.cache_retry_at and vim.uv.now() < host.cache_retry_at then return end
@@ -177,25 +65,16 @@ local function flush_cache(host)
 	host.cache_retry_at = not ok and vim.uv.now() + 1000 or nil
 end
 local function cache(host, result)
-	if host.key == "local" and result.localOrigins and not vim.deep_equal(host.hello.localOrigins, result.localOrigins) then
-		host.hello.localOrigins = result.localOrigins
-		vim.schedule(M.refresh)
-	end
 	local desktop = not host.remote and result.desktopNotifications or nil
 	local desktop_changed = not vim.deep_equal(host.desktop_notifications, desktop)
 	host.desktop_notifications = desktop
 	host.rows, host.cache_dirty = result.threads, true
-	if M.supports(host, "hub.registry") then
-		local capabilities = vim.tbl_filter(function(c) return c ~= "projects.hub" end, host.hello.capabilities)
-		if result.projects then table.insert(capabilities, "projects.hub") end
-		host.hello.capabilities = capabilities
-		if host.key == "local" and result.registryGeneration ~= host.generation then
-			if result.registryGeneration == 0 then
-				vim.schedule(function() tell("Set up a hub in :UbipiHosts: create one on this machine or join a paired host.") end)
-			end
-			host.generation = result.registryGeneration
-			vim.schedule(M.refresh)
-		end
+	local capabilities = vim.tbl_filter(function(c) return c ~= "projects.hub" end, host.hello.capabilities)
+	if result.projects then table.insert(capabilities, "projects.hub") end
+	host.hello.capabilities = capabilities
+	if host.key == "local" and result.registryGeneration ~= host.generation then
+		host.generation = result.registryGeneration
+		vim.schedule(M.refresh)
 	end
 	host.projects = M.supports(host, "projects.hub") and by_name(result.projects or {}) or nil
 	host.projects_from = host.connection
@@ -209,7 +88,8 @@ local function cache(host, result)
 end
 local function stop(host)
 	if host.connection then host.connection.close() end
-	host.connection, host.connected, host.connecting, host.pending_identity = nil, false, false, nil
+	if reading_network == host.connection then reading_network = nil end
+	host.connection, host.connected, host.connecting = nil, false, false
 	local waiters = host.waiters or {}; host.waiters = nil
 	for _, callback in ipairs(waiters) do callback(false) end
 end
@@ -354,8 +234,6 @@ local function check_version(host)
 	local warning = ("%s runs %s; this frontend runs %s."):format(host.alias, commit:sub(1, 10), frontend:sub(1, 10))
 	if not vim.tbl_contains(hello.capabilities, "service.install") then
 		notify(warning .. " Reinstall and restart this server manually to enable updates.")
-	elseif host.target.unsaved then
-		notify(warning .. " Save this host in :UbipiHosts to include it in :UbipiUpdate.")
 	else
 		vim.ui.select({ "Update all hosts", "Dismiss" }, { prompt = warning,
 			on_create = function(event) host.warning_buf = event.bufnr end }, function(choice)
@@ -374,38 +252,24 @@ local function connect(host)
 			if not vim.tbl_contains(hello.capabilities or {}, "threads.subscribe") then
 				host.error = "Incompatible discovery protocol"; host.retry_at = vim.uv.now() + 30000; stop(host); return
 			end
-			host.pending_identity = hello.hostId
-			local delay = 100
-			local function accept_hello()
-				if host.connection ~= connection then return end
-				local saved, err, code = save_identity(host, hello.hostId)
-				if not saved then
-					if code == "busy" then
-						vim.defer_fn(accept_hello, delay)
-						delay = math.min(1000, delay * 2)
-						return
-					end
-					notify(err)
-					host.error = err; host.retry_at = vim.uv.now() + 30000; stop(host); return
-				end
-				host.host_id, host.hello, host.connected, host.connecting = hello.hostId, hello, true, false
-				host.pending_identity = nil
-				host.target.host_id = hello.hostId
-				host.attempts, host.retry_at = 0, nil
-				if host.key == "local" then vim.schedule(M.refresh) end
-				local waiters = host.waiters or {}; host.waiters = nil
-				for _, callback in ipairs(waiters) do callback(true) end
-				if host.connection ~= connection then return end
-				connection.request("threads.subscribe", {}, function(ok, result)
-					if host.connection ~= connection then return end
-					if ok and result.hostId == host.host_id and result.serviceEpoch == hello.serviceEpoch then
-						cache(host, result)
-						check_version(host)
-						M.maybe_prompt_archive(host.host_id)
-					else host.error = result.message or "Invalid thread summaries"; host.retry_at = vim.uv.now() + 30000; stop(host) end
-				end)
+			if host.host_id and host.host_id ~= hello.hostId then
+				host.error = "Service identity changed"; host.retry_at = vim.uv.now() + 30000; stop(host); return
 			end
-			accept_hello()
+			host.host_id, host.hello, host.connected, host.connecting = hello.hostId, hello, true, false
+			host.target.host_id = hello.hostId
+			host.attempts, host.retry_at = 0, nil
+			if host.key == "local" then vim.schedule(M.refresh) end
+			local waiters = host.waiters or {}; host.waiters = nil
+			for _, callback in ipairs(waiters) do callback(true) end
+			if host.connection ~= connection then return end
+			connection.request("threads.subscribe", {}, function(ok, result)
+				if host.connection ~= connection then return end
+				if ok and result.hostId == host.host_id and result.serviceEpoch == hello.serviceEpoch then
+					cache(host, result)
+					check_version(host)
+					M.maybe_prompt_archive(host.host_id)
+				else host.error = result.message or "Invalid thread summaries"; host.retry_at = vim.uv.now() + 30000; stop(host) end
+			end)
 		elseif record.type == "summaries" then
 			if host.connected and record.result.hostId == host.host_id
 				and record.result.serviceEpoch == host.hello.serviceEpoch then cache(host, record.result) end
@@ -421,90 +285,74 @@ local function connect(host)
 	end)
 	host.connection = connection
 end
-local function local_target()
-	return { key = "local", alias = "localhost", enabled = true, implicit = true }
-end
-function M.refresh()
-	local ok, data, saved = pcall(config)
-	if not ok then notify(data); return end
-	local desired = { local_target() }
+local function reconcile()
 	local machine = hosts["local"]
-	local origins = machine and machine.hello and machine.hello.localOrigins or {}
-	local shared
-	for _, target in ipairs(data) do
-		if target.key == "local" then desired[1] = target
-		elseif target.remote and target.enabled ~= false and vim.tbl_contains(origins, target.remote) then
-			if not shared or target.hub then shared = target end
-		else table.insert(desired, target) end
+	if not machine then
+		local target = { key = "local", alias = "localhost", root = vim.env.UBIPI_SERVICE_ROOT }
+		machine = vim.tbl_extend("force", target, { target = vim.deepcopy(target), rows = {} })
+		hosts["local"] = machine
 	end
-	if shared then
-		local target = desired[1]
-		target.shared = shared
-		if target.implicit or target.alias == "localhost" then target.alias = shared.alias end
-	end
-	if desired[1].alias == "This machine" then
-		desired[1] = vim.tbl_extend("force", desired[1], { alias = "localhost" })
-	end
-	local explicit
-	if vim.env.UBIPI_SERVICE_REMOTE then
-		explicit = { alias = "Unsaved host",
-			remote = vim.env.UBIPI_SERVICE_REMOTE, host_id = vim.env.UBIPI_SERVICE_EXPECTED_HOST, enabled = true }
-	elseif vim.env.UBIPI_SERVICE_ROOT then
-		explicit = { alias = "Local profile", root = vim.env.UBIPI_SERVICE_ROOT, enabled = true }
-	end
-	if explicit then
-		explicit.key = target_key(explicit)
-		local matched, registered = pcall(function()
-			if explicit.remote then peer_endpoint(explicit.remote) end
-			for _, target in ipairs(data) do
-				if same_endpoint(target, explicit) then return target end
+	local retained = { ["local"] = true }
+	for _, member in ipairs(network and network.registry.members or {}) do
+		if member.hostId == network.self then
+			machine.alias, machine.target.alias = member.alias, member.alias
+		else
+			local key = member.hostId
+			local target = { key = key, host_id = key, alias = member.alias, remote = member.remote, enabled = member.enabled ~= false }
+			local host = hosts[key]
+			if host and (host.remote ~= target.remote or host.target.enabled ~= target.enabled) then
+				if not target.enabled then detach_frontend(host, "Host disabled in this network") end
+				stop(host)
+				host.retry_at = nil
 			end
-		end)
-		if not matched then notify(registered)
-		elseif registered then
-			-- Keep the registry spelling and pin key. Removal must not bring back an unsaved source.
-			forgotten_explicit[explicit.key] = true
-		elseif not forgotten_explicit[explicit.key] then
-			explicit.unsaved = true; table.insert(desired, explicit)
-		end
-	end
-	local retained = {}
-	for _, target in ipairs(desired) do
-		target.host_id = target.host_id or saved[target.key]
-		local host = hosts[target.key]
-		if host and not vim.deep_equal(host.target, target) then
-			-- Another frontend may publish the same first pin while this hello
-			-- waits for the store lock. That does not revoke an attachment.
-			local same_identity = host.host_id == target.host_id
-				or host.pending_identity and host.pending_identity == target.host_id
-			if host.root == target.root and host.remote == target.remote and same_identity and host.target.enabled == target.enabled then
-				host.alias, host.target = target.alias, vim.deepcopy(target)
-			else
-				if target.enabled == false or host.root ~= target.root or host.remote ~= target.remote or host.host_id ~= target.host_id then
-					detach_frontend(host, "Host disabled or endpoint/identity configuration changed")
-				end
-				stop(host); host = nil
+			if not host then
+				local loaded, data = pcall(store.load, "discovery", vim.empty_dict())
+				local saved = loaded and type(data) == "table" and data[key] or {}
+				host = { key = key, host_id = key, rows = saved.threads or {},
+					projects = type(saved.projects) == "table" and by_name(saved.projects) or nil }
+				hosts[key] = host
 			end
+			host.alias, host.remote, host.target = member.alias, member.remote, target
+			retained[key] = true
 		end
-		if not host then
-			host = vim.deepcopy(target); host.target = vim.deepcopy(target)
-			local loaded, data = pcall(store.load, "discovery", vim.empty_dict())
-			local saved_host = loaded and type(data) == "table" and data[target.host_id]
-			if type(saved_host) ~= "table" then saved_host = {} end
-			-- Older discovery files stored only an array of rows for each host.
-			host.rows = type(saved_host.threads) == "table" and saved_host.threads or saved_host
-			host.projects = type(saved_host.projects) == "table" and by_name(saved_host.projects) or nil
-			hosts[target.key] = host
-		end
-		retained[target.key] = true
-		-- Wait for the local hello before opening discovery bridges to potential self entries.
-		if target.enabled == false then stop(host)
-		elseif not target.remote or not hosts["local"].connecting or hosts["local"].hello then connect(host) end
-		flush_cache(host)
 	end
 	for key, host in pairs(hosts) do
-		if not retained[key] then detach_frontend(host, "Host removed from configuration"); stop(host); hosts[key] = nil end
+		if not retained[key] then
+			detach_frontend(host, "Host removed from this network"); stop(host); hosts[key] = nil
+		else
+			if host.target.enabled ~= false then connect(host) end
+			flush_cache(host)
+		end
 	end
+end
+
+function M.network_request(method, payload, callback, quiet)
+	local local_host = hosts["local"]
+	if not local_host or not local_host.connected then return callback(false, { message = "The local service is not connected" }) end
+	return local_host.connection.request(method, payload, callback, quiet)
+end
+
+function M.refresh()
+	reconcile()
+	local machine = hosts["local"]
+	if not machine.connected or reading_network then return end
+	local connection = machine.connection
+	reading_network = connection
+	M.network_request("hub.status", {}, function(ok, status)
+		if reading_network == connection then reading_network = nil end
+		if not ok or machine.connection ~= connection then return end
+		local prior = network
+		network = status
+		if not prior or prior.revision ~= status.revision or prior.active ~= status.active then
+			reconcile()
+			local frontend = package.loaded["ubipi.service-frontend"]
+			if frontend and frontend.host_rows_changed then frontend.host_rows_changed(machine.host_id) end
+		end
+		if #status.inactive > 0 and announced_inactive ~= status.registry.group then
+			announced_inactive = status.registry.group
+			tell("Inactive project copies on this machine: " .. table.concat(status.inactive, ", "))
+		end
+	end, true)
 end
 function M.start()
 	if started then return end
@@ -585,30 +433,9 @@ function M.identified()
 	return list
 end
 
-local warned_hubs
--- The host that owns the projects. Offline, its cached copy still names it.
+-- The registry identifies the hub even while its project rows are unavailable.
 local function hub_host()
-	local hubs = {}
-	for _, host in pairs(known_hosts()) do
-		if host.projects then table.insert(hubs, host) end
-	end
-	table.sort(hubs, function(a, b)
-		if (a.connected == true) ~= (b.connected == true) then return a.connected == true end
-		return a.host_id < b.host_id
-	end)
-	if hubs[2] and hubs[2].connected then
-		local names = {}
-		for _, host in ipairs(hubs) do if host.connected then table.insert(names, host.alias) end end
-		local key = table.concat(names, "\n")
-		if warned_hubs ~= key then
-			warned_hubs = key
-			vim.schedule(function()
-				notify("Multiple hubs connected: " .. table.concat(names, ", ") .. ". Showing the projects of "
-					.. names[1] .. ". Stop one of them.")
-			end)
-		end
-	end
-	return hubs[1]
+	return network and M.find(network.hub) or nil
 end
 
 -- The hub's project rows, whether they are only the last known ones, and the hub; nil without a hub.
@@ -632,8 +459,8 @@ function M.startable_project(id)
 	local hub = id and hub_host()
 	if not hub or not hub.connected or hub.projects_from ~= hub.connection then return id end
 	local project = M.project(id)
-	if not project then return nil, "Project " .. id .. " no longer exists" end
-	if project.error then return nil, "Project " .. id .. " is invalid on the hub" end
+	if not project then return nil, "The project no longer exists" end
+	if project.error then return nil, "Project " .. project.name .. " is invalid on the hub" end
 	if project.archived then return nil, "Project " .. project.name .. " is archived" end
 	return id
 end
@@ -664,7 +491,7 @@ end
 -- the hub did not answer. Returns the connection; closing it deliberately drops the callback.
 function M.hub_request(method, payload, callback)
 	local hub = hub_host()
-	if not hub then return callback(false, { message = "No hub connected. In :UbipiHosts, select the local host and choose Create a hub, or a paired host and choose Join hub." }) end
+	if not hub then return callback(false, { message = "The hub is unavailable. Check :UbipiHosts." }) end
 	if not hub.connected then
 		return callback(false, { message = "The hub " .. hub.alias .. " is not connected; projects can't be opened or changed." })
 	end
@@ -769,16 +596,11 @@ function M.list_async(callback)
 	end
 end
 function M.expected_identity(target)
-	local data, saved_identities = config()
-	local endpoint = { remote = target.service_remote, root = target.service_root }
-	local identity = saved_identities[target_key(endpoint)]
-	for _, saved in ipairs(data) do
-		if same_endpoint(saved, endpoint) and saved.host_id then
-			assert(not identity or identity == saved.host_id, "Endpoint has conflicting saved identities; confirm it in Hosts")
-			identity = saved.host_id
+	if target.service_remote and network then
+		for _, member in ipairs(network.registry.members) do
+			if member.remote == target.service_remote then return member.hostId end
 		end
 	end
-	return identity
 end
 function M.target(host)
 	return { service_root = host.root, service_remote = host.remote, expected_host = host.host_id }
@@ -834,7 +656,7 @@ end
 function M.open_project(id)
 	local project = M.project(id)
 	if not project then return nil, "The hub does not know this project" end
-	if project.error then return nil, "Project " .. id .. " can't be opened: " .. project.error end
+	if project.error then return nil, "Project " .. project.name .. " can't be opened: " .. project.error end
 	if project.archived then return nil, "Project " .. project.name .. " is archived; unarchive it first" end
 	local _, _, hub = M.projects()
 	local wanted, as_client = M.still_here(), mux.keep_client and mux.keep_client()
@@ -1055,7 +877,7 @@ function M.history_picker(identity, opts)
 		if #targets == 0 then notify("No connected hosts; connect/retry in Hosts."); return end
 		local rows, owners, pending = {}, {}, #targets
 		local label = all and "all connected hosts" or host_label(targets[1])
-		if project_id then label = label .. " · " .. (known_project and "project: " .. (known_project.name or project_id) or "no project") end
+		if project_id then label = label .. " · " .. (known_project and "project: " .. known_project.name or "no project") end
 		local function reopen(overrides)
 			local next_opts = vim.tbl_extend("force", opts, overrides or {}, { all_hosts = all })
 			M.history_picker(not all and targets[1].host_id or nil, next_opts)
@@ -1250,7 +1072,7 @@ local function pick_directory(host, project, connection, browse, done)
 	if #(project.repos or {}) == 0 then table.insert(choices, { label = "Project home directory (no repositories)", home = true }) end
 	if #choices == 0 then return browse() end
 	table.insert(choices, { label = "Another directory…", browse = true })
-	vim.ui.select(choices, { prompt = "Directory for " .. (project.name or project.id) .. " on " .. host.alias,
+	vim.ui.select(choices, { prompt = "Directory for " .. project.name .. " on " .. host.alias,
 		format_item = function(choice) return choice.label end }, function(choice)
 		if not choice then return end
 		if choice.browse then return browse() end
@@ -1262,7 +1084,7 @@ local function pick_directory(host, project, connection, browse, done)
 end
 function M.new_thread(project_id)
 	local project = M.project(project_id)
-	if project and project.error then return tell("Project " .. project.id .. " can't take new threads: " .. project.error) end
+	if project and project.error then return tell("Project " .. project.name .. " can't take new threads: " .. project.error) end
 	if project and project.archived then return tell("Project " .. project.name .. " is archived; unarchive it first") end
 	local wanted = M.still_here()
 	M.select_host(function(host)
@@ -1407,16 +1229,6 @@ function M.manage(entry, action, argument)
 	return true
 end
 
--- Pairing administration always goes to this machine's private Unix socket.
-local function local_peer_connection(callback)
-	local connection
-	connection = transport.open({}, function(record)
-		if record.type == "hello" then callback(connection)
-		elseif record.type == "disconnected" then
-			tell("Start the local server before managing pairing: " .. tostring(record.message))
-		end
-	end)
-end
 local function browser_request(host, method, payload, callback)
 	local connection
 	connection = transport.open(host, function(record)
@@ -1480,117 +1292,6 @@ local function browser_devices(host)
 		end)
 	end)
 end
-local function pairing(target)
-	require("ubipi.peer-pairing").open({
-		label = host_label(target), remote = target.remote, endpoint = peer_endpoint,
-		local_network = function()
-			local host = hosts["local"]
-			if not host or not host.connected then return end
-			local origin = host.hello.localOrigins and host.hello.localOrigins[1]
-			if origin then return { urls = { peer_endpoint(origin) } } end
-			return host.hello.network
-		end,
-		on_paired = function()
-			local host = hosts[target_key(target)]
-			if host then stop(host); host.retry_at = nil end
-			M.refresh()
-		end,
-	})
-end
-local function revoke_pairing(host, clear_identity, done)
-	local_peer_connection(function(connection)
-		connection.request("peer.trust.revoke", { endpoint = host.remote, confirmed = true, clearIdentity = clear_identity or nil }, function(ok, result)
-			connection.close()
-			if not ok then tell(result.message); return end
-			detach_frontend(host, "Host pairing revoked"); stop(host)
-			if done then done() else M.refresh(); tell("Pairing revoked on this machine.") end
-		end)
-	end)
-end
-local function save_target(target, previous, identity)
-	return update(function(data)
-		local entry, err
-		if previous then
-			entry, err = current_entry(data, previous, true)
-			if not entry then return nil, err end
-		else
-			entry = {}; table.insert(data, entry)
-		end
-		for _, other in ipairs(data) do
-			if other ~= entry and same_endpoint(other, target) then return nil, "Endpoint is already registered" end
-		end
-		if identity then
-			local saved, failure = save_identity(target, identity, true)
-			if not saved then return nil, failure end
-		end
-		if not previous or target.alias ~= previous.alias then entry.alias = target.alias end
-		entry.root, entry.remote = target.root, target.remote
-		return true
-	end)
-end
--- Confirm a same-user local service identity before saving its profile.
-local function confirm_target(target, previous)
-	local probe = vim.deepcopy(target); probe.host_id = nil
-	local connection
-	connection = transport.open(probe, function(record)
-		if record.type == "disconnected" then notify(record.message); return end
-		if record.type ~= "hello" then return end
-		connection.close()
-		local hello = record.result
-		local changed = previous and previous.host_id ~= hello.hostId
-		vim.ui.select({ "Save confirmed identity", "Cancel" }, { prompt = (changed and "REPLACEMENT service. Old pins remain separate. " or "") .. host_label(target) }, function(choice)
-			if choice ~= "Save confirmed identity" then return end
-			if save_target(target, previous, hello.hostId) then M.refresh() end
-		end)
-	end)
-end
-local function registry_change(action, remote, alias, prompt, done)
-	local host = hosts["local"]
-	if not host or not host.connected then return notify("Connect to the local server first") end
-	local connection = host.connection
-	connection.request("hub.status", {}, function(ok, status)
-		if not ok then return notify(status.message) end
-		if action == "recover" and not status.activation then return notify("No complete replica available") end
-		local payload = { action = action, remote = remote or status.self, alias = alias, confirmed = true,
-			revision = status.revision, activation = status.activation }
-		vim.ui.select({ "Confirm", "Cancel" }, { prompt = prompt }, function(choice)
-			if choice ~= "Confirm" then return end
-			connection.request("hub.change", payload, function(saved, reply)
-				if not saved then return notify(reply.message) end
-				M.refresh()
-				if done then done() end
-				tell(action == "transfer" and "Transfer committed. Keep both hosts online until the destination takes over." or "Hosts updated.")
-			end)
-		end)
-	end)
-end
-local function edit(previous)
-	local target = previous and vim.deepcopy(previous) or {}
-	if previous and previous.key == "local" then return confirm_target(target, previous) end
-	vim.ui.input({ prompt = "Host alias (optional): ", default = target.alias or "" }, function(alias)
-		if not alias or alias:find("%c") then return end
-		target.alias = vim.trim(alias)
-		vim.ui.select({ "HTTPS peer", "Local service profile" }, { prompt = "Transport" }, function(kind)
-			if not kind then return end
-			vim.ui.input({ prompt = kind == "HTTPS peer" and "HTTPS origin (https://hostname:port): " or "Absolute local service root: ", default = target.remote or target.root or "" }, function(endpoint)
-				if not endpoint or endpoint == "" then return end
-				if target.alias == "" then target.alias = endpoint end
-				if kind == "Local service profile" then
-					if endpoint:sub(1, 1) ~= "/" then notify("Local root must be absolute"); return end
-					target.root, target.remote, target.permissions = endpoint, nil, nil
-					confirm_target(target, previous)
-				else
-					local valid = pcall(peer_endpoint, endpoint)
-					if not valid then notify("Enter an HTTPS origin such as https://hostname:8443"); return end
-					local peer = { remote = endpoint, alias = target.alias }
-					if shared_registry() then
-						registry_change("add", endpoint, peer.alias, "Add " .. peer.alias .. " to the shared registry?")
-					elseif save_target(peer, previous) then M.refresh(); pairing(peer) end
-				end
-			end)
-		end)
-	end)
-end
 -- The host of the project's newest thread, else one its repositories name.
 local function preferred_host(project_id)
 	local newest, preferred
@@ -1625,14 +1326,14 @@ local function pick_host(callback, on_all, project_id)
 		local status = host.target.enabled == false and "disabled"
 			or host.connected and "connected" or host.connecting and "connecting" or "disconnected"
 		local label = host.alias
-		if host.connected and M.supports(host, "projects.hub") or not host.connected and host.projects then
+		if M.is_hub(host.host_id) then
 			label = "\27[1;36m" .. label .. " [Hub]\27[0m"
 		end
 		return label .. " [" .. status .. "]"
 	end }, function(host)
 		if not host then return end
 		if host.all then on_all(); return end
-		if host.add then edit(); return end
+		if host.add then M.picker(); return end
 		local saved, err = store.update("last-host", vim.empty_dict(), function(data) data.key = host.key; return true end)
 		if not saved then require("ubipi.logs").add("warn", tostring(err)) end
 		callback(host)
@@ -1711,128 +1412,25 @@ local function last_restart(host)
 		notify(restart_message(host, receipt))
 	end)
 end
-local function setup_hub(host)
-	vim.ui.input({ prompt = "This machine's reachable HTTPS address: ", default = host.target.shared and host.target.shared.remote or "https://" }, function(remote)
-		if not remote then return end
-		vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
-			if alias then registry_change("create", remote, alias, "Back up hosts.yaml and share this host list with paired machines?") end
-		end)
-	end)
-end
 function M.picker(on_attach)
-	pick_host(function(host)
-		local actions = { "Connect/retry", "Disconnect", "Restart server", "Last server restart", "Edit alias", "Forget" }
-		if host.remote then
-			vim.list_extend(actions, { "Pair host", "Pair browser", "Revoke pairing", "Reset peer identity" })
-		else vim.list_extend(actions, { "Edit / confirm identity", "Pair browser", "Manage paired browsers" }) end
-		local shared = shared_registry()
-		local target = host.target.shared or host.target
-		if shared then
-			if not target.hub then
-				if target.enabled ~= false and target.replicate ~= false then
-					table.insert(actions, "Set as hub")
-					if host.key == "local" then table.insert(actions, "Recover hub") end
-				end
-				table.insert(actions, target.replicate == false and "Enable replicas" or "Pause replicas")
-			end
-		elseif host.key == "local" then table.insert(actions, M.supports(host, "projects.hub") and "Share existing hub" or "Create a hub")
-		elseif host.remote then table.insert(actions, "Join hub") end
-		if on_attach then table.insert(actions, 1, "Attach current frontend") end
-		local selected = host.target
-		vim.ui.select(actions, { prompt = host.alias }, function(action)
-			if not action then return end
-			if action == "Create a hub" or action == "Share existing hub" then return setup_hub(host)
-			elseif action == "Join hub" then return registry_change("join", target.remote, nil, "Back up hosts.yaml and replace it with the registry from " .. host.alias .. "?")
-			elseif action == "Set as hub" then return registry_change("transfer", target.remote, nil, "Transfer projects, memory and coordinator histories to " .. host.alias .. "? Stop coordinators first. Workers stay on their hosts.")
-			elseif action == "Recover hub" then return registry_change("recover", target.remote, nil, "Recover from this replica? Changes the old hub had not synced are lost here. If the old hub returns, it backs up its project data and steps down.")
-			elseif action == "Enable replicas" or action == "Pause replicas" then return registry_change("replicate", target.remote, nil, action .. " on " .. host.alias .. "? Existing copies stay on disk.")
-			elseif shared and action == "Forget" then return registry_change("remove", target.remote, nil, "Remove " .. host.alias .. " from all hosts? Local files remain.")
-			elseif shared and (action == "Connect/retry" or action == "Disconnect") then
-				if action == "Connect/retry" and target.enabled ~= false then stop(host); host.retry_at, host.attempts = nil, 0; return M.refresh() end
-				if action == "Disconnect" and target.enabled == false then return end
-				return registry_change("enable", target.remote, nil, action .. " for " .. host.alias .. " on all hosts?")
-			elseif action == "Attach current frontend" then
-				with_connected_host(host, on_attach)
-			elseif action == "Connect/retry" then
-				if selected.implicit and selected.shared or update_entry(selected, function(entry)
-					if entry.enabled == false and selected.enabled ~= false then return nil, host_changed end
-					entry.enabled = true
-					return true
-				end) then
-					local current = hosts[host.key]
-					if current then stop(current); current.retry_at, current.attempts = nil, 0 end
-					M.refresh()
-				end
-			elseif action == "Disconnect" then
-				if update(function(data)
-					local entry, err = current_entry(data, selected, true)
-					if not entry then return nil, err end
-					entry.enabled = false
-					for _, target in ipairs(data) do
-						if selected.host_id and target.host_id == selected.host_id then target.enabled = false end
-					end
-					for _, source in pairs(hosts) do
-						if source.key ~= selected.key and selected.host_id and source.host_id == selected.host_id then
-							local current = current_entry(data, source.target, true)
-							if current then current.enabled = false end
-						end
-					end
-					return true
-				end) then
-					for _, source in pairs(hosts) do
-						if source == host or host.host_id and source.host_id == host.host_id then
-							detach_frontend(source, "Host explicitly disconnected"); stop(source)
-						end
-					end
-					M.refresh()
-				end
-			elseif action == "Restart server" then restart_server(host, false)
-			elseif action == "Last server restart" then last_restart(host)
-			elseif action == "Edit alias" then
-				vim.ui.input({ prompt = "Host alias: ", default = host.alias }, function(alias)
-					if not alias or vim.trim(alias) == "" or alias:find("%c") then return end
-					if shared then return registry_change("rename", target.remote, vim.trim(alias), "Rename " .. host.alias .. " on all hosts?") end
-					local target = selected.implicit and selected.shared or selected
-					if update_entry(target, function(entry) entry.alias = vim.trim(alias); return true end) then M.refresh() end
-				end)
-			elseif action == "Edit / confirm identity" then edit(selected)
-			elseif action == "Pair browser" then pair_browser(host)
-			elseif action == "Manage paired browsers" then browser_devices(host)
-			elseif action == "Pair host" then
-				if selected.unsaved then
-					if update_entry(selected, function() return true end) then M.refresh(); pairing(selected) end
-				else
-					local ok, data = pcall(config)
-					if not ok then notify(data); return end
-					local entry, err = current_entry(data, selected)
-					if not entry then notify(err)
-					elseif entry.enabled == false then notify("Enable this host with Connect/retry before pairing")
-					else pairing(entry) end
-				end
-			elseif action == "Revoke pairing" or action == "Reset peer identity" then
-				vim.ui.select({ action, "Cancel" }, { prompt = action .. " for " .. host_label(host)
-					.. "? The other host is not changed. Pair again to restore access." }, function(choice)
-					if choice == action then revoke_pairing(host, action == "Reset peer identity") end
-				end)
-			elseif action == "Forget" then
-				if host.key == "local" then notify("Default local source can be disconnected, not forgotten"); return end
-				vim.ui.select({ "Forget host", "Cancel" }, { prompt = "Disconnect and forget this host? Execution and organization are retained." }, function(choice)
-					if choice ~= "Forget host" then return end
-					local function forget()
-						if update(function(data)
-							for i, saved in ipairs(data) do if saved.key == host.key then table.remove(data, i); break end end
-							return true
-						end) then
-							forgotten_explicit[host.key] = true
-							detach_frontend(host, "Host explicitly forgotten"); stop(host)
-							M.refresh()
-						end
-					end
-					if host.remote then revoke_pairing(host, false, forget) else forget() end
-				end)
-			end
-		end)
-	end)
+	M.start()
+	require("ubipi.network-settings").open({
+		request = M.network_request, refresh = M.refresh, find = M.find, status = function() return network end,
+		local_host = function() return hosts["local"] end,
+		on_host = function(host)
+			local actions = { "Reconnect", "Restart server", "Last server restart" }
+			if host.key == "local" then vim.list_extend(actions, { "Pair browser", "Manage paired browsers" }) end
+			if on_attach then table.insert(actions, 1, "Attach current frontend") end
+			vim.ui.select(actions, { prompt = host.alias }, function(action)
+				if action == "Reconnect" then stop(host); host.retry_at = nil; M.refresh()
+				elseif action == "Restart server" then restart_server(host, false)
+				elseif action == "Last server restart" then last_restart(host)
+				elseif action == "Pair browser" then pair_browser(host)
+				elseif action == "Manage paired browsers" then browser_devices(host)
+				elseif action == "Attach current frontend" then with_connected_host(host, on_attach) end
+			end)
+		end,
+	})
 end
 vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
 	if timer then timer:stop(); timer:close(); timer = nil end

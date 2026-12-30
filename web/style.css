@@ -491,6 +491,33 @@ dialog p { font-size: 12px; margin-top: 10px; }
 .host-name, .host-message, .host-error { overflow-wrap: anywhere; min-width: 0; }
 .host-error { color: var(--danger); }
 
+/* Network settings */
+#hub-settings { margin: 8px 0; }
+#network-form, #network-pair-body { display: grid; gap: 12px; min-width: 0; }
+#network-form label, #network-pair-body label { margin: 4px 0; }
+#network-status:empty, #network-pair-status:empty, #network-pair-body p:empty { display: none; }
+#network-status { margin-bottom: 12px; }
+.network-metadata, .network-entry, .network-preview section { border-inline-start: 2px solid var(--border); padding-inline-start: 12px; }
+.network-entry { min-width: 0; margin: 10px 0; padding-block: 4px; border-width: 0 0 0 2px; overflow-wrap: anywhere; }
+.network-entry legend { color: var(--text); font-weight: 600; padding-inline: 2px 8px; }
+.network-entry:focus-within, .network-preview section:first-child { border-color: var(--accent); }
+.network-signal { color: var(--sky); }
+.network-warning { color: var(--yellow); overflow-wrap: anywhere; }
+.network-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.network-inputs, .network-preview { display: grid; gap: 4px 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); }
+.network-actions label.network-check { display: inline-flex; gap: 8px; min-height: 44px; align-items: center; }
+.network-check input { width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; accent-color: var(--accent); }
+#network-form pre { max-height: 28dvh; overflow: auto; border: 1px solid var(--border); padding: 8px; }
+#network-form textarea { max-height: 46dvh; }
+#network-pair-dialog { width: min(670px, calc(100% - 24px)); }
+#network-pair-body { overflow-wrap: anywhere; }
+#network-pair-body p { margin: 0; }
+#network-pair-body button { justify-self: start; }
+#network-pair-body [aria-invalid="true"] { border-color: var(--yellow); }
+.network-code { color: var(--accent); font-size: clamp(22px, 5vw, 34px); font-weight: 600; letter-spacing: .18em; }
+.network-preview h4 { margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
+.network-preview { gap: 12px; }
+
 /* History */
 #history-dialog { width: min(900px, calc(100% - 32px)); }
 #history-dialog .filters { padding: 0; }

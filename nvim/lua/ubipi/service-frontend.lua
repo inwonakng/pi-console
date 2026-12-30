@@ -719,7 +719,7 @@ local function thread_project_display()
 	local row = thread_row(host and host.rows, true)
 	if not row then return nil end
 	local project = hosts.project(row.projectId)
-	return project and { id = project.id, name = project.name or project.id, color = project.color, role = row.role } or { role = row.role }
+	return project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
 end
 local function notification_status()
 	return require("ubipi.service-hosts").notification_status(M.config.expected_host, thread_id)

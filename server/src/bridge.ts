@@ -20,7 +20,6 @@ async function main(): Promise<void> {
     else if (flag === "--remote") remote = value;
     else throw new Error("Unknown bridge option");
   }
-  if (remote && root) throw new Error("Remote attachment cannot use --root");
   const writer = new RecordWriter(process.stdout);
   writer.chunks = true;
   const abort = new AbortController();
@@ -102,7 +101,7 @@ async function main(): Promise<void> {
       },
       (error) => {
         if (!closed) output({ type: "response", id, success: false, error: { code: error.code ?? "disconnected", message: error.message,
-          ...(error.delivery === "not_sent" ? { delivery: "not_sent" } : {}) } });
+          ...(error.delivery === "not_sent" ? { delivery: "not_sent" } : {}), ...(error.current ? { current: error.current } : {}) } });
       });
     pending.add(request);
     void request.finally(() => pending.delete(request)).catch((error: Error) => shutdown(error));
@@ -116,13 +115,13 @@ async function main(): Promise<void> {
   })();
   try {
     const opened = remote
-      ? await LocalClient.openRemote(remote, event, abort.signal)
+      ? await LocalClient.openRemote(root ?? defaultRoot(), expectedHost ?? remote, event, abort.signal)
       : await LocalClient.open(root ?? defaultRoot(), event, abort.signal);
     client = opened.client;
     if (closed) { client.close(); return; }
     control = new BridgeControl(client, output, () => writer.queuedBytes);
     if (expectedHost && opened.hello.hostId !== expectedHost) {
-      throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching.");
+      throw new Error("Endpoint service identity changed; check Hosts before attaching.");
     }
     output({ type: "hello", result: { ...opened.hello, buildCommit: snapshotCommit(opened.hello.appRoot) } });
     ready = true;

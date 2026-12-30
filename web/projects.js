@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const projectPalette = [["Rosewater", "#f2d5cf"], ["Flamingo", "#eebebe"], ["Pink", "#f4b8e4"], ["Mauve", "#ca9ee6"],
   ["Maroon", "#ea999c"], ["Peach", "#ef9f76"], ["Yellow", "#e5c890"], ["Green", "#a6d189"], ["Teal", "#81c8be"],
   ["Sky", "#99d1db"], ["Sapphire", "#85c1dc"], ["Blue", "#8caaee"], ["Lavender", "#babbf1"]];
-export const projectName = project => project.name || project.id;
+export const projectName = project => project.name || "Unreadable project";
 // Problems the hub reports for a project, one text each.
 export const projectProblems = project => [...(project.error ? [project.error] : []),
   ...(project.hostErrors || []).map(({ hostAlias, error }) => `${hostAlias}: ${error}`),
@@ -17,8 +17,6 @@ export function projectMessageLabel(details) {
   return details.summary ? `Summary of your conversation in ${name}` : `Report from ${name} · ${details.outcome || "unknown outcome"}`;
 }
 
-// Mirror nvim/lua/ubipi/projects.lua slug.
-const proposedId = name => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 64).replace(/-+$/, "");
 const settingsOf = ({ name, color, merge, tools, repos }) => ({ name, color, merge, tools, repos });
 const toolList = text => text.split(/[,\s]+/).filter(Boolean);
 const element = (tag, className = "") => Object.assign(document.createElement(tag), { className });
@@ -178,36 +176,30 @@ export function setupProjects({ request, toast, hosts, directories, storage }) {
   }
 
   // `opening` tells one opening of the dialog from the next, so a late reply finds only its own.
-  let opening = 0, submitted, createHub, idEdited = false;
+  let opening = 0, submitted, createHub;
   function showCreate(hubId) {
     opening++;
     createHub = hubId;
     $("project-create-submit").disabled = false;
     $("project-create-form").reset();
-    idEdited = false;
     $("project-create-status").textContent = "";
     $("project-create-dialog").showModal();
   }
-  $("project-create-name").addEventListener("input", () => {
-    if (!idEdited) $("project-create-id").value = proposedId($("project-create-name").value);
-  });
-  $("project-create-id").addEventListener("input", () => { idEdited = $("project-create-id").value !== ""; });
   $("project-create-cancel").addEventListener("click", () => $("project-create-dialog").close());
   $("project-create-form").addEventListener("submit", async event => {
     event.preventDefault();
     if (submitted === opening) return;
     const mine = submitted = opening, current = () => opening === mine && $("project-create-dialog").open;
-    const name = $("project-create-name").value.trim(), projectId = $("project-create-id").value.trim();
+    const name = $("project-create-name").value.trim();
     const status = message => { if (current()) $("project-create-status").textContent = message; };
     $("project-create-submit").disabled = true;
     status("Creating…");
     try {
-      await request("project.edit", { action: "create", projectId, name }, createHub);
+      await request("project.edit", { action: "create", name }, createHub);
       if (current()) $("project-create-dialog").close();
       toast(`Project ${name} created. Add repositories in Project settings.`);
     } catch (error) {
-      const message = error.code === "resource_conflict" ? `The ID ${projectId} already exists. Choose another one.`
-        : error.delivery === "uncertain" ? "The connection was lost. Check whether the project appears before trying again." : error.message;
+      const message = error.delivery === "uncertain" ? "The connection was lost. Check whether the project appears before trying again." : error.message;
       status(message);
       if (!current()) toast(`Project ${name} was not created: ${message}`);
     } finally {
@@ -272,7 +264,7 @@ export function setupProjects({ request, toast, hosts, directories, storage }) {
     if (kept && !kept.sending && !kept.conflict) edit.status = "Restored your unsaved changes.";
     $("project-editor-title").textContent = edit.settings ? "Project settings" : "Project instructions";
     const hub = hosts().find(host => host.id === hubId);
-    $("project-editor-project").textContent = edit.label + " · " + edit.id + (hub ? " · Hub: " + hub.alias : "");
+    $("project-editor-project").textContent = edit.label + (hub ? " · Hub: " + hub.alias : "");
     $("project-editor-text-field").hidden = edit.settings;
     $("project-editor-text").value = edit.text;
     // Keeping the form itself preserves even incomplete or invalid checkout rows.

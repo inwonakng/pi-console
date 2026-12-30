@@ -4,6 +4,7 @@ import { renderMarkdown } from "./markdown.js";
 import { snapshotQuery, mergeSnapshot } from "./snapshot.js";
 import { exportDiagnostics, clearDiagnostics, recordDiagnostic } from "./diagnostics.js";
 import { setupNotifications } from "./notifications.js";
+import { setupHosts } from "./hosts.js";
 import { setupProjects, projectMessageLabel, projectName, projectProblems } from "./projects.js";
 import { buildHistoryTree, historyText, historyTitle, historyView, isTurn } from "./history-tree.js";
 
@@ -78,6 +79,7 @@ notifications.onThreadsChange(() => renderOverview());
 const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled thread";
 const threadKey = (hostId, threadId) => `${hostId}/${threadId}`;
 const threadRoute = (host, row) => `#threads/${host.hostId}/${row.id}`;
+let networkStatus;
 let hosts = [], threadViews = new Map(), activeKey = null, activeScreen = "overview", connecting = false;
 let updating = false;
 let controllerLabel = "webui";
@@ -185,11 +187,11 @@ function overviewHosts() {
 const lastKnown = host => hostOnline(host) ? host : cachedHost(host);
 const overviewRows = host => lastKnown(host)?.threads ?? [];
 const supports = (host, capability) => host.hello?.capabilities.includes(capability) === true;
-// The hosts that own projects, best first: a connected one, then by host ID like in Neovim. Offline, the cached copy still names it.
+// The registry identifies the hub even when its last project summaries are offline.
 function projectHubs() {
-  return overviewHosts().map(host => ({ host, hostId: lastKnown(host)?.hostId, online: hostOnline(host), projects: lastKnown(host)?.projects }))
-    .filter(hub => hub.projects)
-    .sort((a, b) => Number(b.online) - Number(a.online) || (a.hostId < b.hostId ? -1 : 1));
+  const host = hosts.find(candidate => candidate.hostId === networkStatus?.hub);
+  const projects = host && lastKnown(host)?.projects;
+  return projects ? [{ host, hostId: host.hostId, online: hostOnline(host), projects }] : [];
 }
 const findProject = id => id ? projectHubs()[0]?.projects.find(project => project.id === id) : undefined;
 // Projects of two hubs can have the same ID, so an action names the hub whose data was shown.
@@ -201,14 +203,14 @@ function hubChanged(hostId) {
 async function hubRequest(method, payload, hostId, timeout) {
   const hub = projectHubs()[0], changed = hubChanged(hostId);
   if (changed) throw new Error(changed);
-  if (!hub) throw new Error("No hub connected. Set one up in Settings > Hosts.");
+  if (!hub) throw new Error("The hub is unavailable. Check Settings > Hosts.");
   if (!hub.online) throw new Error(`The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`);
   return hub.host.client.request(method, payload, timeout);
 }
 // Why no thread can go to this project, by the last known projects.
 function projectProblem(id) {
   const project = findProject(id);
-  return !project ? `Project ${id} no longer exists` : project.error ? `Project ${id} is invalid on the hub`
+  return !project ? "The project no longer exists" : project.error ? `Project ${projectName(project)} is invalid on the hub`
     : project.archived ? `Project ${projectName(project)} is archived` : "";
 }
 // The project if new threads can start in it, else the reason. Without current rows from the hub it is kept.
@@ -619,14 +621,11 @@ function setSummaries(host, value) {
     return false;
   }
   host.threads = value.threads;
-  if (supports(host, "hub.registry")) {
-    host.hello.capabilities = host.hello.capabilities.filter(c => c !== "projects.hub");
-    if (Array.isArray(value.projects)) host.hello.capabilities.push("projects.hub");
-    if (host.key === "local" && value.registryGeneration !== undefined) {
-      if (host.generation !== undefined && host.generation !== value.registryGeneration) setTimeout(() => perform(connectAll), 1000);
-      host.generation = value.registryGeneration;
-      $("manage-hub").textContent = host.generation ? "Manage hub and hosts" : "Set up hub";
-    }
+  host.hello.capabilities = host.hello.capabilities.filter(c => c !== "projects.hub");
+  if (Array.isArray(value.projects)) host.hello.capabilities.push("projects.hub");
+  if (host.key === "local" && value.registryGeneration !== host.generation) {
+    host.generation = value.registryGeneration;
+    void checkNetwork();
   }
   host.projects = supports(host, "projects.hub") ? projectRows(value.projects) : undefined;
   cacheSummaries(host);
@@ -667,7 +666,7 @@ function connectHost(host, automatic = false) {
     try {
       const hello = await next.connect(host.stream, host.hostId);
       if (!current()) { next.close(undefined, "host_setup_failed"); return; }
-      // Remember identity for this page even when the registry has no saved pin.
+      // Remember the serving identity returned by the service.
       host.hostId = hello.hostId;
       host.hello = hello;
       const summaries = await next.request("threads.subscribe");
@@ -692,63 +691,29 @@ function connectHost(host, automatic = false) {
   })();
   return host.connectPromise;
 }
-async function manageHub() {
-  const local = hosts.find(h => h.key === "local" && hostOnline(h));
-  if (!local) throw new Error("Connect to the local server first.");
-  const panel = $("hub-settings"), status = await local.client.request("hub.status", {});
-  const registry = status.registry, hub = registry?.members.find(m => m.hub);
-  panel.replaceChildren();
-  panel.hidden = false;
-  $("manage-hub").setAttribute("aria-expanded", "true");
-  const change = async (action, remote, question, alias) => {
-    if (!remote || !confirm(question)) return;
-    await local.client.request("hub.change", { action, remote, alias, confirmed: true, revision: status.revision, activation: status.activation }, 130000);
-    toast(action === "transfer" ? "Transfer committed. Keep both hosts online until the destination takes over." : "Hosts updated.");
-    await manageHub();
-  };
-  const add = (parent, label, fn) => parent.append(button(label, () => perform(fn), false, "button quiet"));
-  const enter = action => {
-    const remote = prompt(action === "create" ? "This machine's reachable HTTPS address" : "Host HTTPS address", "https://");
-    if (!remote) return;
-    const alias = prompt("Host alias");
-    if (alias) return change(action, remote, action === "create" ? "Create the shared registry here? Back up hosts.yaml and share its host list with paired members." : "Add " + alias + " to the shared registry?", alias);
-  };
-  if (!registry) {
-    panel.append(text("p", "Set up the hub first. To join, register both endpoints and pair the machines in :UbipiHosts.", "muted"));
-    add(panel, status.active ? "Share existing hub" : "Create a hub", () => enter("create"));
-    if (!status.active) for (const host of status.candidates.filter(m => m.remote)) {
-      add(panel, "Join " + (host.alias || host.remote), () => change("join", host.remote, "Back up local hosts.yaml and replace it with the registry from " + host.remote + "?"));
-    }
-    return;
-  }
-  panel.append(text("p", "Hub: " + hub.alias + " · Revision " + registry.generation, "muted"));
-  if (status.issue) panel.append(text("p", status.issue, "host-error"));
-  for (const m of registry.members) {
-    const row = text("div", "", "host-state"), actions = text("div", "", "host-actions");
-    row.append(text("strong", m.alias + " · " + m.remote, "host-name"), actions);
-    const offer = (label, action, question) => add(actions, label, () => change(action, m.remote, question));
-    add(actions, "Rename", () => {
-      const alias = prompt("Host alias", m.alias);
-      if (alias && alias !== m.alias) return change("rename", m.remote, "Rename this host on all machines?", alias);
-    });
-    if (!m.hub) {
-      if (m.enabled !== false && m.replicate !== false) {
-        offer("Set as hub", "transfer", "Transfer projects, memory and coordinator histories from " + hub.alias + " to " + m.alias + "? Stop coordinators first. Worker threads stay on their hosts.");
-        if (status.activation && m.remote === status.self && status.issue) offer("Recover hub", "recover", "Recover from this replica? Changes the old hub had not synced are lost here. If the old hub returns, it backs up its project data and steps down.");
-      }
-      offer(m.replicate === false ? "Enable replicas" : "Pause replicas", "replicate", "Change coordinator backup replication for " + m.alias + "? Existing copies stay on disk.");
-      offer(m.enabled === false ? "Enable" : "Disable", "enable", "Change connectivity for " + m.alias + " across the registry?");
-      offer("Remove", "remove", "Remove " + m.alias + " from the shared registry? Local files will remain.");
-    }
-    panel.append(row);
-  }
-  add(panel, "Add host", () => enter("add"));
+const servingHost = () => hosts.find(host => host.key === "local" && hostOnline(host));
+let checkingNetwork = false;
+async function checkNetwork() {
+  const service = servingHost();
+  if (!service || connecting || checkingNetwork || !canRecover()) return;
+  checkingNetwork = true;
+  try {
+    const fresh = await service.client.request("hub.status");
+    if (service !== servingHost()) return;
+    const prior = networkStatus;
+    networkStatus = fresh;
+    if (fresh.revision !== prior?.revision || fresh.hub !== prior?.hub || fresh.active !== prior?.active) await connectAll();
+  } catch { /* Recovery reconnects the serving host independently. */ }
+  finally { checkingNetwork = false; }
 }
-$("manage-hub").onclick = () => {
-  if ($("hub-settings").hidden) return perform(manageHub);
-  $("hub-settings").hidden = true;
-  $("manage-hub").setAttribute("aria-expanded", "false");
-};
+setupHosts({ local: servingHost, refresh: connectAll, online: canRecover,
+  getProjects: () => projectHubs()[0]?.projects ?? [],
+  storage(id, projectId) {
+    const host = hosts.find(host => host.hostId === id && hostOnline(host));
+    return host?.client.request("project.storage", { projectId, serviceEpoch: host.hello.serviceEpoch }, 130000);
+  },
+});
+setInterval(checkNetwork, 3000);
 
 async function connectAll() {
   if (connecting) return;
@@ -793,7 +758,9 @@ async function connectAll() {
         if (registered(host) && host.client === connection && !connection.closed) setSummaries(host, value);
       } else await connectHost(host);
     }));
-  } finally { connecting = false; $("connect").disabled = false; renderOverview(); }
+    const service = servingHost();
+    if (service) networkStatus = await service.client.request("hub.status");
+  } finally { connecting = false; $("connect").disabled = false; renderOverview(); route(); }
 }
 function restartMessage(receipt) {
   if (!receipt) return "No saved server restart outcome.";
@@ -981,7 +948,7 @@ function fillProjectOptions(select, value, current) {
   for (const id of new Set([value, current].filter(Boolean))) {
     if (usable.some(project => project.id === id)) continue;
     const project = findProject(id);
-    choices.push(new Option(project ? `${projectName(project)} (${project.error ? "invalid" : "archived"})` : `${id} (unknown project)`, id));
+    choices.push(new Option(project ? `${projectName(project)} (${project.error ? "invalid" : "archived"})` : "Unknown project", id));
   }
   if (select.length !== choices.length || choices.some((option, index) => option.value !== select.options[index].value || option.text !== select.options[index].text)) {
     select.replaceChildren(...choices);
@@ -1006,13 +973,11 @@ function overviewSections() {
   }).filter(({ project, entries }) => !project?.archived || entries.some(({ host, row }) => hostOnline(host) && row.live));
 }
 function renderHubStatus() {
-  const hubs = projectHubs(), [hub] = hubs;
+  const [hub] = projectHubs();
   // A first connection attempt in progress is not reported as offline.
   const starting = hub && navigator.onLine !== false && hub.host.connecting && !hub.host.recovery.attempt;
   const offline = Boolean(hub && !hub.online && !starting);
-  const online = hubs.filter(item => item.online);
-  const message = offline ? `The hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.`
-    : online.length > 1 ? `Multiple hubs connected: ${online.map(item => item.host.alias).join(", ")}. Showing the projects of ${online[0].host.alias}. Stop one of them.` : "";
+  const message = offline ? `The hub ${hub.host.alias} is offline. Its last known projects are shown; they can't be opened or changed.` : "";
   if ($("hub-status").textContent !== message) $("hub-status").textContent = message;
   return { hub, offline };
 }
@@ -1048,7 +1013,7 @@ function renderProjectNotes(project, starts, hub) {
 }
 function renderArchivedProjects(query, hub) {
   const archived = (hub?.projects ?? []).filter(project => project.archived
-    && `${projectName(project)} ${project.id}`.toLowerCase().includes(query));
+    && projectName(project).toLowerCase().includes(query));
   if (!archived.length) return [];
   const node = text("details", "", "archived-projects"), summary = text("summary", `Archived projects (${archived.length})`);
   node.open = showArchived;
@@ -1090,7 +1055,7 @@ function renderOverview() {
     const heading = text("div", "", "host-heading");
     const status = text("span", state, "status");
     status.dataset.state = state;
-    const isHub = hostOnline(host) ? supports(host, "projects.hub") : Boolean(cachedHost(host)?.projects);
+    const isHub = host.hostId === networkStatus?.hub;
     heading.append(isHub ? text("strong", host.alias + " [Hub]", "host-name host-hub") : text("span", host.alias, "host-name"), status);
     node.append(heading);
     const actions = text("div", "", "host-actions");
@@ -1117,7 +1082,7 @@ function renderOverview() {
     const matching = entries.filter(({ host, row, key }) => (!filter || host.key === filter)
       && matchesThread(host, row, query, name) && !pendingStops.get(key)?.message);
     const starts = (project?.starts || []).filter(start => (!filter || start.hostId === filterHost) && matches(start.name, start.hostAlias, name));
-    if (!matching.length && !starts.length && !matches(name, id)) return null;
+    if (!matching.length && !starts.length && !matches(name)) return null;
     count += matching.length;
     return renderSection(section, index, matching, starts, hub, offline);
   }).filter(Boolean);
@@ -1202,7 +1167,7 @@ async function openProject(id, hubId) {
   const [hub] = projectHubs(), project = findProject(id), changed = hubChanged(hubId);
   if (changed) throw new Error(changed);
   if (!project) throw new Error("The hub does not know this project.");
-  if (project.error) throw new Error(`Project ${id} can't be opened: ${project.error}`);
+  if (project.error) throw new Error(`Project ${projectName(project)} can't be opened: ${project.error}`);
   if (project.archived) throw new Error(`Project ${projectName(project)} is archived; unarchive it first.`);
   const wanted = stillHere(), wasLive = Boolean(coordinatorRow(project)?.live);
   openingProject = id;
@@ -1417,7 +1382,7 @@ function showProjectActions(id) {
   $("project-actions-name").textContent = name;
   $("project-actions-status").textContent = !project ? "" : !online ? `The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
     : project.error ? `Invalid on the hub; repair its files there: ${project.error}`
-    : [`ID ${id}`, project.archived ? "archived" : "", ...(project.repos || []).map(repo => repo.remote)].filter(Boolean).join(" · ");
+    : [project.archived ? "archived" : "", ...(project.repos || []).map(repo => repo.remote)].filter(Boolean).join(" · ");
   $("project-actions-buttons").replaceChildren(...choices);
   dialog.showModal();
 }
@@ -1801,7 +1766,7 @@ function threadProjectIssue(host, row) {
   return row.role === "coordinator" ? "A project's coordinator can't be moved to another project."
     : row.check ? "A check stays in its project."
     : !supports(host, "projects") ? `${host.alias} does not support projects. Update it first.`
-    : !projectHubs().length ? "No hub connected. Set one up in Settings > Hosts." : "";
+    : !projectHubs().length ? "The hub is unavailable. Check Settings > Hosts." : "";
 }
 async function organizeThread(host, id, change) {
   if (!hostOnline(host)) throw new Error("Host offline. Reconnect before changing this thread.");

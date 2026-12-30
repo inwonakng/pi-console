@@ -1399,9 +1399,9 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     assertWorkspaceAvailable(record);
     if (record.kind !== "task" || isWorkspaceFinalized(record) || record.integrationCommit) throw new Error(`Workspace ${id} already has an integration; finish that instead of publishing.`);
     const root = record.destinationRoot;
-    const publishers = listWorkspaces().filter((item) => item.kind === "task" && item.threadBranch && sameSessionFile(item.sourceSessionFile, record.sourceSessionFile));
-    const here = publishers.filter((item) => item.destinationRoot === root)
+    const publishers = listWorkspaces().filter((item) => item.kind === "task" && item.threadBranch && sameSessionFile(item.sourceSessionFile, record.sourceSessionFile))
       .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt));
+    const here = publishers.filter((item) => item.destinationRoot === root);
     const accepted = threadRemote(root, thread.repos, here[0]?.threadBranch!.remote);
     // The same Git remote can point to another repository now. Its branch is a different one, also where only the host differs.
     const sameNow = ({ at }: ThreadBranch): boolean => at === accepted.at;
@@ -1410,8 +1410,11 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     if (own && !sameNow(own)) throw new Error(`This workspace published ${own.ref} to ${own.at}, but the Git remote ${accepted.remote} now points to ${accepted.at}. Point it back to continue, or integrate this workspace and publish from a new one. Nothing was pushed.`);
     const earlier = here.filter(({ threadBranch }) => sameNow(threadBranch!));
     const last = earlier[0]?.threadBranch;
+    // The thread or its project can have another name by now. The recorded one also finds a branch that was published from
+    // another checkout, or before the Git remote was changed, so that it is refused below instead of doubled.
+    const recorded = last ?? publishers.find(({ threadBranch }) => sameNow(threadBranch!))?.threadBranch ?? here[0]?.threadBranch;
     // Only the position on the remote carries over. What became of the work is each workspace's own.
-    const branch: ThreadBranch = { ...accepted, ref: last?.ref ?? threadBranchRef(thread), updatedAt: last?.updatedAt ?? "",
+    const branch: ThreadBranch = { ...accepted, ref: recorded?.ref ?? threadBranchRef(thread), updatedAt: last?.updatedAt ?? "",
       ...(last?.published ? { published: last.published } : {}), ...(last?.attempts ? { attempts: last.attempts } : {}) };
     const { remote, ref } = branch;
     const save = () => {

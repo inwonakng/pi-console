@@ -190,7 +190,7 @@ function M.new()
 				if reveal and entry.id == reveal.id then collapsed[section.id] = false end
 				entry.check_waiting = waiting[entry.thread_id or ""]
 			end
-			if #entries_shown > 0 or #starts > 0 or matches(section.name, section.id) then
+			if #entries_shown > 0 or #starts > 0 or matches(section.name) then
 				local color = project and project.color
 				local node = {
 					kind = "project", key = "project:" .. section.id, id = section.id, section = section.id, name = section.name,

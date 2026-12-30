@@ -13,7 +13,7 @@ export type CommandErrorCode = "invalid_command" | "stale_epoch" | "stale_runtim
   | "attachment_closed" | "control_required" | "control_revoked" | "control_claimed"
   | "interaction_resolved" | "command_conflict" | "command_limit" | "queue_conflict" | "queue_limit" | "reservation_expired"
   | "thread_busy" | "unsupported_command" | "storage_pressure" | "peer_revoked" | "permission_denied"
-  | "resource_denied" | "resource_conflict" | "resource_limit" | "resource_unavailable";
+  | "resource_denied" | "resource_conflict" | "resource_limit" | "resource_unavailable" | "hosts_conflict";
 export class CommandError extends Error {
   constructor(readonly code: CommandErrorCode, message: string, readonly delivery?: "not_sent") { super(message); }
 }

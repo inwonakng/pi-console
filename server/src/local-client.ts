@@ -5,8 +5,7 @@ import { WebSocket, createWebSocketStream } from "ws";
 
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { defaultRoot, endpoint } from "./service-paths.js";
-import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { endpoint } from "./service-paths.js";
 import { outboundPeer, peerConnection } from "./peer-trust.js";
 import { MAX_RESPONSE, PROTOCOL, records, RecordWriter, TransportChunks } from "./local-protocol.js";
 import { performance } from "node:perf_hooks";
@@ -51,17 +50,17 @@ export class LocalClient {
     } catch (error) { socket.destroy(); throw error; }
     finally { clearTimeout(deadline); }
   }
-  static async openRemote(endpoint: string,
+  /** Dial a member of the network that `root` belongs to, by host ID or address. */
+  static async openRemote(root: string, target: string,
     event: (record: Record<string, unknown>) => void = () => undefined,
-    signal?: AbortSignal, sourceRoot = defaultRoot()): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
-    const origin = peerEndpoint(endpoint);
-    const { identity, peer, current } = outboundPeer(sourceRoot, origin);
+    signal?: AbortSignal, address?: string): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
+    const { identity, peer, current } = outboundPeer(root, target, address), origin = peer.endpoint;
     const url = new URL("/v1/stream", origin); url.protocol = "wss:";
     signal?.throwIfAborted();
     const ws = new WebSocket(url, {
       followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: true, maxPayload: MAX_RESPONSE,
       allowSynchronousEvents: false, createConnection: peerConnection(origin, identity, (fingerprint) => {
-        if (fingerprint !== peer.fingerprint || !current()) throw new Error("Peer TLS identity changed or pairing was revoked; verify in :UbipiHosts");
+        if (fingerprint !== peer.fingerprint || !current()) throw new Error("The host at this address has another identity than the network expects");
       }) });
     ws.on("error", () => undefined);
     const abort = () => ws.terminate();
@@ -127,7 +126,7 @@ export class LocalClient {
   close(): void { this.disconnected = true; this.socket.destroy(); }
   private checkTrust(): boolean {
     if (!this.current || this.current()) return true;
-    this.failed(Object.assign(new Error("Peer pairing was revoked or is no longer valid"), { code: "peer_revoked" }));
+    this.failed(Object.assign(new Error("The host is no longer an enabled member of the network"), { code: "peer_revoked" }));
     return false;
   }
   private async read(): Promise<void> {

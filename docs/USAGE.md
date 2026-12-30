@@ -24,7 +24,7 @@ The first prompt creates a thread; an unused frontend creates none.
 It does not start a replacement owner when the target is unavailable.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:UbipiHosts` / `<leader>uh` manages local profiles and paired HTTPS hosts.
+by the service. `:UbipiHosts` / `<leader>uh` manages the local service's network.
 Select a host, then "Attach current frontend" to switch this thread frontend to it.
 `:UbipiCd` / `<leader>uD` chooses a directory on that host. These selections leave existing
 threads running. After [pairing](#pair-hosts), explicit remote launches accept
@@ -297,46 +297,27 @@ instructions, repositories, settings and a memory that its threads share.
   shell or web tools.
 - The **hub** is the one host that stores the projects and runs their coordinators.
 
-Projects are optional. If you haven't set up a hub, threads are listed under `No project`.
+Projects are optional. Each service starts as the hub of its own network, so projects work
+before you add any other machines.
 [PROJECTS.md](PROJECTS.md) explains the design, and the
 [service reference](../server/README.md#projects) has the files, limits and exact rules.
 For the browser, see the [web UI](../web/README.md#behavior).
 
-### Set up the hub
-
-Choose one machine that is usually on. In `:UbipiHosts` on that machine, select the built-in
-local host and choose **Create a hub**, then enter the HTTPS address the other machines use to
-reach it. A machine that was already a hub shows **Share existing hub** instead.
-
-On each other machine, [pair](#pair-hosts) with the hub, select it in `:UbipiHosts` and choose
-**Join hub**. The hub's host list must already contain that machine. Joining replaces the
-local `hosts.yaml` and keeps the old one next to it as `hosts.yaml.before-sync-*`. In the browser,
-use **Settings > Hosts > Set up hub**.
-
-From then on the hub owns `hosts.yaml` and every member keeps an identical copy. Add, rename,
-disable or remove hosts from any frontend. Changes need the hub online; hosts that are
-offline catch up later. Don't edit the file by hand: syncing stops until the original is restored.
-Pairing and identity pins stay on each machine, so pair every machine with every other one.
-
-Members also keep a copy of projects, memory and coordinator histories. Worker
-threads and repositories are not copied. Choose **Pause replicas** to stop copying coordinator
-histories and pending hub work to a host. Project settings and memory still go to hosts that run threads.
-
 ### Move or recover the hub
 
-Stop the coordinators, then select another host and choose **Set as hub**. Both machines must be
-online, and the new hub must be paired with every enabled host. Worker threads stay where they are.
-The transfer is refused if the new hub has projects of its own.
+In **Hosts**, use **Set as hub** on another enabled host with replication on. Stop the
+coordinators first and keep both machines online until the new hub takes over. Worker
+threads and repositories stay on their original machines.
 
-If the hub is lost, choose **Recover hub** on the local host of a machine with a copy. Changes the old hub
-had not synced are missing there. The other members follow the new hub. If the old
-one returns, it saves its project files and coordinator histories in `hub-backup-*` in its service
-directory, then steps down. Recover on only one machine.
+If the hub is lost, open Hosts on a member with a complete copy and use **Recover hub from
+local replica**. Changes the old hub had not synced are missing from that copy. If the old
+hub returns, it backs up its data and steps down. Recover on only one machine.
 
 ### Create a project
 
-Press `<leader>pn` in the overview and enter a name and an ID. The ID is used in file and
-branch names and can't be changed later. Then press `<leader>pe` to edit the name, color, integration,
+Press `<leader>pn` in the overview and enter a name. Each project needs its own name,
+also among archived ones; upper and lower case count as the same. You can change the name
+later. Then press `<leader>pe` to edit the name, color, integration,
 tools and repositories. Press Enter on a field to change it. Choose **Add remote URL** or
 **Read origin from local checkout**. The latter reads the Git remote on the selected host.
 Project threads use private checkouts.
@@ -440,7 +421,8 @@ When another host needs unfinished work, a thread can push its active workspace 
 of its own, `ubipi/<project>/<thread-name>-<short-id>`. Ask for it, or let the agent use
 `workspace action=publish`. This integrates nothing and leaves your checkout alone. The
 remote must belong to one of the project's repositories, and a branch that someone else
-changed is not overwritten.
+changed is not overwritten. The branch keeps its name if you rename the project or the thread
+later.
 
 - **Your uncommitted edits** are not published. Where the thread changed the same lines,
   nothing is pushed and the conflict is reported. One case can't be told apart: if the thread
@@ -553,49 +535,46 @@ time, detach and reattach existing tmux clients. Graphics need the
 
 ## Configuration
 
-Hosts are saved in `${XDG_CONFIG_HOME:-~/.config}/ubipi/hosts.yaml`. Before you
-[set up a hub](#set-up-the-hub), each machine has its own file. Add hosts in it
-or use `:UbipiHosts`. Changes are picked up automatically. Afterwards the hub manages the
-file, and entries can only use `remote`:
+Use `:UbipiHosts` in Neovim or **Settings > Hosts > Network settings** in the browser.
+Edit aliases, reachable HTTPS addresses, connectivity and replication together, then save.
+A waiting entry is a name and address, not a member; use **Pair this address** to add it.
+Removing a member ends its access and leaves its local files intact. To rejoin with a
+replaced identity, remove the old member and pair again. Revoke browsers separately.
 
-```yaml
-- alias: workstation
-  remote: https://workstation:8443
-```
+**Edit as YAML** opens a draft. In Neovim, press Enter on a setting to edit it, use `:w` to
+save through the hub, and `:HostsForm` to return from YAML. Invalid or stale drafts remain
+unsaved, with the current hub version available for comparison. Moving `hub: true` in the
+text does not transfer the hub; use **Set as hub**.
 
-Use `remote` for an HTTPS origin or `root` for an absolute local service directory.
-`alias` defaults to the endpoint. `enabled: false` suspends remote access in both
-directions on this machine, without deleting its pairing. An entry without an endpoint
-configures the built-in local source. Duplicate endpoints and remote identities are rejected.
-
-**Pair only machines you trust to run commands as your user.** Enabled, paired hosts
-can control threads and projects, run remote Bash and approve browsers. Existing
-`permissions` blocks are ignored. Disconnect to suspend access or revoke pairing
-to remove trust. Revoke previously approved browsers separately.
+The default service projects its configuration at `${XDG_CONFIG_HOME:-~/.config}/ubipi/hosts.yaml`
+when it has another member or a waiting entry. You can edit that file directly; keep the first
+line so the service knows which version you edited. If it cannot apply the edit, Hosts shows
+its reason and offers retry or discard. Trusted connections keep using the service's last
+accepted configuration. A separate `--root` profile has its own network of one and cannot merge.
 
 ### Pair hosts
 
-Start both servers. In `:UbipiHosts`, add the other machine as an
-**HTTPS peer** on each machine (or select an existing entry and choose **Pair host**).
-In the pairing float, press `r` (**Receive pairing**) on one machine, then `s` (**Start pairing**)
-on the other. Compare the codes aloud or through another channel you trust. On each machine,
-press `gY` and enter the code shown on the other machine. If the codes differ, press `q` or
-`Esc` to cancel. Attempts expire after two minutes.
-Each machine can then connect to the other, subject to the other machine's permissions.
+Use **Receive pairing** on the machine to add and **Add host** on the initiating machine.
+Either machine may be a member of an existing network. If prompted, save an HTTPS address
+that the other network can reach. Enter the receiving machine's address on the initiating
+side. Compare the eight-digit codes through a channel you trust. Verify the presented
+address and claimed details, then confirm **Codes match** on both machines only if the
+codes are identical. Pairing attempts expire after two minutes.
 
-**Revoke pairing** ends incoming and outgoing trust on this machine and keeps the
-registered entry. **Forget** also removes the entry. Neither changes the other
-machine. If you intentionally replaced a peer's certificate, revoke it before pairing
-again. If its service ID also changed, use **Reset peer identity** before pairing.
-Legacy `http://` entries keep their host and port and are always dialed over TLS.
-Old service ID pins are still checked. Upgrade and restart both servers before pairing;
-there is no plaintext fallback.
+Pairing previews both networks, including projects and waiting entries. Choose which of their
+current hubs will stay, resolve name clashes, then confirm the merge. Stop running coordinators
+on the hub that will step down. Both hubs must be online; other members can learn the new
+network from their old hub when they reconnect. All members of the merged network can control
+each other and run commands as the service user. A shared permanent project ID keeps the
+staying hub's copy and backs up the other copy.
 
-For headless hosts, register the entries in YAML and run `ubipi server receive-pair
---peer https://OTHER:8443` on one machine and `ubipi server pair --peer https://OTHER:8443`
-on the other. Compare and type the displayed
-code on both terminals. `server peer-status`, `revoke-peer`, and `reset-peer` take the same
-`--peer` option.
+To add only one machine, use **Leave network** on that machine first. A hub with other members
+must transfer its role before leaving. Threads and workspaces stay; copied projects become inactive
+and remain on disk. If the old hub is unreachable, remove the departed machine there later.
+Hosts also shows unfinished merges and their available recovery actions.
+
+For headless machines, use `ubipi server receive-pair` on the receiving machine and
+`ubipi server pair --peer https://HOST:8443` on the initiating machine.
 
 ### Run Bash on a paired host
 
@@ -610,7 +589,7 @@ foreground commands and leave out local sandbox options and `background`. The ti
 defaults to 60 seconds (0.01–300 seconds); combined output is capped at 48 KiB or 2,000
 lines. The transcript labels the target host, including in folded activity.
 
-Interrupting the call, losing the service connection, or unpairing stops the
+Interrupting the call, losing the service connection, or removal stops the
 managed process group. Side effects already made are not undone. If a result is
 unconfirmed, check the destination before trying again.
 

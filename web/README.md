@@ -37,7 +37,7 @@ provide authorization. Keep mutual TLS peer connections on the service's own por
 ## Pair a browser or Home Screen app
 
 Open the HTTPS address and select **Get pairing code**. In `:UbipiHosts` on the
-server or a paired host, select the serving host and choose **Pair browser**. Enter the
+server serving the page, choose **Host actions > Pair browser** under that machine. Enter the
 four-digit code, name the device, verify the HTTPS address shown in the confirmation, then
 approve. The browser finishes automatically. The code expires after five minutes
 and can be used once. Five incorrect codes pause lookups for five minutes.
@@ -49,7 +49,7 @@ app again from the new HTTPS address.
 
 Only approve a browser or app you control. It gets owner access to the serving
 service, including thread control that can run code as the service user. Its
-registered remote connections use the serving machine's existing peer trust. Host-to-host TLS pairing does not
+remote connections use the serving machine's current network membership. Host-to-host TLS pairing does not
 approve a browser.
 
 Pairing survives service and browser restarts. It applies to the exact HTTPS
@@ -71,12 +71,11 @@ Browser data routes (`/v1/hosts`, `/v1/push/*`) and same-origin browser WebSocke
 HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
 (mode 0600) stores device names, origins, expirations and credential digests in
 the service profile. Device listing and revocation require private local IPC.
-An enabled, paired host can approve a browser directly. Registered relays only
-target enabled entries in the serving machine's `hosts.yaml`. Remote upstream connections use the serving host's
-pairing. Manage registrations in `:UbipiHosts`.
+Approve browsers on the serving machine. Browser relays only target enabled members in its
+service registry. Browser relay paths use host IDs.
 Service stop remains local-IPC-only.
 
-`client.js` uses the existing protocol-1 LF-delimited JSON records, including
+`client.js` uses the existing protocol-2 LF-delimited JSON records, including
 binary WebSocket frames. The browser validates the server's `hello` response.
 Thread operations use the existing service protocol. Thread links use
 `/#threads/<host-id>/<thread-id>` so asset serving needs no deep-route fallback.
@@ -84,6 +83,11 @@ Thread operations use the existing service protocol. Thread links use
 ## Behavior
 
 The Settings popup contains Hosts, device notifications, and diagnostics.
+Open **Network settings** to edit hosts as a form or YAML, add a waiting address, or pair and
+merge with another network. Use **Receive pairing** in the browser served by the machine you want
+to add. A brand-new machine is already its own hub. See [Pair hosts](../docs/USAGE.md#pair-hosts)
+for the merge and Leave workflow.
+
 Update & Restart checks all enabled hosts and asks once before installing and
 restarting only those that need an update. Keep the page open until it finishes.
 The server serving the page restarts last. Save drafts before reloading to use
@@ -105,11 +109,11 @@ The permanent Overview tab shows open and pinned threads of the serving host and
 registered hosts by [project](../docs/PROJECTS.md), with search and host filtering.
 Threads without a project come last, under **No project**. Project names, problems and
 waiting or failed thread starts come from the hub, which need not be the host serving the page. Order and
-collapse state are kept in this browser by project ID. Stopped threads are available
+collapse state are kept in this browser and survive renaming a project. Stopped threads are available
 only in History; resuming one requires an explicit action and confirmation.
 Archived entries are read-only in this picker.
 
-The folder button beside the host filter creates a project. Tap a project to open its
+The folder button beside the host filter creates a project; it only needs a name that no other project has. Tap a project to open its
 coordinator, which the hub creates or resumes if needed; the arrow beside it collapses
 the project. Its **...** menu starts a thread by hand, edits instructions and settings,
 moves the project in the list, and archives it. Archived projects are at the end of the

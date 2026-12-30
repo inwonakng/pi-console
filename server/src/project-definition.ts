@@ -12,16 +12,16 @@ export type ProjectSettings = {
 };
 export type ProjectDefinition = ProjectSettings & { archived?: true };
 export type ProjectEdit =
-  | { action: "create"; projectId: string; name: string; instructions?: string } & Partial<Omit<ProjectSettings, "name">>
+  | { action: "create"; name: string; instructions?: string } & Partial<Omit<ProjectSettings, "name">>
   | { action: "update"; projectId: string; expectedRevision: string } & Partial<ProjectSettings>
   | { action: "instructions"; projectId: string; expectedRevision: string; instructions: string }
   | { action: "archive"; projectId: string; expectedRevision: string; archived: boolean };
 
 export const INSTRUCTIONS_BYTES = 64 * 1024;
-const hostId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const settingKeys = ["name", "color", "merge", "tools", "repos"];
 
 const slug = (value: unknown): value is string => typeof value === "string" && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+/** The service generates UUIDs. Projects made by older versions have a slug that the user chose. */
 export const validProjectId = slug;
 /** MEMORY.md is the index, and some file systems ignore case. */
 export const validMemoryName = (value: unknown): value is string => slug(value) && value !== "memory";
@@ -30,7 +30,6 @@ export const validDisplayName = (value: unknown): value is string => typeof valu
 const validColor = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
 export const validInstructions = (value: unknown): value is string => typeof value === "string"
   && Buffer.byteLength(value) <= INSTRUCTIONS_BYTES && !value.includes("\0");
-export const validHostId = (value: unknown): value is string => typeof value === "string" && hostId.test(value);
 
 function fail(message: string): never { throw new CommandError("invalid_command", message); }
 
@@ -112,8 +111,8 @@ export function projectEdit(value: Record<string, unknown>): ProjectEdit {
   const keys = action === "create" ? ["instructions", ...settingKeys] : action === "update" ? ["expectedRevision", ...settingKeys]
     : action === "instructions" ? ["expectedRevision", "instructions"] : action === "archive" ? ["expectedRevision", "archived"]
     : fail("Unknown project action");
-  knownKeys(value, ["action", "projectId", ...keys], "project.edit");
-  if (!validProjectId(projectId)) fail("Project ID must be lowercase words joined by hyphens, at most 64 characters");
+  knownKeys(value, ["action", ...(action === "create" ? [] : ["projectId"]), ...keys], "project.edit");
+  if (action !== "create" && !validProjectId(projectId)) fail("Invalid project ID");
   if (action !== "create" && (typeof expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(expectedRevision))) fail("Project edits need the revision they are based on");
   if ((action === "instructions" || instructions !== undefined) && !validInstructions(instructions)) fail("Instructions must be text of at most 64 KiB");
   if (action === "archive" && typeof value.archived !== "boolean") fail("archived must be true or false");

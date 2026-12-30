@@ -1,5 +1,4 @@
-import { serviceHosts } from "./local-origins.js";
-import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { memberOf, otherHosts, requireNetwork, type RegisteredHost } from "./network.js";
 import { identifier } from "./host-commands.js";
 import { LocalClient } from "./local-client.js";
 import { object } from "./pi-records.js";
@@ -23,23 +22,22 @@ type Link = {
   connecting: boolean;
   retryAt: number;
   attempts: number;
-  /** From its latest connection. The registry's pin is not proof that this host has that ID. */
-  hostId?: string;
   error?: string;
   /** Connected, but cannot run threads for this hub. */
   refused?: string;
 };
-export type KnownHost = { hostId?: string; alias: string; enabled: boolean; connected: boolean; refused?: string };
+export type KnownHost = { hostId: string; alias: string; enabled: boolean; connected: boolean; refused?: string };
 type Events = { /** Without work for them, hosts are left alone. */ needed: () => boolean; connected: (peer: Peer) => void; summaries: (peer: Peer, value: unknown) => void };
 
 /** The hub's outbound connections, one per enabled registered host. Thread hosts never dial the hub. */
 export class HostLinks {
   private readonly links = new Map<string, Link>();
   private registry: RegisteredHost[] = [];
+  private localAlias = "localhost";
   private registryError?: string;
   private open = true;
 
-  constructor(private readonly hostId: string, private readonly events: Events) {}
+  constructor(private readonly root: string, private readonly hostId: string, private readonly events: Events) {}
 
   close(): void {
     this.open = false;
@@ -48,32 +46,28 @@ export class HostLinks {
 
   peers(): Peer[] { return [...this.links.values()].flatMap(({ peer }) => peer ? [peer] : []); }
 
-  /** Registered hosts, connected ones first. One host can be registered under several addresses. */
+  /** This host first, then connected ones. */
   hosts(): KnownHost[] {
-    const local = this.registry.find((host) => !host.remote && !host.root);
-    return [{ hostId: this.hostId, alias: local?.alias ?? "localhost", enabled: true, connected: true },
-      ...this.registry.filter((host) => host.remote).map(({ key, alias, enabled, hostId }) => {
-        const link = this.links.get(key);
-        return { hostId: hostId ?? link?.hostId, alias, enabled, connected: !!link?.peer, ...(link?.refused ? { refused: link.refused } : {}) };
+    return [{ hostId: this.hostId, alias: this.localAlias, enabled: true, connected: true },
+      ...this.registry.map(({ alias, enabled, hostId }) => {
+        const link = this.links.get(hostId);
+        return { hostId, alias, enabled, connected: !!link?.peer, ...(link?.refused ? { refused: link.refused } : {}) };
       }).sort((left, right) => Number(right.connected) - Number(left.connected) || Number(right.enabled) - Number(left.enabled))];
   }
 
-  /** Enabled hosts that have neither a pinned ID nor connected since the hub started. */
-  unidentified(): string[] { return this.hosts().flatMap((host) => host.enabled && !host.hostId ? [host.alias] : []); }
-
-  /** Why no request may be queued for this host. Undefined also while it cannot be told whether the host was removed:
-   * the hosts file is invalid, or the host may be one of the unidentified ones. */
+  /** Why no request may be queued for this host. Undefined also while the network state cannot be read. */
   unavailable({ hostId, hostAlias }: { hostId: string; hostAlias: string }): string | undefined {
     if (this.registryError) return;
-    const hosts = this.hosts(), same = hosts.filter((host) => host.hostId === hostId);
-    if (same.length ? same.some((host) => host.enabled) : this.unidentified().length) return;
-    return same.length || hosts.some((host) => !host.hostId && host.alias === hostAlias) ? `${hostAlias} is disabled in Hosts` : `${hostAlias} is not registered on the hub`;
+    const host = this.hosts().find((item) => item.hostId === hostId);
+    return host?.enabled ? undefined : host ? `${hostAlias} is disabled in Hosts` : `${hostAlias} is not a member of the network`;
   }
 
   refresh(): void {
     if (!this.open) return;
     try {
-      this.registry = serviceHosts();
+      const network = requireNetwork(this.root);
+      this.registry = otherHosts(network);
+      this.localAlias = memberOf(network.registry, this.hostId)?.alias ?? "localhost";
       this.registryError = undefined;
     } catch (error) {
       // Invalid configuration must revoke existing connections, not leave stale targets active.
@@ -82,10 +76,10 @@ export class HostLinks {
       if (message !== this.registryError) this.report("registry", message);
       this.registryError = message;
     }
-    const targets = this.events.needed() ? this.registry.filter((host) => host.enabled && host.remote) : [];
+    const targets = this.events.needed() ? this.registry.filter((host) => host.enabled) : [];
     for (const [key, link] of this.links) {
       const target = targets.find((target) => target.key === key);
-      if (target && target.remote === link.target.remote && (!target.hostId || !link.hostId || target.hostId === link.hostId)) continue;
+      if (target && target.remote === link.target.remote && target.fingerprint === link.target.fingerprint) continue;
       this.disconnect(link);
       this.links.delete(key);
     }
@@ -126,7 +120,7 @@ export class HostLinks {
       link.error = error.message;
     };
     try {
-      const { client, hello } = await LocalClient.openRemote(link.target.remote!, (record) => {
+      const { client, hello } = await LocalClient.openRemote(this.root, link.target.hostId, (record) => {
         if (!current()) return;
         if (record.type === "disconnected") fail(new Error(String(record.message)));
         else if (record.type === "summaries") {
@@ -137,14 +131,7 @@ export class HostLinks {
       if (!current()) { client.close(); return; }
       link.client = client;
       const { hostId } = hello, capabilities = hello.capabilities as unknown[];
-      if (link.target.hostId && hostId !== link.target.hostId) throw new Error("Host identity changed; confirm the replacement in Hosts");
       if (!identifier(hostId)) throw new Error("Invalid host identity");
-      link.hostId = hostId;
-      if (hostId === this.hostId) throw new Error("Ignoring this server's own endpoint");
-      const assertOnce = () => {
-        if ([...this.links.values()].some((other) => other !== link && other.peer?.hostId === hostId)) throw new Error("This host is registered twice; remove one entry in Hosts");
-      };
-      assertOnce();
       link.refused = !capabilities.includes("projects") ? "This host does not support projects; update ubipi there and restart it"
         : capabilities.includes("projects.hub") ? "This host is already the hub. Only one host can be the hub." : undefined;
       if (link.refused) throw new Error(link.refused);
@@ -158,7 +145,6 @@ export class HostLinks {
       const summaries = await request("threads.subscribe", {});
       if (!object(summaries) || summaries.hostId !== hostId) throw new Error("Invalid thread subscription identity");
       if (!current()) return;
-      assertOnce(); // The other entry may have connected at the same time.
       link.attempts = 0;
       link.error = undefined;
       link.peer = peer = created;

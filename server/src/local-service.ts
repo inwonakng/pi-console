@@ -4,9 +4,11 @@ import { performance } from "node:perf_hooks";
 import type { Duplex } from "node:stream";
 import { RemoteListener, listenerPort, listenerAddresses, type PeerAccess } from "./remote-transport.js";
 import { BrowserDevices } from "./browser-devices.js";
-import { openPeerIdentity, PeerTrust } from "./peer-trust.js";
-import { discoverLocalOrigins, localOrigins } from "./local-origins.js";
+import { PeerTrust } from "./peer-trust.js";
 import { PeerPairing } from "./peer-pairing.js";
+import { HubMerge } from "./hub-merge.js";
+import { hubOf } from "./network.js";
+import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedThread, type OwnedThreadUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
@@ -22,13 +24,16 @@ import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
 import { defaultRoot, endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { HostsConflict } from "./hosts-edit.js";
 import { HubSync } from "./hub-sync.js";
 import { ServiceRestart } from "./service-restart.js";
 import { planInstall } from "./service-install.js";
 import { RexHost } from "./rex-host.js";
-import { clearPeerIdentity, localProjectHub, peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
+
+/** What a hub asks of its members. */
+const HUB_METHODS = new Set(["project.mirror", "project.thread.start", "project.thread.message", "project.thread.read", "project.thread.reports", "project.thread.reports.ack"]);
 
 function exact(value: Record<string, unknown>, keys: string[]): void {
   if (Object.keys(value).some((key) => !keys.includes(key))) throw new CommandError("invalid_command", "Unknown IPC field");
@@ -64,7 +69,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   const webRoot = webSettings?.enabled ? join(options.appRoot, "web") : undefined;
   const buildId = await serviceBuild();
   let hubSync: HubSync | undefined;
-  let stopDiscovery: (() => void) | undefined;
   const owner = await HostOwner.open({ ...options, remoteBash: true });
   const restarts = new ServiceRestart(options, owner.hostId, owner.serviceEpoch);
   const rexHost = new RexHost();
@@ -80,8 +84,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     desktop.publish(event);
     webPush?.publish(event);
   };
-  const remoteNotifications = new RemoteNotifications(owner.hostId, deliverNotification, options.root);
-  let trust: PeerTrust, pairing: PeerPairing | undefined;
+  const remoteNotifications = new RemoteNotifications(deliverNotification, options.root);
+  let trust: PeerTrust, pairing: PeerPairing | undefined, merge!: HubMerge;
+  const addresses = listenerAddresses(port);
+  const requireMergeProfile = () => {
+    if (options.root !== defaultRoot()) throw new CommandError("unsupported_command", "Custom --root profiles cannot merge networks");
+  };
+  let mergeTimer: NodeJS.Timeout | undefined;
+  let relayedPair: { id: string; hub: Awaited<ReturnType<HubSync["pairingHub"]>> } | undefined;
   const clients = new Map<Socket, ConnectionDiagnostics>();
   const summaryStops = new Set<() => void>();
   let remote: RemoteListener | undefined;
@@ -143,7 +153,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     }
   };
   async function connection(socket: Duplex, isRemote = false, onDetach?: (detach: (error?: Error) => void) => void,
-    connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local"), access?: PeerAccess): Promise<void> {
+    connectionId: string = randomUUID(), diagnostics = new ConnectionDiagnostics(connectionId, isRemote ? "ws" : "local"), access?: PeerAccess,
+    localBrowser = false): Promise<void> {
     const writer = new RecordWriter(socket);
     const pages = new SnapshotPages();
     let handshaken = false;
@@ -193,11 +204,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       // Do not drain buffered thread data after authorization changes.
       socket.destroy();
     };
-    const remoteAdmission = () => {
-      if (access && !access()) { revoke(); throw new CommandError("peer_revoked", "Peer disconnected or unpaired"); }
+    const remoteAdmission = (statusOnly = false) => {
+      if (access && !access(statusOnly)) { revoke(); throw new CommandError("peer_revoked", "Peer disconnected or unpaired"); }
       if (closing || socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
     };
-    const checkAccess = access ? setInterval(() => { if (!access()) revoke(); }, 750) : undefined;
+    const checkAccess = access ? setInterval(() => { if (!access(true)) revoke(); else if (!access()) closeViews(); }, 750) : undefined;
     checkAccess?.unref();
     const handshakeDeadline = setTimeout(() => disconnect(new Error("Service handshake timed out after 10 seconds"), "handshake_timeout"), 10000);
     socket.once("close", () => { clearInterval(checkAccess); clearTimeout(handshakeDeadline); clearTimeout(closeDeadline); });
@@ -212,13 +223,13 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       socket.once("close", () => { diagnostics.observed("stream_close"); diagnostics.log("close", { cause: "stream_close" }); });
     }
     socket.once("close", closeViews);
-    const send = async (value: unknown, options: { control?: boolean; ordered?: boolean; started?: () => void } = {}) => {
-      if (access) remoteAdmission();
+    const send = async (value: unknown, options: { control?: boolean; ordered?: boolean; started?: () => void; statusOnly?: boolean } = {}) => {
+      if (access) remoteAdmission(options.statusOnly);
       const completed = pages.prepare(value);
       return writer.send(value, options).then(() => completed).catch((error: Error) => { disconnect(error, "output_error"); throw error; });
     };
-    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]>; localOrigins?: readonly string[] } => {
-      return { ...owner.summaries(), ...(!access && hubSync && { registryGeneration: hubSync.generation }), ...(!isRemote && { desktopNotifications: desktop.preferences(), localOrigins }) };
+    const discoverySummaries = (): HostSummaries & { desktopNotifications?: ReturnType<DesktopNotifications["preferences"]> } => {
+      return { ...owner.summaries(), ...(!access && { registryGeneration: hubSync!.generation }), ...(!isRemote && { desktopNotifications: desktop.preferences() }) };
     };
     async function pumpSummaries(feed: NonNullable<typeof summaryFeed>, initial?: HostSummaries): Promise<void> {
       if (summaryFeed !== feed) return;
@@ -253,6 +264,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     async function request(record: Record<string, unknown>): Promise<void> {
       const receivedAt = performance.now();
       const control = record.method === "heartbeat" || record.method === "grant";
+      const statusOnly = record.method === "hello" || record.method === "hub.status" || record.method === "hub.merge.status" && !!access && merge.allowsStatus(record.payload, access.hostId);
       let stopAfterReply = false;
       if (closing) return;
       try {
@@ -261,10 +273,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         const p = record.payload;
         if (socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
         if (isRemote && !REMOTE_METHODS.has(record.method)
+          && !(localBrowser && record.method === "hub.leave")
           && !(access && (record.method === "browser.pair.preview" || record.method === "browser.pair.approve"))) {
           throw new CommandError("unsupported_command", "Method is not available on remote transport");
         }
-        remoteAdmission();
+        if (access && !access() && !statusOnly) throw new CommandError("permission_denied", "Only network status is available to this peer");
+        remoteAdmission(true);
+        const hubAdmission = () => { remoteAdmission(); if (access) hubSync!.assertFromHub(access.hostId); };
+        if (HUB_METHODS.has(record.method)) hubAdmission();
         let result: unknown;
         if (!handshaken && record.method !== "hello") throw new CommandError("unsupported_command", "Handshake is required");
         switch (record.method) {
@@ -281,32 +297,57 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               ...((!isRemote || access) && browserDevices ? ["browser.pair"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
-              network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path, localOrigins } : {}) };
+              network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
             break;
-          case "peer.pair.start":
+          case "peer.pair.start": {
+            requireMergeProfile();
             exact(p, ["endpoint", "receive"]);
-            if (typeof p.receive !== "boolean") throw new CommandError("invalid_command", "Specify send or receive pairing");
-            if (localOrigins.some(origin => peerEndpoint(origin) === peerEndpoint(p.endpoint))) {
-              throw new CommandError("invalid_command", "This endpoint is the local service; no pairing is needed");
+            if (typeof p.receive !== "boolean" || p.receive && p.endpoint !== undefined) throw new CommandError("invalid_command", "Arm locally without an address, or specify an address to dial");
+            if (p.receive && access) throw new CommandError("permission_denied", "Arm Receive pairing on the machine itself");
+            let endpoint: string | undefined;
+            if (!p.receive) {
+              try { endpoint = peerEndpoint(p.endpoint); }
+              catch (error) { throw new CommandError("invalid_command", error instanceof Error ? error.message : "Invalid peer address"); }
+              const hub = await hubSync!.pairingHub().catch(error => { throw new CommandError("resource_unavailable", error.message); });
+              if (hub.hostId !== owner.hostId) {
+                if (access) throw new CommandError("resource_conflict", "This machine is not the hub");
+                result = await hubSync!.pairingRequest(hub, record.method, p, AbortSignal.timeout(20000));
+                if (object(result) && typeof result.id === "string") relayedPair = { id: result.id, hub };
+                break;
+              }
             }
-            result = pairing!.start(p.endpoint, p.receive);
-            break;
-          case "peer.pair.status": exact(p, ["id"]); result = pairing!.status(p.id); break;
-          case "peer.pair.confirm": exact(p, ["id", "code"]); result = pairing!.confirm(p.id, p.code); break;
-          case "peer.pair.cancel": exact(p, ["id"]); result = pairing!.cancel(p.id); break;
-          case "peer.trust.status":
-            exact(p, ["endpoint"]);
-            result = trust.status(peerEndpoint(p.endpoint)) ?? null;
-            break;
-          case "peer.trust.revoke": {
-            exact(p, ["endpoint", "confirmed", "clearIdentity"]);
-            if (p.confirmed !== true || p.clearIdentity !== undefined && p.clearIdentity !== true) throw new CommandError("invalid_command", "Confirm revocation locally");
-            const endpoint = peerEndpoint(p.endpoint);
-            pairing!.revoke(endpoint);
-            if (p.clearIdentity === true) clearPeerIdentity(endpoint);
-            result = {};
+            const registry = await merge.ready(p.receive);
+            remoteAdmission();
+            result = pairing!.start(access?.hostId ?? owner.hostId, endpoint, hubOf(registry), registry.members.map(member => member.alias));
             break;
           }
+          case "peer.pair.status":
+          case "peer.pair.confirm":
+          case "peer.pair.cancel": {
+            requireMergeProfile();
+            exact(p, record.method === "peer.pair.confirm" ? ["id", "code"] : ["id"]);
+            if (!access && relayedPair?.id === p.id) {
+              result = await hubSync!.pairingRequest(relayedPair!.hub, record.method, p, AbortSignal.timeout(20000));
+              break;
+            }
+            const actor = access?.hostId ?? owner.hostId;
+            result = record.method === "peer.pair.status" ? pairing!.status(actor, p.id)
+              : record.method === "peer.pair.confirm" ? pairing!.confirm(actor, p.id, p.code) : await pairing!.cancel(actor, p.id);
+            break;
+          }
+          case "hub.merge.admit":
+            requireMergeProfile();
+            if (!access) throw new CommandError("permission_denied", "Only a listed receiver can forward a pairing");
+            exact(p, ["hostId", "fingerprint", "alias", "endpoint", "expiresAt"]);
+            result = await merge.admit(p, access.hostId, remoteAdmission);
+            break;
+          case "hub.merge.start": case "hub.merge.status": case "hub.merge.cancel":
+          case "hub.merge.complete": case "hub.merge.discard": case "hub.merge.recover":
+            requireMergeProfile();
+            if (!access && relayedPair && relayedPair.id === p.id) {
+              result = await hubSync!.pairingRequest(relayedPair.hub, record.method, p, AbortSignal.timeout(20000));
+            } else result = await merge.ui(record.method, p, access?.hostId ?? owner.hostId, remoteAdmission);
+            break;
           case "browser.pair.preview":
             exact(p, ["code"]); result = browsers().preview(p.code); break;
           case "browser.pair.approve":
@@ -364,11 +405,13 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "hub.status":
           case "hub.change":
+          case "hub.edit":
+          case "hub.file":
+          case "hub.leave":
           case "hub.snapshot":
           case "hub.chunk":
           case "hub.ready":
-            if (!hubSync) throw new Error("Manage hosts on the default service");
-            result = await hubSync.request(record.method, p, access?.endpoint, remoteAdmission);
+            result = await hubSync!.request(record.method, p, access?.hostId, remoteAdmission);
             break;
           case "host.options":
             exact(p, ["serviceEpoch", "cwd", "refresh"]);
@@ -407,7 +450,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             const checkout = record.method === "project.checkout";
             exact(p, checkout ? ["serviceEpoch", "projectId", "repo"] : ["serviceEpoch", "projectId"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; try again");
-            result = checkout ? await owner.checkoutProject(p.projectId, p.repo) : { ...await owner.projectStorage(p.projectId), ...await hubSync?.storage(p.projectId) };
+            result = checkout ? await owner.checkoutProject(p.projectId, p.repo) : { ...await owner.projectStorage(p.projectId), ...await hubSync!.storage(p.projectId) };
             break;
           }
           case "project.read": {
@@ -426,8 +469,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, ["projectId"]);
             result = await owner.openCoordinator(p.projectId, remoteAdmission);
             break;
-          case "project.mirror": hubSync?.assertMirror(access?.endpoint); result = await owner.projectThreads.mirror(p, remoteAdmission); break;
-          case "project.thread.start": result = await owner.projectThreads.start(p, remoteAdmission); break;
+          case "project.mirror": result = await owner.projectThreads.mirror(p, hubAdmission); break;
+          case "project.thread.start": result = await owner.projectThreads.start(p, hubAdmission); break;
           case "project.thread.message": result = owner.projectThreads.message(p); break;
           case "project.thread.cancel": owner.cancelThreadStart(p); result = {}; break;
           case "project.thread.read": result = await owner.projectThreads.read(p); break;
@@ -638,13 +681,14 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         try {
           await send({ type: "response", id: record.id, success: true, result,
             ...(control ? { renewal: { handlingMs: handledAt - receivedAt, queuedBytes } } : {}) },
-            { control, ordered: record.method === "snapshot.history", started: () => { writeStartedAt = performance.now(); } });
+            { control, statusOnly, ordered: record.method === "snapshot.history", started: () => { writeStartedAt = performance.now(); } });
           if (control && performance.now() - receivedAt >= 1000) diagnostic("confirmed");
         } finally { clearTimeout(warning); }
       } catch (error) {
         await send({ type: "response", id: record.id, success: false, error: {
           code: error instanceof CommandError ? error.code : "service_error", message: error instanceof Error ? error.message : "Service request failed",
-          ...(error instanceof CommandError && error.delivery ? { delivery: error.delivery } : {}) } }, { control });
+          ...(error instanceof CommandError && error.delivery ? { delivery: error.delivery } : {}),
+          ...(error instanceof HostsConflict ? { current: error.current } : {}) } }, { control, statusOnly: true });
       } finally {
         if (stopAfterReply || shutdownFailure) finish();
       }
@@ -674,7 +718,6 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   function finish(): void {
     clearTimeout(cleanupTimer);
     serviceDiagnostic("finish");
-    stopDiscovery?.();
     remoteNotifications.stop();
     hubSync?.close();
     owner.closeHub();
@@ -682,6 +725,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     owner.notifications.off("notification", deliverNotification);
     for (const stop of summaryStops) stop();
     pairing?.close();
+    clearInterval(mergeTimer); merge?.state.close();
     remote?.close();
     server.close();
     for (const [socket, diagnostics] of clients) { diagnostics.action("destroy", "service_shutdown"); socket.destroy(); }
@@ -689,8 +733,12 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   }
   // Only the successfully claimed catalog owner may remove a leftover endpoint.
   try {
-    trust = new PeerTrust(options.root, owner.hostId, await openPeerIdentity(options.root));
-    pairing = new PeerPairing(trust, owner.hostId);
+    hubSync = await HubSync.open(owner);
+    trust = new PeerTrust(options.root, hubSync.identity);
+    merge = new HubMerge(owner, hubSync, addresses.urls);
+    await merge.state.open();
+    pairing = new PeerPairing(hubSync.identity, owner.hostId,
+      (peer, expiresAt, signal) => merge.offer(peer, expiresAt, signal), (receiver, offer, signal, id, actor) => merge.preview(receiver, offer, signal, id, actor));
     desktop = await DesktopNotifications.open(options.root, settings.notifications?.default !== "disabled");
     try {
       const stat = await lstat(path);
@@ -707,17 +755,15 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       webPush = await WebPushNotifications.open(options.root, owner.hostId, browserDevices);
     }
     owner.notifications.on("notification", deliverNotification);
-    remote = new RemoteListener(port, trust, pairing, (stream, onDetach, connectionId, diagnostics, access) => connection(stream, true, onDetach, connectionId, diagnostics, access),
+    remote = new RemoteListener(port, trust, pairing, merge, (stream, onDetach, connectionId, diagnostics, access, localBrowser) => connection(stream, true, onDetach, connectionId, diagnostics, access, localBrowser),
       webRoot && browserDevices && webPush ? { root: webRoot, serviceRoot: options.root, hostId: owner.hostId,
         devices: browserDevices, push: webPush } : undefined,
       { hostId: owner.hostId, available: () => !stopping && !owner.shutdownStarted, run: (command, timeout, signal) => owner.runPeerBash(command, timeout, signal) });
     await remote.listen();
-    if (options.root === defaultRoot()) stopDiscovery = await discoverLocalOrigins(owner.hostId, trust.identity.fingerprint);
-    await owner.openProjects(options.root === defaultRoot() && localProjectHub(localOrigins));
-    if (options.root === defaultRoot()) {
-      hubSync = new HubSync(owner, trust.identity.fingerprint);
-      await hubSync.open();
-    }
+    await owner.openProjects(hubSync.isHub, hubSync.canBeReplaced, merge.state.installing);
+    hubSync.start();
+    merge.state.start();
+    mergeTimer = setInterval(() => { void merge.pollRun().catch(() => undefined); }, 1200);
     remoteNotifications.start();
     console.log(JSON.stringify({ network: listenerAddresses(port) }));
     serviceDiagnostic("ready");
@@ -725,9 +771,9 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     cleanupTimer = setTimeout(() => { void cleanup(); }, 30_000);
   } catch (error) {
     serviceDiagnostic("startup_failed", { code: diagnosticCode(error) });
-    startFailed(error); stopDiscovery?.(); remoteNotifications.stop(); webPush?.close();
+    startFailed(error); hubSync?.close(); remoteNotifications.stop(); webPush?.close();
     owner.notifications.off("notification", deliverNotification);
-    pairing?.close(); remote?.close(); server.close();
+    pairing?.close(); clearInterval(mergeTimer); merge?.state.close(); remote?.close(); server.close();
     for (const [socket, diagnostics] of clients) { diagnostics.action("destroy", "service_shutdown"); socket.destroy(); }
     await owner.close(); throw error;
   }

@@ -99,7 +99,7 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
       for (const url of status.network.urls) if (typeof url === "string" && !/^https?:\/\/(localhost|127\.[\d.]+):/.test(url)) row("Network", url, "36");
     }
     row("Listening", `${status.network.bind}:${status.network.port}`);
-    if (scheme === "https") row("Access", "Paired hosts and approved browsers; manage in :UbipiHosts", "36");
+    if (scheme === "https") row("Access", "Hosts of this network and approved browsers; manage in :UbipiHosts", "36");
     else if (scheme === "http") row("Access", "Unauthenticated HTTP; restart to apply the selected build", "33");
     else row("Access", "Running owner did not report a network transport", "33");
   }
@@ -134,44 +134,50 @@ async function reportStarted(hello: Record<string, unknown>, alreadyRunning = fa
   }
 }
 
-async function managePeer(action: string, client: LocalClient, endpoint: string): Promise<void> {
-  if (action === "peer-status") { console.log(JSON.stringify(await client.request("peer.trust.status", { endpoint }))); return; }
-  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Pairing and revocation require a local terminal or :UbipiHosts");
+async function managePeer(action: string, client: LocalClient, endpoint?: string): Promise<void> {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Pairing requires a local terminal or :UbipiHosts");
   const abort = new AbortController();
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   prompt.on("SIGINT", () => abort.abort());
   prompt.on("close", () => abort.abort());
   let id: string | undefined, paired = false;
   try {
-    if (action === "revoke-peer" || action === "reset-peer") {
-      if (await prompt.question(`${action === "reset-peer" ? "Revoke trust and clear the saved service ID for" : "Revoke trust for"} ${endpoint}? Type yes: `, { signal: abort.signal }) !== "yes") return;
-      await client.request("peer.trust.revoke", { endpoint, confirmed: true, ...(action === "reset-peer" && { clearIdentity: true }) });
-      console.log("Pairing revoked on this host."); return;
-    }
     const receive = action === "receive-pair";
     let status = await client.request("peer.pair.start", { endpoint, receive });
     if (!object(status) || typeof status.id !== "string") throw new Error("Invalid pairing response");
     id = status.id;
-    console.error(receive ? `Waiting for ${endpoint} to start pairing...` : `Connecting to ${endpoint} for pairing...`);
+    console.error(receive ? "Waiting for another network to start pairing..." : `Connecting to ${endpoint} for pairing...`);
     let confirmed = false;
     for (;;) {
       if (!object(status) || !Number.isFinite(status.expiresAt)) throw new Error("Invalid pairing response");
       if (status.state === "failed") throw new Error(String(status.message ?? "Pairing failed"));
-      if (status.state === "paired") { paired = true; console.log(`Paired with ${endpoint}.`); return; }
+      if (status.state === "paired") {
+        paired = true;
+        if (receive) console.log("Pairing confirmed. The other side can now preview the merge; no network has changed.");
+        else {
+          try { await chooseMerge(client, prompt, id, status.preview, abort.signal); }
+          finally { await client.request("peer.pair.cancel", { id }).catch(() => undefined); }
+        }
+        return;
+      }
       if (status.state === "compare" && !confirmed) {
         const remaining = Number(status.expiresAt) - Date.now();
         if (remaining <= 0) throw new Error("Pairing expired");
-        console.error("Paired hosts can run commands as this user and approve browsers.");
+        if (receive) {
+          console.error(`Dialer claims to be ${JSON.stringify(status.claimedAlias)} at ${status.claimedEndpoint}.`);
+          console.error(`Your network: ${Array.isArray(status.networkNames) ? status.networkNames.join(", ") : ""}`);
+          console.error(String(status.consequence));
+        } else console.error("Pairing only previews the merge; it does not change either network.");
         console.error(`Verification code: ${status.code}`);
         console.error("Confirm on both machines only if the codes match.");
-        const answer = await prompt.question(`Does this code match the one on ${endpoint}? [y/N]: `, {
+        const answer = await prompt.question("Does this code match the one on the other side? [y/N]: ", {
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]),
         });
         if (!/^y(es)?$/i.test(answer.trim())) { console.error("Pairing cancelled."); return; }
         status = await client.request("peer.pair.confirm", { id, code: status.code });
         confirmed = true;
         if (object(status) && status.state === "confirmed") {
-          console.error(`Confirmed locally. Waiting for ${endpoint} to confirm...`);
+          console.error("Confirmed locally. Waiting for the other side...");
         }
       } else {
         await delay(400, undefined, { signal: abort.signal });
@@ -181,6 +187,38 @@ async function managePeer(action: string, client: LocalClient, endpoint: string)
   } finally {
     prompt.close();
     if (id && !paired) await client.request("peer.pair.cancel", { id }).catch(() => undefined);
+  }
+}
+
+async function chooseMerge(client: LocalClient, prompt: ReturnType<typeof createInterface>, id: string, preview: unknown, signal: AbortSignal): Promise<void> {
+  if (!object(preview) || !object(preview.local) || !object(preview.peer) || !Array.isArray(preview.candidateHubs)) throw new Error("Invalid merge preview");
+  console.log(JSON.stringify(preview, null, 2));
+  const [local, peer] = preview.candidateHubs;
+  if (!object(local) || !object(peer)) throw new Error("Invalid candidate hubs");
+  const ask = (q: string) => prompt.question(q, { signal });
+  const choice = (await ask(`Keep 1) ${local.alias} (${local.remote}) or 2) ${peer.alias} (${peer.remote})? [1/2, Enter cancels]: `)).trim();
+  if (choice !== "1" && choice !== "2") return;
+  const winner = choice === "1" ? local.hostId : peer.hostId;
+  const hostRenames: Record<string, string> = Object.create(null), projectRenames: Record<string, string> = Object.create(null);
+  for (const [clashes, field, names] of [[preview.hostClashes, "peerHostId", hostRenames], [preview.projectClashes, "peerProjectId", projectRenames]] as const) {
+    if (!Array.isArray(clashes)) continue;
+    for (const clash of clashes) if (object(clash) && typeof clash[field] === "string" && !Object.hasOwn(names, clash[field])) {
+      const name = (await ask(`Rename peer entry ${JSON.stringify(clash.name)} (${clash[field]}): `)).trim();
+      if (!name) return;
+      names[clash[field]] = name;
+    }
+  }
+  if (await ask("Merge both entire networks? Type yes: ") !== "yes") return;
+  const started = await client.request("hub.merge.start", { id, winner, hostRenames, projectRenames,
+    localGeneration: preview.local.generation, peerGeneration: preview.peer.generation, confirmed: true });
+  if (!object(started)) throw new Error("Invalid merge status");
+  console.error(`Merge ${started.mergeId} started. You can inspect it in Hosts if this terminal disconnects.`);
+  for (;;) {
+    await delay(750, undefined, { signal });
+    const state = await client.request("hub.merge.status", { id });
+    if (!object(state)) throw new Error("Invalid merge status");
+    if (state.state === "installed") { console.log("Networks merged."); return; }
+    if (state.state === "failed" || state.state === "idle") throw new Error(String(state.message ?? "Merge not installed; inspect Hosts"));
   }
 }
 
@@ -326,9 +364,11 @@ async function main(): Promise<void> {
     finally { view.client.close(); }
     return;
   }
-  if (action && ["pair", "receive-pair", "peer-status", "revoke-peer", "reset-peer"].includes(action)) {
+  if (action && ["pair", "receive-pair"].includes(action)) {
     const endpoint = flags.get("--peer");
-    if (!endpoint) throw new Error(`Usage: ubipi server ${action} --peer https://HOST:PORT`);
+    if (action === "receive-pair" ? endpoint !== undefined : !endpoint) {
+      throw new Error(action === "receive-pair" ? "Usage: ubipi server receive-pair" : "Usage: ubipi server pair --peer https://HOST:PORT");
+    }
     const { client } = await LocalClient.open(root);
     try { await managePeer(action, client, endpoint); } finally { client.close(); }
     return;
@@ -343,7 +383,7 @@ async function main(): Promise<void> {
     } finally { client.close(); }
     return;
   }
-  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: ubipi server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|peer-status|revoke-peer|reset-peer|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--thread ID] [--id COMMAND_ID]");
+  if (!["create", "resume", "list"].includes(action ?? "")) throw new Error("Usage: ubipi server {run|start|status|stop|restart|enable|disable|reconcile|list|create|resume|pair|receive-pair|pair-browser|browsers|revoke-browser} [--root PATH] [--port PORT] [--force] [--cwd PATH|--thread ID] [--id COMMAND_ID]");
   const { client, hello } = await LocalClient.open(root);
   try {
     let result: unknown;

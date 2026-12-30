@@ -11,9 +11,10 @@ Project            shared context: repos (0+), instructions, tool settings, memo
     └── Subagents  existing workers, unchanged; no deeper nesting
 ```
 
-- **Hub:** the one host that owns project definitions, memory and coordinators. It also
-  owns the shared `hosts.yaml`. Members pull that file and a copy of the hub's state, so the
-  hub can be moved, or recovered on a member. See [setup](USAGE.md#set-up-the-hub).
+- **Hub:** the one host per network that owns project definitions, memory and coordinators.
+  A single machine is its own hub. Members pull the network registry and a copy of the hub's
+  state, so the hub can be moved or recovered on a member. [Adding a host](USAGE.md#pair-hosts)
+  merges the projects of both networks.
 - **Thread:** where work and conversation happen. The user can open and steer any thread.
   Threads are started by the user or by the coordinator (`origin: user | coordinator`).
 - **Coordinator:** has only thread and memory tools. It has no bash, edit, web or spawn, no
@@ -43,7 +44,11 @@ projects/
     └── coordinator/         the coordinator's working directory (hub only, never mirrored)
 ```
 
-`<project-id>` is a lowercase slug, fixed at creation. The display name can change.
+`<project-id>` is a UUID that the service generates at creation. It never changes, and clients
+show it only as part of a path. Projects made by older versions keep the lowercase slug that was
+chosen for them. The name can change at any time; nothing is moved or rewritten then. Names are
+unique on the hub, ignoring case and including archived projects. Hand edits can still repeat
+a name, which breaks nothing.
 
 ```yaml
 name: app
@@ -216,11 +221,11 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 ## Branches
 
 ```text
-ubipi/<project-id>/<thread-name>-<short-id>
+ubipi/<project-name>/<thread-name>-<short-id>
 ```
 
-- One branch per thread per repo. The name is fixed at first push, also when the thread moves to
-  another project.
+- One branch per thread per repo. The name is fixed at first push, also when the thread or the
+  project is renamed, or the thread moves to another project.
 - Pushed only when another host needs the work, through the workspace tool's `publish`
   action, which builds the refspec itself. Bash push rules are unchanged.
 - Pushing any other ref follows the integration mode.
@@ -294,4 +299,3 @@ Neovim and the web UI show the same model.
 - **Shown on a thread:** its published branches, and whether a check is waiting.
 - **In the transcript,** project messages are labelled with who sent them.
 - Ordering and collapse state belong to the client and are keyed by project ID.
-- If no hub has been configured, threads are listed under `No project`.

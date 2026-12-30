@@ -35,7 +35,7 @@ export function projectSection(project: Project, { thread: { role, origin, check
   const coordinator = role === "coordinator";
   const repos = project.repos.map(({ remote }) => "- " + inline(remote));
   return [
-    `Project: ${inline(project.name)} (${project.projectId})`,
+    `Project: ${inline(project.name)}`,
     ...(coordinator ? [COORDINATOR] : helper ? [] : check ? [CHECK_THREAD] : origin === "coordinator" ? [COORDINATED_THREAD] : []),
     ...(coordinator && hosts.length ? [`Hosts: ${hosts.map((host) => `${inline(host.alias)}${host.hostId === hostId ? " (this host)" : ""}`).join(", ")}`] : []),
     `Project repositories (new repository threads get private checkouts):\n${repos.join("\n") || "(none)"}`,
@@ -48,6 +48,6 @@ ${project.memories.map(({ name, summary }) => `- ${name}: ${inline(summary)}`).j
   ].join("\n\n");
 }
 
-export function unavailableSection(projectId: string, reason: string): string {
-  return `Project: ${projectId}\n\nThe project context is unavailable (${inline(reason)}). Continue without it, and tell the user if it matters for the task.`;
+export function unavailableSection(reason: string): string {
+  return `This thread belongs to a project, but the project context is unavailable (${inline(reason)}). Continue without it, and tell the user if it matters for the task.`;
 }

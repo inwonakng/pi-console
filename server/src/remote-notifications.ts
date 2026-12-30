@@ -1,6 +1,5 @@
 import { validDesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
-import { serviceHosts } from "./local-origins.js";
-import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { otherHosts, requireNetwork, type RegisteredHost } from "./network.js";
 import { LocalClient } from "./local-client.js";
 import { identifier } from "./host-commands.js";
 import { object } from "./pi-records.js";
@@ -23,8 +22,7 @@ export class RemoteNotifications {
   private timer?: NodeJS.Timeout;
   private registryError?: string;
 
-  constructor(private readonly hostId: string,
-    private readonly onNotification: (event: OriginNotification) => void, private readonly sourceRoot: string) {}
+  constructor(private readonly onNotification: (event: OriginNotification) => void, private readonly sourceRoot: string) {}
 
   start(): void {
     if (this.timer) return;
@@ -55,7 +53,7 @@ export class RemoteNotifications {
   private refresh(): void {
     let targets: RegisteredHost[];
     try {
-      targets = serviceHosts().filter((host) => host.enabled && host.remote);
+      targets = otherHosts(requireNetwork(this.sourceRoot)).filter((host) => host.enabled);
       this.registryError = undefined;
     } catch (error) {
       // Invalid configuration must revoke existing subscriptions, not leave stale targets active.
@@ -68,7 +66,7 @@ export class RemoteNotifications {
     }
     for (const [key, follower] of this.followers) {
       const target = targets.find((target) => target.key === key);
-      if (!target || target.hostId !== follower.target.hostId || target.remote !== follower.target.remote) {
+      if (!target || target.fingerprint !== follower.target.fingerprint || target.remote !== follower.target.remote) {
         this.close(follower);
         this.followers.delete(key);
       }
@@ -98,7 +96,7 @@ export class RemoteNotifications {
       follower.error = error.message;
     };
     try {
-      const { client, hello } = await LocalClient.openRemote(follower.target.remote!, (record) => {
+      const { client, hello } = await LocalClient.openRemote(this.sourceRoot, follower.target.hostId, (record) => {
         if (!this.current(follower) || failed) return;
         if (record.type === "disconnected") { fail(new Error(String(record.message))); return; }
         if (record.type !== "desktop_notification") return;
@@ -117,11 +115,9 @@ export class RemoteNotifications {
         this.onNotification({ id: event.id, kind: event.kind, title: event.title,
           body: `${follower.target.alias}\n${event.body}`, hostId: identity.hostId,
           serviceEpoch: identity.serviceEpoch, threadId });
-      }, follower.abort.signal, this.sourceRoot);
+      }, follower.abort.signal);
       if (!this.current(follower) || failed) { client.close(); return; }
       follower.client = client;
-      if (hello.hostId === this.hostId) throw new Error("Ignoring this server's own endpoint");
-      if (follower.target.hostId && hello.hostId !== follower.target.hostId) throw new Error("Host identity changed; confirm the replacement in Hosts");
       if (!identifier(hello.hostId) || !identifier(hello.serviceEpoch)
         || !(hello.capabilities as unknown[]).includes("notifications.subscribe")) {
         throw new Error("Remote server does not support notification subscriptions; update and restart it");

@@ -4,23 +4,22 @@ import type { TLSSocket } from "node:tls";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { MAX_REQUEST } from "./local-protocol.js";
-import { serviceHosts } from "./local-origins.js";
-import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { memberOf, otherHosts, requireNetwork, type RegisteredHost } from "./network.js";
 import { webRelay } from "./web-relay.js";
 import type { WebPushNotifications } from "./web-push.js";
-import { defaultRoot } from "./service-paths.js";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic } from "./connection-diagnostics.js";
 import { PeerTrust, peerFingerprint } from "./peer-trust.js";
 import { PAIR_PATH, PeerPairing } from "./peer-pairing.js";
+import { MERGE_FRAME, MERGE_PATH, type HubMerge } from "./hub-merge.js";
 import { BrowserDevices, browserOrigin } from "./browser-devices.js";
 import { object } from "./pi-records.js";
 import { acceptPeerBash, PEER_BASH_FRAME, PEER_BASH_PATH } from "./peer-bash.js";
 
-export type PeerAccess = (() => boolean) & { endpoint: string };
+export type PeerAccess = ((statusOnly?: boolean) => boolean) & { hostId: string };
 
 function browserReply(response: ServerResponse, status: number, value: object = {}, cookie?: string): void {
   const body = JSON.stringify(value);
@@ -82,15 +81,17 @@ export class RemoteListener {
   // Compression applies only when the client offers it, and messages under 1 KiB stay uncompressed.
   private readonly websocket = new WebSocketServer({ noServer: true, maxPayload: MAX_REQUEST,
     perMessageDeflate: true, allowSynchronousEvents: false, clientTracking: true });
-  private readonly enrollment = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  private readonly enrollment = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  private readonly merge = new WebSocketServer({ noServer: true, maxPayload: MERGE_FRAME });
+  private readonly outcome = new WebSocketServer({ noServer: true, maxPayload: 512 });
   private readonly bash = new WebSocketServer({ noServer: true, maxPayload: PEER_BASH_FRAME });
   private bashCalls = 0;
   private readonly peers = new Map<Duplex, { detach: (error?: Error) => void; diagnostics: ConnectionDiagnostics; deviceId?: string }>();
   private readonly sockets = new Map<Duplex, ConnectionDiagnostics>();
   private readonly timer: NodeJS.Timeout;
-  constructor(private readonly port: number, trust: PeerTrust, pairing: PeerPairing,
+  constructor(private readonly port: number, trust: PeerTrust, pairing: PeerPairing, merge: HubMerge,
     connection: (stream: Duplex, onDetach: (detach: (error?: Error) => void) => void, connectionId: string,
-      diagnostics: ConnectionDiagnostics, access?: PeerAccess) => Promise<void>,
+      diagnostics: ConnectionDiagnostics, access?: PeerAccess, localBrowser?: boolean) => Promise<void>,
     web?: { root: string; serviceRoot: string; hostId: string;
       devices: BrowserDevices; push: WebPushNotifications },
     bash?: { hostId: string; available: () => boolean; run: Parameters<typeof acceptPeerBash>[3] }) {
@@ -107,6 +108,7 @@ export class RemoteListener {
         ["/sw.js", "sw.js", "text/javascript; charset=utf-8"],
         ["/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json"],
         ["/projects.js", "projects.js", "text/javascript; charset=utf-8"],
+        ["/hosts.js", "hosts.js", "text/javascript; charset=utf-8"],
         ["/client.js", "client.js", "text/javascript; charset=utf-8"],
         ["/diagnostics.js", "diagnostics.js", "text/javascript; charset=utf-8"],
         ["/snapshot.js", "snapshot.js", "text/javascript; charset=utf-8"],
@@ -154,13 +156,9 @@ export class RemoteListener {
           response.writeHead(405, { Allow: "GET", Connection: "close" }); response.end(); return;
         }
         try {
-          const registry = serviceHosts();
-          const local = registry.find(host => !host.remote && resolve(host.root ?? defaultRoot()) === resolve(web.serviceRoot));
-          const hosts = [{ key: "local", alias: local?.alias ?? "localhost", enabled: true, hostId: web.hostId, stream: "/v1/stream" },
-            ...registry.filter((host) => host.remote !== undefined
-              || resolve(host.root ?? defaultRoot()) !== resolve(web.serviceRoot))
-              .map(({ key, alias, enabled, hostId }) =>
-              ({ key, alias, enabled, hostId, stream: `/v1/hosts/${key}/stream` }))];
+          const network = requireNetwork(web.serviceRoot);
+          const hosts = [{ key: "local", alias: memberOf(network.registry, web.hostId)?.alias ?? "localhost", enabled: true, hostId: web.hostId, stream: "/v1/stream" },
+            ...otherHosts(network).map(({ key, alias, enabled, hostId }) => ({ key, alias, enabled, hostId, stream: `/v1/hosts/${key}/stream` }))];
           const clientAddress = request.socket.remoteAddress?.replace(/^::ffff:/, "");
           const body = JSON.stringify({ hosts, clientAddress });
           response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body),
@@ -213,12 +211,23 @@ export class RemoteListener {
       catch { deny(); return; }
       if (request.url === PAIR_PATH) {
         if (!fingerprint || !pairing.receiving) { deny(); return; }
-        try { this.enrollment.handleUpgrade(request, socket, head, (ws) => pairing.accept(ws, tls, fingerprint!)); }
+        try { this.enrollment.handleUpgrade(request, socket, head, (ws) => { tls.setTimeout(0); pairing.accept(ws, tls, fingerprint!); }); }
         catch { socket.destroy(); }
         return;
       }
+      if (request.url === MERGE_PATH) {
+        if (!fingerprint) { deny(); return; }
+        try {
+          const session = merge.hasSession(fingerprint);
+          (session ? this.merge : this.outcome).handleUpgrade(request, socket, head, ws => {
+            tls.setTimeout(0);
+            merge.accept(ws, fingerprint!, session);
+          });
+        } catch { socket.destroy(); }
+        return;
+      }
       const peer = fingerprint ? trust.incoming(fingerprint) : undefined;
-      const access: PeerAccess | undefined = peer ? Object.assign(() => trust.allows(peer), { endpoint: peer.endpoint }) : undefined;
+      const access: PeerAccess | undefined = peer ? Object.assign((statusOnly?: boolean) => trust.allows(peer, statusOnly), { hostId: peer.hostId }) : undefined;
       if (request.url === PEER_BASH_PATH) {
         const allowed = () => {
           try { return !tls.destroyed && bash?.available() === true && access?.() === true && peerFingerprint(tls) === fingerprint; }
@@ -233,11 +242,11 @@ export class RemoteListener {
         return;
       }
       let target: RegisteredHost | undefined;
-      const relayKey = /^\/v1\/hosts\/(host-[a-f0-9]{64})\/stream$/.exec(request.url ?? "")?.[1];
+      const relayKey = /^\/v1\/hosts\/([\w-]{1,128})\/stream$/.exec(request.url ?? "")?.[1];
       const browser = web && origin && origin === browserOrigin(request.headers.host) ? web.devices.authorize(request.headers.cookie, origin) : undefined;
       if (web && origin && origin === browserOrigin(request.headers.host) && !browser && (relayKey || request.url === "/v1/stream")) { deny(true); return; }
       if (browser && web && relayKey) {
-        try { target = serviceHosts().find((host) => host.key === relayKey && host.enabled); }
+        try { target = otherHosts(requireNetwork(web.serviceRoot)).find((host) => host.key === relayKey && host.enabled); }
         catch { /* Invalid or inaccessible configuration fails closed. */ }
       }
       if (!(request.url === "/v1/stream" && (peer || browser) || target) || this.peers.size + this.upgrading >= 32) { deny(); return; }
@@ -270,7 +279,7 @@ export class RemoteListener {
         this.peers.set(stream, peer);
         const connected = target && web
           ? webRelay(stream, target, web.serviceRoot, (detach) => { peer.detach = detach; }, diagnostics)
-          : connection(stream, (detach) => { peer.detach = detach; }, connectionId, diagnostics, access);
+          : connection(stream, (detach) => { peer.detach = detach; }, connectionId, diagnostics, access, !!browser);
         let rejected = false;
         void connected
           .catch((error) => { rejected = true; diagnostics.action("handler_rejected", "handler_rejected", error);
@@ -341,6 +350,6 @@ export class RemoteListener {
       peer.diagnostics.action("destroy", "listener_shutdown"); peer.detach(); stream.destroy();
     }
     for (const [socket, diagnostics] of this.sockets) { diagnostics.action("destroy", "listener_shutdown"); socket.destroy(); }
-    this.enrollment.close(); this.websocket.close(); this.bash.close(); this.server.close();
+    this.enrollment.close(); this.merge.close(); this.outcome.close(); this.websocket.close(); this.bash.close(); this.server.close();
   }
 }

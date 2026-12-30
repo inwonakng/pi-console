@@ -2,7 +2,7 @@ import type { ProjectPost } from "../../pi/extensions/shared/team.mjs";
 import type { HostSummaries, OwnedThread } from "./host-owner.js";
 import { HostLinks, type KnownHost, type Peer } from "./host-links.js";
 import { HubStore, type HubRequest, type HubReport, type WaitingStart } from "./hub-store.js";
-import { validHostId, validProjectId } from "./project-definition.js";
+import { validProjectId } from "./project-definition.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import type { Project, ProjectStore } from "./project-store.js";
@@ -27,6 +27,8 @@ type Host = {
   /** Creates, unarchives or resumes it as needed. */
   openCoordinator: (projectId: string) => Promise<{ threadId: string }>;
   summaries: () => Pick<HostSummaries, "threads">;
+  /** False while another host may have become the hub. */
+  confirmed: () => boolean;
 };
 type ProjectThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; origin?: "user" | "coordinator"; check?: true; archived?: true; branches?: ThreadBranch[] };
 export type ProjectThread = {
@@ -72,12 +74,13 @@ export class ProjectHub {
   private readonly rows = new Map<string, ProjectThreadRow[]>();
   private readonly savedRows = new Map<string, string>();
   private readonly delivering = new Set<string>();
+  private readonly running = new Set<Promise<void>>();
   private readonly launches = new Map<string, { count: number; retryAt: number }>();
   private timer?: NodeJS.Timeout;
   private tickError?: string;
 
   constructor(private readonly store: HubStore, private readonly projects: ProjectStore, private readonly catalog: ThreadCatalog, private readonly host: Host) {
-    this.links = new HostLinks(host.hostId, {
+    this.links = new HostLinks(catalog.root, host.hostId, {
       needed: () => projects.any,
       connected: (peer) => this.sync(peer),
       // Other threads on the host stream too; only this hub's threads matter here.
@@ -104,6 +107,9 @@ export class ProjectHub {
     this.links.close();
   }
 
+  /** After close(): nothing changes the stored requests and reports any more. */
+  async idle(): Promise<void> { while (this.running.size) await Promise.all(this.running); }
+
   /** Never rejects: an unhandled rejection would end the service and every thread in it. */
   private async tick(): Promise<void> {
     try {
@@ -123,7 +129,7 @@ export class ProjectHub {
     try {
       for (const [hostId, rows] of this.rows) {
         const projectThreads = JSON.stringify(rows);
-        if (hostId === this.host.hostId || projectThreads === this.savedRows.get(hostId)) continue;
+        if (projectThreads === this.savedRows.get(hostId)) continue; // This host's own rows serve the next hub.
         this.store.saveThreads(hostId, projectThreads);
         this.savedRows.set(hostId, projectThreads);
       }
@@ -152,8 +158,7 @@ export class ProjectHub {
   /** Where threads can run, by the names a start accepts. */
   hosts(): { hostId: string; alias: string }[] {
     this.links.refresh();
-    const hosts = this.links.hosts().flatMap(({ hostId, alias, enabled }) => hostId && enabled ? [{ hostId, alias }] : []);
-    return hosts.filter(({ hostId }, index) => hosts.findIndex((host) => host.hostId === hostId) === index); // Connected addresses come first.
+    return this.links.hosts().flatMap(({ hostId, alias, enabled }) => enabled ? [{ hostId, alias }] : []);
   }
 
   projectFields(projectId: string): HubProjectFields {
@@ -161,12 +166,11 @@ export class ProjectHub {
     try { starts = this.store.starts().filter((start) => start.projectId === projectId); }
     catch { return {}; }
     const hosts = this.links.hosts();
-    const hostErrors = hosts.flatMap(({ hostId, alias, refused }, index) => {
-      if (hosts.findIndex((host) => host.hostId === hostId) !== index) return []; // The same host under another address.
+    const hostErrors = hosts.flatMap(({ hostId, alias, refused }) => {
       const exchange = this.exchangeFor(hostId);
       const error = refused && starts.some((start) => start.hostId === hostId && !start.error) ? refused
         : exchange?.refused.get(projectId)?.error ?? [...exchange?.delayed.values() ?? []].find((delay) => delay.projectId === projectId)?.error;
-      return hostId && error ? [{ hostId, hostAlias: alias, error }] : [];
+      return error ? [{ hostId, hostAlias: alias, error }] : [];
     });
     return { ...(starts.length ? { starts: starts.map(({ projectId: _, ...start }) => ({ ...start, hostAlias: alias(hosts, start) })) } : {}),
       ...(hostErrors.length ? { hostErrors } : {}) };
@@ -179,6 +183,7 @@ export class ProjectHub {
     const request = threadStart({ threadId, projectId, name, repo, task, ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) });
     if (!this.store.known(threadId, input)) {
       await this.projects.requireRepo(projectId, repo);
+      if (!this.timer) throw new CommandError("thread_busy", "The hub is paused");
       const target = this.chooseHost(host);
       if (!this.store.known(threadId, input)) {
         this.store.enqueue({ id: threadId, threadId, projectId, hostId: target.hostId, hostAlias: target.alias, kind: "start", request }, input);
@@ -195,6 +200,7 @@ export class ProjectHub {
       const target = this.thread(projectId, threadId);
       const request = threadMessage({ messageId, threadId, projectId, membershipId: target.membershipId, text });
       await this.projects.requireActive(projectId);
+      if (!this.timer) throw new CommandError("thread_busy", "The hub is paused");
       if (!this.store.known(messageId, input)) {
         this.links.refresh();
         const thread = this.currentThread(projectId, target);
@@ -248,7 +254,7 @@ export class ProjectHub {
   cancel(input: unknown, byUser: boolean): void {
     const { projectId, threadId } = threadCancel(input);
     this.links.refresh(); // The user may have just removed the host.
-    this.store.cancel(projectId, threadId, byUser, (host) => !!this.links.unavailable(host), this.links.unidentified());
+    this.store.cancel(projectId, threadId, byUser, (host) => !!this.links.unavailable(host));
     for (const peer of [this.local, ...this.links.peers()]) this.exchanges.get(peer)?.delayed.delete(projectLane(projectId, threadId));
     this.deliverReports();
   }
@@ -276,32 +282,16 @@ export class ProjectHub {
     return checkTarget(repos, check, from, (host) => this.chooseHost(host));
   }
 
-  /** A host without a pinned ID that has not connected since the hub started, so that only earlier requests tell its ID or
-   * its name. The request waits for it. Undefined if it is another registered host by now, or cannot be told from one. */
-  private unreachedHost(wanted: string): { hostId: string; alias: string } | undefined {
-    const hosts = this.links.hosts(), byId = validHostId(wanted), known = this.store.knownHost(wanted) ?? (byId ? { hostId: wanted, alias: wanted } : undefined);
-    if (!known || hosts.some(({ hostId }) => hostId === known.hostId)) return;
-    const named = hosts.filter(({ alias }) => alias === known.alias), unknown = named.filter(({ hostId }) => !hostId);
-    // An ID can also belong to a host that was renamed since.
-    if (byId ? !unknown.some(({ enabled }) => !enabled) && this.links.unidentified().length : named.length === 1 && unknown[0]?.enabled) return known;
-  }
-
   /** Unspecified thread starts run on the hub. Only explicit selections match aliases. */
   private chooseHost(host?: string): { hostId: string; alias: string } {
     this.links.refresh();
     const wanted = host ?? this.host.hostId;
     const matches = this.links.hosts().filter(({ hostId, alias }) => hostId === wanted || alias === host);
     const label = host === undefined ? "The hub" : `The host ${JSON.stringify(host)}`;
-    const unreached = this.unreachedHost(wanted);
-    if (unreached) return unreached;
     const enabled = matches.filter((host) => host.enabled);
-    if (!matches.length) throw new CommandError("resource_unavailable", `${label} is not registered on the hub`);
+    if (!matches.length) throw new CommandError("resource_unavailable", `${label} is not a member of the network`);
     if (!enabled.length) throw new CommandError("resource_unavailable", `${label} is disabled in Hosts`);
-    if (enabled.some(({ hostId }, index) => index > 0 && (!hostId || hostId !== enabled[0]!.hostId))) {
-      throw new CommandError("resource_conflict", "Several hosts have this name; use the host ID");
-    }
     const { hostId, alias, refused } = enabled[0]!;
-    if (!hostId) throw new CommandError("resource_unavailable", `${alias} has never been connected, so its host ID is unknown`);
     if (refused) throw new CommandError("unsupported_command", `${alias}: ${refused}`);
     return { hostId, alias };
   }
@@ -324,7 +314,7 @@ export class ProjectHub {
         case "project.thread.message": return projectThreads.message(payload);
         case "project.thread.read": return projectThreads.read(payload);
         case "project.thread.reports": return projectThreads.reports();
-        case "project.thread.reports.ack": return projectThreads.acknowledge(payload);
+        case "project.thread.reports.ack": admission(); return projectThreads.acknowledge(payload);
         default: throw new Error(`Unknown hub request: ${method}`);
       }
     }).catch((error: unknown) => {
@@ -339,7 +329,8 @@ export class ProjectHub {
     if (!exchange) this.exchanges.set(peer, exchange = { running: false, again: false, mirrored: new Map(), refused: new Map(), delayed: new Map() });
     if (exchange.running) { exchange.again = true; return; }
     exchange.running = true;
-    void this.exchange(peer, exchange).finally(() => { exchange.running = false; });
+    const run = this.exchange(peer, exchange).finally(() => { exchange.running = false; this.running.delete(run); });
+    this.running.add(run);
   }
 
   private async exchange(peer: Peer, state: Exchange): Promise<void> {
@@ -503,7 +494,7 @@ export class ProjectHub {
   // Reports to coordinators.
 
   private deliverReports(): void {
-    if (!this.timer) return;
+    if (!this.timer || !this.host.confirmed()) return;
     let waiting: string[];
     try { waiting = this.store.waitingProjects(); }
     catch { return; }
@@ -514,10 +505,11 @@ export class ProjectHub {
       const project = projects.get(projectId);
       if (!project || project.archived || this.delivering.has(projectId)) continue;
       this.delivering.add(projectId);
-      void this.deliver(projectId).catch((error: unknown) => {
+      const delivery = this.deliver(projectId).catch((error: unknown) => {
         // Brief refusals, such as a prompt being started, are normal and retried on the next tick.
         if (!(error instanceof CommandError)) console.error(JSON.stringify({ type: "project_report_delayed", projectId, message: message(error) }));
-      }).finally(() => { this.delivering.delete(projectId); });
+      }).finally(() => { this.delivering.delete(projectId); this.running.delete(delivery); });
+      this.running.add(delivery);
     }
   }
 

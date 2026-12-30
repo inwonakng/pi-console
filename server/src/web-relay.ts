@@ -1,10 +1,9 @@
 import type { Duplex } from "node:stream";
-import type { RegisteredHost } from "../../pi/extensions/shared/read-host-registry.mjs";
+import type { RegisteredHost } from "./network.js";
 import { LocalClient } from "./local-client.js";
 import { identifier } from "./host-commands.js";
 import { MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter, type RecordWriteOptions } from "./local-protocol.js";
 import { object } from "./pi-records.js";
-import { defaultRoot } from "./service-paths.js";
 import { ConnectionDiagnostics, diagnosticCode, diagnosticUUID, type DiagnosticCause } from "./connection-diagnostics.js";
 
 /** One browser, one upstream attachment. Never starts an owner or retries work. */
@@ -48,9 +47,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, sourceRoo
               if (event.type === "disconnected") stop("relay_upstream_disconnected", event);
             }, (error) => stop("relay_write_failed", error));
           };
-          const opened = target.remote !== undefined
-            ? await LocalClient.openRemote(target.remote, event, controller.signal, sourceRoot)
-            : await LocalClient.open(target.root ?? defaultRoot(), event, controller.signal);
+          const opened = await LocalClient.openRemote(sourceRoot, target.hostId, event, controller.signal);
           client = opened.client;
           const hello = opened.hello;
           diagnostics.log("relay_handshake", diagnosticUUID(hello.connectionId) ? { upstreamConnectionId: hello.connectionId } : {});
@@ -59,9 +56,6 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, sourceRoo
             || !Array.isArray(hello.capabilities)
             || !["snapshot", "updates", "control.acquire", "command.status"].every((cap) => (hello.capabilities as unknown[]).includes(cap))) {
             throw new Error("Incompatible service identity/protocol/capabilities; no fallback");
-          }
-          if (target.hostId && hello.hostId !== target.hostId) {
-            throw new Error("Endpoint service identity changed; confirm the replacement in Hosts before attaching.");
           }
           const { endpoint: _endpoint, remoteEndpoint: _remoteEndpoint, ...publicHello } = hello;
           await send({ type: "response", id: record.id, success: true, result: { ...publicHello,
@@ -76,7 +70,7 @@ export async function webRelay(stream: Duplex, target: RegisteredHost, sourceRoo
         }
         continue;
       }
-      if (record.method === "hello" || !REMOTE_METHODS.has(record.method)) {
+      if (record.method === "hello" || record.method === "hub.merge.admit" || !REMOTE_METHODS.has(record.method)) {
         await reject(record.id, "unsupported_command", "Method is not available on remote transport"); continue;
       }
       if (pending.size >= 32 || pending.has(record.id)) {

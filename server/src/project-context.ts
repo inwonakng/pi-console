@@ -42,7 +42,7 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
     const project = await Promise.race([late, projects.read(projectId)]);
     return { canPublish, memory, section: projectSection(project, { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), memory }) };
   } catch (error) {
-    return { canPublish, memory, section: unavailableSection(projectId, error instanceof Error ? error.message : String(error)) };
+    return { canPublish, memory, section: unavailableSection(error instanceof Error ? error.message : String(error)) };
   } finally {
     clearTimeout(timer);
     stopSignal.removeEventListener("abort", giveUp);
@@ -51,10 +51,10 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
 
 /** What an eligible thread needs to name and place its branch. */
 export async function publishingThread(projects: ProjectStore, thread: Thread, liveName?: string): Promise<{
-  threadId: string; name: string; projectId: string; repos: Project["repos"];
+  threadId: string; name: string; projectId: string; projectName: string; repos: Project["repos"];
 }> {
   if (!canPublishBranch(thread)) throw new CommandError("thread_unavailable", "Only a project's threads can publish a branch");
   const { id, name, projectId } = thread;
-  const { repos } = await projects.read(projectId);
-  return { threadId: id, name: liveName || name || "", projectId, repos };
+  const { repos, name: projectName } = await projects.read(projectId);
+  return { threadId: id, name: liveName || name || "", projectId, projectName, repos };
 }

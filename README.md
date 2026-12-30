@@ -149,10 +149,10 @@ the invocation directory while you compose. The server accepts the first message
 even during startup. Closing an unused window stops and deletes its empty thread;
 after work is accepted, closing Neovim leaves the thread running.
 Every service also listens on all IPv4 interfaces, port `8443` by default.
-Register each machine on the other using `:UbipiHosts`, then [pair the hosts](docs/USAGE.md#pair-hosts).
+Each service starts as the hub of its own network. Use `:UbipiHosts` to [pair and merge networks](docs/USAGE.md#pair-hosts).
 Connect with `ubipi --remote https://HOST:8443`; `ubipi server status`
 reports candidate URLs. Use `server start/restart/enable --port PORT` for another port.
-Only pair hosts you trust to run commands as your user and approve browsers.
+Only pair networks whose members you trust to run commands as your user.
 
 The optional [web UI](web/README.md#enable-and-connect) works over HTTPS. On the
 serving machine, use `:UbipiHosts` to [pair a browser or Home Screen app](web/README.md#pair-a-browser-or-home-screen-app).

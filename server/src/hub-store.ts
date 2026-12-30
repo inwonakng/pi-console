@@ -56,14 +56,6 @@ export class HubStore {
     });
   }
 
-  /** A host by the ID or name it had in the latest request sent to it. */
-  knownHost(wanted: string): { hostId: string; alias: string } | undefined {
-    return this.database.use((db) => {
-      const row = db.prepare("SELECT host_id, host_alias FROM hub_requests WHERE host_id<>'' AND (host_id=? OR host_alias=?) ORDER BY seq DESC LIMIT 1").get(wanted, wanted);
-      return row && { hostId: String(row.host_id), alias: String(row.host_alias) };
-    });
-  }
-
   private full(db: DatabaseSync): boolean {
     return Number(db.prepare("SELECT count(*) AS n FROM hub_requests WHERE state='queued'").get()!.n) >= MAX_QUEUED;
   }
@@ -152,7 +144,7 @@ export class HubStore {
 
   /** Cancel a waiting start, or dismiss a failed one. Repeating it is harmless. A start that was sent can only be
    * cancelled once its host is `gone` from Hosts. The coordinator is told only when the user cancels. */
-  cancel(projectId: string, threadId: string, byUser: boolean, gone: (host: Pick<Target, "hostId" | "hostAlias">) => boolean, unidentified: string[]): void {
+  cancel(projectId: string, threadId: string, byUser: boolean, gone: (host: Pick<Target, "hostId" | "hostAlias">) => boolean): void {
     this.change((db) => {
       const row = db.prepare("SELECT state, sent, name, host_id, host_alias FROM hub_requests WHERE id=? AND kind='start' AND project_id=?").get(threadId, projectId);
       if (!row) throw new CommandError("resource_unavailable", "Unknown thread start");
@@ -160,9 +152,7 @@ export class HubStore {
       if (row.state === "accepted" || row.state === "started") throw new CommandError("resource_conflict", `"${row.name}" already started on ${row.host_alias}; stop the thread there instead`);
       const hostId = String(row.host_id), hostAlias = String(row.host_alias), sent = row.sent === 1;
       if (row.state === "queued" && sent && !gone({ hostId, hostAlias })) {
-        const others = unidentified.filter((alias) => alias !== hostAlias);
-        throw new CommandError("resource_conflict", `"${row.name}" was sent to ${hostAlias}, which has not confirmed it yet, so it may already be running there. This entry updates when ${hostAlias} answers. If ${hostAlias} will not come back, remove or disable it in Hosts, then cancel again.${others.length
-          ? ` The hub has not reached ${others.join(", ")} since it started and cannot rule out that it is the same host, so connect, remove or disable that first.` : ""}`);
+        throw new CommandError("resource_conflict", `"${row.name}" was sent to ${hostAlias}, which has not confirmed it yet, so it may already be running there. This entry updates when ${hostAlias} answers. If ${hostAlias} will not come back, remove or disable it in Hosts, then cancel again.`);
       }
       db.prepare("UPDATE hub_requests SET state=?, request=NULL WHERE id=?").run(row.state === "failed" ? "dismissed" : "cancelled", threadId);
       const check = this.requester(db, threadId);

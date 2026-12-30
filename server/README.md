@@ -278,13 +278,10 @@ Every service listens for HTTPS/WSS on all IPv4 interfaces (`0.0.0.0`), port `84
 by default. It uses `openssl` on first start to create
 its own certificate and private key (`peer-identity.pem`, mode 0600 in the service
 profile). Never copy that private identity to another host.
-Pairing pins the peer's certificate and service ID to a registered endpoint in
-`peer-trust.json` in the same private profile. Same-user Unix IPC administers pairing;
-the temporary `/v1/peer-pair` TLS stream exchanges only pairing messages. Both hosts must
-locally confirm a code derived from that live TLS connection before a pin is written.
-Renew or replace an identity only with explicit revocation and a new pairing on both
-hosts. If a connection is interrupted after both confirmations, check both sides and
-repeat pairing if only one pin was saved.
+Each default service owns a network of one on first start. Adding a host compares a code
+on a temporary `/v1/peer-pair` TLS connection and previews merging both networks. Verified
+host IDs and certificate fingerprints become trusted only when the merge is committed to
+`network.json`. Remove and add a host again if its identity is intentionally replaced.
 
 `server start`, `restart` and `enable` confirm the running version and print a
 localhost URL, with a warning if the running build differs from the selected build.
@@ -304,12 +301,11 @@ bin/ubipi --remote https://host.example:8443 --resume THREAD_ID
 
 [Pair hosts in `:UbipiHosts`](../docs/USAGE.md#pair-hosts). Every peer connection to
 `/v1/stream` authenticates both TLS identities before service operations. An
-unpaired or disabled peer receives no service operations. A malformed registry or
-removed trust invalidates live peer access. Revoking or removing access does not
+unpaired or disabled peer receives no service operations. Removing or disabling a member invalidates live peer access. Removing access does not
 undo work the owner already accepted. Each service reports only its own threads.
 
 **Pairing trusts a host to run commands as the service user.** Enabled peers can
-manage threads and projects, update and restart the service, approve browsers and
+manage threads and projects, update and restart the service and
 run [foreground Bash](../docs/USAGE.md#run-bash-on-a-paired-host). The dedicated
 Bash endpoint is separate from the generic service stream and the web UI.
 
@@ -325,11 +321,6 @@ unclaimed, otherwise stays view-only, and never replays mutations. Remote capaci
 is separate from local IPC; frames, output and subscriptions remain bounded, and a
 dropped subscription destroys its transport even when its writer is backpressured.
 Neovim displays the endpoint, host identity and control role.
-
-Legacy `http://` registry entries retain their host and port but dial HTTPS only.
-Service ID pins are still checked; there is no automatic certificate replacement or
-plaintext fallback. Old startup `--tls-config` arguments are ignored without reading
-the file. Existing running services retain their old runtime until restarted.
 
 ### Attachment UI
 
@@ -353,7 +344,7 @@ arguments, confirmations and what completion means.
 - `:UbipiControl` / `<leader>uc` acquires control, confirming before replacing another
   controller. Attach/reconnect automatically acquires unclaimed control; otherwise
   it stays view-only. `<leader>uh` / `:UbipiHosts` manages hosts;
-  select a host and "Attach current frontend" to switch the thread frontend
+  choose "Attach current frontend" in a host's Host actions to switch the thread frontend
   to it. `<leader>uD` / `:UbipiCd` selects a directory on that host. These
   selections and new frontend windows create no thread until the first prompt
   submission. Pre-start settings are applied before that submission.
@@ -621,18 +612,22 @@ by the current service epoch and an explicit boolean `force`; it is not a Pi RPC
 
 #### Projects
 
-[PROJECTS.md](../docs/PROJECTS.md) describes the design. Choose one hub per connected set of
-hosts. `hub-sync.ts` manages the role through `hub.change` on the default service; a separate
-`--root` profile does not take part. The first line of a shared `hosts.yaml` holds the group,
-revision, transfer snapshot and a digest of the list. An edit must quote the current file's digest.
+[PROJECTS.md](../docs/PROJECTS.md) describes the project model. Each network has one hub.
+The `network` capability exposes `hub.status`. `hub.edit` accepts the full structured list
+with `{base: {group, generation}, hosts}` or YAML with `{text}`. The service alone writes
+`network.json` and its `hosts.yaml` projection. Stale edits return `hosts_conflict` with the
+current version. `hub.file` retries an external edit or discards the text named by its digest.
+A separate `--root` profile never projects a hosts file and cannot merge.
 
-Members poll the hub every 12 seconds for the registry and a snapshot, stored in 512 KiB blocks
-under `<service root>/hub-replica/`. Only missing blocks are fetched. A transfer stops the hub,
-verifies the destination's snapshot, then commits the new registry on the old hub. The
-destination activates when it reads that commit. A recovery raises the revision by 1000, so it
-outranks edits the replica never saw. Members that lose their hub, and hubs once a minute, look for a
-paired hub of the same group with a newer revision and follow it. A file with `hub: true` on
-the local entry and no header still starts a standalone hub.
+Members poll the hub for its registry and snapshot. Replicas use 512 KiB blocks under
+`<service root>/hub-replica/`; only missing blocks are fetched. A transfer through `hub.change`
+verifies the destination's snapshot and commits the changed hub on the old hub. The destination
+activates on reading that commit. A replica recovery outranks changes the replica never saw.
+
+`hub.merge.*` previews, commits and recovers a whole-network merge. The staying hub stages
+and verifies the incoming copy; the other hub's durable decision authorizes installation.
+Old members follow the new registry through their old hub. `hub.leave` starts a member's own
+network and makes its copied projects inactive without moving its working directories.
 
 Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
 live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are
@@ -642,7 +637,8 @@ Directories whose name is not a project ID are ignored. A project whose `project
 invalid memory file is only left out of the index and reported in `memoryErrors`; writing
 or deleting that memory repairs it.
 
-An ID is lowercase words joined by hyphens, at most 64 characters. A project value is
+The service generates a project's ID, a UUID, when it is created. Older projects have a slug instead: lowercase words
+joined by hyphens, at most 64 characters. IDs never change and are not shown to users, except in paths. A project value is
 `{projectId,name,color,merge,tools,repos,archived?,instructions,memories,memoryErrors?,revision,contentRevision}`,
 with `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
 covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memory.
@@ -652,7 +648,7 @@ covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memor
 - `project.read` `{projectId}` returns the project value. Set `editor: true` for tool suggestions. With `memory: NAME` it returns
   `{projectId,name,content}` for that memory.
 - `project.edit` (hub only) returns the new project value:
-  - `{action:"create",projectId,name,color?,merge?,tools?,repos?,instructions?}`
+  - `{action:"create",name,color?,merge?,tools?,repos?,instructions?}`
   - `{action:"update",projectId,expectedRevision,name?,color?,merge?,tools?,repos?}`; each
     field present replaces the stored one.
   - `{action:"instructions",projectId,expectedRevision,instructions}`
@@ -671,8 +667,10 @@ An empty list means the normal tools. The list is read whenever a thread's Pi pr
 the next start of a thread; if the project cannot be read then, the thread gets the normal tools. It is a convenience, not a
 security boundary: subagents keep the tools of their profile, and it does not apply to side chats or the coordinator.
 
-An `expectedRevision` other than the current `revision`, or creating an ID that exists,
-fails with `resource_conflict` and changes nothing. Unknown, malformed and archived projects
+An `expectedRevision` other than the current `revision` fails with `resource_conflict` and changes nothing. Creating a
+project with the name of another one, or renaming to it, fails with `invalid_command` and a message for the user. Names are
+compared without case, and archived projects count. So a client that got no answer to `create` can send it again without
+making a second project. Hand edits can still repeat a name. Unknown, malformed and archived projects
 fail with `resource_unavailable`. The hub also checks this when a thread is created in or
 moved to a project; other hosts check only the ID format. If the hub is offline, a client can use its last known
 project list to send `host.create` or `host.organize` to a connected execution host that supports projects.
@@ -681,7 +679,7 @@ Editing project definitions or instructions and opening coordinators require the
 
 The hub's summaries include `projects`, sorted by ID:
 `{id,name,color,repos,archived?,memoryErrors?,coordinatorThreadId?,starts?,hostErrors?}`, or
-`{id,error,coordinatorThreadId?,starts?,hostErrors?}` for a malformed project. Changes made through
+`{id,name?,error,coordinatorThreadId?,starts?,hostErrors?}` for a malformed project, with the last name that could be read. Changes made through
 `project.edit` are pushed like thread changes; hand edits take a few seconds.
 
 - `starts` `[{threadId,name,hostId,hostAlias,error?,check?,requestedBy?}]` lists the thread starts that no host has
@@ -806,7 +804,7 @@ approval, is not restricted.
 
 The workspace tool offers `publish` only in ordinary project threads. Each run gets `canPublish` from the service, based on the
 calling thread's stored project membership, role, parent and check flag. The memory directory does not affect eligibility.
-The extension asks the service for the calling thread's ID, name, project and repositories; the service applies the same
+The extension asks the service for the calling thread's ID and name, and its project's name and repositories; the service applies the same
 eligibility check again. The extension enforces publish permissions and pushes from its own process:
 
 - **Destination:** the Git remote whose URL matches one of the project's repositories; SSH and HTTPS forms with the same host and path match. This is checked
@@ -824,7 +822,8 @@ eligibility check again. The extension enforces publish permissions and pushes f
   the host and path of the Git remote at the last publish, never its URL, which can contain a password. A push is added to
   `attempts` first, so the next publish recognizes one whose reply was lost. A later workspace of the thread in the same checkout continues the
   branch of the newest record published where the Git remote still points. Records with another `at` are left as they are, so a publish
-  after a re-point starts a separate branch. It is refused from a workspace whose own branch is still open elsewhere, because a record
+  after a re-point starts a separate branch, with the recorded name. New names use the current names of the project and the
+  thread; later renames do not change a recorded one. It is refused from a workspace whose own branch is still open elsewhere, because a record
   holds one branch. `refs/ubipi/workspaces/<id>/thread-branch` keeps the commit.
 - **Deletion:** `deleteFinishedBranches` runs in the background after every integration and when a workspace is entered, for all
   branches published from that checkout. A branch goes, with a lease on the recorded commit, when every workspace that published to it

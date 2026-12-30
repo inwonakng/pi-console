@@ -4,8 +4,8 @@ import { backgroundGit, git, remoteGit, text as gitText, trustedEnvironment, ups
 /** Pushes ignore replacement refs, so nothing here may see history through them. */
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
 
-/** The calling thread and its registered project remotes. */
-export type ProjectThread = { threadId: string; name: string; projectId: string; repos: { remote: string }[] };
+/** The calling thread, and the current name and remotes of its project. */
+export type ProjectThread = { threadId: string; name: string; projectName: string; repos: { remote: string }[] };
 
 type Published = { commit: string; tree: string };
 /** A thread's branch in one repository, kept on the record of the workspace that published last. */
@@ -32,17 +32,19 @@ export type ThreadBranch = {
 };
 export type UnpushedCommit = { oid: string; subject: string };
 
-/** `refs/heads/ubipi/<project>/<thread-name>-<short-id>`. Thread names can contain anything, so only ASCII letters and digits are kept. */
-export function threadBranchRef({ projectId, name, threadId }: Pick<ProjectThread, "projectId" | "name" | "threadId">): string {
-  const slug = name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "thread";
+/** Names can contain anything, so only ASCII letters and digits are kept. */
+const slug = (name: string): string => name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
+
+/** `refs/heads/ubipi/<project-name>/<thread-name>-<short-id>`, for a first push. Both names can change afterwards, the ref does not. */
+export function threadBranchRef({ projectName, name, threadId }: Pick<ProjectThread, "projectName" | "name" | "threadId">): string {
   // The end of an ID is random in every UUID version; the start can be a timestamp.
-  const ref = `refs/heads/ubipi/${projectId}/${slug}-${threadId.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(-8)}`;
+  const ref = `refs/heads/ubipi/${slug(projectName) || "project"}/${slug(name) || "thread"}-${threadId.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(-8)}`;
   if (spawnSync("git", ["check-ref-format", ref]).status !== 0) throw new Error(`Not a valid branch name: ${ref}`);
   return ref;
 }
 
 /** Whether a ref has the form that threadBranchRef gives it. Nothing else is ever deleted or checked out. The project in it can
- * be an earlier one of its thread. */
+ * be an earlier one of its thread, or have another name by now. */
 export function isThreadBranchRef(ref: string): boolean {
   return /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref);
 }

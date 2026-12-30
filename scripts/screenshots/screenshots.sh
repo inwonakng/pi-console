@@ -206,14 +206,6 @@ server:
 access-mode:
   write-paths: []
 EOF
-# A host that is never online, for the waiting start. Nothing listens on this port.
-cat > "$XDG_CONFIG_HOME/ubipi/hosts.yaml" <<'EOF'
-- hub: true
-- alias: laptop
-  remote: https://127.0.0.1:9
-  permissions: {sessions: true, projects: true, bash: false}
-  host_id: 00000000-0000-4000-8000-000000000000
-EOF
 cp "$repo/nvim/lua/ubipi/history-picker.lua" "$demo/projects/ubipi/history-picker.lua"
 
 log "Starting scripted model and service"
@@ -221,6 +213,10 @@ node "$here/fake-model.mjs" "$here/scenario.json" "$model_port" > "$demo/fake-mo
 model_pid=$!
 sleep 0.5
 kill -0 "$model_pid" 2>/dev/null || { printf 'Scripted model failed to start; is port %s in use?\n' "$model_port" >&2; exit 1; }
+# The first start creates the network. Only a stopped service lets us add a host without pairing.
+"${launcher[@]}" server start --port "$service_port" >/dev/null
+"${launcher[@]}" server stop >/dev/null
+scenario offline-host "$app" "$service_port"
 "${launcher[@]}" server start --port "$service_port" >/dev/null
 
 demo_tmux new-session -d -s main -x "$cols" -y "$rows" -n editor -c "$demo/projects/ubipi" \

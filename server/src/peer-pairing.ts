@@ -1,44 +1,51 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
 import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { digest, hostAlias, validHostId, type Member } from "./network.js";
 import { object } from "./pi-records.js";
-import { peerConnection, PeerTrust, validHostId, type TrustedPeer } from "./peer-trust.js";
+import { peerConnection, type PeerIdentity, type TrustedPeer } from "./peer-trust.js";
+import { CommandError } from "./thread-commands.js";
 
 export const PAIR_PATH = "/v1/peer-pair";
 const PAIR_MS = 120_000;
-type State = "waiting" | "compare" | "confirmed" | "paired" | "failed";
-type Attempt = { id: string; endpoint: string; expiresAt: number; state: State; receive: boolean; timer: NodeJS.Timeout;
-  ws?: WebSocket; code?: string; peer?: TrustedPeer; remoteConfirmed?: boolean; message?: string };
+const EXPORTER_LABEL = "EXPORTER-ubipi-network-pair-v2";
+const nonce = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+const problem = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Pairing commands are Unix-only. The network route exchanges identity and confirmations on one TLS session. */
+type State = "waiting" | "compare" | "confirmed" | "paired" | "failed";
+export type DialerClaim = TrustedPeer & { alias: string };
+export type PairPreview = { preview: unknown; expiresAt: number; release: () => Promise<void> };
+type Attempt = { id: string; actor: string; endpoint?: string; expiresAt: number; state: State; receive: boolean; timer: NodeJS.Timeout;
+  abort: AbortController; ws?: WebSocket; code?: string; peer?: DialerClaim; remoteConfirmed?: boolean; message?: string;
+  names: string[]; preview?: PairPreview; commitment?: string; nonceA?: string; nonceB?: string; working?: boolean };
+
+/** Verifies a pairing on one TLS connection. No pairing grants access as a network member. */
 export class PeerPairing {
   private attempt?: Attempt;
-  constructor(private readonly trust: PeerTrust, private readonly localHostId: string) {}
+  constructor(private readonly identity: PeerIdentity, private readonly localHostId: string,
+    private readonly offer: (peer: DialerClaim, expiresAt: number, signal: AbortSignal) => Promise<unknown>,
+    private readonly preview: (peer: DialerClaim, offer: unknown, signal: AbortSignal, id: string, actor: string) => Promise<PairPreview>) {}
 
-  start(remote: unknown, receive: boolean): unknown {
-    const endpoint = peerEndpoint(remote);
-    if (this.attempt && this.live(this.attempt)) throw new Error("A pairing is already open; cancel it before starting another");
-    this.trust.check(endpoint);
-    const a: Attempt = { id: randomUUID(), endpoint, expiresAt: Date.now() + PAIR_MS, state: "waiting", receive,
-      timer: setTimeout(() => this.stop(a, "Pairing expired"), PAIR_MS) };
+  start(actor: string, endpoint: string | undefined, self: Member, names: string[]): unknown {
+    if (this.attempt && this.live(this.attempt)) throw new CommandError("resource_conflict", "A pairing is already open; cancel it before starting another");
+    const a: Attempt = { id: randomUUID(), actor, endpoint, expiresAt: Date.now() + PAIR_MS, state: "waiting", receive: !endpoint,
+      names, abort: new AbortController(), timer: setTimeout(() => this.stop(a, "Pairing expired"), PAIR_MS) };
     this.attempt = a;
-    if (!receive) {
+    if (endpoint) {
       try {
         const url = new URL(PAIR_PATH, endpoint); url.protocol = "wss:";
-        let fingerprint = "";
-        const ws = new WebSocket(url, { followRedirects: false, handshakeTimeout: 10000, maxPayload: 1024,
-          createConnection: peerConnection(endpoint, this.trust.identity, (pin) => {
-            const trusted = this.trust.status(endpoint);
-            if (trusted && trusted.fingerprint !== pin) throw new Error("Revoke the existing pairing before replacing a certificate");
-            fingerprint = pin;
-          }) });
-        let tls: TLSSocket;
+        let fingerprint = "", tls: TLSSocket;
+        const ws = new WebSocket(url, { followRedirects: false, handshakeTimeout: 10000, maxPayload: 4096,
+          createConnection: peerConnection(endpoint, this.identity, (pin) => { fingerprint = pin; }) });
         ws.on("upgrade", (response) => { tls = response.socket as TLSSocket; });
-        this.bind(a, ws, () => fingerprint);
-        ws.once("open", () => this.hello(a, tls));
-      } catch (error) { this.stop(a, error instanceof Error ? error.message : "Could not connect for pairing"); }
+        this.bind(a, ws, () => tls, () => fingerprint);
+        ws.once("open", () => {
+          a.nonceA = randomBytes(32).toString("hex");
+          this.send(a, { type: "commit", commitment: digest(Buffer.from(a.nonceA, "hex")), hostId: self.hostId, alias: self.alias, endpoint: self.remote });
+        });
+      } catch (error) { this.stop(a, problem(error)); }
     }
     return this.view(a);
   }
@@ -50,74 +57,111 @@ export class PeerPairing {
 
   accept(ws: WebSocket, tls: TLSSocket, fingerprint: string): void {
     if (!this.receiving) { ws.terminate(); return; }
-    const a = this.attempt!;
-    this.bind(a, ws, () => fingerprint);
-    this.hello(a, tls);
+    this.bind(this.attempt!, ws, () => tls, () => fingerprint);
   }
 
-  private hello(a: Attempt, tls: TLSSocket): void {
-    if (!this.live(a)) return;
-    try {
-      const key = tls.exportKeyingMaterial(4, "EXPORTER-ubipi-host-pair-v1", Buffer.alloc(0));
-      a.code = String(key.readUInt32BE() % 100_000_000).padStart(8, "0");
-      a.ws!.send(JSON.stringify({ type: "hello", hostId: this.localHostId }));
-    } catch { this.stop(a, "Pairing TLS session is unavailable"); }
+  private send(a: Attempt, message: object): void {
+    if (this.live(a)) a.ws!.send(JSON.stringify(message), error => { if (error) this.stop(a, "Pairing connection closed"); });
   }
 
-  private bind(a: Attempt, ws: WebSocket, fingerprint: () => string): void {
+  private compare(a: Attempt, tls: TLSSocket): void {
+    const key = tls.exportKeyingMaterial(32, EXPORTER_LABEL, Buffer.alloc(0));
+    const mac = createHmac("sha256", key).update(Buffer.from(a.nonceA! + a.nonceB!, "hex")).digest();
+    a.code = String(mac.readBigUInt64BE() % 100_000_000n).padStart(8, "0");
+    a.state = "compare";
+  }
+
+  private bind(a: Attempt, ws: WebSocket, tls: () => TLSSocket, fingerprint: () => string): void {
     a.ws = ws;
     ws.on("error", () => this.stop(a, "Pairing connection failed; arm Receive pairing on the other host and retry"));
-    ws.once("close", () => this.stop(a, "The other host closed or cancelled pairing"));
+    ws.once("close", () => { if (!a.working || a.receive) this.stop(a, "The other host closed or cancelled pairing"); });
     ws.on("message", (raw, binary) => {
       if (!this.live(a)) return;
       try {
         if (binary || Date.now() >= a.expiresAt) throw new Error("Invalid or expired pairing message");
-        const message: unknown = JSON.parse(raw.toString());
-        if (!object(message)) throw new Error("Invalid pairing message");
-        if (message.type === "hello" && Object.keys(message).length === 2 && a.state === "waiting" && a.code
-          && validHostId(message.hostId) && fingerprint()) {
-          const peer = { endpoint: a.endpoint, hostId: message.hostId, fingerprint: fingerprint() };
-          this.trust.checkCandidate(peer);
-          a.peer = peer; a.state = "compare";
-        } else if (message.type === "confirmed" && Object.keys(message).length === 1 && a.peer && !a.remoteConfirmed) {
+        const m: unknown = JSON.parse(raw.toString());
+        if (!object(m)) throw new Error("Invalid pairing message");
+        const identify = (endpoint: string, alias: string) => {
+          if (!validHostId(m.hostId) || !fingerprint()) throw new Error("Invalid pairing identity");
+          if (m.hostId === this.localHostId || fingerprint() === this.identity.fingerprint) throw new Error("Cannot pair this host with itself");
+          a.peer = { hostId: m.hostId, fingerprint: fingerprint(), endpoint, alias };
+        };
+        if (a.receive && a.state === "waiting" && !a.commitment && m.type === "commit" && nonce(m.commitment)) {
+          identify(peerEndpoint(m.endpoint), hostAlias(m.alias));
+          a.commitment = m.commitment;
+          a.nonceB = randomBytes(32).toString("hex");
+          this.send(a, { type: "challenge", nonce: a.nonceB, hostId: this.localHostId });
+        } else if (!a.receive && a.state === "waiting" && a.nonceA && m.type === "challenge" && nonce(m.nonce)) {
+          identify(a.endpoint!, "");
+          a.nonceB = m.nonce;
+          this.send(a, { type: "reveal", nonce: a.nonceA });
+          this.compare(a, tls());
+        } else if (a.receive && a.state === "waiting" && a.commitment && m.type === "reveal" && nonce(m.nonce)) {
+          if (digest(Buffer.from(m.nonce, "hex")) !== a.commitment) throw new Error("Pairing nonce did not match the commitment");
+          a.nonceA = m.nonce;
+          this.compare(a, tls());
+        } else if (m.type === "confirmed" && (a.state === "compare" || a.state === "confirmed") && !a.remoteConfirmed) {
           a.remoteConfirmed = true;
-          this.complete(a);
-        } else throw new Error("Invalid pairing message");
-      } catch (error) { this.stop(a, error instanceof Error ? error.message : "Invalid pairing message"); }
+          this.completeReceiver(a);
+        } else if (!a.receive && a.state === "confirmed" && a.remoteConfirmed && !a.working && m.type === "offer") {
+          a.working = true;
+          void this.preview(a.peer!, m.offer, a.abort.signal, a.id, a.actor).then(preview => {
+            if (this.live(a)) { a.preview = preview; a.expiresAt = preview.expiresAt; this.paired(a); }
+            else void preview.release().catch(() => undefined);
+          }, error => this.stop(a, problem(error)));
+        } else if (!a.receive && a.state === "confirmed" && a.remoteConfirmed && m.type === "failed" && typeof m.message === "string") {
+          this.stop(a, m.message);
+        } else throw new Error("Invalid or incompatible pairing message");
+      } catch (error) { this.stop(a, problem(error)); }
     });
   }
 
-  status(id: unknown): unknown { return this.view(this.find(id)); }
-  confirm(id: unknown, code: unknown): unknown {
-    const a = this.find(id);
-    if (a.state !== "compare" || !a.code || Date.now() >= a.expiresAt) throw new Error("Pairing is not awaiting confirmation");
+  status(actor: string, id: unknown): unknown {
+    const a = this.find(actor, id);
+    if (a.preview && Date.now() >= a.expiresAt) {
+      a.state = "failed"; a.message = "Merge preview expired"; a.preview = undefined;
+    }
+    return this.view(a);
+  }
+  confirm(actor: string, id: unknown, code: unknown): unknown {
+    const a = this.find(actor, id);
+    if (a.state !== "compare" || !a.code || Date.now() >= a.expiresAt) throw new CommandError("resource_conflict", "Pairing is not awaiting confirmation");
     if (code !== a.code) { this.stop(a, "Pairing code did not match"); return this.view(a); }
-    if (!a.peer || a.ws?.readyState !== WebSocket.OPEN) throw new Error("Pairing connection is closed");
-    try {
-      this.trust.checkCandidate(a.peer);
-      a.state = "confirmed";
-      a.ws.send('{"type":"confirmed"}');
-      this.complete(a);
-    } catch (error) { this.stop(a, error instanceof Error ? error.message : "Pairing failed"); }
+    if (a.ws?.readyState !== WebSocket.OPEN) throw new CommandError("resource_unavailable", "Pairing connection is closed");
+    a.state = "confirmed";
+    this.send(a, { type: "confirmed" });
+    this.completeReceiver(a);
     return this.view(a);
   }
 
-  cancel(id: unknown): unknown {
-    const a = this.find(id);
+  async cancel(actor: string, id: unknown): Promise<unknown> {
+    const a = this.find(actor, id), preview = a.preview;
     this.stop(a, "Pairing cancelled");
+    if (preview) {
+      a.state = "failed"; a.message = "Pairing cancelled"; a.preview = undefined;
+      await preview.release().catch(() => undefined);
+    }
     return this.view(a);
-  }
-
-  revoke(endpoint: string): void {
-    if (this.attempt?.endpoint === endpoint) this.stop(this.attempt, "Pairing revoked");
-    this.trust.revoke(endpoint);
   }
 
   close(): void { if (this.attempt) this.stop(this.attempt, "Service stopped"); }
 
-  private complete(a: Attempt): void {
-    if (a.state !== "confirmed" || !a.remoteConfirmed || !a.peer || Date.now() >= a.expiresAt) return;
-    this.trust.save(a.peer);
+  private completeReceiver(a: Attempt): void {
+    if (!a.receive || a.state !== "confirmed" || !a.remoteConfirmed || a.working) return;
+    a.working = true;
+    void this.offer(a.peer!, a.expiresAt, a.abort.signal).then(offer => {
+      if (this.live(a)) { this.send(a, { type: "offer", offer }); this.paired(a); }
+    }, error => {
+      if (!this.live(a)) return;
+      a.message = problem(error);
+      this.send(a, { type: "failed", message: a.message });
+      a.state = "failed";
+      clearTimeout(a.timer);
+      a.ws?.close(1000);
+    });
+  }
+
+  private paired(a: Attempt): void {
     a.state = "paired";
     clearTimeout(a.timer);
     a.ws?.close(1000);
@@ -128,17 +172,20 @@ export class PeerPairing {
     if (!this.live(a)) return;
     a.state = "failed"; a.message = message;
     clearTimeout(a.timer);
+    a.abort.abort();
     a.ws?.terminate();
   }
 
-  private find(id: unknown): Attempt {
-    if (!this.attempt || id !== this.attempt.id) throw new Error("Unknown pairing attempt");
+  private find(actor: string, id: unknown): Attempt {
+    if (!this.attempt || id !== this.attempt.id || actor !== this.attempt.actor) throw new CommandError("resource_unavailable", "Unknown pairing attempt");
     return this.attempt;
   }
 
   private view(a: Attempt): unknown {
-    return { id: a.id, endpoint: a.endpoint, expiresAt: a.expiresAt, state: a.state,
-      ...(a.state === "compare" && { code: a.code, hostId: a.peer?.hostId }),
-      ...(a.state === "paired" && { hostId: a.peer?.hostId }), ...(a.message && { message: a.message }) };
+    return { id: a.id, endpoint: a.endpoint, expiresAt: a.expiresAt, state: a.state, receive: a.receive,
+      ...(a.state === "compare" && { code: a.code, hostId: a.peer?.hostId,
+        ...(a.receive && { claimedAlias: a.peer?.alias, claimedEndpoint: a.peer?.endpoint, networkNames: a.names,
+          consequence: "The other side chooses the hub and names. After merging, all machines in both networks can control each other." }) }),
+      ...(a.state === "paired" && { hostId: a.peer?.hostId, preview: a.preview?.preview }), ...(a.message && { message: a.message }) };
   }
 }

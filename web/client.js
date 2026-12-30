@@ -59,6 +59,7 @@ export class ServiceClient {
             if (record.success === true) pending.resolve(record.result);
             else pending.reject(Object.assign(new Error(record.error?.message || "Service request failed"), {
               code: record.error?.code,
+              current: record.error?.current,
               delivery: record.error?.delivery || (record.error?.code === "service_disconnected" ? "uncertain" : "rejected"),
             }));
           } else {

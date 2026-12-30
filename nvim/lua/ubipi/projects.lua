@@ -11,7 +11,7 @@ end
 -- Text from a host, for one line of a prompt or float.
 local function clean(text) return (tostring(text):gsub("%c", " ")) end
 
-function M.label(project) return clean(project.name or project.id or project.projectId) end
+function M.label(project) return clean(project.name) end
 
 local function read(id, callback, editor)
 	hosts.hub_request("project.read", { projectId = id, editor = editor }, function(ok, result)
@@ -29,7 +29,7 @@ end
 local function editable(id)
 	local project = hosts.project(id)
 	if not project then notify("Select a project or one of its threads first")
-	elseif project.error then notify("Project " .. id .. " is invalid; repair its files on the hub: " .. project.error)
+	elseif project.error then notify("Project " .. M.label(project) .. " is invalid; repair its files on the hub: " .. project.error)
 	else return project end
 end
 
@@ -38,7 +38,7 @@ function M.move(entry)
 	if not entry then return notify("Select a thread first") end
 	if not entry.thread_id then return notify("Wait for the thread to be created first") end
 	local projects = hosts.projects()
-	if not projects then return notify("No hub connected. In :UbipiHosts, select the local host and choose Create a hub, or a paired host and choose Join hub.") end
+	if not projects then return notify("The hub is unavailable. Check :UbipiHosts.") end
 	local choices, known = { { name = "No project" } }, hosts.project(entry.project_id) ~= nil
 	for _, project in ipairs(projects) do
 		if not project.archived and not project.error then table.insert(choices, project) end
@@ -57,42 +57,20 @@ function M.move(entry)
 	end)
 end
 
--- Letters that Vim puts in the class of a plain one, but Unicode doesn't decompose.
-local undecomposed = "[øǿđħłŧƀɓƈɗƒɠɨƙƚɵƥƫƭʈʋƴƶǥⱥȼⱦȿʉɇɉɋɍɏŀŉẚ]"
--- Mirror web/projects.js proposedId: accents are left out, and anything else that isn't a letter or digit separates words.
-local function slug(name)
-	-- Combining marks, U+0300 to U+036F.
-	name = vim.fn.tolower(name):gsub("\204[\128-\191]", ""):gsub("\205[\128-\175]", "")
-	name = vim.fn.substitute(name, undecomposed, "-", "g")
-	for letter in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
-		name = vim.fn.substitute(name, "[[=" .. letter .. "=]]", letter, "g")
-	end
-	return (name:gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):sub(1, 64):gsub("%-+$", ""))
-end
-
 function M.create()
-	local function ask_name(name, id, problem)
-		local prefix = problem and "[" .. problem .. "] " or ""
-		vim.ui.input({ prompt = prefix .. "New project name: ", default = name }, function(value)
-			name = value and vim.trim(value)
+	local function ask(default, problem)
+		vim.ui.input({ prompt = (problem and "[" .. problem .. "] " or "") .. "New project name: ", default = default }, function(value)
+			local name = value and vim.trim(value)
 			if not name or name == "" then return end
-			local function ask_id(default, warning)
-				vim.ui.input({ prompt = (warning and "[" .. warning .. "] " or "") .. "Project ID (can't change later): ", default = default }, function(answer)
-					answer = answer and vim.trim(answer)
-					if not answer or answer == "" then return end
-					edit({ action = "create", projectId = answer, name = name }, function(ok, result)
-						if ok then notify("Project " .. name .. " created. <leader>pe adds its repositories, <leader>pi its instructions.", vim.log.levels.INFO)
-						elseif result.code == "resource_conflict" then vim.schedule(function() ask_id(answer, "ID already exists") end)
-						-- The message says whether the name or the ID is at fault.
-						elseif result.code == "invalid_command" then vim.schedule(function() ask_name(name, answer, clean(result.message)) end)
-						else notify(result.message) end
-					end)
-				end)
-			end
-			ask_id(id or slug(name))
+			edit({ action = "create", name = name }, function(ok, result)
+				if ok then notify("Project " .. name .. " created. <leader>pe adds its repositories, <leader>pi its instructions.", vim.log.levels.INFO)
+				-- The name is taken or malformed.
+				elseif result.code == "invalid_command" then vim.schedule(function() ask(name, clean(result.message)) end)
+				else notify(result.message) end
+			end)
 		end)
 	end
-	ask_name()
+	ask()
 end
 
 function M.archive(id)
@@ -152,11 +130,8 @@ local function to_lines(text) return vim.split((text:gsub("\n$", "")), "\n", { p
 -- Edit part of a project in an ordinary buffer. `render` turns the project value into
 -- text and `parse` turns the text into its fields. A conflicting save keeps the user's text.
 local function edit_buffer(id, kind, action, filetype, render, parse)
-	local name = "ubipi://project/" .. id .. "/" .. kind
-	local function find()
-		return vim.iter(vim.api.nvim_list_bufs()):find(function(buf) return vim.api.nvim_buf_get_name(buf) == name end)
-	end
-	local existing = find()
+	local key = "ubipi://project/" .. id .. "/" .. kind
+	local existing = vim.iter(vim.api.nvim_list_bufs()):find(function(buf) return vim.b[buf].ubipi_project_buffer == key end)
 	if existing then
 		local win = vim.fn.win_findbuf(existing)[1]
 		if win then vim.api.nvim_set_current_win(win) else vim.cmd("tab sbuffer " .. existing) end
@@ -167,7 +142,11 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		if draft then project = draft.value.project end
 		vim.cmd("tabnew")
 		local buf, win = vim.api.nvim_get_current_buf(), vim.api.nvim_get_current_win()
+		-- The tab line shows this name. Hand-edited projects can share one.
+		local name = "ubipi://project/" .. M.label(project) .. "/" .. kind
+		if vim.fn.bufexists(name) == 1 then name = name .. " (" .. id .. ")" end
 		vim.api.nvim_buf_set_name(buf, name)
+		vim.b[buf].ubipi_project_buffer = key
 		-- Wiping on close makes :q refuse while there are unsaved changes.
 		vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "acwrite", "wipe", false
 		local form
@@ -195,11 +174,11 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		-- Closing the pane does not ask, so unsaved text is also kept on disk, with the version it
 		-- was last in line with. A conflict that is not saved yet is then reported again.
 		local settled = project
-		local draft_id, backup_scheduled = draft and draft.id or vim.fn.sha256(name .. vim.uv.hrtime() .. vim.uv.os_getpid()), false
+		local draft_id, backup_scheduled = draft and draft.id or vim.fn.sha256(key .. vim.uv.hrtime() .. vim.uv.os_getpid()), false
 		local function backup()
 			if not vim.api.nvim_buf_is_valid(buf) then return end
 			if not vim.bo[buf].modified then return drafts.remove(draft_id) end
-			local ok, err = pcall(drafts.save, draft_id, { project_buffer = name, project = settled, host = host_id, pid = vim.uv.os_getpid(),
+			local ok, err = pcall(drafts.save, draft_id, { project_buffer = key, project = settled, host = host_id, pid = vim.uv.os_getpid(),
 				saved_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 				input_lines = input_lines() })
 			if not ok then notify("Could not keep a copy of the unsaved text: " .. tostring(err)) end
@@ -276,7 +255,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		local function copy(file)
 			if vim.api.nvim_buf_get_name(buf) ~= name then
 				vim.schedule(function()
-					local renamed = find()
+					local renamed = vim.iter(vim.api.nvim_list_bufs()):find(function(other_buf) return vim.api.nvim_buf_get_name(other_buf) == name end)
 					if renamed then vim.api.nvim_buf_delete(renamed, { force = true }) end
 					vim.api.nvim_buf_set_name(buf, name)
 				end)
@@ -306,7 +285,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 	local _, _, hub = hosts.projects()
 	read(id, function(project)
 		if not wanted() then return end
-		offer_draft(name, hub.host_id, kind:gsub("^%l", string.upper) .. " of " .. M.label(project), function(draft)
+		offer_draft(key, hub.host_id, kind:gsub("^%l", string.upper) .. " of " .. M.label(project), function(draft)
 			open(project, hub.host_id, draft)
 		end)
 	end, kind == "settings" or nil)

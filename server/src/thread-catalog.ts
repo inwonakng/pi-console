@@ -13,7 +13,7 @@ import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
 import { validEffectiveTitle } from "./thread-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThread, openStorage, privateDirectory, privateJson,
   readManagedMetadata, readProjectMessages, readReportPosition, replacePrivateFile, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
-import { Schedules } from "./schedules.js";
+import { Schedules, type ScheduleRow } from "./schedules.js";
 export type { CatalogThread } from "./catalog-storage.js";
 
 export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
@@ -258,6 +258,18 @@ export class ThreadCatalog {
     return this.listThreads(false).filter(({ projectId, role, parentThreadId, archived }) => projectId && !role && !parentThreadId && !archived);
   }
 
+  /** The projects belong to a network this machine left. Coordinators stay with their inactive copies. */
+  async leaveProjects(left: (projectId: string) => boolean = () => true): Promise<void> {
+    await this.change(() => {
+      for (const { id, projectId, role } of this.listThreads(false)) {
+        if (!projectId || role || !left(projectId)) continue;
+        const thread = this.get(id);
+        delete thread.projectId; delete thread.membershipId; delete thread.origin; delete thread.projectBaseline;
+        this.updateThread(thread);
+      }
+    });
+  }
+
   /** A project's coordinator, including a stopped or archived one. */
   coordinator(projectId: string): CatalogThread | undefined {
     return this.listThreads(false).find((thread) => thread.role === "coordinator" && thread.projectId === projectId);
@@ -320,7 +332,18 @@ export class ThreadCatalog {
     });
   }
 
-  async restoreCoordinator(projectId: string, id: string, cwd: string, history: string): Promise<void> {
+  async checkRestoreCoordinator(projectId: string, id: string, history: string): Promise<void> {
+    const old = this.findMetadata(id), end = history.indexOf("\n");
+    if (old && (old.role !== "coordinator" || old.projectId !== projectId || old.deleted || old.ownerEpoch || this.queue(id).length)) throw new Error("Conflicting coordinator on destination");
+    const header = JSON.parse(history.slice(0, end));
+    if (end < 0 || header.type !== "session" || header.version !== 3 || header.id !== id || !history.endsWith("\n") || !Number.isFinite(Date.parse(header.timestamp))) throw new Error("Invalid coordinator session");
+    await this.storageCapacity(Buffer.byteLength(history), false);
+    if (!old && await lstat(join(this.root, "sessions", `${id}.jsonl`)).then(() => true, e => { if (e.code !== "ENOENT") throw e; return false; })) {
+      await validateManagedFile(this.root, { id, piSessionId: id, cwd: "", createdAt: header.timestamp });
+    }
+  }
+
+  async restoreCoordinator(projectId: string, id: string, cwd: string, history: string, schedules: ScheduleRow[]): Promise<void> {
     await this.serial(async () => {
       const old = this.findMetadata(id);
       if (old && (old.role !== "coordinator" || old.projectId !== projectId || old.deleted || old.ownerEpoch || this.queue(id).length)) {
@@ -331,11 +354,21 @@ export class ThreadCatalog {
       const text = JSON.stringify({ ...header, cwd }) + history.slice(end);
       await this.storageCapacity(Buffer.byteLength(text), false);
       const path = join(this.root, "sessions", id + ".jsonl");
+      // An interrupted attempt leaves the file without its row.
       if (!old && await lstat(path).then(() => true, error => { if (error.code !== "ENOENT") throw error; return false; })) {
-        throw new Error("Unregistered coordinator history on destination");
+        await validateManagedFile(this.root, { id, piSessionId: id, cwd, createdAt: header.timestamp });
       }
       await replacePrivateFile(path, text);
-      if (!old) await this.transaction(() => insertThread(this.db, { id, piSessionId: id, projectId, role: "coordinator", name: "Coordinator", cwd, createdAt: header.timestamp }));
+      this.transaction(() => {
+        if (!old) insertThread(this.db, { id, piSessionId: id, projectId, role: "coordinator", name: "Coordinator", cwd, createdAt: header.timestamp });
+        else {
+          // How it once ended here says nothing about it now, and would pause its schedules.
+          const thread = this.get(id);
+          delete thread.stopReason; delete thread.lastFailure; delete thread.archived;
+          this.updateThread(thread);
+        }
+        this.schedules.replace(id, schedules);
+      });
     });
   }
 
