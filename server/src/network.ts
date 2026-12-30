@@ -57,7 +57,7 @@ export function validateRegistry(value: unknown): Registry {
   });
   const hubs = members.filter(({ hub }) => hub);
   if (hubs.length !== 1 || hubs[0]!.enabled === false || hubs[0]!.replicate === false) throw new Error("A network needs exactly one enabled hub");
-  if (members.length > 1 && members.some(({ remote }) => !remote)) throw new Error("Every host in a network needs an address");
+  if (members.length > 1 && members.some(({ remote }) => !remote)) throw new Error("Every host in a network needs an endpoint");
   const unique = (values: (string | undefined)[], label: string) => {
     const present = values.filter((item) => item !== undefined);
     if (new Set(present).size !== present.length) throw new Error(`Two hosts have the same ${label}`);

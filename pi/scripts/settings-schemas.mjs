@@ -4,14 +4,15 @@ import { configSchema } from "../extensions/shared/config-schema.mjs";
 // checks identities, permissions, revisions and network-wide constraints.
 const mapping = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
 const text = { type: "string", pattern: "\\S" };
-const endpoint = { type: "string", pattern: "^https?://[^/?#@\\\\\\s]+/?$", description: "Reachable HTTPS origin, including the port." };
+const endpoint = { type: "string", pattern: "^(?:https?://)?(?:[^:/?#@\\[\\]\\\\%\\s]+|\\[[0-9a-fA-F:.]+\\]|[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*)/?$", description: "Hostname or IP address. Connections use HTTPS." };
+const port = { type: "integer", minimum: 1, maximum: 65535, default: 8443, description: "HTTPS port. Defaults to 8443." };
 const host = {
   alias: { ...text, maxLength: 200, description: "Unique name shown in host pickers." },
-  remote: endpoint,
+  endpoint, port,
   enabled: { type: "boolean", default: true, description: "Connect to this host. Defaults to true." },
   replicate: { type: "boolean", default: true, description: "Keep a local replica of the hub's project data. Defaults to true." },
 };
-const local = { ...endpoint, description: "This machine's HTTPS address, reachable from the other network." };
+const local = { ...mapping({ endpoint, port }, ["endpoint"]), description: "This machine's reachable endpoint." };
 export const schemas = {
   ubipi: configSchema,
   project: mapping({
@@ -23,11 +24,10 @@ export const schemas = {
     repos: { type: "array", maxItems: 64, uniqueItems: true, description: "Git repositories for private project checkouts.",
       items: mapping({ remote: { ...text, maxLength: 2048, description: "Git remote URL without credentials." } }, ["remote"]) },
   }, ["name", "color"]),
-  host: mapping(host, ["alias", "remote"]),
-  standalone: mapping(host, ["alias"]),
+
   network: { type: "array", minItems: 1, items: mapping({ ...host,
     hub: { type: "boolean", description: "Marks the current hub. Use Set as hub to transfer it." },
   }, ["alias"]) },
-  add: mapping({ local, remote: { ...endpoint, description: "HTTPS address of the host receiving the pairing request." } }, ["local", "remote"]),
-  receive: mapping({ local }, ["local"]),
+  add: mapping({ local, endpoint, port }, ["endpoint"]),
+  receive: mapping({ endpoint, port }, ["endpoint"]),
 };

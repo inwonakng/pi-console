@@ -367,7 +367,7 @@ async function main(): Promise<void> {
   if (action && ["pair", "receive-pair"].includes(action)) {
     const endpoint = flags.get("--peer");
     if (action === "receive-pair" ? endpoint !== undefined : !endpoint) {
-      throw new Error(action === "receive-pair" ? "Usage: ubipi server receive-pair" : "Usage: ubipi server pair --peer https://HOST:PORT");
+      throw new Error(action === "receive-pair" ? "Usage: ubipi server receive-pair" : "Usage: ubipi server pair --peer HOST (default port 8443) or --peer https://HOST:PORT");
     }
     const { client } = await LocalClient.open(root);
     try { await managePeer(action, client, endpoint); } finally { client.close(); }

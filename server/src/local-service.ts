@@ -8,7 +8,7 @@ import { PeerTrust } from "./peer-trust.js";
 import { PeerPairing } from "./peer-pairing.js";
 import { HubMerge } from "./hub-merge.js";
 import { hubOf } from "./network.js";
-import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { hostOrigin, peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedThread, type OwnedThreadUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
@@ -301,12 +301,15 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           case "peer.pair.start": {
             requireMergeProfile();
-            exact(p, ["endpoint", "receive"]);
-            if (typeof p.receive !== "boolean" || p.receive && p.endpoint !== undefined) throw new CommandError("invalid_command", "Arm locally without an address, or specify an address to dial");
+            exact(p, ["endpoint", "port", "receive"]);
+            if (typeof p.receive !== "boolean" || p.receive && (p.endpoint !== undefined || p.port !== undefined)) throw new CommandError("invalid_command", "Arm locally without an address, or specify an address to dial");
             if (p.receive && access) throw new CommandError("permission_denied", "Arm Receive pairing on the machine itself");
             let endpoint: string | undefined;
             if (!p.receive) {
-              try { endpoint = peerEndpoint(p.endpoint); }
+              try {
+                endpoint = typeof p.endpoint === "string" && /^https?:\/\//i.test(p.endpoint) && p.port === undefined
+                  ? peerEndpoint(p.endpoint) : hostOrigin(p.endpoint, p.port);
+              }
               catch (error) { throw new CommandError("invalid_command", error instanceof Error ? error.message : "Invalid peer address"); }
               const hub = await hubSync!.pairingHub().catch(error => { throw new CommandError("resource_unavailable", error.message); });
               if (hub.hostId !== owner.hostId) {

@@ -1,4 +1,4 @@
-import { peerEndpoint, registryDocument, registryYaml } from "../../pi/extensions/shared/read-host-registry.mjs";
+import { endpointFields, hostOrigin, peerEndpoint, registryDocument, registryYaml } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { hostAlias, hubOf, revisionOf, validateRegistry, type Member, type PendingHost, type Registry } from "./network.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
@@ -19,10 +19,10 @@ export class HostsConflict extends CommandError {
 /** The editable text. Identities stay in network.json. */
 export function renderHosts({ group, generation, members, pending }: Registry): string {
   return [`# Network ${group}, version ${generation}. Keep this line: it tells which version you edited.\n`,
-    "# Change alias, remote, enabled or replicate, or delete a host to remove it. A new entry waits until you add that machine.\n",
-    ...members.map(({ alias, remote, hub, enabled, replicate }) => registryYaml([{ alias, ...(remote ? { remote } : {}), ...(hub ? { hub } : {}),
+    "# Change alias, endpoint, port (default 8443), enabled or replicate, or delete a host to remove it. A new entry waits until you add that machine.\n",
+    ...members.map(({ alias, remote, hub, enabled, replicate }) => registryYaml([{ alias, ...(remote ? endpointFields(remote) : {}), ...(hub ? { hub } : {}),
       ...(enabled === false ? { enabled } : {}), ...(replicate === false ? { replicate } : {}) }])),
-    ...pending.map(({ alias, remote }) => "# Waiting to join\n" + registryYaml([{ alias, remote }]))].join("");
+    ...pending.map(({ alias, remote }) => "# Waiting to join\n" + registryYaml([{ alias, ...endpointFields(remote) }]))].join("");
 }
 export const hostsVersion = (registry: Registry): HostsVersion => ({ group: registry.group, generation: registry.generation, text: renderHosts(registry) });
 
@@ -35,13 +35,16 @@ export function parseHosts(text: string): { base?: HostsBase; hosts: unknown[] }
 }
 
 function entry(value: unknown, structured: boolean): HostEntry {
-  if (!object(value)) return fail("Each host needs an alias and a remote");
-  const unknown = Object.keys(value).find((key) => !["alias", "remote", "hub", "enabled", "replicate", ...(structured ? ["hostId"] : [])].includes(key));
+  if (!object(value)) return fail("Each host needs an alias and an endpoint");
+  const unknown = Object.keys(value).find((key) => !["alias", "endpoint", "port", "remote", "hub", "enabled", "replicate", ...(structured ? ["hostId"] : [])].includes(key));
   if (unknown) fail(`Unknown host setting: ${unknown}`);
   if (value.hostId !== undefined && typeof value.hostId !== "string") fail("Invalid host ID");
   for (const key of ["hub", "enabled", "replicate"]) if (value[key] !== undefined && typeof value[key] !== "boolean") fail(`${key} must be true or false`);
   try {
-    return { ...value, alias: hostAlias(value.alias), ...(value.remote === undefined ? {} : { remote: peerEndpoint(value.remote) }) } as HostEntry;
+    const { endpoint, port, remote, ...fields } = value;
+    if (remote !== undefined && (endpoint !== undefined || port !== undefined)) return fail("Use endpoint and port instead of mixing them with a legacy URL");
+    const origin = remote !== undefined ? peerEndpoint(remote) : endpoint !== undefined || port !== undefined ? hostOrigin(endpoint, port) : undefined;
+    return { ...fields, alias: hostAlias(value.alias), ...(origin ? { remote: origin } : {}) } as HostEntry;
   } catch (error) { return fail(message(error)); }
 }
 
@@ -64,7 +67,7 @@ function plan(registry: Registry, values: unknown[], structured: boolean, caller
   const left = targets.filter((target) => !matched.has(target));
   for (const item of open) {
     const address = item.remote && left.find(({ remote }) => remote === item.remote), name = left.find(({ alias }) => alias === item.alias);
-    if (address && name && address !== name) fail(`${item.alias} has the address of ${address.alias}. Change one at a time, or use Edit host`);
+    if (address && name && address !== name) fail(`${item.alias} has the address of ${address.alias}. Save one change at a time`);
   }
   match((target, item) => item.remote !== undefined && target.remote === item.remote);
   match((target, item) => target.alias === item.alias);
@@ -84,11 +87,11 @@ function plan(registry: Registry, values: unknown[], structured: boolean, caller
       ...(item.enabled === false ? { enabled: false } : {}), ...(item.replicate === false ? { replicate: false } : {}) }];
   });
   // It may be one host whose name and address both changed.
-  if (!structured && open.size && members.length < registry.members.length) fail("This removes a host and adds another. Save the two changes separately, or use Edit host");
+  if (!structured && open.size && members.length < registry.members.length) fail("This removes a host and adds another. Save the two changes separately");
   const waiting = (item: HostEntry): PendingHost => {
     if (item.hub) fail(`${hub.alias} is the hub. Use Set as hub to move it; editing hub: true does not`);
     if (item.enabled === false || item.replicate === false) fail(`${item.alias} has not joined yet, so it cannot be disabled`);
-    return { alias: item.alias, remote: item.remote ?? fail(`${item.alias} needs a remote address`) };
+    return { alias: item.alias, remote: item.remote ?? fail(`${item.alias} needs an endpoint`) };
   };
   const pending = [...registry.pending.flatMap((host) => { const item = matched.get(host); return item ? [waiting(item)] : []; }), ...[...open].map(waiting)];
   try { return validateRegistry({ ...registry, members, pending }); }

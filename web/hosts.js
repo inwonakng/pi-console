@@ -26,7 +26,19 @@ function input(value, onInput, type = "text") {
   node.addEventListener("input", () => onInput(node.value));
   return node;
 }
-const entries = status => [...status.registry.members.map(({ fingerprint, ...member }) => member), ...status.registry.pending.map(host => ({ ...host }))];
+function addressFields(origin) {
+  if (!origin) return {};
+  const url = new URL(origin);
+  return { endpoint: url.hostname, port: Number(url.port || 443) };
+}
+function addressInputs(value, changed, label = "Endpoint") {
+  const endpoint = input(value.endpoint, text => { value.endpoint = text.trim(); changed(); });
+  endpoint.placeholder = "Hostname or IP address";
+  const port = input(value.port, text => { value.port = text === "" ? undefined : Number(text); changed(); }, "number");
+  port.placeholder = "8443"; port.min = "1"; port.max = "65535";
+  return [labeled(label, endpoint), labeled("Port", port)];
+}
+const entries = status => [...status.registry.members, ...status.registry.pending].map(({ fingerprint, remote, ...host }) => ({ ...host, ...addressFields(remote) }));
 const base = status => ({ group: status.registry.group, generation: status.registry.generation });
 const labels = { cancel: "Cancel merge", complete: "Complete merge", discard: "Discard staged merge", recover: "Recover previous network" };
 const refreshStates = new Set(["installed", "idle", "recovered"]);
@@ -192,7 +204,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
       const row = el("fieldset", "", "network-entry"), legend = el("legend", `${host.alias || "New entry"}${host.hub ? " [Hub]" : ""}${own ? " · This machine" : waiting ? " · Waiting to pair" : ""}`);
       const inputs = el("div", "", "network-inputs"), flags = group();
       inputs.append(labeled("Alias", input(host.alias, value => { host.alias = value; mark(); })),
-        labeled("Reachable HTTPS address", input(host.remote, value => { host.remote = value; mark(); }, "url")));
+        ...addressInputs(host, mark));
       for (const [key, label] of [["enabled", "Enabled"], ["replicate", "Replicate"]]) {
         const check = el("input"); check.type = "checkbox"; check.checked = host[key] !== false;
         check.disabled = waiting || host.hub || (own && key === "enabled");
@@ -200,7 +212,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
         const field = el("label", "", "network-check"); field.append(check, label); flags.append(field);
       }
       const actions = group();
-      if (waiting && status.file && !status.mergeWaiting) actions.append(button("Pair this address", () => openPair(false, host.remote)));
+      if (waiting && status.file && !status.mergeWaiting) actions.append(button("Pair this endpoint", () => openPair(false, host)));
       if (!own && !host.hub) actions.append(button("Remove from list", () => { draft.splice(index, 1); mark(); renderFields(); }, "quiet"));
       if (host.hostId && !host.hub && host.enabled !== false && host.replicate !== false && !status.mergeWaiting) {
         actions.append(change("Set as hub", "hub.change", { action: "transfer", hostId: host.hostId, revision: status.revision, confirmed: true },
@@ -208,7 +220,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
       }
       row.append(legend, inputs, flags, actions); fields.append(row);
     });
-    fields.append(button("Add waiting entry", () => { draft.push({ alias: "", remote: "" }); mark(); renderFields(); fields.lastElementChild.previousElementSibling.querySelector("input").focus(); }, "quiet"));
+    fields.append(button("Add waiting entry", () => { draft.push({ alias: "" }); mark(); renderFields(); fields.lastElementChild.previousElementSibling.querySelector("input").focus(); }, "quiet"));
   }
   function renderControls() {
     const submit = el("button", "Save changes", "button primary"); submit.type = "submit";
@@ -256,7 +268,7 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
       if (!raw && removed.length && !confirm(`Remove ${removed.map(host => host.alias).join(", ")} from the network? Local files stay on their machines.`)) return;
       const text = raw?.value;
       say("Saving hosts…");
-      const result = await request("hub.edit", raw ? { text } : { base: base(status), hosts: draft.map(host => ({ ...host, alias: host.alias.trim(), remote: host.remote?.trim() || undefined })) });
+      const result = await request("hub.edit", raw ? { text } : { base: base(status), hosts: draft.map(host => ({ ...host, alias: host.alias.trim(), endpoint: host.endpoint || undefined })) });
       if (raw && raw.value !== text) { conflict = result; showConflict(); say("Submitted YAML saved. Review the current version before saving newer edits."); return; }
       await saved("Hosts saved.");
     });
@@ -270,9 +282,9 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
     if (!panel.hidden && !busy && online() && local()) void load().catch(error => say(error.message, true));
   }, 3000);
 
-  function openPair(receive, endpoint) {
+  function openPair(receive, host) {
     if (dirty || raw || busy) { say("Save or discard your draft before pairing.", true); return; }
-    pair = { receive, endpoint: endpoint ?? "https://", status, hostRenames: Object.create(null), projectRenames: Object.create(null), busy: false };
+    pair = { receive, target: { endpoint: host?.endpoint, port: host?.port }, status, hostRenames: Object.create(null), projectRenames: Object.create(null), busy: false };
     $("network-pair-title").textContent = receive ? "Receive pairing" : "Add host";
     pairSay(""); renderPair(); pairDialog.showModal();
   }
@@ -336,22 +348,23 @@ export function setupHosts({ local, refresh, getProjects, storage, online }) {
       const own = session.status.registry.members.find(host => host.hostId === session.status.self);
       if (!own?.remote) {
         const urls = local()?.hello.network?.urls ?? [];
-        const address = input(session.address ?? urls[0] ?? "https://", value => { session.address = value; }, "url");
-        pairBody.append(el("p", "Set an address the other network can reach before pairing."), el("p", `Listener addresses: ${urls.join(", ") || "not reported"}`, "muted"),
-          labeled("This machine's reachable HTTPS address", address), button("Save reachable address", () => pairRun(async () => {
+        session.address ??= addressFields(urls[0]);
+        pairBody.append(el("p", "Set an endpoint the other network can reach before pairing."), el("p", `Listener addresses: ${urls.join(", ") || "not reported"}`, "muted"),
+          ...addressInputs(session.address, () => {}, "This machine's endpoint"), button("Save endpoint", () => pairRun(async () => {
             const hosts = entries(session.status);
-            hosts.find(host => host.hostId === session.status.self).remote = address.value.trim();
+            Object.assign(hosts.find(host => host.hostId === session.status.self), session.address);
             await request("hub.edit", { base: base(session.status), hosts });
             session.status = await request("hub.status");
             renderPair(); await refresh(); await load(true);
           }), "primary"));
       } else {
-        if (!session.receive) pairBody.append(labeled("Other machine's HTTPS address", input(session.endpoint ?? "https://", value => { session.endpoint = value; }, "url")));
+        if (!session.receive) pairBody.append(...addressInputs(session.target, () => {}, "Other machine's endpoint"));
         else pairBody.append(el("p", `Receive at ${own.remote}`));
         pairBody.append(button(session.receive ? "Arm Receive pairing" : "Dial host", () => pairRun(async () => {
           session.preview = undefined;
           session.hostRenames = Object.create(null); session.projectRenames = Object.create(null);
-          acceptPair(session, await request("peer.pair.start", { receive: session.receive, endpoint: session.receive ? undefined : session.endpoint?.trim() }));
+          acceptPair(session, await request("peer.pair.start", session.receive ? { receive: true }
+            : { receive: false, endpoint: session.target.endpoint, port: session.target.port ?? 8443 }));
         }), "primary"));
       }
     }

@@ -120,7 +120,7 @@ export class HubMerge {
 
   private requireAddress() {
     const hub = hubOf(this.network.registry);
-    if (!hub.remote) throw new CommandError("invalid_command", `Set ${hub.alias}'s hub address with hub.edit before pairing. Listener addresses: ${this.addresses.join(", ")}`);
+    if (!hub.remote) throw new CommandError("invalid_command", `Set ${hub.alias}'s endpoint before pairing. Listener addresses: ${this.addresses.join(", ")}`);
     return { hostId: hub.hostId, fingerprint: hub.fingerprint, endpoint: hub.remote };
   }
   async ready(receive: boolean) {

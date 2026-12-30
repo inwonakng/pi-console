@@ -1448,7 +1448,7 @@ function M.picker(on_attach)
 	local choices = sorted_hosts()
 	table.insert(choices, { alias = "+ Add host", run = add_host })
 	table.insert(choices, { alias = "+ Receive pairing", run = function() settings.pair(network_api, true) end })
-	table.insert(choices, { alias = "Network settings", run = function() settings.open(network_api) end })
+	table.insert(choices, { alias = "Edit hosts", run = function() settings.open(network_api) end })
 	table.insert(choices, { alias = "Network actions", run = function() settings.actions(network_api) end })
 	show_hosts(choices, function(host) host_actions(host, on_attach) end)
 end

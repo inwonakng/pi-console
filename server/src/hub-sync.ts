@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { registryPath } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { hostAlias, hubOf, memberOf, ownNetwork, readNetwork, requireNetwork, revisionOf, saveNetwork, UndecidedNetwork, validateRegistry,
   type Member, type Network, type Registry } from "./network.js";
+import { endpointFields } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { editHosts, HostsConflict, hostsVersion, renderHosts, type HostsVersion } from "./hosts-edit.js";
 import { HostsFile } from "./hosts-file.js";
 import { HubReplica } from "./hub-replica.js";
@@ -331,7 +332,10 @@ export class HubSync {
     const moved = next.members.filter(({ hostId, remote }) => remote && remote !== memberOf(registry, hostId)!.remote);
     const answers = await Promise.all(moved.map(({ remote, fingerprint }) => answersAt(remote!, fingerprint)));
     const wrong = moved.find((_, index) => !answers[index]);
-    if (wrong) throw new CommandError("invalid_command", `${wrong.alias} does not answer at ${wrong.remote}. Its address can only change to one where it is reachable from the hub`);
+    if (wrong) {
+      const { endpoint, port = 8443 } = endpointFields(wrong.remote!);
+      throw new CommandError("invalid_command", `The hub could not verify ${wrong.alias} at https://${endpoint}:${port}. Check the endpoint and port.`);
+    }
     admission();
     this.save(revisionOf(registry), { ...next, generation: registry.generation + 1 });
     return hostsVersion(this.network.registry);

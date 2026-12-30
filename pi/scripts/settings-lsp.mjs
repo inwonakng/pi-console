@@ -27,7 +27,22 @@ connection.onInitialize(({ capabilities }) => {
     completionProvider: { triggerCharacters: [" ", ":", "-"] },
   } };
 });
-connection.onCompletion(({ textDocument, position }) => yaml.doComplete(documents.get(textDocument.uri), position, false));
+connection.onCompletion(async ({ textDocument, position }) => {
+  const document = documents.get(textDocument.uri);
+  const result = await yaml.doComplete(document, position, false);
+  // Property snippets have relative indentation. Send literal key edits so
+  // snippet expansion and autoindent cannot each add the surrounding indent.
+  for (const item of result.items) {
+    const edit = item.textEdit;
+    if (!edit || !edit.newText.startsWith(item.label + ":")) continue;
+    const indent = " ".repeat(edit.range.start.character);
+    const text = edit.newText.replace(/\$\{\d+:([^}]*)\}|\$\{\d+\}|\$\d+/g, "$1").replaceAll("\n", "\n" + indent);
+    edit.newText = item.insertText = text;
+    item.insertTextFormat = 1;
+    item.insertTextMode = 1;
+  }
+  return result;
+});
 connection.onHover(({ textDocument, position }) => yaml.doHover(documents.get(textDocument.uri), position));
 documents.onDidChangeContent(async ({ document }) => {
   const { uri, version } = document;

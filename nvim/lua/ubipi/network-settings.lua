@@ -1,6 +1,7 @@
 local M = {}
 local editor = require("ubipi.config-editor")
-local editors = {}
+local hosts_buf, marks
+local host_ns = vim.api.nvim_create_namespace("ubipi-host-labels")
 
 function M.choose(prompt, choices, done)
 	vim.ui.select(choices, { prompt = prompt, ubipi_select_layout = "compact" }, function(choice)
@@ -73,9 +74,6 @@ function M.merge_actions(row, request, merge, changed, failed)
 	end
 end
 
-local function version(status)
-	return { group = status.registry.group, generation = status.registry.generation }
-end
 
 function M.entries(status)
 	local entries = {}
@@ -124,9 +122,7 @@ local function warn(message)
 end
 
 local function has_draft()
-	for _, buf in pairs(editors) do
-		if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified then return true end
-	end
+	return hosts_buf and vim.api.nvim_buf_is_valid(hosts_buf) and vim.bo[hosts_buf].modified
 end
 
 function M.pair(api, receive, endpoint)
@@ -158,39 +154,55 @@ function M.change_host(api, status, member, action)
 	end)
 end
 
+-- The service renders members in registry order, then waiting hosts. Extmarks
+-- follow the entries as lines are inserted without adding metadata to YAML.
+local function annotate(buf, api, status)
+	marks = {}
+	local index = 0
+	for line, text in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+		if text:match("^%- ") then
+			index = index + 1
+			local member = status.registry.members[index]
+			if not member then break end
+			local host = api.find(member.hostId)
+			local own = member.hostId == status.self
+			local label = own and "This machine" or member.enabled == false and "Disabled"
+				or host and host.connected and "Connected" or "Disconnected"
+			if member.hub then label = label .. " · Hub" end
+			marks[member.hostId] = vim.api.nvim_buf_set_extmark(buf, host_ns, line - 1, 0, {
+				virt_text = { { "  " .. label, own and "DiagnosticInfo" or "Comment" } },
+				end_row = line, end_col = 0, invalidate = true,
+			})
+		end
+	end
+end
+
+local function jump(buf, host_id)
+	if not host_id then return vim.api.nvim_win_set_cursor(0, { 1, 0 }) end
+	local mark = marks[host_id]
+	local pos = mark and vim.api.nvim_buf_get_extmark_by_id(buf, host_ns, mark, { details = true })
+	if not pos or not pos[1] or pos[3].invalid then return warn("Host not found in this draft") end
+	vim.api.nvim_win_set_cursor(0, { pos[1] + 1, 0 })
+end
+
 function M.open(api, host_id, file_text)
-	local key = host_id or "network"
-	local name = "ubipi://hosts/" .. key .. ".yaml"
-	if not file_text and editor.focus(name) then return end
+	local name = "ubipi://hosts/hosts.yaml"
+	local function focus()
+		local buf = editor.focus(name)
+		if not buf then return false end
+		if file_text then warn("Close Edit hosts before opening the file draft.") else jump(buf, host_id) end
+		return true
+	end
+	if focus() then return end
 	api.request("hub.status", {}, function(ok, status)
 		if not ok then return warn(status.message) end
-		if editor.focus(name) then
-			if file_text then warn("Close Network settings before opening the file draft.") end
-			return
-		end
-		local title, kind, text = "Network settings", "network", file_text or status.text
-		local entries, index, base = M.entries(status), nil, version(status)
-		if host_id then
-			for i, member in ipairs(entries) do if member.hostId == host_id then index = i end end
-			if not index then return warn("Host no longer available") end
-			local host = entries[index]
-			title = "Host: " .. host.alias
-			kind = #status.registry.members == 1 and "standalone" or "host"
-			text = editor.encode({ alias = host.alias, remote = host.remote, enabled = host.enabled ~= false, replicate = host.replicate ~= false })
-		end
+		if focus() then return end
 		local saving = false
-		local function save(buf, value, source)
+		local function save(buf, _, source)
 			if saving then return warn("Still saving") end
-			local payload = { text = source }
-			if index then
-				-- Only the selected entry is editable. Keep both identity and hub role out of YAML.
-				value.hostId, value.hub = host_id, entries[index].hub
-				entries[index] = value
-				payload = { base = base, hosts = entries }
-			end
 			local tick = vim.api.nvim_buf_get_changedtick(buf)
 			saving = true
-			api.request("hub.edit", payload, function(saved, result)
+			api.request("hub.edit", { text = source }, function(saved, result)
 				saving = false
 				if saved then api.refresh() end
 				if not vim.api.nvim_buf_is_valid(buf) then return end
@@ -198,25 +210,23 @@ function M.open(api, host_id, file_text)
 					if result.current then show_text("Current hub YAML (your draft is unchanged)", result.current.text) end
 					return warn(result.message)
 				end
-				base = { group = result.group, generation = result.generation }
 				local unchanged = vim.api.nvim_buf_get_changedtick(buf) == tick
-				if not index then
-					-- Advance only the revision comment, never replace newer edits.
-					local before = source:match("^[^\n]*")
-					local header = result.text:match("^[^\n]*")
-					if before ~= header and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == before then
-						vim.api.nvim_buf_set_lines(buf, 0, 1, false, { header })
-					end
+				-- Advance only the revision comment, never replace newer edits.
+				local before = source:match("^[^\n]*")
+				local header = result.text:match("^[^\n]*")
+				if before ~= header and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == before then
+					vim.api.nvim_buf_set_lines(buf, 0, 1, false, { header })
 				end
 				vim.bo[buf].modified = not unchanged
 				if not unchanged then warn("Submitted version saved. Newer edits remain unsaved.") end
 			end)
 		end
-		local buf = editor.open({ name = name, title = title, hint = ":w save  :NetworkActions", schema = kind,
-			load = function() return text end, save = save })
-		editors[key] = buf
+		local buf = editor.open({ name = name, title = "Hosts", hint = ":w save  :NetworkActions", schema = "network",
+			load = function() return file_text or status.text end, save = save })
+		hosts_buf, marks = buf, {}
 		vim.bo[buf].modified = file_text ~= nil and file_text ~= status.text
-		vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, callback = function() editors[key] = nil end })
+		if not vim.bo[buf].modified then annotate(buf, api, status) end
+		jump(buf, host_id)
 		vim.api.nvim_buf_create_user_command(buf, "NetworkActions", function() M.actions(api) end, {})
 	end)
 end

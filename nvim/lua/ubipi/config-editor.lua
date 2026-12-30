@@ -3,6 +3,8 @@ local M = {}
 
 local function attach(buf, kind)
 	vim.b[buf].ubipi_schema = kind
+	-- A colon inserted by completion must not trigger a second reindent.
+	vim.bo[buf].indentkeys = ""
 	vim.bo[buf].expandtab, vim.bo[buf].shiftwidth, vim.bo[buf].softtabstop = true, 2, 2
 	local capabilities = vim.lsp.protocol.make_client_capabilities()
 	capabilities.textDocument.completion.completionItem.snippetSupport = true

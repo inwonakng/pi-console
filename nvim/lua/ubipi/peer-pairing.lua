@@ -33,6 +33,14 @@ local function merge_rows(preview, winner)
 	return hosts, projects
 end
 
+-- The service reports canonical HTTPS origins. A missing URL port means 443,
+-- whereas a missing YAML port means the ubipi default.
+local function fields(origin)
+	if not origin then return { endpoint = "" } end
+	local host, port = origin:match("^https?://(.-):(%d+)/?$")
+	return { endpoint = host or origin:gsub("^https?://", ""):gsub("/$", ""), port = tonumber(port) or 443 }
+end
+
 function M.open(api, status, receive, endpoint)
 	local title = receive and "Receive pairing" or "Add host"
 	local editor = require("ubipi.config-editor")
@@ -43,11 +51,12 @@ function M.open(api, status, receive, endpoint)
 	local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
 	local entries = ui.entries(status)
 	local own = vim.iter(entries):find(function(entry) return entry.hostId == status.self end)
-	local config = { ["local"] = own.remote or urls[1] or "https://" }
-	if not receive then config.remote = endpoint or "https://" end
-	local text = "# Pairing lets you preview a network merge. Confirm only after comparing codes.\n"
-		.. "# local: this machine's reachable HTTPS address.\n" .. editor.encode(config)
 	local buf, render, pair, merge, preview, winner, busy
+	local here = fields(own.remote or urls[1])
+	local config = receive and here or fields(endpoint)
+	if not receive and not own.remote then config["local"] = here end
+	local text = "# Pairing lets you preview a network merge. Confirm only after comparing codes.\n"
+		.. "# Use a hostname or IP address. HTTPS port defaults to 8443.\n" .. editor.encode(config)
 	local host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
 	local function valid() return vim.api.nvim_buf_is_valid(buf) end
 	local function error_(message)
@@ -75,18 +84,24 @@ function M.open(api, status, receive, endpoint)
 			end
 			busy, preview, winner = true, nil, nil
 			host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
-			api.request("peer.pair.start", { receive = receive, endpoint = value.remote }, function(ok, result)
+			local payload = receive and { receive = true } or { receive = false, endpoint = value.endpoint, port = value.port or 8443 }
+			api.request("peer.pair.start", payload, function(ok, result)
 				if ok and valid() and vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false end
 				applied(ok, result)
 			end)
 		end
-		if value["local"] == own.remote then return begin() end
-		ui.confirm("Update address and pair", "Set this machine's address to " .. value["local"] .. "?", function()
+		local address = receive and value or value["local"]
+		if not address and not own.remote and not own.endpoint then return error_("Keep the suggested local endpoint or enter a reachable one here.") end
+		if not address then return begin() end
+		local port = address.port or 8443
+		if (own.remote or own.endpoint) and here.endpoint == address.endpoint and (here.port or 8443) == port then return begin() end
+		ui.confirm("Update endpoint and pair", "Set this machine's endpoint to " .. address.endpoint .. " on port " .. port .. "?", function()
 			if not valid() or vim.api.nvim_buf_get_changedtick(buf) ~= tick then return end
 			local previous = own.remote
-			own.remote, busy = value["local"], true
+			own.remote, own.endpoint, own.port, busy = nil, address.endpoint, port, true
 			api.request("hub.edit", { base = { group = status.registry.group, generation = status.registry.generation }, hosts = entries }, function(ok, result)
-				if not ok then own.remote, busy = previous, false; return error_(result.message) end
+				if not ok then own.remote, own.endpoint, own.port, busy = previous, nil, nil, false; return error_(result.message) end
+				here = address
 				status.registry.generation = result.generation
 				api.refresh()
 				begin()
@@ -206,7 +221,7 @@ function M.open(api, status, receive, endpoint)
 					row("Code confirmed. The other side can now preview and confirm the merge.")
 				else
 					row(pair.state == "confirmed" and "Confirmed here. Waiting for the other machine or the merge preview."
-						or receive and ("Ready at " .. own.remote .. ". Choose Add host on the other machine.")
+						or receive and ("Ready at " .. here.endpoint .. ":" .. (here.port or 8443) .. ". Choose Add host on the other machine.")
 						or "Waiting for a code. Choose Receive pairing on the other machine.")
 					row("Cancel pairing", cancel)
 				end
