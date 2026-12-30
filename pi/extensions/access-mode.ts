@@ -68,7 +68,7 @@ const KNOWN_TOOLS = new Set([
   "schedule",
 ]);
 const READONLY_WORKSPACE_ACTIONS = new Set(["status", "list"]);
-const READONLY_SPAWN_CONTROL_ACTIONS = new Set(["models", "list", "status", "join", "join_all", "report", "diff", "followup", "configure", "close", "stop", "approve", "deny"]);
+const READONLY_SPAWN_CONTROL_ACTIONS = new Set(["models", "list", "status", "join", "join_all", "report", "diff", "retry", "followup", "configure", "close", "stop", "approve", "deny"]);
 const ACCESS_SETTING = "access";
 
 type PersistedAccessState = {

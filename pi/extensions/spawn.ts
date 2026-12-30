@@ -1056,6 +1056,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
   }
 
   const runs = new Map<string, SpawnRun>();
+  const backgroundAtCapacity = () => Array.from(runs.values()).filter((run) =>
+    run.mode === "background" && run.status === "running" && run.execution !== "idle").length >= MAX_BACKGROUND_RUNS;
   const owner = Symbol("spawn runtime");
   let retired = false;
   let runtimeCancellation = new AbortController();
@@ -1168,15 +1170,15 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (run.execution === "working" || run.execution === "waiting_parent" || run.execution === "waiting_user" || run.execution === "closing") return;
     const failed = run.execution === "failed";
     const assignment = run.assignments.at(-1);
-    // At most one idle notice and one result per assignment: replies to later
-    // messages do not notify the parent thread again.
-    const key = failed ? `${run.id}:execution:failed` : `${run.id}:${assignment?.id}:${assignment?.outcome === "pending" ? "idle" : "result"}`;
-    if (!failed) eventQueue.delete(`${run.id}:${assignment?.id}:idle`);
+    // A retry has a fresh runtime but keeps the same assignment ID.
+    const attempt = `${run.runtimeId}:${assignment?.id}`;
+    const key = `${attempt}:${failed ? "failed" : assignment?.outcome === "pending" ? "idle" : "result"}`;
+    eventQueue.delete(`${attempt}:idle`);
     const { payload, suffix } = resultParts(run);
     queueEvent(run, key, waitOutcome(run), `${agentContext({ kind: "subagent", id: run.id }, {
       event: failed ? "execution_failure" : assignment?.outcome === "pending" ? "idle_without_report" : "assignment_result", runId: run.id,
       ...payload,
-      next: "Inspect with join/report/diff. Acceptance is explicit. Request corrections with followup before acceptance, or close the thread. Discard explicitly disposes an unwanted contribution. Incomplete turns are not success.",
+      next: "Inspect with join/report/diff. Retry interrupted assignments with retry and the current assignment ID. Acceptance is explicit. Request corrections with followup before acceptance, or close the thread. Discard explicitly disposes an unwanted contribution. Incomplete turns are not success.",
     })}${suffix}`);
   };
 
@@ -1951,16 +1953,16 @@ export default function spawnExtension(pi: ExtensionAPI) {
     return reject();
   };
 
-  const readSelection = async (child: AssignmentChannel): Promise<{ model?: ModelIdentity; thinking?: string }> => {
+  const readSelection = async (child: AssignmentChannel): Promise<{ model?: ModelIdentity; thinking?: string; sessionFile?: string }> => {
     const state = await child.send({ type: "get_state" });
     assertSuccess(state, "get selected subagent model");
-    const data = state.data as { model?: ModelIdentity; thinkingLevel?: string } | undefined;
+    const data = state.data as { model?: ModelIdentity; thinkingLevel?: string; sessionFile?: string } | undefined;
     const model = data?.model;
     return { model: model && typeof model.provider === "string" && typeof model.id === "string" ? { provider: model.provider, id: model.id } : undefined,
-      thinking: data?.thinkingLevel };
+      thinking: data?.thinkingLevel, sessionFile: data?.sessionFile };
   };
 
-  const startRun = async (run: SpawnRun, params: NonNullable<SpawnRun["launch"]>) => {
+  const startRun = async (run: SpawnRun, params: NonNullable<SpawnRun["launch"]>, retry = false) => {
     if (retired) throw new Error("Cannot launch subagent from a retired runtime");
     run.launch = params;
     if (!ui) throw new Error("Subagents require a ubipi service thread");
@@ -2062,7 +2064,11 @@ export default function spawnExtension(pi: ExtensionAPI) {
                 assertSuccess(await child.send({ operation: "thinking.set", payload: { level: launch.thinking } }), "set subagent thinking level");
                 delete launch.thinking;
               }
-              run.selectedModel = (await readSelection(child)).model;
+              const selection = await readSelection(child);
+              run.selectedModel = selection.model;
+              // Capture before dispatch: stopping a child can close its channel before cleanup.
+              if (retry && !sameSessionFile(run.childSessionFile, selection.sessionFile)) throw new Error("Retry opened a different subagent session");
+              if (selection.sessionFile) run.childSessionFile = selection.sessionFile;
             } while (!run.closing && (run.authorityRevision !== accessRevision() || run.configuring || launch !== run.launch));
             if (run.closing) break;
             if (!run.selectedModel || run.selectedModel.provider !== launch.provider || run.selectedModel.id !== launch.model) {
@@ -2072,12 +2078,16 @@ export default function spawnExtension(pi: ExtensionAPI) {
             publishSpawnStatus();
             // A message-started turn may be running; its settlement then
             // also covers this assignment, which joins it between tool calls.
+            const delivery = retry ? { retry: true } : {
+              task: assignment.prompt,
+              prompt: spawnPrompt({ prompt: assignment.prompt, role: run.role, agent: run.profile, accessMode: run.accessMode,
+                isolation: run.isolation, lifetime: run.lifetime, briefPath: run.briefPath, agentPromptPath: run.agentPromptPath }),
+            };
+            retry = false;
             turnEnd = child.waitForAgentEnd();
             await Promise.all([
               child.send({ type: "prompt", message: `/spawn-assignment ${JSON.stringify({ subagentId: run.id, parentId: run.parentId, assignmentId: assignment.id,
-                task: assignment.prompt,
-                prompt: spawnPrompt({ prompt: assignment.prompt, role: run.role, agent: run.profile, accessMode: run.accessMode,
-                  isolation: run.isolation, lifetime: run.lifetime, briefPath: run.briefPath, agentPromptPath: run.agentPromptPath }),
+                ...delivery,
               })}` }).then((response) => assertSuccess(response, "subagent assignment")), turnEnd,
             ]);
           }
@@ -2240,22 +2250,46 @@ export default function spawnExtension(pi: ExtensionAPI) {
     emitCommandResult(text, spawnDisplayDetails("join", [outcomeFields(run, waitOutcome(run), text)], waitedMs));
   });
 
-  async function followup(run: SpawnRun, assignmentId: string | undefined, message: string | undefined, signal?: AbortSignal) {
-    const writer = !!run.worktree;
-    const record = writer ? loadWorkspace(run.worktree!.workspaceId) : undefined;
-    if (retired || run.lifetime !== "conversational" || run.closing || run.accepting || !!run.stopReason || run.execution !== "idle"
-      || assignmentId !== run.assignments.at(-1)?.id || !message?.trim()
-      || (writer ? !run.settled || !!run.cleanupError || !run.childSessionFile || !run.launch || !record?.retained || isWorkspaceFinalized(record) || !!record.managedCleanupPending
-        : run.settled || !run.resume)) throw new Error("Followup requires an idle, unaccepted conversational subagent and its current assignment ID. Later implementation tasks require a new subagent.");
-    if (writer && !allowsWorkspaceWrites()) throw new Error("Corrections require parent edit, auto or full access mode");
-    consumeEvents(run);
-    run.assignments.push(newAssignment(message));
+  async function resumeRun(run: SpawnRun, action: "retry" | "followup", assignmentId: string | undefined, message: string | undefined,
+    ctx: ExtensionContext, signal?: AbortSignal) {
+    const assignment = run.assignments.at(-1)!;
+    const restart = run.settled;
+    const record = run.worktree && loadWorkspace(run.worktree.workspaceId);
+    if (retired || run.accepting || run.cleanupError || assignmentId !== assignment.id
+      || (restart && (run.child || !run.childSessionFile || !run.launch))
+      || (run.worktree && (!restart || !record?.retained || isWorkspaceFinalized(record) || record.managedCleanupPending))) {
+      throw new Error(`${action} requires the current assignment ID, an available session and an unfinalized contribution`);
+    }
+    if (action === "retry") {
+      if (!restart || assignment.outcome !== "interrupted" || run.execution === "closed" || message !== undefined
+        || run.stopReason === "session_switch" || run.stopReason === "authority_changed") {
+        throw new Error("Retry requires an interrupted assignment after cleanup, without a new message");
+      }
+      if (run.mode === "background" && backgroundAtCapacity()) throw new Error("Background subagent limit reached; join or stop another subagent before retrying");
+      if (run.worktree || run.accessMode !== "readonly") assertCanWrite(run.accessMode, ctx, run);
+      consumeEvents(run);
+      delegations.delete(assignment);
+      assignment.outcome = "pending";
+      assignment.endedAt = undefined;
+      run.closing = false;
+      run.stopReason = undefined;
+      run.cancellationRequested = false;
+      run.entering = false;
+      run.authoritySync = undefined;
+      run.progress = "Retrying";
+    } else {
+      if (run.lifetime !== "conversational" || run.closing || run.stopReason || run.execution !== "idle" || !message?.trim()
+        || (!run.worktree && (restart || !run.resume))) throw new Error("Followup requires an idle, unaccepted conversational subagent. Later implementation tasks require a new subagent.");
+      if (run.worktree && !allowsWorkspaceWrites()) throw new Error("Corrections require parent edit, auto or full access mode");
+      consumeEvents(run);
+      run.assignments.push(newAssignment(message));
+    }
     run.execution = "working";
     run.joined = false;
     run.error = undefined;
     run.resultText = undefined;
     run.integrationBlock = undefined;
-    if (writer) {
+    if (restart) {
       run.settled = false;
       run.status = "running";
       run.completedAt = undefined;
@@ -2267,15 +2301,15 @@ export default function spawnExtension(pi: ExtensionAPI) {
       if (signal?.aborted) run.abortListener();
     }
     try {
-      if (writer) await updateWorkspace(record!.id, (record) => { record.managedCleanupPending = run.id; });
+      if (record) await updateWorkspace(record.id, (record) => { record.managedCleanupPending = run.id; });
       writeStatus(run);
       publishSpawnStatus();
 
-      if (writer) await startRun(run, run.launch!);
+      if (restart) await startRun(run, run.launch!, action === "retry");
       else { run.armTimeout?.(); run.resume!(); }
     } catch (error) {
       stopRun(run, "process_failure");
-      if (writer && !run.child) {
+      if (restart && !run.child) {
         run.cleanupError ??= error instanceof Error ? error.message : String(error);
         run.settled = true;
         run.execution = "failed";
@@ -2483,8 +2517,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       ui = ctx.ui;
       const mode = parseSpawnMode(params.mode);
       if (mode === "background") {
-        const running = Array.from(runs.values()).filter((run) => run.mode === "background" && run.status === "running" && run.execution !== "idle").length;
-        if (running >= MAX_BACKGROUND_RUNS) {
+        if (backgroundAtCapacity()) {
           return {
             content: [{ type: "text", text: `Too many background subagents running (${running}). Limit is ${MAX_BACKGROUND_RUNS}. Use spawn_control list/join/stop before spawning more.` }],
             isError: true,
@@ -2555,8 +2588,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
     name: "spawn_control",
     defaultActive: false,
     label: "Control Subagents",
-    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. Join returns when subagents report, go idle without a report, or request permission. A returned permission request requires a response before waiting on that subagent again. Use approve/deny with the live request handle. Approval beyond the parent's current authority requires the existing user approval UI. Answer subagent questions with the team tool. Configure changes a subagent's model, thinking or access without restarting it. Followup requests corrections from an idle unaccepted conversational edit subagent, or another assignment from a readonly subagent. Close ends the thread; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new subagent and baseline.",
-    promptSnippet: "Inspect subagent results; followup or close conversational subagents; accept changes explicitly.",
+    description: "Discover configured roles and resolved provider/model identities with models. Wait with join/join_all; use list/status/report/diff for inspection, not polling. Join returns when subagents report, go idle without a report, or request permission. A returned permission request requires a response before waiting on that subagent again. Use approve/deny with the live request handle. Approval beyond the parent's current authority requires the existing user approval UI. Answer subagent questions with the team tool. Configure changes a subagent's model, thinking or access without restarting it. Retry continues an interrupted assignment from saved history with id and assignmentId, including bounded subagents. Followup requests corrections from an idle unaccepted conversational edit subagent, or another assignment from a readonly subagent. Close ends the thread; stop cancels but retains writer ownership. Discard disposes a quiescent contribution. Only accept integrates the current explicitly completed, quiescent revision. After acceptance, implementation requires a new subagent and baseline.",
+    promptSnippet: "Inspect results and retry interrupted assignments; followup or close conversational subagents; accept changes explicitly.",
     promptGuidelines: [
       "Use models to discover current role defaults, resolved provider/model identities, availability errors, and profile sources without reading credentials. Use configured defaults without asking; alternatives require user authorization for the relevant scope.",
       "Use spawn_control join or join_all before answering if your response depends on background subagent results.",
@@ -2575,6 +2608,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("stop"),
         Type.Literal("approve"),
         Type.Literal("deny"),
+        Type.Literal("retry"),
         Type.Literal("followup"),
         Type.Literal("configure"),
         Type.Literal("close"),
@@ -2583,10 +2617,10 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("accept"),
         Type.Literal("discard"),
       ], { description: "Lifecycle action to perform." }),
-      wait: Type.Optional(Type.Boolean({ description: "After approve, deny or followup, join that subagent until the next request or result. Defaults to false." })),
+      wait: Type.Optional(Type.Boolean({ description: "After approve, deny, retry or followup, join that subagent until the next request or result. Defaults to false." })),
       request: Type.Optional(Type.String({ minLength: 1, description: "Live permission handle for approve/deny. Do not combine with IDs." })),
       permissionLifetime: Type.Optional(Type.Union([Type.Literal("once"), Type.Literal("assignment")], { description: "Approve only. Default once. Assignment reuses standing parent authority for this subagent/tool and scope: read/write subtree, network scope or exact socket. Never unsandboxed or user allow-once." })),
-      assignmentId: Type.Optional(Type.String({ description: "Current assignment for followup/accept/discard or legacy permission address." })),
+      assignmentId: Type.Optional(Type.String({ description: "Current assignment for retry/followup/accept/discard or legacy permission address." })),
       requestId: Type.Optional(Type.String({ description: "Legacy permission request ID." })),
       runtimeId: Type.Optional(Type.String({ description: "Legacy permission child runtime ID." })),
       parentRuntimeId: Type.Optional(Type.String({ description: "Legacy permission parent runtime ID." })),
@@ -2594,14 +2628,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
       model: Type.Optional(Type.String({ description: "Configure only. User-authorized exact provider/model-id, or unique exact bare ID. Takes effect at the subagent's next model request." })),
       thinking: Type.Optional(Type.Union(THINKING_LEVELS.map(level => Type.Literal(level)), { description: "Configure only. Thinking level; clamped to what the model supports." })),
       accessMode: Type.Optional(Type.Union(ACCESS_MODES.map(mode => Type.Literal(mode)), { description: "Configure only. New access limit, still bounded by the parent's mode. Write access claims the single writer slot." })),
-      id: Type.Optional(Type.String({ description: "Spawn id for status/join/stop/configure." })),
+      id: Type.Optional(Type.String({ description: "Spawn id for status/join/stop/retry/configure." })),
       ids: Type.Optional(Type.Array(Type.String(), { description: "Optional spawn ids for join_all or stop." })),
     }),
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       ui = ctx.ui;
       const allRuns = Array.from(runs.values());
-      if (params.wait !== undefined && !["approve", "deny", "followup"].includes(params.action)) throw new Error("wait requires approve, deny or followup");
+      if (params.wait !== undefined && !["approve", "deny", "retry", "followup"].includes(params.action)) throw new Error("wait requires approve, deny, retry or followup");
       if (params.permissionLifetime !== undefined && params.action !== "approve") throw new Error("Only approve accepts permissionLifetime");
       if (params.action !== "configure" && (params.model !== undefined || params.thinking !== undefined || params.accessMode !== undefined)) {
         throw new Error("Only configure accepts model, thinking and accessMode");
@@ -2767,17 +2801,18 @@ export default function spawnExtension(pi: ExtensionAPI) {
         }
       }
 
-      if (params.action === "followup" || params.action === "accept" || params.action === "report"
+      if (params.action === "retry" || params.action === "followup" || params.action === "accept" || params.action === "report"
         || params.action === "diff" || params.action === "close" || params.action === "discard") {
         const run = getRun(params.id);
         const assignment = run.assignments.at(-1)!;
-        if (params.action === "followup") {
-          await followup(run, params.assignmentId, params.message, signal);
-          recordAssignmentPost("parent", run.id, params.message!);
-          if (params.wait) return joinSubagent(run, "Followup sent.", spawnDisplayDetails("followup", [runDisplayFields(run)]));
+        if (params.action === "retry" || params.action === "followup") {
+          const action = params.action;
+          await resumeRun(run, action, params.assignmentId, params.message, ctx, signal);
+          if (action === "followup") recordAssignmentPost("parent", run.id, params.message!);
+          if (params.wait) return joinSubagent(run, action === "retry" ? "Retry requested." : "Followup sent.", spawnDisplayDetails(action, [runDisplayFields(run)]));
           const text = formatSpawnStarted(run);
           return { content: [{ type: "text", text }],
-            details: spawnDisplayDetails("followup", [outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error)]) };
+            details: spawnDisplayDetails(action, [outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error)]) };
         }
         if (params.action === "close") {
           if (!run.settled && run.execution !== "idle") throw new Error("Close requires an idle subagent; use stop to cancel active work");

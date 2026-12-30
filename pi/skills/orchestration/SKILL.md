@@ -63,7 +63,7 @@ Request a concise outcome (`DONE`, `BLOCKED`, or `NEEDS_CONTEXT` in the report s
 
 Use background mode when other useful work remains; foreground and `join`/`join_all` wait until a subagent reports, goes idle without a report, or requests permission. Join before relying on a subagent result or answering from it. Use `status` for inspection, not waiting.
 
-Resolve each pending request before observing that subagent again. Use `wait: true` on approve, deny, or followup to resume and wait in one call unless you have other work or pending subagents to handle. Otherwise join later. Do not poll.
+Resolve each pending request before observing that subagent again. Use `wait: true` on approve, deny, retry, or followup to resume and wait in one call unless you have other work or pending subagents to handle. Otherwise join later. Do not poll.
 
 There is strictly one unresolved writer. Ownership lasts through permission/input waits, reporting, review, corrections, failure, and cleanup until acceptance or explicit discard resolves the contribution. No concurrency override exists, even if the user requests parallel writers. Parallel readonly investigation is permitted. Parent repository writes and unsandboxed Bash are blocked while a child owns a contribution; sandboxed readonly review remains available. Do not work around this using another path, subagent, or tool. Schedule dependent writing assignments only after the preceding contribution is accepted into the updated parent baseline.
 
@@ -74,6 +74,8 @@ For permissions, check the command, directory and scope, then use `approve` or `
 ### Review and accept
 
 Inspect `status`, `report`, and `diff`. `join` and observation do not integrate anything. Check explicit assignment outcome, quiescence/cleanup, acceptance criteria, changed paths, and fresh verification evidence. A subagent's success claim is not proof. Delegate additional checks and detailed review to readonly subagents without starting another writer.
+
+For a provider error that interrupts an assignment, use `spawn_control` with `action=retry`, `id` and the current `assignmentId` to continue from saved history, even for bounded subagents. Respect intentional stops.
 
 For an idle unaccepted conversational edit subagent, request corrections using `followup` and its current assignment ID. Corrections stay in that contribution. For a bounded subagent needing corrections, do not start a competing writer: explicitly resolve/discard the existing contribution, preserve needed evidence, and issue a new scoped assignment. Do not accept known-bad changes just to free the writer slot.
 

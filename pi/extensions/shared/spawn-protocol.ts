@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { registerAdmissionRouter, registerPermissionRouter, type PermissionAttempt, type PermissionPreview, type PermissionSnapshot } from "./permissions";
 import { getAccessMode, parseAccessMode, synchronizeSubagentAccess } from "./access-state";
 import { executionCwd } from "./execution-cwd";
-import { deliverSchedule, registerSchedules } from "./schedule";
+import { deliverSchedule, registerSchedules, retryTurn } from "./schedule";
 import { registerServiceOperation } from "./service-operation";
 import { registerSubagentRuntime } from "./subagent-state";
 import { repositoryWriteRoots } from "./workspace";
@@ -197,10 +197,19 @@ export function registerSubagentProtocol(pi: ExtensionAPI): void {
   pi.registerCommand("spawn-assignment", {
     description: "Runtime-only assignment delivery",
     handler: async (args, ctx) => {
-      const input = JSON.parse(args) as { subagentId?: unknown; parentId?: unknown; assignmentId?: unknown; prompt?: unknown; task?: unknown };
-      if (input.subagentId !== subagentId || input.parentId !== parentId || typeof input.assignmentId !== "string" || typeof input.prompt !== "string"
-        || typeof input.task !== "string") throw new Error("Invalid assignment address");
+      const input = JSON.parse(args) as { subagentId?: unknown; parentId?: unknown; assignmentId?: unknown; prompt?: unknown; task?: unknown; retry?: unknown };
+      if (input.subagentId !== subagentId || input.parentId !== parentId || typeof input.assignmentId !== "string") throw new Error("Invalid assignment address");
       const assignmentId = input.assignmentId;
+      if (input.retry === true) {
+        const saved = ctx.sessionManager.getBranch().findLast(entry => entry.type === "custom_message" && entry.customType === "spawn_assignment");
+        if (saved?.type !== "custom_message" || (saved.details as { assignmentId?: unknown } | undefined)?.assignmentId !== assignmentId) {
+          throw new Error("Cannot retry: the interrupted assignment is missing from the saved session");
+        }
+        current.id = assignmentId;
+        current.reported = false;
+        return retryTurn(pi);
+      }
+      if (typeof input.prompt !== "string" || typeof input.task !== "string") throw new Error("Invalid assignment prompt");
       current.id = assignmentId;
       current.reported = false;
       // A turn started by a message may still be running; the assignment then

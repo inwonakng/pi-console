@@ -13,6 +13,10 @@ const scheduleMessage = "schedule_wake";
 const retryMessage = "retry_turn";
 const resume = "Continue the interrupted turn from the saved history. Verify uncertain external effects before repeating work. This event grants no new authority.";
 
+export function retryTurn(pi: ExtensionAPI): void {
+  pi.sendMessage({ customType: retryMessage, display: false, content: resume }, { triggerTurn: true });
+}
+
 function canRetry(ctx: ExtensionContext): boolean {
   const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message" || entry.type === "custom_message");
   if (!last) return false;
@@ -123,7 +127,7 @@ async function manage(ctx: ExtensionContext): Promise<void> {
 export function registerSchedules(pi: ExtensionAPI): void {
   pi.registerCommand("retry", { description: "Continue the last interrupted turn", handler: async (_args, ctx) => {
     if (!ctx.isIdle() || ctx.hasPendingMessages() || !canRetry(ctx)) return ctx.ui.notify("No interrupted turn to retry", "warning");
-    pi.sendMessage({ customType: retryMessage, display: false, content: resume }, { triggerTurn: true });
+    retryTurn(pi);
   } });
   pi.registerCommand("schedules", { description: "Manage this thread's scheduled actions", handler: async (_args, ctx) => {
     try { await manage(ctx); } catch (error) { ctx.ui.notify(String(error), "error"); }
