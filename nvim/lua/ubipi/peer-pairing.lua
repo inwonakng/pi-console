@@ -81,10 +81,9 @@ function M.open(api, status, receive, endpoint)
 		end
 		render()
 	end
-	local function start(_, value)
+	local function start(value, tick)
 		if busy then return error_("Pairing request in progress") end
 		if merge or pair and pair.state ~= "failed" then return render(true) end
-		local tick = vim.api.nvim_buf_get_changedtick(buf)
 		local function begin()
 			if not valid() then return end
 			if vim.api.nvim_buf_get_changedtick(buf) ~= tick then
@@ -119,7 +118,15 @@ function M.open(api, status, receive, endpoint)
 		end)
 	end
 	buf = editor.open({ name = name, title = title, hint = ":w start pairing  :Pairing actions", schema = not automatic and kind,
-		load = function() return text end, save = start })
+		load = function() return text end, save = function(_, value)
+			-- BufWriteCmd restores the editor window, so open pickers after it returns.
+			local tick = vim.api.nvim_buf_get_changedtick(buf)
+			vim.schedule(function()
+				if vim.api.nvim_get_current_buf() == buf and vim.api.nvim_buf_get_changedtick(buf) == tick then
+					start(value, tick)
+				end
+			end)
+		end })
 	if automatic then vim.bo[buf].modifiable = false end
 	local function cancel()
 		api.request("peer.pair.cancel", { id = pair.id }, applied)
@@ -221,12 +228,12 @@ function M.open(api, status, receive, endpoint)
 					row("Dialed address: " .. pair.endpoint)
 					row("Pairing lets you preview merging both networks. Compare the code before confirming.")
 				end
-				row("Codes match", function()
-					ui.confirm("Confirm code", "Confirm only if both machines show " .. pair.code .. ".", function()
-						busy = true; render(); api.request("peer.pair.confirm", { id = pair.id, code = pair.code }, applied)
-					end)
-				end)
+				local id, code = pair.id, pair.code
 				row("Decline pairing", cancel)
+				row("Codes match", function()
+					busy = true
+					api.request("peer.pair.confirm", { id = id, code = code }, applied)
+				end)
 			elseif pair and pair.state ~= "failed" then
 				if pair.state == "paired" then
 					row("Code confirmed. The other side can now preview and confirm the merge.")
