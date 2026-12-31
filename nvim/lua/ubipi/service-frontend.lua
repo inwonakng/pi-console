@@ -726,7 +726,6 @@ local function thread_project_display()
 	local display = project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
 	if row.role == "coordinator" then
 		display.repos, display.threads = project and project.repos, hosts.project_threads(row.projectId)
-		display.board = project and project.board
 	end
 	return display
 end
