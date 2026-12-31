@@ -628,6 +628,10 @@ activates on reading that commit. A replica recovery outranks changes the replic
 and verifies the incoming copy; the other hub's durable decision authorizes installation.
 Old members follow the new registry through their old hub. `hub.leave` starts a member's own
 network and makes its copied projects inactive without moving its working directories.
+A removed member does the same by itself. Peers name their network's group in the `x-ubipi-network`
+header when dialing `/v1/stream`; the active hub of that group answers 410 instead of 403 if it no
+longer lists the certificate. A disabled member gets 403 and stays, and so does a machine removed by
+an older hub, or while its hub waits for a merge.
 
 Every current host advertises `projects`; the hub also advertises `projects.hub`. Files
 live in `<service root>/projects/<id>/` and can be edited by hand on the hub: changes are

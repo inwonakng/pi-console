@@ -10,6 +10,8 @@ import { peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs"
 import { syncDirectory } from "./catalog-storage.js";
 import { digest, memberOf, otherHosts, requireNetwork } from "./network.js";
 
+/** Names the network a peer dials as a member of, so that its hub can tell a removed member from a stranger. */
+export const NETWORK_HEADER = "x-ubipi-network";
 export type PeerIdentity = { cert: string; key: string; fingerprint: string };
 export type PeerIdentification = { hostId: string; fingerprint: string; statusOnly?: boolean };
 export type TrustedPeer = PeerIdentification & { endpoint: string };
@@ -113,7 +115,7 @@ export function peerConnection(origin: string, identity: PeerIdentity, verify: (
 
 /** `target` is a member's host ID or address. Trust is its entry in this profile's network.json, checked again by `current`.
  * `address`: dial it there instead, still with the identity it is known by. */
-export function outboundPeer(root: string, target: string, address?: string): { identity: PeerIdentity; peer: TrustedPeer; current: () => boolean } {
+export function outboundPeer(root: string, target: string, address?: string): { identity: PeerIdentity; peer: TrustedPeer; group: string; current: () => boolean } {
   const identity = loadIdentity(root);
   if (!identity) throw new Error("This machine's peer identity is missing; restore peer-identity.pem or leave the network");
   const usable = (wanted: string): TrustedPeer | undefined => {
@@ -124,7 +126,7 @@ export function outboundPeer(root: string, target: string, address?: string): { 
   };
   const peer = usable(/^https?:/i.test(target) ? peerEndpoint(target) : target);
   if (!peer) throw new Error("This host is not an enabled member of the network");
-  return { identity, peer: { ...peer, endpoint: address ?? peer.endpoint }, current: () => {
+  return { identity, peer: { ...peer, endpoint: address ?? peer.endpoint }, group: requireNetwork(root).registry.group, current: () => {
     try { const latest = usable(peer.hostId); return latest?.fingerprint === peer.fingerprint && [peer.endpoint, address].includes(latest.endpoint); }
     catch { return false; }
   } };

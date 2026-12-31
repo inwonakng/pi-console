@@ -17,7 +17,10 @@ import { CommandError, type CommandErrorCode } from "./thread-commands.js";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 /** Its identity was verified before it answered. */
-const refusedByHub = (error: unknown) => /Unexpected server response: 40[13]/.test(message(error));
+const refusedByHub = (error: unknown) => /Unexpected server response: 4(0[13]|10)/.test(message(error));
+/** See HubSync.removed(). A disabled member gets 403 instead, and so does everyone from an older hub. */
+const removedByHub = (error: unknown) => /Unexpected server response: 410/.test(message(error));
+const refusal = (hub: Member) => `${hub.alias} does not accept this machine. It may have been removed from the network or disabled.`;
 const missing = (error: unknown) => object(error) && error.code === "ENOENT";
 
 // A recovering replica may not have seen the hub's last edits. Its revision must still be the newest.
@@ -126,7 +129,7 @@ export class HubSync {
     // During a merge only a restarted hub that still has to be confirmed looks for a newer one.
     if (this.mergeLocked() && !(this.owner.projectHub && !this.owner.mergeHubConfirmed)) return;
     if (this.stopped || this.changing || this.syncing || this.problem?.code === "identity" || this.problem?.code === "undecided") return;
-    this.syncing = this.pull().then(() => { this.issue = undefined; }, error => { this.issue = message(error); })
+    this.syncing = this.pull().catch(error => this.leaveAfterRemoval(error)).then(() => { this.issue = undefined; }, error => { this.issue = message(error); })
       .finally(() => { this.syncing = undefined; });
   }
   private async contact<T>(hostId: string, run: (client: LocalClient) => Promise<T>, { timeout = 120000, address, signal }: { timeout?: number; address?: string; signal?: AbortSignal } = {}) {
@@ -163,13 +166,23 @@ export class HubSync {
     } catch (error) {
       if (this.problem?.code === "undecided") throw error;
       this.problem = refusedByHub(error) ? { code: "refused",
-        message: `${hub.alias} does not accept this machine. It may have been removed from the network or disabled.` } : undefined;
+        message: refusal(hub) } : undefined;
       if (this.network.previous?.waiting) throw error;
       const latest = await this.newerHub(registry);
       if (!latest) throw error;
       this.save(revisionOf(registry), latest);
       this.problem = undefined;
     }
+  }
+  /** The hub removed this machine, and pull() found no newer hub that lists it. While a merge is waiting, the staying hub
+   * does not list it yet. */
+  private async leaveAfterRemoval(error: unknown) {
+    const { registry, previous } = this.network;
+    if (!removedByHub(error) || previous?.waiting) throw error;
+    this.check();
+    this.detaching = true;
+    try { await this.startOver(registry); } finally { this.detaching = false; }
+    console.error(JSON.stringify({ type: "network_left", message: `${hubOf(registry).alias} removed this machine from its network` }));
   }
   /** A member that is the active hub of this group with a newer revision. */
   private async newerHub(registry: Registry): Promise<Registry | undefined> {
@@ -358,6 +371,14 @@ export class HubSync {
     return !this.network.previous?.waiting && !this.stopped && !this.changing && !this.detaching && !this.problem && this.isHub && this.owner.mergeHubActive && this.owner.mergeHubConfirmed;
   }
 
+  /** Whether a machine that dials as a member of `group` was removed from it. Only the hub in charge can tell. */
+  removed(fingerprint: string, group: unknown): boolean {
+    try {
+      const { registry } = this.network;
+      return this.mergeReady && registry.group === group && !registry.members.some(m => m.fingerprint === fingerprint);
+    } catch { return false; }
+  }
+
   /** The hub answers, but does not accept this machine. */
   refused(): Promise<boolean> { return this.contact(hubOf(this.network.registry).hostId, async () => false, { timeout: 10000 }).catch(refusedByHub); }
 
@@ -378,7 +399,15 @@ export class HubSync {
         this.save(previous, latest);
       }
       return hubOf(latest);
-    }, { timeout: 10000 });
+    }, { timeout: 10000 }).catch(async error => {
+      if (removedByHub(error)) {
+        this.tick(); // Leaves the network.
+        await this.syncing;
+        const now = hubOf(this.network.registry);
+        if (now.hostId === this.owner.hostId) return now;
+      }
+      throw refusedByHub(error) ? new Error(`${refusal(hub)} Enable it on the hub, or use Leave network in Hosts before pairing it again.`) : error;
+    });
   }
 
   async pairingRequest(hub: Member, method: string, p: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
@@ -406,7 +435,7 @@ export class HubSync {
   private async leave(p: Record<string, unknown>, admission: () => void) {
     // A transfer that was not synced yet can have made this machine the hub, or moved the hub elsewhere.
     if (this.problem?.code !== "identity") await this.pull().catch(() => undefined);
-    const { registry } = this.network, revision = revisionOf(registry), hub = this.owner.projectHub, own = this.self(registry)!;
+    const { registry } = this.network, revision = revisionOf(registry), own = this.self(registry)!;
     if (p.confirmed !== true) throw new CommandError("invalid_command", "Confirm leaving the network");
     if (p.revision !== revision) throw new HostsConflict(hostsVersion(registry));
     if (registry.members.length === 1) throw new CommandError("invalid_command", "This machine is already alone in its network");
@@ -427,10 +456,6 @@ export class HubSync {
     }
     admission();
     this.detaching = true;
-    if (!hub) {
-      await this.owner.hubData.projects.deactivate("all");
-      this.replica.clearHub();
-    }
     if (broken) {
       const stored = (() => { try { return loadIdentity(this.root); } catch { return; } })();
       if (!stored) {
@@ -439,14 +464,23 @@ export class HubSync {
         await saveIdentity(this.root, this.identity);
       }
     }
+    await this.startOver(registry);
+    return { informed, inactive: this.owner.hubData.projects.inactive };
+  }
+  /** Replace the membership with a network of one. The caller sets `detaching`. */
+  private async startOver(registry: Registry) {
+    const hub = this.owner.projectHub, own = this.self(registry)!;
+    if (!hub) {
+      await this.owner.hubData.projects.deactivate("all");
+      this.replica.clearHub();
+    }
     const next = ownNetwork(own.hostId, this.identity.fingerprint, own.alias).registry;
-    this.save(revision, own.remote ? { ...next, members: [{ ...next.members[0]!, remote: own.remote }] } : next, null);
+    this.save(revisionOf(registry), own.remote ? { ...next, members: [{ ...next.members[0]!, remote: own.remote }] } : next, null);
 
     this.problem = this.issue = this.syncedAt = undefined;
     if (!hub) await this.owner.hubData.catalog.leaveProjects();
     await this.replica.load(next.group);
     if (!hub) await this.owner.promote();
-    return { informed, inactive: this.owner.hubData.projects.inactive };
   }
 
   /** Mirrors and thread requests from the network come from the current hub only. */

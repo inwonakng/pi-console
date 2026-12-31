@@ -540,8 +540,10 @@ Edit aliases, reachable HTTPS addresses, connectivity and replication together, 
 A waiting entry is a name and address, not a member; use **Pair this address** to add it.
 In Neovim, **Disable host** in a host's actions closes its connections across the network but
 keeps the pairing; **Enable host** restores them. The hub and the current machine cannot be disabled.
-Removing a member ends its access and leaves its local files intact. To rejoin with a
-replaced identity, remove the old member and pair again. Revoke browsers separately.
+Removing a member ends its access and leaves its local files intact. The removed machine
+starts a network of its own, as with **Leave network**, the next time it reaches the hub.
+You can then pair it again, also to rejoin with a replaced identity. A disabled machine
+stays a member. Revoke browsers separately.
 
 **Edit as YAML** opens a draft. In Neovim, press Enter on a setting to edit it, use `:w` to
 save through the hub, and `:HostsForm` to return from YAML. Invalid or stale drafts remain

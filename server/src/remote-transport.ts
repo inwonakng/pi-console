@@ -12,7 +12,7 @@ import { memberOf, otherHosts, requireNetwork, type RegisteredHost } from "./net
 import { webRelay } from "./web-relay.js";
 import type { WebPushNotifications } from "./web-push.js";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic } from "./connection-diagnostics.js";
-import { PeerTrust, peerFingerprint } from "./peer-trust.js";
+import { NETWORK_HEADER, PeerTrust, peerFingerprint } from "./peer-trust.js";
 import { PAIR_PATH, PeerPairing } from "./peer-pairing.js";
 import { MERGE_FRAME, MERGE_PATH, type HubMerge } from "./hub-merge.js";
 import { BrowserDevices, browserOrigin } from "./browser-devices.js";
@@ -90,6 +90,7 @@ export class RemoteListener {
   private readonly sockets = new Map<Duplex, ConnectionDiagnostics>();
   private readonly timer: NodeJS.Timeout;
   constructor(private readonly port: number, trust: PeerTrust, pairing: PeerPairing, merge: HubMerge,
+    removed: (fingerprint: string, group: unknown) => boolean,
     connection: (stream: Duplex, onDetach: (detach: (error?: Error) => void) => void, connectionId: string,
       diagnostics: ConnectionDiagnostics, access?: PeerAccess, localBrowser?: boolean) => Promise<void>,
     web?: { root: string; serviceRoot: string; hostId: string;
@@ -202,7 +203,7 @@ export class RemoteListener {
       });
     });
     this.server.on("upgrade", (request, socket, head) => {
-      const deny = (unauthorized = false) => socket.end(`HTTP/1.1 ${unauthorized ? "401 Unauthorized" : "403 Forbidden"}\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n`);
+      const deny = (status = "403 Forbidden") => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n`);
       // TLS also accepts browsers without a cert; peer routes verify the presented client certificate.
       const tls = request.socket as TLSSocket;
       const origin = request.headers.origin;
@@ -241,10 +242,11 @@ export class RemoteListener {
         }); } catch { socket.destroy(); }
         return;
       }
+      if (request.url === "/v1/stream" && fingerprint && !peer && removed(fingerprint, request.headers[NETWORK_HEADER])) { deny("410 Gone"); return; }
       let target: RegisteredHost | undefined;
       const relayKey = /^\/v1\/hosts\/([\w-]{1,128})\/stream$/.exec(request.url ?? "")?.[1];
       const browser = web && origin && origin === browserOrigin(request.headers.host) ? web.devices.authorize(request.headers.cookie, origin) : undefined;
-      if (web && origin && origin === browserOrigin(request.headers.host) && !browser && (relayKey || request.url === "/v1/stream")) { deny(true); return; }
+      if (web && origin && origin === browserOrigin(request.headers.host) && !browser && (relayKey || request.url === "/v1/stream")) { deny("401 Unauthorized"); return; }
       if (browser && web && relayKey) {
         try { target = otherHosts(requireNetwork(web.serviceRoot)).find((host) => host.key === relayKey && host.enabled); }
         catch { /* Invalid or inaccessible configuration fails closed. */ }

@@ -6,7 +6,7 @@ import { WebSocket, createWebSocketStream } from "ws";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { endpoint } from "./service-paths.js";
-import { outboundPeer, peerConnection } from "./peer-trust.js";
+import { NETWORK_HEADER, outboundPeer, peerConnection } from "./peer-trust.js";
 import { MAX_RESPONSE, PROTOCOL, records, RecordWriter, TransportChunks } from "./local-protocol.js";
 import { performance } from "node:perf_hooks";
 import { object } from "./pi-records.js";
@@ -54,11 +54,11 @@ export class LocalClient {
   static async openRemote(root: string, target: string,
     event: (record: Record<string, unknown>) => void = () => undefined,
     signal?: AbortSignal, address?: string): Promise<{ client: LocalClient; hello: Record<string, unknown> }> {
-    const { identity, peer, current } = outboundPeer(root, target, address), origin = peer.endpoint;
+    const { identity, peer, group, current } = outboundPeer(root, target, address), origin = peer.endpoint;
     const url = new URL("/v1/stream", origin); url.protocol = "wss:";
     signal?.throwIfAborted();
     const ws = new WebSocket(url, {
-      followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: true, maxPayload: MAX_RESPONSE,
+      headers: { [NETWORK_HEADER]: group }, followRedirects: false, handshakeTimeout: 10000, perMessageDeflate: true, maxPayload: MAX_RESPONSE,
       allowSynchronousEvents: false, createConnection: peerConnection(origin, identity, (fingerprint) => {
         if (fingerprint !== peer.fingerprint || !current()) throw new Error("The host at this address has another identity than the network expects");
       }) });

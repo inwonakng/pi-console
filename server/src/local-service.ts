@@ -757,7 +757,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
       webPush = await WebPushNotifications.open(options.root, owner.hostId, browserDevices);
     }
     owner.notifications.on("notification", deliverNotification);
-    remote = new RemoteListener(port, trust, pairing, merge, (stream, onDetach, connectionId, diagnostics, access, localBrowser) => connection(stream, true, onDetach, connectionId, diagnostics, access, localBrowser),
+    remote = new RemoteListener(port, trust, pairing, merge, hubSync.removed.bind(hubSync), (stream, onDetach, connectionId, diagnostics, access, localBrowser) => connection(stream, true, onDetach, connectionId, diagnostics, access, localBrowser),
       webRoot && browserDevices && webPush ? { root: webRoot, serviceRoot: options.root, hostId: owner.hostId,
         devices: browserDevices, push: webPush } : undefined,
       { hostId: owner.hostId, available: () => !stopping && !owner.shutdownStarted, run: (command, timeout, signal) => owner.runPeerBash(command, timeout, signal) });
