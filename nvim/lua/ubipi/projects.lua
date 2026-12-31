@@ -225,11 +225,13 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			end
 			local function done(message)
 				uncertain, settled = false, project
-				if vim.api.nvim_buf_get_changedtick(buf) == tick then
+				local newer = vim.api.nvim_buf_get_changedtick(buf) ~= tick
+				if not newer then
 					if resolved_source then editor.replace(buf, resolved_source) end
 					vim.bo[buf].modified = false
 				end
 				backup()
+				if newer then return notify("An earlier version of the " .. kind .. " is saved. Newer edits are not saved; use :w again.") end
 				notify(message, vim.log.levels.INFO)
 			end
 			local saved = "Saved the " .. kind .. " of " .. M.label(project)

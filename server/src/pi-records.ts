@@ -34,6 +34,12 @@ export function dialogRequest(event: PiEvent): event is PiDialogRequest {
     && (event.method === "select" || event.method === "confirm" || event.method === "input" || event.method === "editor");
 }
 
+/** A permission prompt of ubipi's own tools. The tag tells it from a question whose text only looks like one. */
+export function permissionPrompt(request: PiDialogRequest): boolean {
+  if (request.method !== "select" || !request.options.includes("Deny") || !dialogTag(request.title)) return false;
+  return (JSON.parse(request.title) as Record<string, unknown>).kind === "ubipi_approval_preview";
+}
+
 export type DialogTag = { id: string; runtimeId: string; deadline?: number };
 
 export function dialogTag(title: string): DialogTag | undefined {

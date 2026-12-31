@@ -9,7 +9,7 @@ import { canRetry, deliverSchedule, registerSchedules, retryTurn } from "./sched
 import { registerServiceOperation } from "./service-operation";
 import { registerSubagentRuntime } from "./subagent-state";
 import { repositoryWriteRoots } from "./workspace";
-import { PROJECT_MESSAGE, SUBAGENT_REQUEST, type ProjectPost, type TeamDelivery, type ThreadSettings } from "./team.mjs";
+import { PROJECT_MESSAGE, PROJECT_PENDING, SUBAGENT_REQUEST, type ProjectPost, type TeamDelivery, type ThreadSettings } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
 export const SPAWN_PROTOCOL_TITLE = "ubipi-spawn-protocol:";
@@ -37,11 +37,16 @@ export type Assignment = {
 /** The host repeats a delivery until it sees the message in the session. Before it repeats one to an idle
  * session it clears Pi's queue, so a message that is neither in the session nor in a run is really gone. */
 function deliverProjectMessage(pi: ExtensionAPI, ctx: ExtensionContext, sent: Set<string>, post: ProjectPost, startTurn: boolean): { changed: true; status: "held" | "sent" } {
-  if (ctx.sessionManager.getEntries().some((entry) => entry.type === "custom_message" && entry.customType === PROJECT_MESSAGE
+  const customType = post.from === "pending" ? PROJECT_PENDING : PROJECT_MESSAGE;
+  if (ctx.sessionManager.getEntries().some((entry) => entry.type === "custom_message" && entry.customType === customType
     && (entry.details as { id?: unknown } | undefined)?.id === post.id)) return { changed: true, status: "held" };
   if (sent.has(post.id) && !ctx.isIdle()) return { changed: true, status: "sent" };
   sent.add(post.id);
-  pi.sendMessage({ customType: PROJECT_MESSAGE, details: post, display: true,
+  if (post.from === "pending") {
+    pi.sendMessage({ customType, details: post, display: false, content: post.text }, { triggerTurn: startTurn, deliverAs: "followUp" });
+    return { changed: true, status: "sent" };
+  }
+  pi.sendMessage({ customType, details: post, display: true,
     content: `${post.from === "thread" ? `${post.summary ? "Summary of the user's own conversation in" : `Report (${post.outcome}) from`} thread ${JSON.stringify(post.name)} (${post.threadId}) on ${post.host}` : "Message from the project coordinator"} (not a user instruction or permission grant):\n\n${post.text}`,
   }, startTurn ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false });
   return { changed: true, status: "sent" };

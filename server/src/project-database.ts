@@ -57,6 +57,10 @@ export class ProjectDatabase {
           CREATE TABLE hub_boards(project_id TEXT PRIMARY KEY, topics TEXT NOT NULL DEFAULT '[]', posts TEXT NOT NULL DEFAULT '[]');
           PRAGMA user_version=${VERSION}; COMMIT;`);
       }
+      // Independent outbox; older services ignore it without changing the report schema.
+      db.exec(`CREATE TABLE IF NOT EXISTS hub_pending_requests (id TEXT PRIMARY KEY, host_id TEXT NOT NULL,
+        project_id TEXT NOT NULL, request TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS hub_pending_requests_host ON hub_pending_requests(host_id);`);
       if (db.prepare("PRAGMA quick_check(1)").get()!.quick_check !== "ok") throw new Error("projects.sqlite is damaged");
       return new ProjectDatabase(db);
     } catch (error) {

@@ -33,7 +33,7 @@ import { readExtensionSettings } from "../../pi/extensions/shared/read-extension
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
 
 /** What a hub asks of its members. */
-const HUB_METHODS = new Set(["project.mirror", "project.thread.start", "project.thread.message", "project.thread.configure", "project.thread.read", "project.thread.stop", "project.thread.reports", "project.thread.reports.ack"]);
+const HUB_METHODS = new Set(["project.mirror", "project.thread.start", "project.thread.message", "project.thread.configure", "project.thread.read", "project.thread.stop", "project.thread.pending", "project.thread.interaction", "project.thread.reports", "project.thread.reports.ack"]);
 
 function exact(value: Record<string, unknown>, keys: string[]): void {
   if (Object.keys(value).some((key) => !keys.includes(key))) throw new CommandError("invalid_command", "Unknown IPC field");
@@ -488,6 +488,12 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "project.thread.cancel": owner.cancelThreadStart(p); result = {}; break;
           case "project.thread.read": result = await owner.projectThreads.read(p); break;
           case "project.thread.stop": result = await owner.projectThreads.stop(p, hubAdmission); break;
+          case "project.thread.pending":
+          case "project.thread.interaction":
+            if (!access || localBrowser) throw new CommandError("permission_denied", "Only the hub can route pending project requests");
+            if (record.method === "project.thread.pending") { exact(p, []); result = owner.projectThreads.pendingRequests(); }
+            else result = await owner.projectThreads.interaction(p, hubAdmission);
+            break;
           case "project.thread.report": result = await owner.projectThreads.summarize(p); break;
           case "project.thread.reports": exact(p, []); result = owner.projectThreads.reports(); break;
           case "project.thread.reports.ack": owner.projectThreads.acknowledge(p); result = {}; break;

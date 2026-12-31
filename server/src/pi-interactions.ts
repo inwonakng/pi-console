@@ -1,5 +1,6 @@
 import type { RpcExtensionUIResponse } from "@earendil-works/pi-coding-agent";
-import { dialogRequest, dialogTag, object, type DialogTag, type PiDialogRequest, type PiEvent } from "./pi-records.js";
+import { COORDINATOR_DENIAL } from "../../pi/extensions/shared/team.mjs";
+import { dialogRequest, dialogTag, object, permissionPrompt, type DialogTag, type PiDialogRequest, type PiEvent } from "./pi-records.js";
 
 export type PiRuntime = {
   id: string;
@@ -91,7 +92,8 @@ export class PiInteractions {
         if (!("confirmed" in response) || typeof response.confirmed !== "boolean") throw new Error("Confirmation reply required");
       } else {
         if (!("value" in response) || typeof response.value !== "string") throw new Error("Text reply required");
-        if (pending.request.method === "select" && !pending.request.options.includes(response.value)) throw new Error("Unknown Pi selection");
+        if (pending.request.method === "select" && !pending.request.options.includes(response.value)
+          && !(response.value.startsWith(COORDINATOR_DENIAL) && permissionPrompt(pending.request))) throw new Error("Unknown Pi selection");
       }
     }
     // Reserve before writing. A lost write/ack is uncertain, never a reason for
