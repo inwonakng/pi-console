@@ -105,6 +105,7 @@ export class ProjectThreadHost {
       if (!start || !request.report && (request.projectId !== start.projectId || request.membershipId !== threadId)) {
         this.assertThread(record, request.report ? undefined : request);
       }
+      if (record ? record.check : start && start.check) throw new CommandError("thread_unavailable", "This thread only runs a check, so it takes no messages");
       this.store.accept(delivery);
     }
     this.wake();
@@ -498,7 +499,9 @@ export class ProjectThreadHost {
     const messages = this.store.unreported(threadId);
     const history = await this.history(threadId, messages), reply = history?.reply;
     const problem = !history ? "The thread was deleted before its result was reported."
-      : reply?.finished ? "" : "The thread stopped before this turn finished.";
+      : !reply?.finished ? "The thread stopped before this turn finished."
+      // A check has no other work, so a later reply belongs to its result and can contradict this one.
+      : this.catalog.find(threadId)?.check && history.latest !== reply.text ? "The check went on after this reply, so this is not its final result." : "";
     if (this.stopping.has(threadId)) return;
     const remaining = new Set(this.store.unreported(threadId));
     this.finish(threadId, { outcome: problem ? "aborted" : "completed", text: [reply?.text, problem].filter(Boolean).join("\n\n") }, messages.filter((id) => remaining.has(id)));

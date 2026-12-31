@@ -56,7 +56,10 @@ export function projectProtectedPaths(writable: string[]): string[] {
 /** Block agent writes to project-owned files and directories. Callers check both the supplied and resolved paths. */
 export function projectWriteBlock(target: string): string | undefined {
   const root = [projectPath(), projectsRoot()].find((path) => path && pathInside(path, target));
-  const entry = root ? relative(root, target).split(sep)[1]?.toLowerCase() : undefined;
+  const [project, name] = root ? relative(root, target).split(sep) : [];
+  // Git runs there with the user's credentials, and settings in a repository can name commands.
+  if (project?.toLowerCase() === ".deliveries") return "This directory is only for the service's own Git commands.";
+  const entry = name?.toLowerCase();
   const proposal = entry && PROPOSALS.get(entry);
   if (proposal) return `Do not write ${proposal.file} directly. Use ${proposal.tool} to propose a change for the user to approve.`;
   if (entry === "memory") return "Project memory is written only by the project's coordinator. Put what should be remembered in your reply instead.";

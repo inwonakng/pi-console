@@ -52,7 +52,7 @@ export type CheckRequest = { id: string; projectId: string; threadId: string; ti
 export type MirrorMemory = { name: string; content: string };
 /** Without content it only asks whether the copy is current. */
 export type ProjectMirror = { projectId: string; contentRevision: string;
-  content?: { definition: ProjectDefinition; instructions: string; memories: MirrorMemory[] } };
+  content?: { definition: Omit<ProjectDefinition, "delivery"> & Partial<Pick<ProjectDefinition, "delivery">>; instructions: string; memories: MirrorMemory[] } };
 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const text = (value: unknown, limit: number): value is string => typeof value === "string" && !!value.trim()
@@ -60,8 +60,9 @@ const text = (value: unknown, limit: number): value is string => typeof value ==
 const validOutcome = (value: unknown): value is ProjectThreadReport["outcome"] => ["completed", "error", "aborted"].includes(String(value));
 /** The form of `threadBranchRef`. A branch keeps its name when its thread moves, so it can name another project; the host that
  * uses it checks that the remote belongs to this one. */
-const branchCommit = (ref: unknown, commit: unknown): boolean => typeof ref === "string" && ref.length <= 256
-  && /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref)
+export const validThreadBranch = (ref: unknown): ref is string => typeof ref === "string" && ref.length <= 256
+  && /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref);
+const branchCommit = (ref: unknown, commit: unknown): boolean => validThreadBranch(ref)
   && typeof commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit);
 function fail(message: string): never { throw new CommandError("invalid_command", message); }
 function known(value: unknown, keys: string[]): asserts value is Record<string, unknown> {

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 
-const VERSION = 5;
+const VERSION = 6;
 
 export const fingerprint = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const changed = (result: { changes: number | bigint }): boolean => Number(result.changes) > 0;
@@ -54,7 +54,8 @@ export class ProjectDatabase {
           CREATE TABLE report_start(time TEXT NOT NULL);
           INSERT INTO report_start VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));` : ""}
           ${version < 4 ? `ALTER TABLE hub_requests ADD COLUMN requester TEXT;` : ""}
-          CREATE TABLE hub_boards(project_id TEXT PRIMARY KEY, topics TEXT NOT NULL DEFAULT '[]', posts TEXT NOT NULL DEFAULT '[]');
+          ${version < 5 ? `CREATE TABLE hub_boards(project_id TEXT PRIMARY KEY, topics TEXT NOT NULL DEFAULT '[]', posts TEXT NOT NULL DEFAULT '[]');` : ""}
+          CREATE TABLE hub_deliveries(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL, state TEXT NOT NULL, delivery TEXT NOT NULL);
           PRAGMA user_version=${VERSION}; COMMIT;`);
       }
       // Independent outbox; older services ignore it without changing the report schema.

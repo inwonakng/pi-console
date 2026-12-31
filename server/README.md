@@ -645,7 +645,7 @@ or deleting that memory repairs it.
 
 The service generates a project's ID, a UUID, when it is created. Older projects have a slug instead: lowercase words
 joined by hyphens, at most 64 characters. IDs never change and are not shown to users, except in paths. A project value is
-`{projectId,name,color,merge,tools,repos,archived?,instructions,memories,memoryErrors?,revision,contentRevision}`,
+`{projectId,name,color,merge,delivery,tools,repos,archived?,instructions,memories,memoryErrors?,revision,contentRevision}`,
 with `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
 covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memory.
 
@@ -654,8 +654,8 @@ covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memor
 - `project.read` `{projectId}` returns the project value. Set `editor: true` for tool suggestions. With `memory: NAME` it returns
   `{projectId,name,content}` for that memory.
 - `project.edit` (hub only) returns the new project value:
-  - `{action:"create",name,color?,merge?,tools?,repos?,instructions?}`
-  - `{action:"update",projectId,expectedRevision,name?,color?,merge?,tools?,repos?}`; each
+  - `{action:"create",name,color?,merge?,delivery?,tools?,repos?,instructions?}`
+  - `{action:"update",projectId,expectedRevision,name?,color?,merge?,delivery?,tools?,repos?}`; each
     field present replaces the stored one.
   - `{action:"instructions",projectId,expectedRevision,instructions}`
   - `{action:"archive",projectId,expectedRevision,archived}`
@@ -877,7 +877,7 @@ eligibility check again. The extension enforces publish permissions and pushes f
   Git LFS's standard commands applies to a file of the commit. This is checked in the new worktree before any file is checked out. With
   `ancestor`, the branch may have moved on as long as it still contains the commit; checks use that.
 - **Shown to clients:** `src/project-thread-branches.ts` reads the workspace records, which outlive the process and the thread. A project thread's
-  summary row has `branches` `[{repo,ref,commit,merged,deleted?}]`, at most 16, one per repository; `repo` is the remote as the project lists it.
+  summary row has `scheduled`, whether a schedule will still wake the thread, and `branches` `[{repo,ref,commit,merged,deleted?}]`, at most 16, one per repository; `repo` is the remote as the project lists it.
   The hub keeps them with the rest of the row, so `thread_list` and `thread_read` also show them for stopped threads and offline
   hosts. `merged` is what the last deletion run in that checkout recorded. The `host.saved` preview and the
   `host.delete` result list the `branches` that stay on a remote.
@@ -927,16 +927,21 @@ very large checkout can fail; the asking thread is told.
 ##### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_configure`, `thread_list`,
-`thread_read`, `thread_request`, `thread_stop`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
+`thread_read`, `thread_request`, `thread_stop`, `thread_cancel`, `project_merge`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
 role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
 The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one
 that owns the process, never a field of the request. `thread_start` and `thread_message` use an ID derived from the tool call, so
 repeating that request does nothing more. `thread_configure` has no such ID; after an unconfirmed attempt, the thread's state decides whether
-another one is accepted. Only `project_instructions` and `project_config` ask the user: they show the change as a diff in every
-access mode, including auto and full, and wait until someone answers. The change must quote the current `revision`, which is
+another one is accepted. Only `project_instructions`, `project_config` and, with `delivery: ask`, `project_merge` ask the user: they show the change as a diff in every
+access mode, including auto and full, and wait until someone answers. A proposed change must quote the current `revision`, which is
 checked before asking and again when writing. `thread_read` returns the last 5 reports and the latest reply, each cut to 8 KiB
 with a marker.
+
+`project_merge` sends `prepare`, `review`, `land`, `cancel` or `status`. `review` returns the diff, the check's report and an `approval` value, a
+hash of everything the user is shown; `land` needs that value unless the policy is `auto`. Deliveries are rows of `hub_deliveries` in
+`projects.sqlite`, one open per project and repository, and the last 500 landed ones per project. A row is `landing` from just before the push until the
+remote confirms or rejects it, and stays so while the outcome is unknown. See [Delivery](../docs/PROJECTS.md#delivery).
 
 ##### Hub link
 

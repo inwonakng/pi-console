@@ -114,7 +114,7 @@ export type OwnedThreadSummary = Pick<OwnedThreadState, "phase" | "runtimeRevisi
 };
 export type HostSummaries = {
   /** `branches`: what a project's thread published. */
-  threads: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedThreadSummary; branches?: ThreadBranch[] })[];
+  threads: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedThreadSummary; branches?: ThreadBranch[]; scheduled?: boolean })[];
   /** Hub only. */
   projects?: (ProjectSummary & HubProjectFields & { coordinatorThreadId?: string })[];
   hostId: string;
@@ -306,12 +306,12 @@ export class HostOwner {
       const coordinator = records.find((record) => record.role === "coordinator" && record.projectId === project.id);
       return { ...project, ...(coordinator ? { coordinatorThreadId: coordinator.id } : {}), ...this.hub?.projectFields(project.id) };
     }) : undefined;
-    const published = this.branches.read();
+    const published = this.branches.read(), scheduled = this.catalog.schedules.threads();
     return { threads: records.map(({ archived, ...record }) => {
       const thread = this.lookup(record.id);
       const branches = record.projectId ? published.get(record.id) : undefined;
       return { ...record, name: thread?.name || record.name, ...(archived === true ? { archived: true as const } : {}), ...(branches ? { branches } : {}),
-        ...(thread ? { live: thread.summary() } : {}) };
+        ...(record.projectId && !record.role ? { scheduled: scheduled.has(record.id) } : {}), ...(thread ? { live: thread.summary() } : {}) };
     }), ...(projects ? { projects } : {}), hostId: this.hostId, serviceEpoch: this.serviceEpoch };
   }
 
@@ -562,6 +562,7 @@ export class HostOwner {
       case "thread_stop": return this.requireHub().stop(projectId, params);
       case "thread_configure": return this.requireHub().configure(projectId, params);
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
+      case "project_merge": return this.requireHub().merge(projectId, params, caller.stopSignal);
       case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
       default: throw new Error("Unknown project request");
@@ -1805,8 +1806,9 @@ export class OwnedThread {
       if (message.customType === PROJECT_MESSAGE && typeof details.id === "string" && !this.stoppedProjectMessages.has(details.id)) {
         if (run.source === "user") this.projectReply ??= { outcome: "aborted", text: "The coordinator's message arrived during a user turn." };
         else this.projectRun = { source: "request", stopped: run.stopped };
-      } else if (message.customType === "spawn_event" && !run.source) {
-        const attributable = this.projectReply && typeof details.noticeAttemptId === "string" && this.projectSpawnAttempts.has(details.noticeAttemptId);
+      } else if ((message.customType === "spawn_event" || this.record.check && message.customType === "ubipi-bash-completion") && !run.source) {
+        // A check has no other work, so whatever follows from its commands and subagents belongs to its result.
+        const attributable = this.projectReply && (this.record.check || typeof details.noticeAttemptId === "string" && this.projectSpawnAttempts.has(details.noticeAttemptId));
         run.source = attributable ? "followUp" : "other";
       }
     } else if (message.role === "assistant" && (run.source === "request" || run.source === "followUp")) {

@@ -54,6 +54,7 @@ a name, which breaks nothing.
 name: app
 color: "#81c8be"
 merge: ask                   # ask | allowed | allowed-push, for coordinator-started threads
+delivery: ask                # manual | ask | auto, for landing published work
 tools: []                    # optional tools for threads, see below
 repos:
   - git@github.com:me/app.git
@@ -177,6 +178,7 @@ start:
 | `thread_request` | Inspect a request that a thread waits on, deny a permission prompt, or put the request to the user |
 | `thread_stop` | Stop a thread that the coordinator started, also while it works if forced |
 | `thread_cancel` | Cancel a start that no host has accepted yet, or dismiss a failed one |
+| `project_merge` | Combine, verify and land published commits, see [Delivery](#delivery) |
 | `project_memory` | Read, write or delete one memory |
 | `project_instructions` | Read or propose replacing the project instructions |
 | `project_config` | Read or propose changes to `project.yaml` settings, including adding or removing repos |
@@ -356,6 +358,61 @@ ubipi/<project-name>/<thread-name>-<short-id>
 - **Starting from a branch** creates a task workspace at exactly a published commit. It
   leaves the user's checkout, index and branches alone, runs no hooks, and refuses
   a commit with files that use a content filter other than Git LFS.
+
+## Delivery
+
+Publishing, integrating a workspace and landing on the remote's default branch are three different
+things. `merge` governs integration. `delivery` governs landing, which only the coordinator does,
+through `project_merge` on the hub:
+
+1. **Prepare.** Takes exact commits that threads of this project publish now, and one of the project's
+   repositories. In an empty temporary repository, they are merged onto the remote's current default
+   branch into one merge commit, the candidate. It has every published commit as a parent, a message from the
+   coordinator and the user's Git identity. A conflict, or a commit that changes nothing, is returned and
+   nothing is pushed.
+2. **Verify.** The candidate is published on `ubipi/<project-name>/delivery-<short-id>`, and a check thread
+   runs what the coordinator asked for at that commit. It passes only if that thread's report completes, its last
+   line is exactly `VERDICT: PASS` with the candidate's full ID, it has no other verdict and it was not cut. The coordinator
+   cannot message this thread, and if it denies one of its permission prompts, the thread gets a fixed reason.
+3. **Land.** `manual` stops before step 1. `ask` shows the user the diff and the check results in every access
+   mode. `auto` continues. A failed or unfinished check never lands, whatever the policy.
+4. **Clean up,** after the remote's default branch was read again and contains the candidate.
+
+The hub itself only runs fixed Git commands, in a temporary repository under `projects/.deliveries/`, which agents cannot write. Nothing of the project is checked out, and no hook, filter, merge
+driver or project command runs with its credentials. That includes the user's own `pre-push` hook.
+Whatever the check runs has the sandbox and permissions of an ordinary check thread.
+
+**What an approval covers.** Approval and verification count for one delivery: repository, default branch, its
+commit, the candidate, the published commits with their branches, the policy and the check's report. All of it is read
+again right before the push. Any difference refuses the landing, closes the delivery and needs a new one.
+
+**Races.** The push is a fast-forward with a lease on the default branch's reviewed commit, so if that branch moves, the
+remote refuses. It never rewrites history. Git cannot lock branches that a push does not update. If a source
+branch moves between the last look and the push, the reviewed commit still lands and the newer one does not: it is
+not marked as merged, its branch is not deleted and its thread is not stopped. A landing
+is reported as refused only if the remote said so. If a push gets no clear answer, for example after a timeout, the outcome is
+reported as unknown and the delivery stays open, because the commit can still arrive. Landing again looks for the candidate on
+the default branch first. Such a delivery can be cancelled once the default branch has moved elsewhere, or ten minutes after the push.
+
+**What counts as merged.** The candidate is a merge commit, never a squash, so every landed commit is an ancestor of the
+default branch. Besides the hub's record of the landing, that is checked on the remote again before a branch is deleted.
+Commits that someone else merged this way are recognized when they are prepared. Work landed as a squash or cherry-pick
+leaves no such link. Equal content is weak evidence, because an empty or reverted change looks the same, so these branches are
+refused with an explanation, stay unmerged and are left for the user to delete.
+
+**Cleanup** marks the exact landed commits as merged. It deletes the candidate's branch and the branches of
+coordinator-started threads, with a lease on the landed commit. Branches of threads that the user started, or that are offline or
+in use, are kept; landing the same delivery again repeats the cleanup. Finished threads
+are stopped as with [`thread_stop`](#stopping-threads) and keep their history. Cleanup leaves threads alone
+that the user started, that are pinned, busy, offline or have a schedule, or that have another branch that is not merged. It
+never forces a stop, so the thread's host can still refuse, for example for unpublished work or a thread someone has open. A
+landed thread's worktree stays on its host: that host does not learn that the branch was deleted.
+
+The verdict comes from a model that ran the check. It shows that the requested commands were reported as passing for this
+commit, not that the change is correct.
+
+Deliveries are stored with the hub's other project data and move with it. A project copied to a member with an older
+version is refused there while `delivery` is not the default `ask`.
 
 ## Checks on another host
 

@@ -4,6 +4,7 @@ import type { HostSummaries, OwnedThread } from "./host-owner.js";
 import { HostLinks, type KnownHost, type Peer } from "./host-links.js";
 import { HubStore, type HubRequest, type HubPendingRequest, type HubReport, type WaitingStart } from "./hub-store.js";
 import { validProjectId } from "./project-definition.js";
+import { ProjectDelivery } from "./project-delivery.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import type { Project, ProjectStore } from "./project-store.js";
@@ -33,7 +34,7 @@ type Host = {
   /** False while another host may have become the hub. */
   confirmed: () => boolean;
 };
-type ProjectThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; origin?: "user" | "coordinator"; check?: true; archived?: true; branches?: ThreadBranch[] };
+type ProjectThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; origin?: "user" | "coordinator"; check?: true; archived?: true; pinned?: true; scheduled?: boolean; branches?: ThreadBranch[] };
 export type ProjectThread = {
   threadId: string; name: string; hostId: string; hostAlias: string;
   /** The thread's activity status, or `Waiting for host`, `Starting` or `Failed to start`. */
@@ -44,7 +45,10 @@ export type ProjectThread = {
   /** The thread that asked, while the check waits for its host. */
   requestedBy?: string;
   archived?: true;
-  /** What it published, as its host last recorded it. */
+  pinned?: true;
+  /** Whether a schedule will wake it. Missing if its host does not say. */
+  scheduled?: boolean;
+  /** What it published, as its host last recorded it. A commit that `project_merge` landed is `merged`. */
   branches?: ThreadBranch[];
   /** Its host is not connected; the status is the last one seen. */
   offline?: true;
@@ -81,10 +85,23 @@ export class ProjectHub {
   private readonly stopping = new Set<string>();
   private readonly running = new Set<Promise<void>>();
   private readonly launches = new Map<string, { count: number; retryAt: number }>();
+  private readonly delivery: ProjectDelivery;
   private timer?: NodeJS.Timeout;
   private tickError?: string;
 
   constructor(private readonly store: HubStore, private readonly projects: ProjectStore, private readonly catalog: ThreadCatalog, private readonly host: Host) {
+    this.delivery = new ProjectDelivery(store.deliveries, projects, catalog.root, {
+      threads: (projectId) => this.list(projectId),
+      result: (projectId, threadId) => this.store.threadResult(projectId, threadId),
+      host: (name) => this.chooseHost(name),
+      verify: (start, { hostId, alias }, topicId) => {
+        const { threadId, projectId } = start;
+        this.store.enqueue({ id: threadId, threadId, projectId, hostId, hostAlias: alias, kind: "start", request: threadStart(start) }, ["verify", threadId], topicId);
+        this.changed();
+      },
+      assertActive: () => { if (!this.timer || !host.confirmed()) throw new CommandError("thread_busy", "The hub is paused"); },
+      stop: (projectId, threadId) => this.stop(projectId, { threadId }),
+    });
     this.links = new HostLinks(catalog.root, host.hostId, {
       needed: () => projects.any,
       connected: (peer) => this.sync(peer),
@@ -217,7 +234,7 @@ export class ProjectHub {
         this.links.refresh();
         const thread = this.currentThread(projectId, target);
         if (this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread is being stopped; message it after the stop finishes");
-        if (thread.check) throw new CommandError("thread_unavailable", "This thread only runs a check for another thread; message that thread instead");
+        if (thread.check) throw new CommandError("thread_unavailable", "This thread only runs a check, so it takes no messages; message the thread whose work it checks");
         if (thread.archived) throw new CommandError("thread_unavailable", "The thread is archived; unarchive it first");
         const unavailable = this.links.unavailable(thread);
         if (unavailable) throw new CommandError("resource_unavailable", unavailable);
@@ -248,6 +265,14 @@ export class ProjectHub {
       if (answered(error)) throw new Error(hostError(error));
       throw new CommandError("resource_unavailable", `${thread.hostAlias} did not confirm the request (${message(error)}). Read the thread before trying again`);
     }
+  }
+
+  /** For `project_merge`. Closing the hub waits for it. */
+  merge(projectId: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const work = this.delivery.request(projectId, params, signal);
+    const done = work.then(() => undefined, () => undefined).finally(() => { this.running.delete(done); });
+    this.running.add(done);
+    return work;
   }
 
   boardContext(projectId: string) { return this.store.board.context(projectId); }
@@ -289,14 +314,14 @@ export class ProjectHub {
     const pending = (starts: WaitingStart[], status: string) => starts.filter(({ projectId: original, hostId, threadId }) =>
       original === projectId && !this.rows.get(hostId)?.some((row) => row.threadId === threadId))
       .map(({ projectId: _, ...start }): ListedThread => ({ ...start, membershipId: start.threadId, hostAlias: alias(hosts, start), origin: "coordinator", status: start.error ? "Failed to start" : status }));
-    return [...listed, ...pending(this.store.starting(), "Starting"), ...pending(this.store.starts(), "Waiting for host")];
+    return [...this.store.deliveries.mark(projectId, listed), ...pending(this.store.starting(), "Starting"), ...pending(this.store.starts(), "Waiting for host")];
   }
 
-  private listed(hosts: KnownHost[], hostId: string, { threadId, membershipId, name, status, origin, check, archived, branches }: ProjectThreadRow): ListedThread {
+  private listed(hosts: KnownHost[], hostId: string, { threadId, membershipId, name, status, origin, check, archived, pinned, scheduled, branches }: ProjectThreadRow): ListedThread {
     const host = hosts.find((host) => host.hostId === hostId);
     // A host removed from Hosts keeps the name it had when the thread was started.
     return { threadId, membershipId: membershipId ?? threadId, name: name ?? "Unnamed thread", hostId, hostAlias: host?.alias ?? this.store.start(threadId)?.hostAlias ?? hostId, status,
-      ...(origin ? { origin } : {}), ...(check ? { check } : {}), ...(archived ? { archived } : {}), ...(branches ? { branches } : {}), ...(host?.connected ? {} : { offline: true }) };
+      ...(origin ? { origin } : {}), ...(check ? { check } : {}), ...(archived ? { archived } : {}), ...(pinned ? { pinned } : {}), ...(scheduled === undefined ? {} : { scheduled }), ...(branches ? { branches } : {}), ...(host?.connected ? {} : { offline: true }) };
   }
 
   async read(projectId: string, threadId: string): Promise<ProjectThreadDetails> {
@@ -462,7 +487,7 @@ export class ProjectHub {
     if (!request || request.id !== requestId || typeof request.title !== "string") {
       throw new CommandError("interaction_resolved", "The original request changed");
     }
-    return { name: target.name, host: target.hostAlias, kind, request, deny: async (reason) => { await send({ deny: reason }); }, read: () => send({ check: true }), respond: async (answer, admission) => { await send({ answer }, admission); } };
+    return { name: target.name, host: target.hostAlias, kind, request, deny: async (reason) => { await send({ deny: target.check ? CHECK_DENIAL : reason }); }, read: () => send({ check: true }), respond: async (answer, admission) => { await send({ answer }, admission); } };
   }
 
   private pendingTarget(projectId: string, threadId: string): ListedThread {
@@ -676,7 +701,7 @@ export class ProjectHub {
       const status = object(thread.live) && typeof thread.live.status === "string" ? thread.live.status : "Stopped";
       return [{ threadId: thread.id, projectId: thread.projectId, status: status.slice(0, 64), ...(typeof thread.name === "string" ? { name: thread.name.slice(0, 256) } : {}),
         ...(typeof thread.membershipId === "string" ? { membershipId: thread.membershipId } : {}),
-        ...(thread.origin === "user" || thread.origin === "coordinator" ? { origin: thread.origin } : {}), ...(thread.check === true ? { check: true } : {}), ...(thread.archived === true ? { archived: true } : {}), ...(branches.length ? { branches } : {}) }];
+        ...(thread.origin === "user" || thread.origin === "coordinator" ? { origin: thread.origin } : {}), ...(thread.check === true ? { check: true } : {}), ...(thread.archived === true ? { archived: true } : {}), ...(thread.pinned === true ? { pinned: true } : {}), ...(typeof thread.scheduled === "boolean" ? { scheduled: thread.scheduled } : {}), ...(branches.length ? { branches } : {}) }];
     }).slice(0, MAX_THREADS);
     const changed = JSON.stringify(rows) !== JSON.stringify(this.rows.get(hostId));
     this.rows.set(hostId, rows);
@@ -762,6 +787,8 @@ export class ProjectHub {
   }
 }
 
+/** A check takes no instructions from the coordinator, so its own reason is not passed on. */
+const CHECK_DENIAL = "This check has to do without it. If a step could not run because of this, the check did not pass.";
 const projectLane = (projectId: string, membershipId: string): string => `project:${projectId}:${membershipId}`;
 
 /** On one line, and cut to the length a thread's name can have. */

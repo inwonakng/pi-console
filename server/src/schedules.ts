@@ -173,6 +173,11 @@ export class Schedules {
     for (const { id, due, data } of rows) this.db.prepare("INSERT INTO schedules VALUES(?,?,?,?)").run(id, thread, due, data);
   }
 
+  /** Threads that a schedule will still wake. */
+  threads(): Set<string> {
+    return new Set(this.db.prepare("SELECT DISTINCT thread FROM schedules WHERE due IS NOT NULL").all().map((row) => String(row.thread)));
+  }
+
   due(): string[] {
     return this.db.prepare("SELECT DISTINCT thread FROM schedules WHERE due<=?").all(Date.now()).map(row => String(row.thread));
   }
