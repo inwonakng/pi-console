@@ -488,15 +488,17 @@ function M.coordinator_status(project)
 	end
 end
 
--- A project's threads on all hosts, without archived ones. Whether one runs on a disconnected host is unknown.
+-- Statuses of a thread in a turn, including one that waits for the user. Other live threads count as idle.
+local working = { Working = true, Waiting = true, Compacting = true, Retrying = true, Busy = true }
+-- Counts a project's threads on all hosts, without archived ones. The state of those on disconnected hosts is unknown.
 function M.project_threads(id)
-	local counts = { total = 0, running = 0, offline = 0 }
+	local counts = { total = 0, working = 0, idle = 0, stopped = 0, offline = 0 }
 	for _, host in pairs(known_hosts()) do
 		for _, row in ipairs(host.rows) do
 			if row.projectId == id and not row.parentThreadId and row.role ~= "coordinator" and not row.archived then
-				counts.total = counts.total + 1
-				if not host.connected then counts.offline = counts.offline + 1
-				elseif row.live then counts.running = counts.running + 1 end
+				local state = not host.connected and "offline" or (not row.live or row.live.status == "Stopped") and "stopped"
+					or working[row.live.status] and "working" or "idle"
+				counts.total, counts[state] = counts.total + 1, counts[state] + 1
 			end
 		end
 	end

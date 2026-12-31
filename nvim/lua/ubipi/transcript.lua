@@ -16,8 +16,12 @@ local function yaml_value(value)
 end
 
 local function thread_counts(threads)
-	return threads.total .. " total, " .. threads.running .. " running"
-		.. (threads.offline > 0 and ", " .. threads.offline .. " on offline hosts" or "")
+	if threads.total == 0 then return "none" end
+	local parts = {}
+	for _, state in ipairs({ "working", "idle", "stopped", "offline" }) do
+		if threads[state] > 0 then table.insert(parts, threads[state] .. " " .. (state == "offline" and "on offline hosts" or state)) end
+	end
+	return threads.total .. " total: " .. table.concat(parts, ", ")
 end
 
 function M.metadata_lines(ctx)
