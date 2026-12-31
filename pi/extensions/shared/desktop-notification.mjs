@@ -4,7 +4,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DESKTOP_NOTIFICATION_STATUS = "ubipi-desktop-notification";
-const defaultIconPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../assets/pi-logo.png");
+const defaultIconPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../assets/ubipi-logo.png");
 const disabledSounds = new Set(["0", "false", "no", "none", "off", "silent"]);
 
 /** Only display data crosses hosts, never commands, paths to executables or environment settings. */
