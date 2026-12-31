@@ -61,6 +61,10 @@ export class ProjectThreadStore {
       .map((row) => ({ id: String(row.id), kind: row.kind, threadId: String(row.thread_id), request: JSON.parse(String(row.request)) }) as Delivery));
   }
 
+  isPending(id: string): boolean {
+    return this.database.use((db) => !!db.prepare("SELECT 1 FROM deliveries WHERE id=? AND state='pending'").get(id));
+  }
+
   /** Messages a thread holds whose turn has not been reported. */
   unreported(threadId: string): string[] {
     return this.database.use((db) => db.prepare("SELECT id FROM deliveries WHERE state='delivered' AND thread_id=? ORDER BY seq").all(threadId).map((row) => String(row.id)));
@@ -75,8 +79,22 @@ export class ProjectThreadStore {
     return this.database.use((db) => db.prepare("SELECT DISTINCT thread_id FROM deliveries WHERE state='delivered'").all().map((row) => String(row.thread_id)));
   }
 
-  delivered(id: string): void {
-    this.database.use((db) => db.prepare("UPDATE deliveries SET state='delivered', request=NULL WHERE id=? AND state='pending'").run(id));
+  delivered(id: string): boolean {
+    return this.database.use((db) => changed(db.prepare("UPDATE deliveries SET state='delivered', request=NULL WHERE id=? AND state IN ('pending','delivered')").run(id)));
+  }
+
+  /** Checks the thread requested that the hub has not collected yet. */
+  uncollectedChecks(threadId: string): number {
+    return this.database.use((db) => Number(db.prepare("SELECT count(*) AS n FROM reports WHERE json_extract(report, '$.check') IS NOT NULL AND json_extract(report, '$.threadId')=?").get(threadId)!.n));
+  }
+
+  /** The caller gets the interruption directly. Do not replay these deliveries or synthesize reports for them. Results of checks
+   * that the thread does not hold yet stay pending. */
+  interrupt(threadId: string): void {
+    this.database.transaction((db) => {
+      db.prepare("UPDATE deliveries SET state='finished', request=NULL WHERE thread_id=? AND state IN ('pending','delivered') AND json_extract(request, '$.report') IS NULL").run(threadId);
+      this.prune(db);
+    });
   }
 
   /** A delivery that can never succeed. Its report tells the hub why. */

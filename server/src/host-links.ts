@@ -10,6 +10,7 @@ const MAX_BACKOFF_MS = 30_000;
 export type Peer = {
   readonly hostId: string;
   readonly alias: string;
+  readonly canStopProjectThread: boolean;
   request: (method: string, payload: unknown) => Promise<unknown>;
   /** The host broke the protocol or stopped answering: drop the connection and try again later. */
   fail: (error: Error) => void;
@@ -141,7 +142,7 @@ export class HostLinks {
         try { return await client.request(method, payload); }
         finally { clearTimeout(deadline); }
       };
-      const created: Peer = { hostId, get alias() { return link.target.alias; }, request, fail };
+      const created: Peer = { hostId, get alias() { return link.target.alias; }, canStopProjectThread: capabilities.includes("project.thread.stop"), request, fail };
       const summaries = await request("threads.subscribe", {});
       if (!object(summaries) || summaries.hostId !== hostId) throw new Error("Invalid thread subscription identity");
       if (!current()) return;

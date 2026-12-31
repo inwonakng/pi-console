@@ -43,6 +43,8 @@ export type CatalogThread = {
   projectBaseline?: ReportPosition;
   lifecycleRevision?: number;
   stopReason?: "user" | "service_shutdown" | "error";
+  /** Stopped by thread_stop and not started since. Results of checks wait instead of starting it again. */
+  stoppedByCoordinator?: true;
   /** Last failure survives reopening so diagnostics are not lost with the process. */
   lastFailure?: ThreadFailure;
   ownerEpoch?: string;

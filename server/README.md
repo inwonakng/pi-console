@@ -566,7 +566,7 @@ reports capabilities, host, service epoch, resolved application path, running
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.read`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.read`, `project.thread.stop`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `thread.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
 owns at most one thread attachment. `command` accepts the existing version-1 thread
@@ -718,6 +718,11 @@ The hub uses these methods on every thread host. All need the `projects` capabil
 - `project.thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
 - A check result instead uses `project.thread.message` `{messageId,threadId,text,report:{threadId,name,host,outcome}}`, without scope. It follows the requesting thread even if it has moved or the original project is unavailable.
 - `project.thread.read` `{threadId,projectId,membershipId}` returns `{reply?}`, the latest reply after the membership's join boundary, cut like a report. If the boundary entry was deleted, no reply is exported. There is no unscoped fallback.
+- `project.thread.stop` `{threadId,projectId,membershipId,force?}` returns `{threadId,status:"stopped",interrupted,warnings}` once the
+  process has ended. It needs the `project.thread.stop` capability. Like `thread.kill` it sets `stopReason: "user"` and pauses
+  schedules, but it takes no control. Its unfinished requests are closed without a report, except unread check results.
+  `stoppedByCoordinator` in the catalog keeps those and later results pending until the thread is started again. The refusals are listed in
+  [Stopping threads](../docs/PROJECTS.md#stopping-threads). If the connection is lost before the answer, the hub reports the stop as not confirmed.
 - `project.thread.reports` `{}` returns `{reports:[{id,projectId,threadId,outcome,summary?,text,time}],more}`, oldest
   first, at most 32. `outcome` is `completed`, `error` or `aborted`. `summary: true` marks a summary of the
   user's own conversation, always `completed`. An entry can also be a request for a check:
@@ -731,7 +736,8 @@ retrying; other errors are final. The host delivers a stored request until the t
 its ID: it steers a busy thread, wakes an idle one and resumes a stopped one, without taking
 control. If the user presses Stop before a queued message is read, it is added to the history
 without starting a turn and reported as `aborted`. Killing a thread does not cancel its queued
-messages: the host reopens it to deliver them. In the transcript it is a custom message of
+messages: the host reopens it to deliver them. After `project.thread.stop`, a coordinator message can still reopen it.
+Check results wait for an explicit resume. In the transcript it is a custom message of
 type `project_message` with `details: {id,from:"coordinator",text,time}`, or for the result of a check with the details of a
 report (see [Hub link](#hub-link)). `project.thread.message` refuses a
 coordinator thread.
@@ -909,7 +915,7 @@ very large checkout can fail; the asking thread is told.
 ##### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_list`,
-`thread_read`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
+`thread_read`, `thread_stop`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
 role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
 The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one
@@ -1011,7 +1017,7 @@ complete third-party-dialog acceptance. See the contracts report for scoped evid
 - `src/project-store.ts` reads and writes project files on one host; other hosts than the hub
   only replace their mirror.
 - `src/project-thread-host.ts` delivers the hub's starts and messages to threads and stores reports.
-  `src/project-thread-store.ts` holds its state; `src/project-thread-requests.ts` validates its requests. `src/project-thread-summaries.ts`
+  `src/project-thread-store.ts` holds its state; `src/project-thread-requests.ts` validates its requests. `src/project-thread-worktrees.ts` looks for unpublished work before a stop. `src/project-thread-summaries.ts`
   runs the summaries of the user's own conversation.
 - `src/unsaved-helper.ts` runs one fixed command in an unsaved Pi process, for host options and summaries.
 - `src/project-hub.ts` is the hub's side: mirrors, requests, reports, and the calls behind the coordinator's

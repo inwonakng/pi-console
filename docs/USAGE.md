@@ -360,8 +360,10 @@ host, ask how a thread is doing, or have it send a thread a follow-up.
 
 Threads that it starts appear in the project and can edit files in their workspace. Each one
 reports back when it is done, which starts a turn in the coordinator. Messages between them
-never count as your approval, so permission questions still come to you. The coordinator can't
-stop a running thread; open the thread and stop it there.
+never count as your approval, so permission questions still come to you. The coordinator can
+stop threads that it started, also while they work, but not threads that you started, pinned,
+or have open or had open within the last minute. A stopped thread keeps its history and
+worktree, and continues when you or the coordinator send it a message.
 
 A coordinator can't be cloned, forked, handed off or moved, and has no side chat or workspace.
 

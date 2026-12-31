@@ -137,6 +137,11 @@ export class Schedules {
     }
   }
 
+  /** Schedules whose state would change on stop. */
+  pending(thread: string): string[] {
+    return this.all(thread).filter(({ state }) => state !== "paused" && state !== "done").map(({ id }) => `schedule ${id}`);
+  }
+
   /** Moved with a coordinator as they are. No runtime is live then, so a schedule in the middle of a run continues like after a
    * crash: the history that moves along shows whether its message was delivered. */
   rows(threads: string[]): ScheduleRow[] {
