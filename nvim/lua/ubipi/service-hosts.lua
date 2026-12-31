@@ -1063,7 +1063,7 @@ end
 local function pick_directory(host, project, connection, browse, done)
 	local choices = {}
 	for _, repo in ipairs(project.repos or {}) do
-		table.insert(choices, { label = "Managed: " .. repo.remote, remote = repo.remote })
+		table.insert(choices, { label = "Managed: " .. repo, remote = repo })
 	end
 	if #(project.repos or {}) == 0 then table.insert(choices, { label = "Project home directory (no repositories)", home = true }) end
 	if #choices == 0 then return browse() end
