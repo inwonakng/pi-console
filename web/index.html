@@ -170,6 +170,7 @@
             <p data-id="organization-status" class="muted notification-hint" role="status"></p>
             <div data-id="project-actions" class="thread-actions">
               <button data-id="open-coordinator" class="button" type="button">Open project coordinator</button>
+              <button data-id="manage-thread" class="button" type="button">Assign to coordinator</button>
               <button data-id="report-thread" class="button" type="button">Report to project now</button>
             </div>
             <p data-id="report-status" class="muted notification-hint" role="status"></p>
@@ -183,6 +184,7 @@
               <button data-id="retry-turn" class="button" disabled>Retry interrupted turn</button>
               <button data-id="schedules" class="button" disabled>Scheduled actions</button>
               <button data-id="rename" class="button" disabled>Rename thread</button>
+              <button data-id="thread-board" class="button" type="button" aria-haspopup="dialog">Thread board</button>
               <button data-id="handoff" class="button" type="button" aria-haspopup="dialog" disabled>Handoff</button>
               <button data-id="detach" class="button">Disconnect from thread</button>
               <button data-id="stop" class="button danger" disabled>Stop thread</button>
@@ -197,6 +199,14 @@
           <p data-id="command-status" class="command-status" role="status"></p>
         </div>
       </section>
+      <dialog data-id="thread-board-dialog" aria-label="Thread board">
+        <h2>Thread board</h2>
+        <form data-id="thread-board-form">
+          <label>Tasks and notes (Markdown)<textarea data-id="thread-board-text" rows="14" autofocus></textarea></label>
+          <p data-id="thread-board-error" role="alert"></p>
+          <div class="dialog-actions"><button data-id="thread-board-close" class="button quiet" type="button">Cancel</button><button class="button primary" type="submit">Save</button></div>
+        </form>
+      </dialog>
       <dialog data-id="handoff-dialog">
         <h2 data-id="handoff-title">Handoff</h2>
         <form data-id="handoff-form">

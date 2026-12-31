@@ -205,7 +205,7 @@ export class ProjectDelivery {
     const threads = this.hub.threads(projectId);
     const sources = value.map((source: unknown): Source => {
       if (!object(source) || typeof source.commit !== "string" || !OID.test(source.commit)) fail("Each source needs its thread and the full ID of the published commit");
-      const thread = threads.find(({ threadId, check }) => threadId === source.threadId && !check);
+      const thread = threads.find(({ threadId, check, managed }) => threadId === source.threadId && managed && !check);
       const branch = thread?.branches?.find((branch) => branch.repo === repo && branch.commit === source.commit && !branch.deleted
         // A host reports these. Nothing outside ubipi/ is a thread's branch, whatever its record says.
         && validThreadBranch(branch.ref));
@@ -234,6 +234,10 @@ export class ProjectDelivery {
     assertSources(remote, delivery.sources);
     const project = await this.projects.requireActive(delivery.projectId);
     if (!project.repos.includes(delivery.repo)) throw new Stale("The repository is no longer part of this project.");
+    const threads = this.hub.threads(delivery.projectId);
+    if (delivery.sources.some(source => !threads.some(t => t.threadId === source.threadId && t.managed && !t.offline))) {
+      throw new Stale("A source thread is no longer managed or online.");
+    }
     if (project.delivery !== delivery.policy) throw new Stale(`The delivery policy changed from ${delivery.policy} to ${project.delivery}.`);
   }
 
@@ -347,7 +351,7 @@ export class ProjectDelivery {
       for (const source of cleaned) {
         const thread = find(source.threadId);
         const moved = heads.has(source.ref) && heads.get(source.ref) !== source.commit;
-        const outcome = moved ? await remove(source.ref, source.commit) : thread?.origin !== "coordinator" ? "kept: the user started this thread"
+        const outcome = moved ? await remove(source.ref, source.commit) : !thread?.managed ? "kept: independent thread"
           : !settled(thread) ? `kept: the thread is ${thread.offline ? "offline" : "still in use"} (${thread.status})` : await remove(source.ref, source.commit);
         branches.set(source.ref, outcome);
         if (outcome === "deleted") source.deleted = true;
@@ -365,7 +369,7 @@ export class ProjectDelivery {
     const thread = this.hub.threads(projectId).find((thread) => thread.threadId === threadId);
     if (!thread) return "unknown";
     if (thread.status === "Stopped" || thread.archived) return "already stopped";
-    if (thread.origin !== "coordinator") return "left alone: the user started it";
+    if (!thread.managed) return "left alone: independent thread";
     if (thread.pinned) return "left alone: it is pinned";
     // Stopping would pause its schedules without asking.
     if (thread.scheduled !== false) return thread.scheduled ? "left alone: it has a schedule" : "left alone: its host does not say whether it has schedules";

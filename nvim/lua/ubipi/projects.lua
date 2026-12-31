@@ -394,6 +394,56 @@ function M.show_details(title, lines)
 		lines = vim.split(table.concat(vim.tbl_map(clean, lines), "\n\n"), "\n", { plain = true }) })
 end
 
+function M.manage(entry, managed)
+	if not entry or not entry.thread_id then return notify("Select a thread first") end
+	local host = hosts.find(entry.host_id)
+	if not host or not host.connected or not hosts.supports(host, "project.manage") then return notify("Connect to an updated host first") end
+	local row
+	for _, item in ipairs(host.rows or {}) do if item.id == entry.thread_id then row = item; break end end
+	if not row or not row.projectId or row.role or row.check or row.parentThreadId then return notify("Select an ordinary project thread") end
+	if row.managed == managed then return notify(managed and "Already managed" or "Already independent") end
+	if managed and row.live and row.live.accessMode == "full" then return notify("Switch out of full access before assigning work") end
+	local function submit(notes)
+		if notes == nil then return end
+		local ok, err = hosts.organize({ action = "manage", projectId = row.projectId, membershipId = row.membershipId or row.id,
+			managed = managed, instructions = notes }, entry, function()
+			notify(managed and "Assigned to coordinator" or "Thread is independent", vim.log.levels.INFO)
+		end)
+		if not ok then notify(err) end
+	end
+	if managed then vim.ui.input({ prompt = "Assign to coordinator. Instructions (optional): " }, submit) else submit("") end
+end
+
+function M.thread_board(entry)
+	if not entry or not entry.thread_id then return notify("Select a thread first") end
+	local host = hosts.find(entry.host_id)
+	if not host or not host.connected or not hosts.supports(host, "thread.board") then return notify("Connect to an updated host first") end
+	local name = "ubipi://thread-board/" .. entry.host_id .. "/" .. entry.thread_id
+	if editor.focus(name) then return end
+	local connection, epoch = host.connection, host.hello.serviceEpoch
+	local function request(params, callback)
+		params.serviceEpoch, params.threadId = epoch, entry.thread_id
+		connection.request("thread.board", params, callback)
+	end
+	request({}, function(ok, board)
+		if not ok then return notify(board.message) end
+		local saving = false
+		editor.open({ name = name, title = "Thread board", filetype = "markdown", load = function() return board.text end,
+			save = function(buf, _, source)
+				if saving then return notify("Still saving the thread board") end
+				local tick = vim.api.nvim_buf_get_changedtick(buf)
+				saving = true
+				request({ revision = board.revision, text = source }, function(saved, result)
+					saving = false
+					if not saved then return notify(result.message) end
+					board = result
+					if vim.api.nvim_buf_is_valid(buf) and tick == vim.api.nvim_buf_get_changedtick(buf) then vim.bo[buf].modified = false end
+				end)
+				return function() return saving end
+			end })
+	end)
+end
+
 -- Summarize what is new in a thread for its project now.
 function M.report_thread(identity, thread_id)
 	local host = hosts.find(identity)

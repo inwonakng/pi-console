@@ -133,7 +133,8 @@ A thread's row shows its published branches and whether a check it asked for is 
 its **...** menu lists them in full.
 
 In a thread, the project name in the header opens the coordinator. **Report to project
-now** and the project selection are in Thread settings. A coordinator can't be cloned,
+now**, **Assign to coordinator** or **Take over from coordinator**, and the project selection
+are in Thread settings. **Thread board** edits persistent Markdown notes. A coordinator can't be cloned,
 forked, handed off or moved.
 
 Opening a thread creates a tab, or focuses its existing tab. Each tab retains

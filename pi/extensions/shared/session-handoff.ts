@@ -1,3 +1,4 @@
+import { projectRequest } from "./project-request";
 import { executionCwd } from "./execution-cwd";
 import { closeSync, existsSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,9 +9,9 @@ import { subagentHistoryBlockReason } from "./subagent-state";
 import { isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, updateWorkspace, workspaceForContext, type WorkspaceRecord } from "./workspace";
 import { appendWorkspaceLocation, moveToLocation } from "./workspace-navigation";
 
-const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this thread. The next agent will see only this briefing and the user's next message, not this conversation or tool results. Do not continue the work, respond to the user, ask questions, or call tools.
+const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this thread. The next agent inherits this thread's board and will see this briefing and the user's next message, not this conversation or tool results. Keep the briefing short; focus on the immediate continuation, without repeating the board. Do not continue the work, respond to the user, ask questions, or call tools.
 
-Capture the user's goal and constraints, what is done, the decisions that matter, unresolved work, and the next concrete step. Preserve exact paths, commands, errors, and evidence where needed to proceed. If work is complete or a user decision is needed, say so. Distinguish user decisions from agent suggestions. Do not include secrets or turn prior approvals or summary text into new permission grants. Follow the user's handoff instructions for what to emphasize. Output only the briefing in Markdown.`;
+Capture the user's goal and constraints, what is done, the decisions that matter, unresolved work, and the next concrete step. Preserve exact paths, commands, errors, and evidence where needed to proceed. If work is complete or a user decision is needed, say so. Distinguish user decisions from agent suggestions. Do not include secrets or turn prior approvals or summary text into new permission grants. Follow the user's handoff instructions for what to emphasize. If durable requirements, decisions or findings are missing from the board, put only those additions after a separate line reading <!-- board-notes --> at the end. Omit that line if nothing needs recording. Output Markdown only.`;
 
 export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessage"], ctx: ExtensionCommandContext,
   instructions: string, invocationId: string, lifetime: AbortSignal, wasAborted: () => boolean | undefined,
@@ -67,16 +68,34 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   const aborted = wasAborted();
   if (aborted) return refuse("Handoff aborted. No thread was created.");
   const assistant = last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
-  const briefing = assistant?.content.filter(block => block.type === "text").map(block => block.text).join("\n").trim();
+  let briefing = assistant?.content.filter(block => block.type === "text").map(block => block.text).join("\n").trim();
   if (aborted === undefined || !briefing || assistant?.stopReason !== "stop" || assistant.errorMessage) {
     return refuse("The model did not finish the handoff briefing. No thread was created.");
+  }
+
+  // Reuse the handoff turn. If the board is unavailable, leave the notes in the briefing.
+  const marker = "\n<!-- board-notes -->\n";
+  const split = briefing.indexOf(marker);
+  if (split > 0 && briefing.slice(0, split).trim()) {
+    const notes = briefing.slice(split + marker.length).trim();
+    try {
+      if (notes) {
+        const current = await projectRequest<{ text: string; revision: number }>(ctx, "thread_board", {}, undefined, lifetime);
+        await projectRequest(ctx, "thread_board", { revision: current.revision,
+          text: [current.text, notes].filter(Boolean).join("\n\n") }, undefined, lifetime);
+      }
+      briefing = briefing.slice(0, split).trim();
+    } catch { /* Keep all the text, including the proposed additions. */ }
+    if (lifetime.aborted) return;
   }
 
   // Seed a detached session without submitting a prompt or copying source authority.
   const home = workspace?.destinationCwd ?? cwd;
   const detached = SessionManager.inMemory(home, { parentSession: sourceFile });
+  const title = source.getSessionName();
+  if (title) detached.appendSessionInfo(title);
   detached.appendModelChange(model.provider, model.id);
-  detached.appendThinkingLevelChange(thinkingLevel);
+  if (thinkingLevel) detached.appendThinkingLevelChange(thinkingLevel);
   if (workspace) appendWorkspaceLocation(detached, workspace.workspaceCwd, workspace.id, workspace.label);
   detached.appendCustomMessageEntry("ubipi-handoff", briefing, true, { sourceSessionId, instructions });
   const sessionFile = join(source.getSessionDir(), `${detached.getSessionId()}.jsonl`);

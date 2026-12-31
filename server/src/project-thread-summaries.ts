@@ -8,11 +8,6 @@ import { CommandError } from "./thread-commands.js";
 import type { ProjectThreadStore } from "./project-thread-store.js";
 import { HelperUnresolved } from "./unsaved-helper.js";
 
-const IDLE_MS = 60 * 60 * 1000;
-const SCAN_MS = 60 * 1000;
-const RETRY_MS = 5 * 60 * 1000;
-const MAX_RETRY_MS = 4 * 60 * 60 * 1000;
-
 /** The helper reads at most `bytes`, with a hard file-order `projectBaseline` separate from prior reports. */
 export type SummaryRequest = { file: string; bytes: number; since?: string; reported: NonNullable<ReportPosition["entry"]>[]; projectBaseline?: NonNullable<ReportPosition["entry"]> };
 type Summary = { entry: ReportPosition["entry"]; text?: string };
@@ -33,24 +28,23 @@ type Run = { record: CatalogThread; done: Promise<SummaryReply>; start: () => vo
 export class ProjectThreadSummaries {
   private readonly queue: Run[] = [];
   private readonly runs = new Map<string, Run>();
-  private readonly retries = new Map<string, { failures: number; retryAt: number }>();
+
   private readonly closing = new AbortController();
   private active?: Promise<unknown>;
-  private scanning = false;
-  private scanAt = 0;
+
   private unresolved?: HelperUnresolved;
 
   constructor(private readonly store: ProjectThreadStore, private readonly projects: ProjectStore, private readonly catalog: ThreadCatalog, private readonly host: Host,
     private readonly save: (threadId: string, text: string, position: ReportPosition) => void) {}
 
-  /** Stops a running helper. Its thread keeps its position and is due again after a restart. */
+  /** Stop any outstanding user-requested summary. */
   async close(): Promise<void> {
     this.closing.abort(new CommandError("thread_unavailable", "Host service is stopping"));
     for (const { start } of this.queue.splice(0)) start(); // Ends at once.
     await this.active;
   }
 
-  /** On request. Goes before the automatic runs, and joins one for the same membership. */
+  /** Concurrent requests for the same membership share a helper. */
   async request(threadId: string): Promise<SummaryReply> {
     let earlier: SummaryReply | undefined;
     const record = this.available(threadId);
@@ -65,7 +59,7 @@ export class ProjectThreadSummaries {
         await run.done.catch(() => undefined);
         continue;
       }
-      const reply = await (run ?? this.enqueue(record, true)).done;
+      const reply = await (run ?? this.enqueue(record)).done;
       this.assertMembership(record);
       const result = earlier && reply.status === "nothing" ? earlier : reply;
       // A run that had already started may have read the file before the newest turn. Then another one is needed.
@@ -74,40 +68,14 @@ export class ProjectThreadSummaries {
     }
   }
 
-  /** Find threads whose thread has rested long enough. */
-  async scan(): Promise<void> {
-    if (this.scanning || this.unresolved || Date.now() < this.scanAt) return;
-    this.scanning = true;
-    this.scanAt = Date.now() + SCAN_MS;
-    try {
-      const active = new Map<string, boolean>();
-      for (const record of this.catalog.projectThreads()) {
-        const activity = Date.parse(lastActivity(record));
-        if (activity > Date.now() - IDLE_MS || this.runs.has(record.id) || Date.now() < (this.retries.get(record.id)?.retryAt ?? 0)
-          || activity <= Date.parse(this.since(record) ?? "")) continue;
-        const size = await this.size(record.id);
-        if (!size || this.covered(record).some(({ bytes }) => bytes === size)) continue;
-        const { projectId } = record as { projectId: string };
-        // An archived project's threads wait: nobody would read the report.
-        if (!active.has(projectId)) active.set(projectId, await this.projects.requireActive(projectId).then(() => true, () => false));
-        if (this.closing.signal.aborted) return;
-        if (active.get(projectId) && !this.host.lookup(record.id)?.waitingForSubagents && !this.runs.has(record.id) && !this.problem(record.id)) this.enqueue(record);
-      }
-    } catch (error) {
-      if (!(error instanceof CommandError)) console.error(JSON.stringify({ type: "thread_summary_error", message: message(error) }));
-    } finally { this.scanning = false; }
-  }
-
-  private enqueue(record: CatalogThread, first = false): Run {
+  private enqueue(record: CatalogThread): Run {
     const threadId = record.id;
     let start!: () => void;
     const turn = new Promise<void>((resolve) => { start = resolve; });
     const done = turn.then(() => this.run(record)).finally(() => { this.runs.delete(threadId); });
-    done.catch(() => undefined); // An automatic run has no other listener.
     const run = { record, done, start };
     this.runs.set(threadId, run);
-    if (first) this.queue.unshift(run);
-    else this.queue.push(run);
+    this.queue.push(run);
     this.next();
     return run;
   }
@@ -140,16 +108,14 @@ export class ProjectThreadSummaries {
       const position = { entry, bytes };
       if (text) this.save(threadId, text, position);
       else this.store.advance(threadId, position);
-      this.retries.delete(threadId);
+
       return { status: text ? "stored" : "nothing" };
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof CommandError && ["thread_busy", "resource_conflict"].includes(error.code)) throw error;
       // Without proof that a helper ended, no other one starts until the service restarts.
       if (error instanceof HelperUnresolved) this.unresolved = error;
-      const failures = (this.retries.get(threadId)?.failures ?? 0) + 1;
-      this.retries.set(threadId, { failures, retryAt: Date.now() + Math.min(MAX_RETRY_MS, RETRY_MS * 2 ** Math.min(failures - 1, 10)) });
-      console.error(JSON.stringify({ type: "thread_summary_delayed", threadId, message: error instanceof SummaryFailure ? error.reason : message(error) }));
+      console.error(JSON.stringify({ type: "thread_summary_failed", threadId, message: error instanceof SummaryFailure ? error.reason : message(error) }));
       return { status: "failed", error: message(error) };
     }
   }
@@ -195,7 +161,7 @@ export class ProjectThreadSummaries {
 }
 
 const sameMembership = (a: CatalogThread, b: CatalogThread): boolean => a.projectId === b.projectId && a.membershipId === b.membershipId;
-const lastActivity = ({ lastActivityAt, createdAt }: CatalogThread): string => lastActivityAt ?? createdAt;
+
 
 function summary(value: unknown): Summary {
   if (object(value) && value.status === "failed" && typeof value.error === "string" && typeof value.reason === "string") throw new SummaryFailure(value.error, value.reason);

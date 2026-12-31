@@ -37,6 +37,12 @@ export type CatalogThread = {
   role?: "coordinator";
   /** Who started a project's thread. Moving a thread between projects makes it the user's. */
   origin?: "user" | "coordinator";
+  /** Absent on older records: use origin until the first change of management. */
+  managed?: boolean;
+  threadBoard?: { revision: number; text: string; projectId?: string };
+  previousSession?: string;
+  previousBytes?: number;
+  continuedBy?: string;
   /** Runs one check for another thread, in its own worktree. It cannot publish, integrate or ask for checks. */
   check?: true;
   /** Everything up to this point in file order predates the current project membership. */
@@ -207,6 +213,27 @@ export async function readReportPosition(root: string, thread: CatalogThread): P
       if (object(value) && value.type !== "session" && typeof value.id === "string") entry = { id: value.id, time: String(value.timestamp) };
     }
     return { entry, bytes };
+  } finally { await file.close(); }
+}
+
+/** Only plain dialogue in a predecessor, bounded to the session at handoff. */
+export async function searchSession(root: string, thread: CatalogThread, end: number, query: string): Promise<string[]> {
+  const { file } = await openManagedFile(root, thread);
+  const matches: string[] = [];
+  try {
+    for await (const line of file.readLines({ autoClose: false, end: end - 1 })) {
+      let entry: unknown;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!object(entry) || entry.type !== "message" || !object(entry.message)) continue;
+      const { role, content } = entry.message;
+      if (role !== "user" && role !== "assistant") continue;
+      const value = typeof content === "string" ? content : assistantText(content);
+      const at = value.toLowerCase().indexOf(query.toLowerCase());
+      if (at < 0) continue;
+      matches.push(role + ": " + value.slice(Math.max(at - 300, 0), at + 700));
+      if (matches.length > 10) matches.shift();
+    }
+    return matches;
   } finally { await file.close(); }
 }
 

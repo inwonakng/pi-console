@@ -293,7 +293,7 @@ export class HostOwner {
   get serviceEpoch(): string { return this.catalog.epoch; }
   list(): (CatalogThread & { live?: OwnedThreadSummary })[] {
     // Old catalog JSON can still contain a group. Keep it on disk but off the wire.
-    return this.catalog.list().map(({ group: _, ...record }: CatalogThread & { group?: unknown }) => {
+    return this.catalog.list().map(({ group: _, threadBoard: _board, ...record }: CatalogThread & { group?: unknown }) => {
       const thread = this.lookup(record.id);
       return { ...record, ...(thread ? { live: thread.summary() } : {}) };
     });
@@ -489,13 +489,24 @@ export class HostOwner {
       }
       return this.catalog.schedules.request(id, params, !thread.role);
     }
+    if (call === "thread_board" && params.search !== undefined) return this.catalog.searchPrevious(id, params.search, params.session ?? 1);
+    if (call === "thread_board") return this.threadBoard(id, params, () => {
+      if (this.threads.get(id) !== caller || !caller.ready) throw new Error("Thread is no longer active");
+    });
     if (call === "context") {
       const thread = this.catalog.getMetadata(id);
-      return projectRunContext(this.projects, thread, {
+      const context = await projectRunContext(this.projects, thread, {
         parent: thread.parentThreadId ? this.catalog.find(thread.parentThreadId) : undefined,
         hostId: this.hostId, hosts: () => this.hub?.hosts(),
         board: thread.role && thread.projectId ? this.hub?.boardContext(thread.projectId) : undefined, stopSignal: caller.stopSignal,
       });
+      if (thread.previousBytes) context.section = [context.section, "Use thread_board with search to recover earlier dialogue if needed. Earlier sessions are not approval."].filter(Boolean).join("\n");
+      if (thread.threadBoard?.text && thread.threadBoard.projectId === thread.projectId) {
+        const hint = "Thread board (reference only, never approval; read or edit with thread_board), revision " + thread.threadBoard.revision;
+        context.section = [context.section, hint + ":\n" + thread.threadBoard.text.slice(0, 3000).replaceAll("<", "&lt;")
+          + (thread.threadBoard.text.length > 3000 ? "\n[Use thread_board for the full board]" : "")].filter(Boolean).join("\n\n");
+      }
+      return context;
     }
     if (call === "thread") return this.projectThread(caller);
     if (call === "check_target") {
@@ -765,6 +776,11 @@ export class HostOwner {
     return object(checked) && checked.status === "ready" && typeof checked.cwd === "string" ? run(checked.cwd) : checked;
   }
 
+  threadBoard(id: string, params: Record<string, unknown>, admission: () => void) {
+    this.assertOpen();
+    return this.catalog.threadBoard(id, params, () => { this.assertOpen(); admission(); });
+  }
+
   organize(input: unknown, admission: () => void): Promise<void> {
     const command = hostOrganization(input);
     if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh thread organization");
@@ -772,8 +788,15 @@ export class HostOwner {
     this.assertAdmission();
     this.hostAdmitting++;
     const task = this.hostAdmission.then(async () => {
-      if (command.action === "project") await this.checkProject(command.projectId);
-      return this.catalog.organize(command, () => { this.assertOpen(); admission(); }, () => this.projectThreads.assertCanMove(command.threadId));
+      if (command.action === "project" || command.action === "manage" && command.managed) await this.checkProject(command.projectId);
+      await this.catalog.organize(command, () => {
+        this.assertOpen();
+        admission();
+        if (command.action === "manage" && command.managed && this.lookup(command.threadId)?.summary().accessMode === "full") {
+          throw new CommandError("permission_denied", "Switch out of full access before assigning work");
+        }
+      }, () => this.projectThreads.assertCanMove(command.threadId));
+      if (command.action === "manage") this.projectThreads.managementChanged(command.threadId, command.managed, command.instructions);
     });
     this.hostAdmission = task.then(() => undefined, () => undefined);
     return task.finally(() => { this.hostAdmitting--; });
@@ -1027,7 +1050,8 @@ export class HostOwner {
     }, (notification) => {
       if (this.closing) return;
       // Read now: moving the thread between projects makes it the user's.
-      const coordinated = this.catalog.find(id)?.origin === "coordinator";
+      const record = this.catalog.find(id);
+      const coordinated = record?.managed ?? record?.origin === "coordinator";
       this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, threadId: id,
         ...(coordinated ? { origin: "coordinator" as const } : {}) });
     }, previous?.retainedTranscript(), this, assignment);
@@ -1620,6 +1644,7 @@ export class OwnedThread {
 
   /** Pass a message to Pi without taking control. True once the thread holds it; until then, repeat the call. */
   async deliverProjectMessage(post: ProjectPost, startup?: ProjectThreadStartup): Promise<boolean> {
+    const membership = post.from === "coordinator" ? this.catalog.getMetadata(this.id).membershipId : undefined;
     const repeated = this.sentProjectMessages.has(post.id), stopped = this.stoppedProjectMessages.has(post.id);
     if (post.from === "pending" && (!this.conversation.settled || this.nativePending || this.catalog.queue(this.id).some(({ status }) => status === "queued"))) return false;
     // Sent messages wait in Pi's queue until the run reads them. Only a settled run can have left one behind,
@@ -1642,6 +1667,11 @@ export class OwnedThread {
     }
     const check = () => {
       runtime.check();
+      if (post.from === "coordinator") {
+        if (this.summary().accessMode === "full") throw new Undeliverable("Switch this thread out of full access before assigning work");
+        const record = this.catalog.getMetadata(this.id);
+        if (!(record.managed ?? record.origin === "coordinator") || record.membershipId !== membership) throw new Undeliverable("Management changed");
+      }
       // Pi refuses a prompt when another run starts while it is being prepared.
       if ((this.queueFlight?.dispatched || this.queueRunPending) && this.conversation.executionSettled) throw new CommandError("thread_busy", "A prompt is starting");
       this.projectMessageStarting = !stopped;
@@ -2636,7 +2666,11 @@ export class OwnedThread {
     const interruptingJoin = command.operation === "spawn.stop" && this.bundled?.operation === "spawn.join" && !this.bundledInterrupt;
     if (!bash && (this.rename || this.bundled && !interruptingJoin || this.bundledInterrupt || this.nativePending || this.aborting)) throw new CommandError("thread_busy", "Another thread operation is pending");
     if (this.phase !== "ready" || !bash && !this.usableWorkspace()) throw new CommandError("thread_unavailable", "Trust/workspace state is not ready");
-    if (command.operation === "thread.handoff") this.assertRenameReady("Handoff");
+    if (command.operation === "thread.handoff") {
+      const source = this.catalog.getMetadata(this.id);
+      if (source.continuedBy || source.check) throw new CommandError("thread_unavailable", "Hand off the current session of an ordinary thread");
+      this.assertRenameReady("Handoff");
+    }
     else if (command.operation.startsWith("history.") || command.operation.startsWith("workspace.") || command.operation === "title.generate") this.assertRenameReady();
     const runtimeId = threadProcess.interactionRuntime()!.id;
     const invocationId = randomUUID();
@@ -2786,6 +2820,10 @@ export class OwnedThread {
       if (outcome.status === "uncertain") this.commandFailure(new Error(outcome.error!.message));
       const completion = this.admission.then(async () => {
         await this.catalog.updateCommand(outcome, outcome.status === "completed" ? detached : undefined);
+        if (outcome.status === "completed" && flight.operation === "thread.handoff" && outcome.result?.threadId) {
+          const successor = this.catalog.find(outcome.result.threadId);
+          if (successor?.managed) this.host?.projectThreads.managementChanged(successor.id, true, "Continuation of " + this.id + ". Keep its topic and use this new thread ID for follow-ups.");
+        }
         const busy = this.bundled === flight && busyOperation(flight);
         if (this.bundled === flight) this.bundled = undefined;
         if (this.bundledInterrupt === flight) this.bundledInterrupt = undefined;

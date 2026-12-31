@@ -93,6 +93,7 @@ function M.command_suffix(entry)
 	local commands, unresolved = tonumber(entry.running_commands) or 0, tonumber(entry.unresolved_commands) or 0
 	if commands > 0 then suffix = suffix .. " · commands " .. commands end
 	if unresolved > 0 then suffix = suffix .. " · unresolved commands " .. unresolved end
+	if entry.managed and not entry.check then suffix = suffix .. " · managed" end
 	if entry.check then suffix = suffix .. " · check" end
 	if entry.check_waiting then suffix = suffix .. " · check waiting" end
 	return suffix
@@ -247,7 +248,7 @@ function M.new()
 			refresh()
 		end
 		do
-			map("<leader>uh", function() require("ubipi.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
+			map("<leader>uH", function() require("ubipi.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
 			map("H", function()
 				local choices, seen = { { name = "All hosts" } }, {}
 				local entries, err = hosts.list()
@@ -306,6 +307,9 @@ function M.new()
 		local function new_project_thread() hosts.new_thread(section()) end
 		map("n", new_project_thread, "New thread in selected project")
 		map("<leader>un", new_project_thread, "New thread in selected project on chosen host")
+		map("<leader>pA", function() projects.manage(thread(), true) end, "Assign to coordinator")
+		map("<leader>pt", function() projects.manage(thread(), false) end, "Take over from coordinator")
+		map("<leader>ub", function() projects.thread_board(thread()) end, "Thread board")
 		map("<leader>pa", function() projects.move(thread()) end, "Move thread to a project or to none")
 		local function board(messages)
 			local id = section()

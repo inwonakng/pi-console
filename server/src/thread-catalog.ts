@@ -12,11 +12,11 @@ import { CommandError, type CommandReceipt, type StoredCommand } from "./thread-
 import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
 import { validEffectiveTitle } from "./thread-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThread, openStorage, privateDirectory, privateJson,
-  readManagedMetadata, readProjectMessages, readReportPosition, replacePrivateFile, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
+  readManagedMetadata, searchSession, readProjectMessages, readReportPosition, replacePrivateFile, splitReceipt, syncDirectory, validateManagedFile, type CatalogThread } from "./catalog-storage.js";
 import { Schedules, type ScheduleRow } from "./schedules.js";
 export type { CatalogThread } from "./catalog-storage.js";
 
-export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "check">;
+export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "managed" | "check" | "previousSession" | "continuedBy">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -121,8 +121,9 @@ export class ThreadCatalog {
   list(): CatalogThread[] { return this.listThreads(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }) =>
-      ({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check }));
+    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, managed, check, previousSession, continuedBy }) =>
+      ({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check,
+        managed: managed ?? origin === "coordinator", previousSession, continuedBy }));
   }
 
   private listThreads(loadQueue: boolean): CatalogThread[] {
@@ -211,6 +212,53 @@ export class ThreadCatalog {
     });
   }
 
+  async searchPrevious(id: string, query: unknown, depth: unknown): Promise<string[]> {
+    if (typeof query !== "string" || !query || query.length > 256 || typeof depth !== "number" || !Number.isSafeInteger(depth) || depth < 1 || depth > 100) {
+      throw new CommandError("invalid_command", "Provide search terms and a previous session number (1-100)");
+    }
+    const current = this.getMetadata(id);
+    let cursor = current;
+    for (let i = 1; i <= depth; i++) {
+      const previous = cursor.previousSession && this.find(cursor.previousSession);
+      if (!previous || previous.deleted || previous.projectId !== current.projectId || previous.continuedBy !== cursor.id || !cursor.previousBytes) {
+        throw new CommandError("thread_unavailable", "No accessible earlier session at this depth");
+      }
+      if (i === depth) return searchSession(this.root, previous, cursor.previousBytes, query);
+      cursor = previous;
+    }
+    return [];
+  }
+
+  /** One editable Markdown document per thread. Browser, editor and model all compare revisions. */
+  async threadBoard(id: string, input: Record<string, unknown>, admission: () => void): Promise<{ revision: number; text: string }> {
+    const current = () => {
+      admission();
+      const thread = this.find(id);
+      if (!thread || thread.deleted || thread.parentThreadId || thread.role || thread.check) {
+        throw new CommandError("thread_unavailable", "Only ordinary threads have a thread board");
+      }
+      return thread;
+    };
+    const { text, revision } = input;
+    if (text === undefined) {
+      const board = current().threadBoard;
+      return { revision: board?.revision ?? 0, text: board?.text ?? "" };
+    }
+    if (typeof text !== "string" || text.includes("\0") || Buffer.byteLength(text) > 32 * 1024 || typeof revision !== "number") {
+      throw new CommandError("invalid_command", "Expected Markdown up to 32 KiB and the current revision");
+    }
+    await this.change(() => {
+      const thread = current();
+      if ((thread.threadBoard?.revision ?? 0) !== revision || thread.continuedBy) {
+        throw new CommandError("resource_conflict", "The board changed. Keep your edits and reopen the latest board before saving.");
+      }
+      thread.threadBoard = { revision: revision + 1, text, projectId: thread.projectId };
+      delete thread.provisional;
+      this.updateThread(thread);
+    });
+    return { revision: revision + 1, text };
+  }
+
   async organize(command: HostOrganization, admission: () => void, assertIdle: () => void): Promise<void> {
     await this.serial(async () => {
       await this.storageCapacity(4096, false);
@@ -241,8 +289,21 @@ export class ThreadCatalog {
               throw new CommandError("thread_busy", "Thread history changed while preparing the move; retry when idle");
             }
           }
+          delete thread.managed;
+          delete thread.previousBytes;
+          if (thread.threadBoard) delete thread.threadBoard.projectId;
           if (!projectId) { delete thread.projectId; delete thread.membershipId; delete thread.origin; delete thread.projectBaseline; }
           else Object.assign(thread, { projectId, membershipId: randomUUID(), origin: "user", projectBaseline: baseline });
+        } else if (command.action === "manage") {
+          if (thread.check || thread.role || thread.archived || thread.continuedBy || thread.projectId !== command.projectId
+            || (thread.membershipId ?? thread.id) !== command.membershipId || (thread.managed ?? thread.origin === "coordinator") === command.managed) {
+            throw new CommandError("resource_conflict", "Thread or management changed. Refresh the thread and try again.");
+          }
+          if (command.managed) assertIdle();
+          thread.managed = command.managed;
+          // Never deliver an earlier assignment after take-over, even if the user reassigns it later.
+          thread.membershipId = randomUUID();
+          delete thread.stoppedByCoordinator;
         } else if (command.action === "pin") {
           if ((thread.pinned === true) === command.pinned) return;
           if (command.pinned) thread.pinned = true;
@@ -264,6 +325,9 @@ export class ThreadCatalog {
       for (const { id, projectId, role } of this.listThreads(false)) {
         if (!projectId || role || !left(projectId)) continue;
         const thread = this.get(id);
+        delete thread.managed;
+        delete thread.previousBytes;
+        if (thread.threadBoard) delete thread.threadBoard.projectId;
         delete thread.projectId; delete thread.membershipId; delete thread.origin; delete thread.projectBaseline;
         this.updateThread(thread);
       }
@@ -641,6 +705,24 @@ export class ThreadCatalog {
       if (detached) {
         if (!["thread.handoff", "history.clone", "history.fork"].includes(next.operation) || next.status !== "completed" || next.result?.threadId !== detached.id) throw new Error("Invalid detached thread registration outcome");
         insertThread(this.db, detached);
+      }
+      if (next.operation === "thread.handoff" && next.status === "completed" && next.result?.threadId) {
+        // Both ordinary and workspace handoffs reach this point only after the transfer succeeded.
+        const source = this.getMetadata(next.threadId), successor = this.getMetadata(next.result.threadId);
+        successor.previousSession = source.id;
+        successor.previousBytes = statSync(join(this.root, "sessions", source.id + ".jsonl"), { throwIfNoEntry: false })?.size;
+        successor.threadBoard = source.threadBoard;
+        successor.pinned = source.pinned;
+        if (source.projectId && source.projectId === successor.projectId) {
+          successor.origin = source.origin;
+          successor.managed = source.managed ?? source.origin === "coordinator";
+          source.managed = false;
+          source.membershipId = randomUUID();
+        }
+        source.continuedBy = successor.id;
+        delete source.pinned;
+        this.updateThread(source);
+        this.updateThread(successor);
       }
       this.transactionBytes += commandBytes(updated);
       const { metadata, recovery } = splitReceipt(next);

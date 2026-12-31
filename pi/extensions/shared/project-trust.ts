@@ -18,7 +18,7 @@ type TrustState = {
 };
 const key = Symbol.for("ubipi.project-trust");
 const globals = globalThis as typeof globalThis & { [key]?: TrustState };
-export const trustState = globals[key] ??= { applied: new Map(), ready: false };
+export const trustState: TrustState = globals[key] ??= { applied: new Map(), ready: false };
 
 export function frontendTrust(): boolean {
   // Flag values are not installed until after project_trust. Inspect only our

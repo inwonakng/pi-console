@@ -83,9 +83,9 @@ and `check` (a check thread) in the thread's metadata JSON. The membership ID de
 the thread ID. Each actual move into a project saves a new `membershipId` and a
 `projectBaseline` at the end of the thread's file. Leaving clears both.
 
-Clone, fork and handoff keep `projectId`, set `origin: user` and start a new membership at
-the end of the copied history. They are refused for a coordinator. Subagents follow their
-parent thread's project.
+Clone and fork start independent memberships. A successful handoff links the two sessions,
+transfers the board, pin and management state, and leaves the older session in history.
+Coordinators cannot be cloned, forked or handed off.
 
 ## Protocol
 
@@ -160,8 +160,9 @@ integration mode. They may decide on subagents without asking; user-started thre
 The opening task is marked as coming from the coordinator, and the auto-mode classifier does
 not count coordinator text as user intent.
 
-A coordinator can message any thread of its project, also one that the user runs in `full`
-access. There only the model judges the message, which is marked as not coming from the user.
+A coordinator may inspect project threads with thread_list and thread_read. Only managed
+threads accept assignments and coordinator controls. Setting management via host.organize
+rotates membership to invalidate queued requests. Origin records who created the thread.
 
 ## Coordinator
 
@@ -290,19 +291,18 @@ host is offline or its version lacks this, the user answers in the thread.
 
 ## Reports and memory
 
-- **Coordinator-started thread:** reports when its turn settles with no pending work, including
+- **Coordinator assignment:** reports when its turn settles with no pending work, including
   subagents and background commands. If only background commands remain after 10 quiet
   minutes, it sends one interim report; the final report still follows.
 - **The user's Stop wins:** a coordinator message still queued at that point is added to the
   history without starting a turn, and reported as `aborted`. A later message starts a turn.
-- **The user's own conversation,** in any thread: summarized after one hour idle, or immediately
-  with the report key.
-- Idle and on-demand reports come from an unsaved helper process that reads the session file
+- **The user's own conversation:** summarized only on explicit request. No idle scans.
+- On-demand reports come from an unsaved helper process that reads the session file
   after the last reported entry. It works for live and stopped threads and never writes to
   the thread. If nothing is worth keeping, no report is made. The saved position advances
   only once the report is stored.
 - A summary uses what the thread itself uses: only the provider it used last, and the project's
-  settings if the thread trusts them. If that is not possible it fails and is retried; it never
+  settings if the thread trusts them. If that is not possible it fails; it never
   falls back to another provider.
 - The project baseline is a file-order cutoff, independent of the last summary position.
   Live replies read by `thread_read` and user summaries exclude all entries up to the cutoff,

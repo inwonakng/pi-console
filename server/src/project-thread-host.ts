@@ -104,6 +104,7 @@ export class ProjectThreadHost {
       const start = !record && this.store.starting(threadId);
       if (!start || !request.report && (request.projectId !== start.projectId || request.membershipId !== threadId)) {
         this.assertThread(record, request.report ? undefined : request);
+        if (!request.report && !(record.managed ?? record.origin === "coordinator")) throw new CommandError("thread_unavailable", "Independent thread: ask the user to assign it first");
       }
       if (record ? record.check : start && start.check) throw new CommandError("thread_unavailable", "This thread only runs a check, so it takes no messages");
       this.store.accept(delivery);
@@ -119,7 +120,7 @@ export class ProjectThreadHost {
       admission();
       const record = this.catalog.find(threadId);
       this.assertThread(record, { projectId, membershipId });
-      if (record.origin !== "coordinator" || record.check) throw new CommandError("thread_unavailable", "Only threads that the coordinator started can be configured");
+      if (!(record.managed ?? record.origin === "coordinator") || record.check) throw new CommandError("thread_unavailable", "Only managed threads can be configured");
       if (this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread is being stopped; configure it after the stop finishes");
       if (this.store.pending().some((delivery) => delivery.threadId === threadId)) {
         throw new CommandError("thread_busy", record.stoppedByCoordinator ? "The stopped thread has unread check results; message it to resume it with them" : "The thread has not taken its last message yet");
@@ -170,18 +171,20 @@ export class ProjectThreadHost {
   }
 
   /** The thread's latest reply, also while it is working. */
-  async read(input: unknown): Promise<{ reply?: string }> {
+  async read(input: unknown): Promise<{ reply?: string; board?: string }> {
     const scope = threadRead(input), { threadId } = scope;
     this.assertThread(this.catalog.find(threadId), scope);
     const latest = (await this.history(threadId))?.latest;
-    this.assertThread(this.catalog.find(threadId), scope);
-    return latest ? { reply: reportText(latest) } : {};
+    const current = this.catalog.find(threadId);
+    this.assertThread(current, scope);
+    return { ...(latest ? { reply: reportText(latest) } : {}),
+      ...(current.threadBoard?.projectId === scope.projectId ? { board: current.threadBoard?.text } : {}) };
   }
 
   pendingRequests(): PendingProjectRequest[] {
     if (!this.timer) return [];
-    return this.catalog.projectThreads().flatMap(({ id: threadId, projectId, membershipId, origin }) => {
-      if (!projectId || origin !== "coordinator" || this.stopping.has(threadId)) return [];
+    return this.catalog.projectThreads().flatMap(({ id: threadId, projectId, membershipId, origin, managed }) => {
+      if (!projectId || !(managed ?? origin === "coordinator") || this.stopping.has(threadId)) return [];
       return (this.host.lookup(threadId)?.projectInteractions() ?? []).map(({ request, runtimeId }) => ({
         threadId, projectId, membershipId: membershipId ?? threadId, runtimeId, requestId: request.id, kind: permissionPrompt(request) ? "permission" as const : "question" as const,
       }));
@@ -196,7 +199,7 @@ export class ProjectThreadHost {
       if (!this.timer || this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread host is paused or the thread is stopping");
       const record = this.catalog.find(threadId);
       this.assertThread(record, scope);
-      if (record.origin !== "coordinator") throw new CommandError("thread_unavailable", "Unknown coordinator-started thread");
+      if (!(record.managed ?? record.origin === "coordinator")) throw new CommandError("thread_unavailable", "Unknown managed thread");
       const thread = this.host.lookup(threadId);
       const request = thread?.projectInteractions().find((item) => item.runtimeId === runtimeId && item.request.id === requestId)?.request;
       if (!thread || !request) throw new CommandError("interaction_resolved", "The original request is no longer waiting");
@@ -226,8 +229,8 @@ export class ProjectThreadHost {
         if (!this.timer) throw new CommandError("thread_busy", "The thread host is closing");
         const record = this.catalog.find(threadId);
         this.assertThread(record, scope);
-        if (record.origin !== "coordinator" || record.check || record.pinned) {
-          throw new CommandError("thread_unavailable", "User-started, check and pinned threads cannot be stopped by the coordinator");
+        if (!(record.managed ?? record.origin === "coordinator") || record.check || record.pinned) {
+          throw new CommandError("thread_unavailable", "Independent, check and pinned threads cannot be stopped by the coordinator");
         }
         const checks = this.store.uncollectedChecks(threadId);
         return [...this.store.unfinished(threadId) ? ["project work that it has not finished or reported"] : [],
@@ -250,6 +253,17 @@ export class ProjectThreadHost {
 
   /** For clients: report now what the user did in this thread since its last report. */
   async summarize(input: unknown): Promise<SummaryReply> { return this.summaries.request(threadReport(input)); }
+
+  managementChanged(threadId: string, managed: boolean, instructions: string): void {
+    if (managed) {
+      this.report(threadId, "completed", "The user assigned this thread to you. Inspect its board and latest reply with thread_read before continuing. Link it to the relevant project topic. Assignment grants no permissions." + (instructions ? "\nAssignment notes: " + instructions : ""));
+    } else {
+      this.store.interrupt(threadId);
+      this.awaiting.delete(threadId);
+      this.interim.delete(threadId);
+      this.attempts.delete(threadId);
+    }
+  }
 
   assertCanMove(threadId: string): void {
     if (this.store.unfinished(threadId)) throw new CommandError("thread_busy", "The thread still has project work to take or answer; retry after it reports");
@@ -316,9 +330,9 @@ export class ProjectThreadHost {
   /** Store a report from any source. `messages` are the coordinator messages it answers. A summary of the user's own
    * thread comes with the position it reaches. */
   report(threadId: string, outcome: ProjectThreadReport["outcome"], text: string, messages: string[] = [], summarized?: ReportPosition): void {
-    const { projectId } = this.catalog.getMetadata(threadId);
+    const { projectId, origin, managed } = this.catalog.getMetadata(threadId);
     // A thread moved out of its project has nobody to report to; its messages are still finished.
-    if (projectId) this.store.report({ ...this.newReport(projectId, threadId, outcome, text), ...(summarized ? { summary: true } : {}) }, messages, summarized);
+    if (projectId && (summarized || (managed ?? origin === "coordinator"))) this.store.report({ ...this.newReport(projectId, threadId, outcome, text), ...(summarized ? { summary: true } : {}) }, messages, summarized);
     else this.store.finish(messages);
   }
 
@@ -329,7 +343,6 @@ export class ProjectThreadHost {
   private tick(): void {
     for (const id of this.awaiting) this.check(id);
     this.deliverPending();
-    void this.summaries.scan();
     void this.putAwayChecks();
   }
 
@@ -471,6 +484,7 @@ export class ProjectThreadHost {
       else {
         if (!request.projectId || !request.membershipId) throw new Undeliverable("The message has no project membership");
         this.assertThread(record, request);
+        if (!(record.managed ?? record.origin === "coordinator")) throw new Undeliverable("This thread is independent");
       }
     } catch (error) { throw new Undeliverable(message(error)); }
     return record;

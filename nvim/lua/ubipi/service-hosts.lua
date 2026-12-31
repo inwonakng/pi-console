@@ -397,7 +397,7 @@ local function coordinator_started(prefs, identity, thread_id)
 	if not prefs or prefs.coordinatorDefaultEnabled == nil then return false end
 	local host = M.find(identity)
 	for _, row in ipairs(host and host.rows or {}) do
-		if row.id == thread_id then return row.origin == "coordinator" end
+		if row.id == thread_id then return row.managed == true or (row.managed == nil and row.origin == "coordinator") end
 	end
 	return false
 end
@@ -580,7 +580,7 @@ local function list_entries(attachments)
 	for _, identity in ipairs(identities) do
 		local host = owners[identity]
 		for _, row in ipairs(host.rows) do
-			if not row.parentThreadId and row.role ~= "coordinator" and not row.archived and (row.live or row.pinned) then
+			if not row.continuedBy and not row.parentThreadId and row.role ~= "coordinator" and not row.archived and (row.live or row.pinned) then
 				local id = vim.json.encode({ identity, row.id })
 				local live, focused = host.connected and row.live or {}
 				for _, pane in ipairs(attachments) do
@@ -591,7 +591,7 @@ local function list_entries(attachments)
 				local members = M.team_members(identity, row.id)
 				table.insert(entries, { id = id, host_id = identity, thread_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
-					project_id = row.projectId, check = row.check, branches = row.branches, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
+					project_id = row.projectId, managed = row.managed, check = row.check, branches = row.branches, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
 					title = thread_title(row), cwd = row.cwd,
 					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,

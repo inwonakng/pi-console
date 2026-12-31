@@ -24,7 +24,7 @@ The first prompt creates a thread; an unused frontend creates none.
 It does not start a replacement owner when the target is unavailable.
 
 Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:UbipiHosts` / `<leader>uh` manages the local service's network.
+by the service. `:UbipiHosts` / `<leader>uH` manages the local service's network.
 Select a host, then "Attach current frontend" to switch this thread frontend to it.
 `:UbipiCd` / `<leader>uD` chooses a directory on that host. These selections leave existing
 threads running. After [pairing](#pair-hosts), explicit remote launches accept
@@ -72,7 +72,7 @@ even after the workspace has been cleaned up.
 To stop the current run, press Escape twice in the transcript buffer.
 
 Pi compacts model context automatically when it is nearly full. To hand off an
-idle thread, use `<leader>uH` or `:UbipiHandoff` in Neovim, or **Handoff** under
+idle thread, use `<leader>uh` or `:UbipiHandoff` in Neovim, or **Handoff** under
 **Thread settings > Thread actions** in the web UI. You can add optional instructions. Writing the
 briefing runs as a normal turn in the source thread and can reuse its prompt cache.
 While it runs, you can't submit or queue input. Use the normal Stop action to
@@ -420,7 +420,7 @@ membership.
 Instructions are yours: what every thread of the project should know or do. Edit them with
 `<leader>pi`. The coordinator can propose a change, but you always decide.
 
-Memory is the coordinator's: short notes about decisions and results. Every thread sees the
+Memory is for durable information useful across unrelated tasks. Every thread sees the
 first line of each note and can read the rest. Ask the coordinator to add, correct or delete
 one. `<leader>pm` shows a note.
 
@@ -428,10 +428,16 @@ Changes reach a thread with its next turn.
 
 ### Reports
 
-A thread that works for the coordinator reports by itself when it is done, including its
-subagents and background commands. What you discuss with a thread yourself is summarized for
-the coordinator after the thread was idle for an hour. Press `<leader>pr` in the thread to
-report now. If there is nothing new or nothing worth keeping, no report is made.
+Use `:UbipiAssign` (`<leader>pA`) to give the coordinator responsibility for an idle project
+thread. Include optional instructions. Use `:UbipiTakeOver` (`<leader>pt`) to return it to
+independent work without stopping the current turn. Hosts are on `<leader>uH`.
+
+The coordinator can inspect threads on demand. Only assignments and blockers on managed
+threads report automatically. Press `<leader>pr` to explicitly summarize your conversation.
+
+Use `:UbipiThreadBoard` (`<leader>ub`) to edit Markdown notes and tasks in ordinary threads,
+including those outside projects. Save with `:w`. The optional todowrite tool updates the
+`## Tasks` checklist. Handoff carries the board forward; older sessions remain in History.
 
 The summary is written by a model of the provider that the thread used last, by default the
 cheapest one. Set `thread-report.provider-models` on the thread's host to choose another; see the

@@ -961,7 +961,7 @@ function overviewSections() {
   const byProject = new Map([...ordered(projectLayout.projects, known.keys()).filter(id => known.has(id)), noProject].map(id => [id, []]));
   for (const host of overviewHosts()) {
     for (const row of overviewRows(host)) {
-      if (row.parentThreadId || row.archived || row.role === "coordinator" || !(row.live || row.pinned)) continue;
+      if (row.continuedBy || row.parentThreadId || row.archived || row.role === "coordinator" || !(row.live || row.pinned)) continue;
       (byProject.get(row.projectId) || byProject.get(noProject)).push({ host, row, key: keyOf(host, row) });
     }
   }
@@ -1228,7 +1228,7 @@ function threadLocation(host, directory) {
 }
 function threadMetadata(row, location) {
   const meta = text("div", "", "thread-meta");
-  meta.append(threadBookmark(row.pinned), text("span", location, "row-directory"));
+  meta.append(threadBookmark(row.pinned), text("span", row.managed && !row.check ? `Managed · ${location}` : location, "row-directory"));
   return meta;
 }
 const branchLabels = row => (row.branches || []).map(({ repo, ref, merged, deleted }) =>
@@ -2008,6 +2008,9 @@ function createThreadView(host, row) {
     $("organization-status").textContent = projectIssue;
     $("project-actions").hidden = !row.projectId;
     $("open-coordinator").disabled = !findProject(row.projectId);
+    $("manage-thread").hidden = Boolean(row.check || row.continuedBy || !supports(host, "project.manage"));
+    $("manage-thread").disabled = Boolean(issue);
+    $("manage-thread").textContent = row.managed ? "Take over from coordinator" : "Assign to coordinator";
     $("report-thread").disabled = reporting || !hostOnline(host) || !supports(host, "projects");
   }
   function changeOrganization(change) {
@@ -2026,6 +2029,13 @@ function createThreadView(host, row) {
     try { await action(); } catch (error) { notice(error.message); }
   };
   for (const id of ["thread-project", "open-coordinator"]) $(id).addEventListener("click", () => attempt(() => openProject(row.projectId, $("thread-project").dataset.hub)));
+  $("manage-thread").addEventListener("click", () => {
+    const managed = !row.managed, projectId = row.projectId, membershipId = row.membershipId ?? row.id;
+    const instructions = managed ? prompt("Assign to coordinator. Instructions (optional):", "") : "";
+    if (instructions !== null) changeOrganization((host, thread) => organizeHost(host, {
+      action: "manage", threadId: thread.id, projectId, membershipId, managed, instructions,
+    }));
+  });
   $("report-thread").addEventListener("click", async () => {
     if (reporting || !hostOnline(host)) return;
     const name = sessionName(row);
@@ -2357,6 +2367,8 @@ function createThreadView(host, row) {
     const ready = owner?.phase === "ready";
     $("retry-turn").hidden = $("schedules").hidden = Boolean(parentId || row.check);
     $("retry-turn").disabled = $("schedules").disabled = !controlled || !ready || busy || active;
+    $("thread-board").hidden = Boolean(coordinator || parentId || row.check || !supports(host, "thread.board"));
+    $("thread-board").disabled = !connected;
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
     // Draft edits are local; sending still requires the current grant.
     $("prompt").disabled = !(controlled && ready) && !(row.live && controlIntent);
@@ -3409,6 +3421,27 @@ function createThreadView(host, row) {
   $("rename").addEventListener("click", () => {
     const title = prompt("Thread title", $("thread-title").textContent);
     if (title?.trim()) run(() => command("thread.rename", { title: title.trim() }));
+  });
+  let boardRequest;
+  $("thread-board").addEventListener("click", () => attempt(async () => {
+    const target = { serviceEpoch: host.hello.serviceEpoch, threadId: selectedId };
+    const board = await host.client.request("thread.board", target);
+    if (disposed) return;
+    boardRequest = { ...target, revision: board.revision };
+    $("thread-board-text").value = board.text;
+    $("thread-board-error").textContent = "";
+    $("thread-board-dialog").showModal();
+  }));
+  $("thread-board-close").addEventListener("click", () => $("thread-board-dialog").close());
+  $("thread-board-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const request = boardRequest, text = $("thread-board-text").value;
+    try {
+      const saved = await host.client.request("thread.board", { ...request, text });
+      if (request !== boardRequest) return;
+      boardRequest.revision = saved.revision;
+      if ($("thread-board-text").value === text) $("thread-board-dialog").close();
+    } catch (error) { $("thread-board-error").textContent = error.message; }
   });
   $("handoff").addEventListener("click", () => {
     $("handoff-instructions").value = "";

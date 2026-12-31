@@ -87,7 +87,7 @@ export const projectTools = {
   workspace: "Work in an isolated Git checkout", check_on_host: "Run checks on another host",
   project_instructions: "Propose project instructions", project_config: "Propose project settings",
   spawn: "Start subagents", spawn_control: "Manage subagents", team: "Message teammates",
-  question: "Ask a question", todowrite: "Track tasks", codemode: "Combine tool calls in JavaScript",
+  question: "Ask a question", todowrite: "Track tasks", thread_board: "Edit persistent thread notes", codemode: "Combine tool calls in JavaScript",
   web_search: "Search the web", web_fetch: "Read a web page",
 };
 

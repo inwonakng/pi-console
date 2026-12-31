@@ -7,6 +7,7 @@ import { registerProjectMerge } from "./shared/project-merge";
 import { callId, projectRequest as request } from "./shared/project-request";
 import { PROJECT_PROPOSALS, PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
 import { serviceManaged } from "./shared/service-ui";
+import { registerThreadBoard } from "./shared/thread-board";
 import { registerThreadRequestTool } from "./shared/thread-request";
 
 /** Of one report or reply. Reports reach the coordinator in full as messages. */
@@ -54,7 +55,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_message", label: "Message thread", executionMode: "sequential", annotations: changes,
-    description: "Send a follow-up to a thread: a correction, an answer or further work on the same subject. A busy thread reads it between tool calls; a stopped one is resumed. Its next report arrives as a message. Do not poll.",
+    description: "Send a follow-up to a managed thread: a correction, an answer or further work on the same subject. A busy thread reads it between tool calls; a stopped one is resumed. Its next report arrives as a message. Do not poll.",
     parameters: Type.Object({ threadId, text: Type.String({ description: "The message. It does not count as user approval." }) }),
     async execute(id, params, signal, _update, ctx) {
       await request(ctx, "thread_message", params, callId(ctx, id), signal);
@@ -63,7 +64,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_configure", label: "Configure thread", executionMode: "sequential", annotations: changes,
-    description: "Change the model or thinking level of a thread you started, retry its failed or interrupted turn, or both at once. A retry continues from the saved history without a new message, and its report arrives as a message. Takes effect at once or is refused with the reason, never queued: the thread must be idle and its host online. A stopped thread is opened. A new model without a level gets that model's default level.",
+    description: "Change the model or thinking level of a managed thread, retry its failed or interrupted turn, or both at once. A retry continues from the saved history without a new message, and its report arrives as a message. Takes effect at once or is refused with the reason, never queued: the thread must be idle and its host online. A stopped thread is opened. A new model without a level gets that model's default level.",
     parameters: Type.Object({ threadId, model, thinking, retry: Type.Optional(Type.Boolean({ description: "Continue the failed turn, for example after a usage limit" })) }),
     async execute(_id, params, signal, _update, ctx) {
       const used = await request<{ model: string; thinking: string }>(ctx, "thread_configure", params, undefined, signal);
@@ -72,7 +73,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_list", label: "List threads", annotations: reads,
-    description: "List the project's threads with their host, status and published branches. `origin` is who started a thread. A branch's `merged` says that exactly this commit was landed with project_merge, or that its host recorded all work on it as integrated, committed and pushed. Archived threads are left out unless requested.",
+    description: "List the project's threads with their host, status and published branches. `origin` is who started a thread; only `managed` threads can be directed. A branch's `merged` says that exactly this commit was landed with project_merge, or that its host recorded all work on it as integrated, committed and pushed. Archived threads are left out unless requested.",
     parameters: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived threads instead" })) }),
     async execute(_id, { archived = false }, signal, _update, ctx) {
       const threads = (await request<Thread[]>(ctx, "thread_list", {}, undefined, signal)).filter((thread) => !!thread.archived === archived);
@@ -82,7 +83,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_read", label: "Read thread", annotations: reads,
-    description: "Read a thread's recent reports and its latest reply so far, for example to recall its results or when the user asks how it is going. Not for waiting: reports arrive as messages.",
+    description: "Read a thread's working board, recent reports and latest reply, for example to recall its results or when the user asks how it is going. Not for waiting: reports arrive as messages.",
     parameters: Type.Object({ threadId }),
     async execute(_id, params, signal, _update, ctx) {
       const { reports, reply, ...thread } = await request<Details>(ctx, "thread_read", params, undefined, signal);
@@ -94,7 +95,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_stop", label: "Stop thread", executionMode: "sequential", annotations: { ...changes, destructiveHint: true },
-    description: "Stop a thread this project's coordinator started. Its history stays available, and thread_message can resume it. User-started, pinned and recently viewed threads are protected. Use force deliberately: it can interrupt work and approvals. Publish work you need to keep before stopping.",
+    description: "Stop a managed thread. Its history stays available, and thread_message can resume it. Independent, pinned and recently viewed threads are protected. Use force deliberately: it can interrupt work and approvals. Publish work you need to keep before stopping.",
     parameters: Type.Object({ threadId, force: Type.Optional(Type.Boolean({ description: "Allow interrupting active or unreported work, pausing schedules, or stopping with an open check on another host or unpublished worktree changes" })) }),
     async execute(_id, params, signal, _update, ctx) {
       return text(await request(ctx, "thread_stop", params, undefined, signal));
@@ -210,6 +211,7 @@ function registerProposalTools(pi: ExtensionAPI): void {
 export default function projectExtension(pi: ExtensionAPI): void {
   if (process.env.UBIPI_SERVICE !== "1") return;
   if (process.env[PROJECT_ROLE] === "coordinator") registerCoordinatorTools(pi);
+  else registerThreadBoard(pi);
   if (process.env[PROJECT_PROPOSALS] === "1") registerProposalTools(pi);
   pi.on("session_shutdown", () => setProjectRunContext());
   // Asked for on every run: the project can change, and the session can move to another one.

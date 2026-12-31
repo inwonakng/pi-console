@@ -2485,6 +2485,16 @@ function M.open_project()
 	local ok, err = require("ubipi.service-hosts").open_project(project_id)
 	if not ok then notify(err) end
 end
+local function manage_thread(managed)
+	if project_row("Management") then
+		require("ubipi.projects").manage({ host_id = M.config.expected_host, thread_id = thread_id }, managed)
+	end
+end
+function M.assign_project() manage_thread(true) end
+function M.take_over_project() manage_thread(false) end
+function M.thread_board()
+	require("ubipi.projects").thread_board({ host_id = M.config.expected_host, thread_id = thread_id })
+end
 function M.report_to_project()
 	local row = project_row("Report")
 	if not row then return end
@@ -2750,7 +2760,7 @@ function M.handoff()
 		end)
 	end
 	local default, custom = "Handoff", "Handoff with instructions"
-	vim.ui.select({ default, custom, "Cancel" }, { prompt = "Hand off to a new thread?", ubipi_select_layout = "compact" }, function(choice)
+	vim.ui.select({ default, custom, "Cancel" }, { prompt = "Continue with fresh context?", ubipi_select_layout = "compact" }, function(choice)
 		if choice == default then
 			submit("")
 		elseif choice == custom then
@@ -3473,7 +3483,7 @@ function M.open(restore)
 	end
 	for name, fn in pairs({ UbipiControl = M.take_control, UbipiPending = M.show_pending_request, UbipiQueue = M.pick_queue, UbipiJobs = M.pick_jobs,
 		UbipiOffers = M.show_offers, UbipiDrafts = M.show_drafts, UbipiDetach = M.detach, UbipiReconnect = M.reconnect,
-		UbipiFollowUp = M.follow_up, UbipiHandoff = M.handoff, UbipiSidePrompt = M.side_prompt, UbipiSideNew = M.new_side, UbipiSideAbort = M.abort_side,
+		UbipiFollowUp = M.follow_up, UbipiHandoff = M.handoff, UbipiAssign = M.assign_project, UbipiTakeOver = M.take_over_project, UbipiThreadBoard = M.thread_board, UbipiSidePrompt = M.side_prompt, UbipiSideNew = M.new_side, UbipiSideAbort = M.abort_side,
 		UbipiSavedOperations = require("ubipi.service-hosts").saved_operations,
 		UbipiHosts = M.pick_hosts, UbipiManagement = require("ubipi.service-hosts").management_operations, UbipiThreads = M.pick_thread, UbipiNew = M.new_thread, UbipiTranscript = M.show_owner_transcript,
 		UbipiWorkspaceReview = M.show_workspace_diff, UbipiWorkspaceReviews = M.pick_workspace_reviews,

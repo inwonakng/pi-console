@@ -21,12 +21,15 @@ export const identifier = (value: unknown): value is string => typeof value === 
 
 export type HostOrganization = { serviceEpoch: string } & (
   | { action: "project"; threadId: string; projectId: string | null }
+  | { action: "manage"; threadId: string; projectId: string; membershipId: string; managed: boolean; instructions: string }
   | { action: "pin"; threadId: string; pinned: boolean }
 );
 export function hostOrganization(value: unknown): HostOrganization {
   if (!object(value) || !identifier(value.serviceEpoch)) throw new CommandError("invalid_command", "Invalid host organization request");
   const keys = Object.keys(value).length; // Each branch requires every key, so the count also rejects extras.
   if (value.action === "project" ? keys !== 4 || !identifier(value.threadId) || !(value.projectId === null || validProjectId(value.projectId))
+    : value.action === "manage" ? keys !== 7 || !identifier(value.threadId) || !validProjectId(value.projectId) || !identifier(value.membershipId)
+      || typeof value.managed !== "boolean" || typeof value.instructions !== "string" || value.instructions.length > 4096 || !value.managed && !!value.instructions
     : value.action === "pin" ? keys !== 4 || !identifier(value.threadId) || typeof value.pinned !== "boolean"
     : true) throw new CommandError("invalid_command", "Invalid host organization action");
   return value as HostOrganization;

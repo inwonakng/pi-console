@@ -53,7 +53,7 @@ import { serviceRuntimeId } from "./shared/service-ui";
 import { runRemoteBash } from "./shared/remote-bash";
 import { remoteBashHost } from "./shared/remote-bash-wire.mjs";
 
-const READONLY_TOOLS = new Set(["web_search", "web_fetch", "todowrite", "question", "bash_control"]);
+const READONLY_TOOLS = new Set(["web_search", "web_fetch", "todowrite", "thread_board", "question", "bash_control"]);
 const PATH_READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const MUTATION_TOOLS = new Set(["edit", "write"]);
 const KNOWN_TOOLS = new Set([

@@ -444,6 +444,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             });
             break;
           }
+          case "thread.board":
+            exact(p, p.text === undefined ? ["serviceEpoch", "threadId"] : ["serviceEpoch", "threadId", "revision", "text"]);
+            if (p.serviceEpoch !== owner.serviceEpoch || !identifier(p.threadId)) throw new CommandError("stale_epoch", "Refresh the thread and reopen its board");
+            result = await owner.threadBoard(p.threadId, p, remoteAdmission);
+            break;
           case "host.organize":
             await owner.organize(p, remoteAdmission);
             result = {};
