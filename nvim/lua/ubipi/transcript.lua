@@ -16,9 +16,9 @@ local function yaml_value(value)
 end
 
 local function thread_counts(threads)
-	if threads.total == 0 then return "none" end
+	if threads.total == 0 then return "none open" end
 	local parts = {}
-	for _, state in ipairs({ "working", "idle", "stopped", "offline" }) do
+	for _, state in ipairs({ "working", "idle", "offline" }) do
 		if threads[state] > 0 then table.insert(parts, threads[state] .. " " .. (state == "offline" and "on offline hosts" or state)) end
 	end
 	return threads.total .. " total: " .. table.concat(parts, ", ")

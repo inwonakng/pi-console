@@ -490,14 +490,14 @@ end
 
 -- Statuses of a thread in a turn, including one that waits for the user. Other live threads count as idle.
 local working = { Working = true, Waiting = true, Compacting = true, Retrying = true, Busy = true }
--- Counts a project's threads on all hosts, without archived ones. The state of those on disconnected hosts is unknown.
+-- Counts a project's open threads on all hosts. Those on disconnected hosts were open when last seen.
 function M.project_threads(id)
-	local counts = { total = 0, working = 0, idle = 0, stopped = 0, offline = 0 }
+	local counts = { total = 0, working = 0, idle = 0, offline = 0 }
 	for _, host in pairs(known_hosts()) do
 		for _, row in ipairs(host.rows) do
-			if row.projectId == id and not row.parentThreadId and row.role ~= "coordinator" and not row.archived then
-				local state = not host.connected and "offline" or (not row.live or row.live.status == "Stopped") and "stopped"
-					or working[row.live.status] and "working" or "idle"
+			if row.projectId == id and not row.parentThreadId and row.role ~= "coordinator" and not row.archived
+				and row.live and row.live.status ~= "Stopped" then
+				local state = not host.connected and "offline" or working[row.live.status] and "working" or "idle"
 				counts.total, counts[state] = counts.total + 1, counts[state] + 1
 			end
 		end
