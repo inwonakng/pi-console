@@ -5,7 +5,9 @@ end
 
 local cmp = require("blink.cmp")
 
-local default_label_highlight = require("blink.cmp.config").completion.menu.draw.components.label.highlight
+local menu = require("blink.cmp.config").completion.menu
+local default_cmdline_position = menu.cmdline_position
+local default_label_highlight = menu.draw.components.label.highlight
 local label_max_width = 60
 
 local function label_text(ctx)
@@ -73,6 +75,13 @@ cmp.setup({
 			} },
 			menu = {
 				auto_show = is_directory_prompt,
+				cmdline_position = function()
+					local pos = default_cmdline_position()
+					if is_owner_directory_prompt() then
+						pos[2] = pos[2] + vim.fn.strdisplaywidth(vim.fn.getcmdprompt())
+					end
+					return pos
+				end,
 			},
 		},
 	},
