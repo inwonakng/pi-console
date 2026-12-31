@@ -711,7 +711,7 @@ ctx.ui.refused_by_coordinator = function(action)
 	notify("A project's coordinator can't be " .. action .. ".")
 	return true
 end
--- The thread's project as the hub shows it; the statusline redraws when it changes.
+-- The thread's project as the hub shows it, for the statusline and a coordinator's transcript header.
 local function thread_project_display()
 	if not thread_id then return nil end
 	local hosts = require("ubipi.service-hosts")
@@ -719,7 +719,11 @@ local function thread_project_display()
 	local row = thread_row(host and host.rows, true)
 	if not row then return nil end
 	local project = hosts.project(row.projectId)
-	return project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
+	local display = project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
+	if row.role == "coordinator" then
+		display.repos, display.threads = project and project.repos, hosts.project_threads(row.projectId)
+	end
+	return display
 end
 local function notification_status()
 	return require("ubipi.service-hosts").notification_status(M.config.expected_host, thread_id)
@@ -740,11 +744,15 @@ function M.update_team_members()
 end
 function M.host_rows_changed(identity, desktop_changed)
 	if identity == M.config.expected_host and M.update_team_members() and state.frontend_visible then refresh(true) end
-	if identity ~= M.config.expected_host and not desktop_changed and not require("ubipi.service-hosts").is_hub(identity) then return end
+	-- A coordinator's header counts the project's threads on every host.
+	local coordinator = state.project and state.project.role == "coordinator"
+	if identity ~= M.config.expected_host and not coordinator and not desktop_changed and not require("ubipi.service-hosts").is_hub(identity) then return end
 	local pinned, notifications, project = thread_pinned(), notification_status(), thread_project_display()
-	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project) then return end
+	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project)
+		and not (coordinator and current_owner_label() ~= state.host_name) then return end
 	state.pinned, state.notification_status, state.project = pinned, notifications, project
-	if state.frontend_visible then statusline.update(ctx) end
+	if project and project.role == "coordinator" then render(true)
+	elseif state.frontend_visible then statusline.update(ctx) end
 end
 local function update_status_state()
 	if state.history_operation and snapshot and snapshot.conversation.statuses["ubipi-history-revert"] == "pending" then
