@@ -25,6 +25,8 @@ export type ProjectThreadStart = {
 /** Where a result comes from. */
 export type ReportSource = { threadId: string; name: string; host: string; outcome: ProjectThreadReport["outcome"] };
 export type ProjectThreadScope = { threadId: string; projectId: string; membershipId: string };
+export type PendingProjectRequest = ProjectThreadScope & { runtimeId: string; requestId: string; kind: "permission" | "question" };
+export type ProjectRequestResponse = { confirmed: boolean } | { value: string };
 export type ProjectThreadStop = ProjectThreadScope & { force?: boolean };
 export type ProjectThreadStopResult = { threadId: string; status: "stopped"; interrupted: string[]; warnings: string[] };
 /** Change an idle thread's model or thinking level, continue its failed turn, or both. */
@@ -151,6 +153,51 @@ export function reportAcknowledgement(value: unknown): string[] {
 export function threadRead(value: unknown): ProjectThreadScope {
   known(value, ["threadId", "projectId", "membershipId"]);
   return threadScope(value);
+}
+
+function pendingIdentity(value: Record<string, unknown>): Omit<PendingProjectRequest, "kind"> {
+  const { runtimeId, requestId } = value;
+  if (!uuid(runtimeId) || !uuid(requestId)) fail("A runtime and request ID are required");
+  return { ...threadScope(value), runtimeId, requestId };
+}
+
+const pendingKeys = ["threadId", "projectId", "membershipId", "runtimeId", "requestId"];
+
+export function pendingProjectRequests(value: unknown): PendingProjectRequest[] {
+  if (!Array.isArray(value)) fail("Expected a list of pending requests");
+  return value.map((item: unknown) => {
+    known(item, [...pendingKeys, "kind"]);
+    const { kind } = item;
+    if (kind !== "permission" && kind !== "question") fail("Unknown kind of pending request");
+    return { ...pendingIdentity(item), kind };
+  });
+}
+
+export function projectRequestTarget(value: unknown): { threadId: string; requestId?: string } {
+  known(value, ["threadId", "requestId"]);
+  const { threadId, requestId } = value;
+  if (!uuid(threadId) || (requestId !== undefined && !uuid(requestId))) fail("Invalid thread or request ID");
+  return { threadId, requestId };
+}
+
+export function denialReason(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 4096) fail("A denial needs a reason of at most 4 KiB");
+  return value;
+}
+
+/** At most one of: `check` that it is still waiting, `deny` it for the coordinator, or the user's `answer`. */
+export function projectInteraction(value: unknown): Omit<PendingProjectRequest, "kind"> & { answer?: ProjectRequestResponse; check?: true; deny?: string } {
+  known(value, [...pendingKeys, "answer", "check", "deny"]);
+  const scope = pendingIdentity(value), { answer, check, deny } = value;
+  if ([answer, check, deny].filter((item) => item !== undefined).length > 1) fail("Expected one decision");
+  if (deny !== undefined) return { ...scope, deny: denialReason(deny) };
+  if (check === true) return { ...scope, check };
+  if (check !== undefined) fail("Invalid interaction check");
+  if (answer === undefined) return scope;
+  known(answer, ["confirmed", "value"]);
+  if (typeof answer.confirmed === "boolean" && !("value" in answer)) return { ...scope, answer: { confirmed: answer.confirmed } };
+  if (typeof answer.value === "string" && !("confirmed" in answer) && Buffer.byteLength(answer.value) <= THREAD_TEXT_BYTES) return { ...scope, answer: { value: answer.value } };
+  return fail("Invalid interaction answer");
 }
 
 export function threadStopTarget(value: unknown): Pick<ProjectThreadStop, "threadId" | "force"> {

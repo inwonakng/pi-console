@@ -12,6 +12,7 @@ import { getInteractionMode } from "./interaction-mode";
 import { notifyToolApproval } from "./notifications";
 import { reviewPermission } from "./auto-permission";
 import { projectMemory } from "./project-memory";
+import { COORDINATOR_DENIAL } from "./team.mjs";
 
 export type Permission = {
   // For "remote", scope is the alias of the paired host that runs the command.
@@ -43,6 +44,7 @@ export type PermissionAuthorization = {
 export function permissionWasDenied(error: unknown): boolean {
   return !!error && typeof error === "object" && "permissionDecision" in error && error.permissionDecision === "denied";
 }
+/** Decided by auto mode or the project's coordinator, not by the user. */
 export function permissionWasAutomatic(error: unknown): boolean {
   return !!error && typeof error === "object" && "automatic" in error && error.automatic === true;
 }
@@ -484,6 +486,12 @@ export function requestPermission(
     try {
       choice = await serviceUi(ctx).select(title, choices, { signal });
       assertCurrent();
+      if (choice?.startsWith(COORDINATOR_DENIAL)) {
+        const reason = choice.slice(COORDINATOR_DENIAL.length);
+        finish("denied", "Denied by the project coordinator", reason);
+        throw Object.assign(new Error(`${permission.kind} access denied by the project coordinator, not by the user: ${scopeLabel}\nThe coordinator wrote: ${reason}\nDo not work around this decision.`),
+          { permissionDecision: "denied", automatic: true });
+      }
       if (!question && getAccessMode() === "readonly") throw new Error("Permission request cancelled because access mode changed to readonly.");
       if (key && choice === "Approve for schedule") {
         (state.scheduleGrants ??= new Set()).add(key);

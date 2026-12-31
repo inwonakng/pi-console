@@ -1,7 +1,7 @@
 import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./thread-history.js";
 import { lstat, open } from "node:fs/promises";
 import { SubagentThread, subagentLaunch } from "./subagent-thread.js";
-import { PROJECT_MESSAGE, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, SUBAGENT_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery, type ThreadSettings } from "../../pi/extensions/shared/team.mjs";
+import { COORDINATOR_DENIAL, PROJECT_MESSAGE, PROJECT_PENDING, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, SUBAGENT_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery, type ThreadSettings } from "../../pi/extensions/shared/team.mjs";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
 import { projectEdit, validMemoryName, validProjectId } from "./project-definition.js";
-import { checkHostName, checkRequest, checkTarget, checkTexts, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
+import { checkHostName, checkRequest, checkTarget, checkTexts, denialReason, projectRequestTarget, type ProjectRequestResponse, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
 import { stopWorktrees } from "./project-thread-worktrees.js";
 import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
 import { projectRunContext, publishingThread, threadToolSelection, type ProjectThreadToolSelection } from "./project-context.js";
@@ -28,7 +28,7 @@ import { SavedHelperUnresolved, withSavedThreadHelper, type SavedPreview, type S
 import { isAbsolute, join } from "node:path";
 import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { PiCommandError, PiProcess, type PiExit, type PiProcessOptions } from "./pi-process.js";
-import type { InteractionSnapshot } from "./pi-interactions.js";
+import type { InteractionSnapshot, PendingInteraction } from "./pi-interactions.js";
 import { dialogRequest, object, type PiEvent } from "./pi-records.js";
 import { PiConversation, assistantText, messageKey, type ConversationChange, type ConversationSnapshot, type ConversationRevisions, type ConversationSections, type FrontendEffect, type FrontendHistory } from "./pi-conversation.js";
 import { appendReportText, reportText } from "./project-thread-store.js";
@@ -534,6 +534,31 @@ export class HostOwner {
     switch (call) {
       case "thread_list": return this.listThreads(id);
       case "thread_read": return this.readThread(id, String(params.threadId));
+      case "thread_request": return this.requireHub().inspectPending(projectId, projectRequestTarget(params));
+      case "thread_request.read": {
+        const { name, host, kind, request } = await this.requireHub().preparePending(projectId, projectRequestTarget(params));
+        return { name, host, kind, request };
+      }
+      case "thread_request.deny": {
+        const { reason, ...target } = params;
+        const deny = denialReason(reason), pending = await this.requireHub().preparePending(projectId, projectRequestTarget(target));
+        if (pending.kind !== "permission") throw new CommandError("permission_denied", "Only the user can answer this request; escalate it");
+        return pending.deny(deny);
+      }
+      case "thread_request.begin": {
+        const hub = this.requireHub(), revision = caller.currentRuntimeRevision;
+        const target = await hub.preparePending(projectId, projectRequestTarget(params));
+        const check = () => {
+          if (!caller.ready || this.threads.get(id) !== caller || this.coordinatorProject(id) !== projectId) {
+            throw new CommandError("thread_unavailable", "The coordinator is no longer active in this project");
+          }
+        };
+        check();
+        return { name: target.name, host: target.host, kind: target.kind, request: target.request,
+          escalation: caller.beginProjectEscalation(revision, check, target.read, target.respond) };
+      }
+      case "thread_request.alive": return caller.projectEscalationAlive(params.escalation);
+      case "thread_request.finish": return caller.finishProjectEscalation(params.escalation);
       case "thread_stop": return this.requireHub().stop(projectId, params);
       case "thread_configure": return this.requireHub().configure(projectId, params);
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
@@ -679,6 +704,8 @@ export class HostOwner {
     if (thread.role === "coordinator") this.hub?.held(messageId);
     else this.projectThreads.held(thread.id, messageId, stopped);
   }
+
+  projectPendingHeld(id: string): void { this.hub?.pendingHeld(id); }
 
   threadReady(): void { this.projectThreads.wake(); this.hub?.wake(); }
 
@@ -1439,6 +1466,10 @@ export class OwnedThread {
   /** Sent before the user pressed Stop: they are only recorded, without starting a turn. */
   private readonly stoppedProjectMessages = new Set<string>();
   private announcedProjectMessage?: string;
+  private announcedProjectPending?: string;
+  private readonly projectInteractionIds = new Map<string, number | undefined>();
+  private projectEscalation?: { id: string; revision: number; check: () => void; read: () => Promise<unknown>;
+    respond: (answer: ProjectRequestResponse, admission: () => void) => Promise<void>; dialogId?: string; answering?: boolean; answered?: boolean };
   /** Pi may already be starting a run for a project message that the host cannot see yet. */
   private projectMessageStarting = false;
   /** The coordinator's settled reply, retained through the quiet window and storage retries. */
@@ -1589,6 +1620,7 @@ export class OwnedThread {
   /** Pass a message to Pi without taking control. True once the thread holds it; until then, repeat the call. */
   async deliverProjectMessage(post: ProjectPost, startup?: ProjectThreadStartup): Promise<boolean> {
     const repeated = this.sentProjectMessages.has(post.id), stopped = this.stoppedProjectMessages.has(post.id);
+    if (post.from === "pending" && (!this.conversation.settled || this.nativePending || this.catalog.queue(this.id).some(({ status }) => status === "queued"))) return false;
     // Sent messages wait in Pi's queue until the run reads them. Only a settled run can have left one behind,
     // and text the user queued there must be read first.
     if (repeated && (!this.conversation.settled || this.nativePending || Date.now() - this.settledAt < 1000)) return false;
@@ -1600,7 +1632,7 @@ export class OwnedThread {
       } finally { this.startupPending = false; this.scheduleQueue(); }
     }
     const runtime = this.teamRuntime();
-    if (repeated) {
+    if (repeated && post.from !== "pending") {
       // Stop empties Pi's queue, other aborts do not. A copy left there would be read together with this one.
       await runtime.threadProcess.request({ type: "clear_queue" }, () => {
         runtime.check();
@@ -3002,7 +3034,68 @@ export class OwnedThread {
     return threadProcess;
   }
 
-  private interactionResponse(command: ThreadCommand & { operation: "interaction.respond" | "interaction.cancel" }): RpcExtensionUIResponse {
+  get currentRuntimeRevision(): number { return this.runtimeRevision; }
+
+  /** A run or the start waits for a dialog now. Others belong to a command that the user entered. */
+  private interactionBlocks(): boolean {
+    return this.phase === "initializing" || this.phase === "ready" && !this.conversation.executionSettled;
+  }
+
+  projectInteractions(): PendingInteraction[] {
+    if (this.stopRequested || this.aborting || this.error || !this.interactionBlocks()) return [];
+    return (this.threadProcess?.interactionSnapshot().pending ?? []).filter(({ request, tag, submitted }) =>
+      this.projectInteractionIds.has(request.id) && !submitted && (tag?.deadline ?? this.projectInteractionIds.get(request.id) ?? Infinity) > Date.now());
+  }
+
+  async respondToProjectInteraction(requestId: string, runtimeId: string, answer: ProjectRequestResponse, admission: () => void): Promise<void> {
+    const revision = this.runtimeRevision, process = this.commandRuntime(revision);
+    const command = { runtimeRevision: revision, operation: "interaction.respond" as const, payload: { requestId, answer } };
+    await process.respond(this.interactionResponse(command), runtimeId, () => {
+      admission();
+      this.commandRuntime(revision, process);
+      this.interactionResponse(command);
+    });
+    this.scheduleQueue();
+  }
+
+  /** Tells the tool itself that the coordinator decided. Only a permission prompt takes this reply. */
+  async denyProjectInteraction(requestId: string, runtimeId: string, reason: string, admission: () => void): Promise<void> {
+    const revision = this.runtimeRevision, process = this.commandRuntime(revision);
+    await process.respond({ type: "extension_ui_response", id: requestId, value: COORDINATOR_DENIAL + reason }, runtimeId, () => {
+      admission();
+      this.commandRuntime(revision, process);
+    });
+    this.scheduleQueue();
+  }
+
+  beginProjectEscalation(revision: number, check: () => void, read: () => Promise<unknown>, respond: (answer: ProjectRequestResponse, admission: () => void) => Promise<void>): string {
+    this.commandRuntime(revision);
+    const id = randomUUID();
+    this.projectEscalation = { id, revision, check, read, respond };
+    return id;
+  }
+
+  async projectEscalationAlive(id: unknown): Promise<boolean> {
+    const pending = this.projectEscalation;
+    if (!pending || pending.id !== id || pending.revision !== this.runtimeRevision) return false;
+    pending.check();
+    if (pending.answering) return true;
+    try { await pending.read(); return true; }
+    catch (error) {
+      if (error instanceof CommandError && ["interaction_resolved", "resource_conflict", "thread_unavailable"].includes(error.code)) return false;
+      throw error; // A temporarily offline host does not resolve a request.
+    }
+  }
+
+  finishProjectEscalation(id: unknown): boolean {
+    const pending = this.projectEscalation;
+    if (!pending || pending.id !== id || pending.revision !== this.runtimeRevision) return false;
+    this.projectEscalation = undefined;
+    return pending.answered === true;
+  }
+
+  private interactionResponse(command: { operation: "interaction.respond"; payload: { requestId: string; answer: ProjectRequestResponse } }
+    | { operation: "interaction.cancel"; payload: { requestId: string } }): RpcExtensionUIResponse {
     const pending = this.threadProcess?.interactionSnapshot().pending.find((item) => item.request.id === command.payload.requestId && !item.submitted);
     if (!pending || (pending.tag?.deadline !== undefined && Date.now() >= pending.tag.deadline)) {
       throw new CommandError("interaction_resolved", "Interaction expired, resolved or was already answered");
@@ -3115,9 +3208,34 @@ export class OwnedThread {
       const threadProcess = this.commandRuntime(command.runtimeRevision);
       const guard = () => { this.commandRuntime(command.runtimeRevision, threadProcess); };
       if (command.operation === "interaction.respond" || command.operation === "interaction.cancel") {
-        await threadProcess.respond(this.interactionResponse(command), threadProcess.interactionRuntime()!.id, () => {
-          guard(); this.interactionResponse(command);
-        });
+        const response = this.interactionResponse(command);
+        const escalation = this.projectEscalation;
+        let failure: unknown;
+        const relayed = escalation?.dialogId === response.id;
+        if (relayed) {
+          const admission = () => {
+            guard();
+            escalation.check();
+            this.interactionResponse(command);
+            if (this.projectEscalation !== escalation || escalation.revision !== command.runtimeRevision) {
+              throw new CommandError("interaction_resolved", "The coordinator or dialog changed");
+            }
+          };
+          admission();
+          if (escalation.answering) throw new CommandError("interaction_resolved", "A response is already being sent");
+          escalation.answering = true;
+          if (command.operation === "interaction.respond") {
+            try {
+              // Only an accepted frontend controller command supplies the answer.
+              await escalation.respond(command.payload.answer, admission);
+              escalation.answered = true;
+            } catch (error) { failure = error; }
+          }
+        }
+        // The coordinator's Pi is only waiting for closure, not the user's answer.
+        await threadProcess.respond(relayed ? { type: "extension_ui_response", id: response.id, cancelled: true } : response,
+          threadProcess.interactionRuntime()!.id, () => { guard(); this.interactionResponse(command); });
+        if (failure) throw failure;
         receipt.result = { delivery: "flushed" };
       } else if (command.operation === "turn.abort") {
         await this.abortTurn(command.runtimeRevision, threadProcess, receipt);
@@ -3582,6 +3700,12 @@ export class OwnedThread {
       this.host?.projectMessageHeld(this, this.announcedProjectMessage, this.stoppedProjectMessages.has(this.announcedProjectMessage));
       this.announcedProjectMessage = undefined;
     }
+    if (this.announcedProjectPending) {
+      this.host?.projectPendingHeld(this.announcedProjectPending);
+      this.announcedProjectPending = undefined;
+    }
+    if (this.role === "coordinator" && event.type === "message_end" && event.message.role === "custom" && event.message.customType === PROJECT_PENDING
+      && object(event.message.details) && typeof event.message.details.id === "string") this.announcedProjectPending = event.message.details.id;
     if (event.type === "message_end" && event.message.role === "custom" && event.message.customType === PROJECT_MESSAGE
       && object(event.message.details) && typeof event.message.details.id === "string") this.announcedProjectMessage = event.message.details.id;
     if (this.scheduledRun && event.type === "message_end" && event.message.role === "custom" && event.message.customType === "schedule_wake"
@@ -3706,6 +3830,20 @@ export class OwnedThread {
     }
     if (event.type === "session_info_changed") this.trackCommand(this.catalog.updateTitle(this.id, event.name));
     const change = this.conversation.event(event);
+    if (event.type === "agent_settled" || previousRevision !== this.runtimeRevision) this.projectInteractionIds.clear();
+    if (dialogRequest(event)) {
+      if (this.role === "coordinator" && this.projectEscalation?.revision === this.runtimeRevision && !this.projectEscalation.dialogId) {
+        let title: unknown;
+        try { title = JSON.parse(event.title); } catch { /* A normal dialog. */ }
+        if (object(title) && title.projectEscalation === this.projectEscalation.id) this.projectEscalation.dialogId = event.id;
+      } else if (!this.role && !this.parentThreadId && this.interactionBlocks()
+          && !sideInteraction(event.title) && !bashInterruptInteraction(event.title)) {
+        for (const id of this.projectInteractionIds.keys()) if (!this.threadProcess?.hasPendingInteraction(id)) this.projectInteractionIds.delete(id);
+        const deadline = "timeout" in event && typeof event.timeout === "number" && event.timeout > 0 ? Date.now() + event.timeout : undefined;
+        this.projectInteractionIds.set(event.id, deadline);
+        this.host?.threadReady();
+      }
+    }
     if (change?.type === "event" && this.bundled?.operation === "thread.handoff"
       && (change.event.type === "agent_start" || change.event.type === "agent_settled")) change.sideBranch = true;
     if (change) {

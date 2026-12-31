@@ -6,6 +6,9 @@ export const SUBAGENT_REQUEST = "ubipi-subagent:";
 export const TEAM_DELIVER_COMMAND = "ubipi-op-team-deliver";
 export const TEAM_DELIVERY_RESULT = "ubipi-team-delivery-result";
 export const PROJECT_MESSAGE = "project_message";
+export const PROJECT_PENDING = "project_pending_request";
+/** Starts the reply that closes a permission prompt for the coordinator, followed by its reason. No tool offers such a choice. */
+export const COORDINATOR_DENIAL = "ubipi-coordinator-denial:";
 
 export function validTeamMessage(value) {
   return typeof value === "string" && !!value.trim() && Buffer.byteLength(value) <= 16384;

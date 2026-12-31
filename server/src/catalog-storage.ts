@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { PROJECT_MESSAGE } from "../../pi/extensions/shared/team.mjs";
+import { PROJECT_MESSAGE, PROJECT_PENDING } from "../../pi/extensions/shared/team.mjs";
 import { assistantText } from "./pi-conversation.js";
 import { object } from "./pi-records.js";
 import { type CommandReceipt, type StoredCommand } from "./thread-commands.js";
@@ -232,6 +232,9 @@ export async function readProjectMessages(root: string, thread: CatalogThread, r
       if (pastCutoff && message?.role === "assistant") latest = assistantText(message.content) || latest;
       // If history was deleted and the anchor is missing, there is no safe latest reply to export.
       if (cutoff && entry.id === cutoff.id && entry.timestamp === cutoff.time) pastCutoff = true;
+      if (entry.type === "custom_message" && entry.customType === PROJECT_PENDING && object(entry.details) && typeof entry.details.id === "string") {
+        held.add(entry.details.id);
+      }
       if (entry.type === "custom_message" && entry.customType === PROJECT_MESSAGE && object(entry.details) && typeof entry.details.id === "string") {
         held.add(entry.details.id);
         if (recoverIds.has(entry.details.id) && typeof entry.id === "string") {

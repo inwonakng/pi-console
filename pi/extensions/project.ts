@@ -6,6 +6,7 @@ import { setProjectRunContext } from "./shared/project-memory";
 import { callId, projectRequest as request } from "./shared/project-request";
 import { PROJECT_PROPOSALS, PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
 import { serviceManaged } from "./shared/service-ui";
+import { registerThreadRequestTool } from "./shared/thread-request";
 
 /** Of one report or reply. Reports reach the coordinator in full as messages. */
 const TEXT_BYTES = 8 * 1024;
@@ -32,6 +33,7 @@ const changes = { readOnlyHint: false, destructiveHint: false, openWorldHint: fa
 const reads = { ...changes, readOnlyHint: true };
 
 function registerCoordinatorTools(pi: ExtensionAPI): void {
+  registerThreadRequestTool(pi);
   pi.registerTool({
     name: "thread_start", label: "Start thread", executionMode: "sequential", annotations: changes,
     description: "Start a thread that does one piece of work, separate from this conversation. Returns its ID at once. Its report arrives later as a message, so end your turn when nothing else is left to do. Do not poll with thread_read or thread_list. If the host is offline, the thread starts when it returns.",
@@ -136,23 +138,35 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
 }
 
+/** Emoji sequences are left alone. A literal "<U+200B>" is marked too, so a marker always stands for that character. */
+const UNSEEN = /(\p{RGI_Emoji})|[[\p{C}\p{Default_Ignorable_Code_Point}\p{Z}\u2800]--[\n\t \u3000]]|<(?=U\+[0-9A-F]+>)/gv;
+
+/** Mark characters that a dialog would hide, use to reorder text or show like a plain space. */
+function visible(text: string): string {
+  return text.replace(UNSEEN, (char, emoji?: string) => emoji ?? `<U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
+}
+
 async function propose(ctx: ExtensionContext, tool: "project_instructions" | "project_config", change: unknown, revision?: string, signal?: AbortSignal) {
   const operationSignal = signal ?? ctx.signal;
   if (change !== undefined && getInteractionMode(ctx) !== "interactive") throw new Error("Project proposals require user approval in this conversation");
   // The save must send what the user reviewed, even if something changes the tool's input meanwhile.
   const params = { change: structuredClone(change), revision };
-  const { name, revision: currentRevision, current, proposed } = await request<{
+  const { name, revision: currentRevision, current, proposed: requested } = await request<{
     name: string; revision: string; current: string; proposed?: string;
   }>(ctx, tool, params, undefined, operationSignal);
+  // As the hub writes it: UTF-8 cannot hold half a surrogate pair.
+  const proposed = requested?.toWellFormed();
   if (proposed === undefined) return text(`Revision: ${currentRevision}\n\n${current}`);
   if (proposed === current) return text("There is no change to approve.");
   const file = tool === "project_instructions" ? "INSTRUCTIONS.md" : "project.yaml";
   const patch = generateUnifiedPatch(file, current, proposed);
   // If the difference has no visible diff hunk, show the exact strings.
-  const preview = /^@@ /m.test(patch) ? { text: patch, filetype: "diff" }
+  const source = /^@@ /m.test(patch) ? { text: patch, filetype: "diff" }
     : { text: JSON.stringify({ before: current, after: proposed }, null, 2), filetype: "json" };
+  const preview = { ...source, text: visible(source.text) };
+  const note = preview.text === source.text ? "" : " Hidden and unusual characters are shown as <U+code>.";
   const approval = await requestPermission({ ...ctx, signal: operationSignal }, { kind: "tool", scope: tool }, tool, preview, () => {}, false,
-    { modelPreview: preview, question: `Change ${file} for project ${name}? This changes shared project settings.` });
+    { modelPreview: preview, question: `Change ${file} for project ${visible(name)}? This changes shared project settings.${note}` });
   await approval.validate();
   operationSignal?.throwIfAborted();
   const { revision: next } = await request<{ revision: string }>(ctx, tool, { ...params, save: true }, undefined, operationSignal);

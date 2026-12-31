@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
 import { CommandError } from "./thread-commands.js";
-import type { ReportSource, ProjectThreadMessage, ProjectThreadReport, ProjectThreadStart } from "./project-thread-requests.js";
+import type { PendingProjectRequest, ReportSource, ProjectThreadMessage, ProjectThreadReport, ProjectThreadStart } from "./project-thread-requests.js";
 
 const MAX_QUEUED = 256;
 const QUEUE_FULL = `The hub already has ${MAX_QUEUED} thread requests waiting for hosts`;
@@ -28,6 +28,7 @@ export type WaitingStart = { threadId: string; name: string; error?: string;
   check?: true; requestedBy?: string } & Target;
 export type StartState = Target & { name: string; state: "queued" | "accepted" | "started" | "failed" | "cancelled" | "dismissed" };
 export type HubReport = ProjectThreadReport & { hostId: string; hostAlias: string };
+export type HubPendingRequest = PendingProjectRequest & { id: string; hostId: string; time: string };
 
 /** The hub's side of projects.sqlite: requests for thread hosts and reports for coordinators.
  *
@@ -265,8 +266,37 @@ export class HubStore {
     });
   }
 
+  /** Reconcile only after hearing the authoritative full list from this connected host. */
+  receivePending(hostId: string, pending: PendingProjectRequest[]): void {
+    this.database.transaction((db) => {
+      const existing = new Set(db.prepare("SELECT id FROM hub_pending_requests WHERE host_id=?").all(hostId).map(({ id }) => String(id)));
+      const insert = db.prepare("INSERT OR IGNORE INTO hub_pending_requests(id, host_id, project_id, request) VALUES(?,?,?,?)");
+      const time = new Date().toISOString();
+      for (const request of pending) {
+        const { threadId, projectId, membershipId, runtimeId, requestId } = request;
+        const id = fingerprint([hostId, projectId, membershipId, threadId, runtimeId, requestId]);
+        if (!existing.delete(id)) insert.run(id, hostId, projectId, JSON.stringify({ ...request, id, hostId, time }));
+      }
+      const drop = db.prepare("DELETE FROM hub_pending_requests WHERE id=?");
+      for (const id of existing) drop.run(id);
+    });
+  }
+
+  waitingPending(projectId: string): HubPendingRequest[] {
+    return this.database.use((db) => db.prepare("SELECT request FROM hub_pending_requests WHERE project_id=? AND delivered=0 ORDER BY rowid")
+      .all(projectId).map((row) => JSON.parse(String(row.request)) as HubPendingRequest));
+  }
+
+  isWaitingPending(id: string): boolean {
+    return this.database.use((db) => !!db.prepare("SELECT 1 FROM hub_pending_requests WHERE id=? AND delivered=0").get(id));
+  }
+
+  pendingHeld(id: string): void {
+    this.database.use((db) => db.prepare("UPDATE hub_pending_requests SET delivered=1 WHERE id=? AND delivered=0").run(id));
+  }
+
   waitingProjects(): string[] {
-    return this.database.use((db) => db.prepare("SELECT DISTINCT project_id FROM hub_reports WHERE state='waiting'").all().map((row) => String(row.project_id)));
+    return this.database.use((db) => db.prepare("SELECT project_id FROM hub_reports WHERE state='waiting' UNION SELECT project_id FROM hub_pending_requests WHERE delivered=0").all().map((row) => String(row.project_id)));
   }
 
   waitingReports(projectId: string): HubReport[] {

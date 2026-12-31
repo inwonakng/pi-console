@@ -2083,7 +2083,9 @@ function M.pick_queue()
 							waiting = false
 							if edit_receipt.status == "completed" and edit_receipt.result and edit_receipt.result.queueItemId == item.id then
 								expected_revision = edit_receipt.result.queueItemRevision
-								if valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false end
+								if not valid(buf) then return end
+								if vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false
+								else notify("An earlier version of the queued message is saved. Newer edits are not saved; use :w again.") end
 							end
 						end)
 						if not sent then waiting = false end

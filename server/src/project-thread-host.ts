@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { projectInteraction, type PendingProjectRequest } from "./project-thread-requests.js";
+import { permissionPrompt, type PiDialogRequest } from "./pi-records.js";
 import type { ProjectPost } from "../../pi/extensions/shared/team.mjs";
 import type { ReportPosition } from "./catalog-storage.js";
 import type { OwnedThread } from "./host-owner.js";
@@ -173,6 +175,44 @@ export class ProjectThreadHost {
     const latest = (await this.history(threadId))?.latest;
     this.assertThread(this.catalog.find(threadId), scope);
     return latest ? { reply: reportText(latest) } : {};
+  }
+
+  pendingRequests(): PendingProjectRequest[] {
+    if (!this.timer) return [];
+    return this.catalog.projectThreads().flatMap(({ id: threadId, projectId, membershipId, origin }) => {
+      if (!projectId || origin !== "coordinator" || this.stopping.has(threadId)) return [];
+      return (this.host.lookup(threadId)?.projectInteractions() ?? []).map(({ request, runtimeId }) => ({
+        threadId, projectId, membershipId: membershipId ?? threadId, runtimeId, requestId: request.id, kind: permissionPrompt(request) ? "permission" as const : "question" as const,
+      }));
+    });
+  }
+
+  /** For the hub only: `answer` is what the user answered in a frontend. Never resumes a thread. */
+  async interaction(input: unknown, admission: () => void): Promise<PiDialogRequest | undefined> {
+    const scope = projectInteraction(input), { threadId, runtimeId, requestId, answer } = scope;
+    const current = () => {
+      admission();
+      if (!this.timer || this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread host is paused or the thread is stopping");
+      const record = this.catalog.find(threadId);
+      this.assertThread(record, scope);
+      if (record.origin !== "coordinator") throw new CommandError("thread_unavailable", "Unknown coordinator-started thread");
+      const thread = this.host.lookup(threadId);
+      const request = thread?.projectInteractions().find((item) => item.runtimeId === runtimeId && item.request.id === requestId)?.request;
+      if (!thread || !request) throw new CommandError("interaction_resolved", "The original request is no longer waiting");
+      return { thread, request };
+    };
+    const { thread, request } = current();
+    if (scope.check) return;
+    const admit = () => {
+      if (current().thread !== thread) throw new CommandError("interaction_resolved", "The original thread was replaced");
+    };
+    if (scope.deny !== undefined) {
+      if (!permissionPrompt(request)) throw new CommandError("permission_denied", "Only the user can close this request");
+      await thread.denyProjectInteraction(requestId, runtimeId, scope.deny, admit);
+      return;
+    }
+    if (!answer) return request;
+    await thread.respondToProjectInteraction(requestId, runtimeId, answer, admit);
   }
 
   async stop(input: unknown, admission: () => void): Promise<ProjectThreadStopResult> {

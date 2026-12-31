@@ -568,7 +568,7 @@ reports capabilities, host, service epoch, resolved application path, running
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.configure`, `project.thread.read`, `project.thread.stop`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.configure`, `project.thread.read`, `project.thread.stop`, `project.thread.pending`, `project.thread.interaction`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `thread.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
 owns at most one thread attachment. `command` accepts the existing version-1 thread
@@ -723,6 +723,10 @@ The hub uses these methods on every thread host. All need the `projects` capabil
   in use. It is not stored: the host applies it to an idle thread, opening a stopped one, or refuses it. With `retry` the thread's failed or interrupted
   turn continues, and its report follows. Only for threads with origin `coordinator`, and not for checks. A host without the method answers `unsupported_command`.
 - `project.thread.read` `{threadId,projectId,membershipId}` returns `{reply?}`, the latest reply after the membership's join boundary, cut like a report. If the boundary entry was deleted, no reply is exported. There is no unscoped fallback.
+- `project.thread.pending` `{}` returns `[{threadId,projectId,membershipId,runtimeId,requestId,kind}]`: the dialogs that coordinator-started threads
+  on this host wait on. `kind` is `permission` or `question`. `project.thread.interaction` takes one of these without `kind` and returns the dialog.
+  With `check: true` it only confirms that the dialog still waits, `answer` passes on what the user answered to the hub's coordinator, and
+  `deny` closes a `permission` with the coordinator's reason. Both accept only the current hub and need the `project.thread.pending` capability.
 - `project.thread.stop` `{threadId,projectId,membershipId,force?}` returns `{threadId,status:"stopped",interrupted,warnings}` once the
   process has ended. It needs the `project.thread.stop` capability. Like `thread.kill` it sets `stopReason: "user"` and pauses
   schedules, but it takes no control. Its unfinished requests are closed without a report, except unread check results.
@@ -923,7 +927,7 @@ very large checkout can fail; the asking thread is told.
 ##### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_configure`, `thread_list`,
-`thread_read`, `thread_stop`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
+`thread_read`, `thread_request`, `thread_stop`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
 role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
 The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one
@@ -947,11 +951,12 @@ project thread changes, the hub does the following for each connected host:
 2. Send queued starts and messages, in order for each thread. They wait while the project is archived,
    malformed or not mirrored.
 3. Collect reports, store them, then acknowledge them.
+4. Ask which requests its threads wait on, and store new ones as notices. Those that ended are deleted, delivered or not.
 
 A temporary refusal in step 1 or 2 is also shown in `hostErrors`, logged once, and tried again after 30 seconds. An
 edit of the project or a reconnect tries its copy again at once.
 
-The hub's own threads take steps 2 and 3 in process. Hosts are asked for reports, so one can take 5 seconds to arrive.
+The hub's own threads take steps 2 to 4 in process. Hosts are asked for reports, so one can take 5 seconds to arrive.
 
 A start runs on the named host or, if none is specified, the hub.
 An unknown or disabled host is refused at once, and so is a message to a thread on
@@ -962,7 +967,8 @@ not shown in the summary. A request that a host refuses for good
 becomes an `error` report to the coordinator.
 
 A report starts a turn in the project's coordinator, which is created, unarchived or resumed as needed. It is the same
-custom message, with `details: {id,from:"thread",threadId,name,host,outcome,summary?,text,time}`. Reports of an
+custom message, with `details: {id,from:"thread",threadId,name,host,outcome,summary?,text,time}`. A notice is a hidden `project_pending_request`
+message with `details: {id,from:"pending",threadId,name,host,text,time}`, sent only while the coordinator is idle. Reports of an
 archived project are held and delivered in order once it is unarchived. Reports of a deleted project are never delivered.
 
 There is no delete operation. Removing a project's directory on the hub fails its queued requests, whether or not their hosts are connected, but leaves
@@ -971,7 +977,8 @@ the copies on other hosts, which can be removed by hand.
 The hub's tables are also in `projects.sqlite`. `hub_requests` has a row per request: `queued` (with `sent` once
 it may have reached the host), `accepted`, `started`, `failed`, `cancelled` or `dismissed`. `requester` names the thread a check
 belongs to. At most 256 can be queued, not counting the results of checks. `hub_reports` is `waiting` or `delivered`; the newest 2,000 delivered ones are kept, and at most
-1,000 per project wait, beyond which the oldest are dropped and logged. `hub_threads` keeps each remote host's last known threads for when it is offline.
+1,000 per project wait, beyond which the oldest are dropped and logged. `hub_pending_requests`
+holds the notices of step 4 and whether the coordinator has them; replicas leave it out, since hosts report what still waits. `hub_threads` keeps each remote host's last known threads for when it is offline.
 An older build cannot use the project features of an upgraded `projects.sqlite`; its threads keep working.
 
 Limits: tasks and messages 256 KiB; `project.yaml`, instructions and each memory 64 KiB; the memory index 200 lines and

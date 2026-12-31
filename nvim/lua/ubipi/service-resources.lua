@@ -141,10 +141,14 @@ function M.saver(options, captured, page, settles)
 		if not receipt or receipt.id ~= saver.pending or receipt.status == "accepted" then return end
 		if receipt.status == "completed" and receipt.result and receipt.result.resourceId then
 			version, saver.resource_id = receipt.result.resourceVersion, receipt.result.resourceId
-			if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick
-				and contents() == submitted then vim.bo[buf].modified = false end
 			saver.pending = nil
-			options.notify("Workspace file saved. Later local edits remain unsaved.")
+			local open = vim.api.nvim_buf_is_valid(buf)
+			if open and (vim.api.nvim_buf_get_changedtick(buf) ~= tick or contents() ~= submitted) then
+				options.notify("An earlier version of the workspace file is saved. Newer edits are not saved; use :w again.")
+			else
+				if open then vim.bo[buf].modified = false end
+				options.notify("Workspace file saved.")
+			end
 		elseif receipt.status == "failed" then
 			saver.pending = nil
 		end

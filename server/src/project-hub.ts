@@ -1,16 +1,17 @@
 import type { ProjectPost } from "../../pi/extensions/shared/team.mjs";
+import type { PiDialogRequest } from "./pi-records.js";
 import type { HostSummaries, OwnedThread } from "./host-owner.js";
 import { HostLinks, type KnownHost, type Peer } from "./host-links.js";
-import { HubStore, type HubRequest, type HubReport, type WaitingStart } from "./hub-store.js";
+import { HubStore, type HubRequest, type HubPendingRequest, type HubReport, type WaitingStart } from "./hub-store.js";
 import { validProjectId } from "./project-definition.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import type { Project, ProjectStore } from "./project-store.js";
 import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
-import { CommandError } from "./thread-commands.js";
+import { CommandError, type CommandErrorCode } from "./thread-commands.js";
 import { threadBranches, type ThreadBranch } from "./project-thread-branches.js";
 import type { ProjectThreadHost } from "./project-thread-host.js";
-import { checkTarget, projectMirror, threadCancel, threadConfigure, threadMessage, threadReports, threadStart, threadStopTarget, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStopResult } from "./project-thread-requests.js";
+import { checkTarget, pendingProjectRequests, projectMirror, type PendingProjectRequest, type ProjectRequestResponse, threadCancel, threadConfigure, threadMessage, threadReports, threadStart, threadStopTarget, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStopResult } from "./project-thread-requests.js";
 
 const TICK_MS = 5000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
@@ -18,6 +19,8 @@ const RETRY_MS = 30_000;
 const MAX_THREADS = 5000;
 /** Answers that no retry can change. Everything else a host answers is worth trying again. */
 const FINAL = new Set(["invalid_command", "command_conflict", "unsupported_command", "thread_unavailable", "resource_unavailable", "resource_conflict", "resource_limit"]);
+/** The thread did not take an answer. */
+const REFUSED = new Set(["interaction_resolved", "permission_denied", "stale_runtime", "thread_busy"]);
 const RETRY = new Set(["storage_pressure", "queue_limit", "service_error", "thread_busy", "command_limit"]);
 
 type Host = {
@@ -58,7 +61,7 @@ export type HubProjectFields = {
 };
 /** What one connection has confirmed. Forgotten with it, so a reconnect checks again. */
 type Exchange = {
-  running: boolean; again: boolean; collected?: true;
+  running: boolean; again: boolean; collected?: true; pendingCollected?: true;
   mirrored: Map<string, string>;
   /** Copies the host did not take, by project. Tried again after `retryAt`, or when the project changes. */
   refused: Map<string, { revision: string; error: string; retryAt: number }>;
@@ -89,7 +92,7 @@ export class ProjectHub {
       summaries: (peer, value) => { if (this.updateRows(peer.hostId, value)) this.sync(peer); },
     });
     const hosts = () => this.links.hosts();
-    this.local = { hostId: host.hostId, canStopProjectThread: true, get alias() { return hosts()[0]!.alias; }, request: (method, payload) => this.localRequest(method, payload), fail: (error) => this.reportHost(this.local, error.message) };
+    this.local = { hostId: host.hostId, canStopProjectThread: true, canRouteProjectRequests: true, get alias() { return hosts()[0]!.alias; }, request: (method, payload) => this.localRequest(method, payload), fail: (error) => this.reportHost(this.local, error.message) };
   }
 
   open(): void {
@@ -146,6 +149,10 @@ export class ProjectHub {
     catch { /* Logged by the store and retried on the next tick. */ }
     for (const peer of [this.local, ...this.links.peers()]) this.sync(peer);
     this.deliverReports();
+  }
+
+  pendingHeld(id: string): void {
+    try { this.store.pendingHeld(id); } catch { /* Storage failures are logged; the session can deduplicate a retry. */ }
   }
 
   /** A coordinator can take messages now. */
@@ -419,6 +426,68 @@ export class ProjectHub {
 
   // Exchange with one host.
 
+  async inspectPending(projectId: string, { threadId, requestId }: { threadId: string; requestId?: string }): Promise<unknown> {
+    const target = this.pendingTarget(projectId, threadId);
+    const peer = this.pendingPeer(target);
+    const pending = pendingProjectRequests(await peer.request("project.thread.pending", {}));
+    this.currentThread(projectId, target);
+    return { thread: target.name, host: target.hostAlias, requests: pending
+      .filter((item) => item.projectId === projectId && item.threadId === threadId && item.membershipId === target.membershipId
+        && (!requestId || item.requestId === requestId))
+      .map(({ requestId, kind }) => ({ requestId, kind })) };
+  }
+
+  async preparePending(projectId: string, { threadId, requestId }: { threadId: string; requestId?: string }): Promise<{
+    name: string; host: string; kind: PendingProjectRequest["kind"]; request: PiDialogRequest; deny: (reason: string) => Promise<void>; read: () => Promise<unknown>; respond: (answer: ProjectRequestResponse, admission: () => void) => Promise<void>;
+  }> {
+    if (!requestId) throw new CommandError("invalid_command", "Name the exact request ID");
+    const target = this.pendingTarget(projectId, threadId);
+    const live = pendingProjectRequests(await this.pendingPeer(target).request("project.thread.pending", {}));
+    const item = live.find((item) => item.projectId === projectId && item.threadId === threadId
+      && item.membershipId === target.membershipId && item.requestId === requestId);
+    if (!item) throw new CommandError("interaction_resolved", "The original request is no longer waiting");
+    const { kind, ...scope } = item;
+    const send = async (decision: { answer: ProjectRequestResponse } | { check: true } | { deny: string } | {}, admission?: () => void): Promise<unknown> => {
+      await this.projects.requireActive(projectId);
+      this.currentThread(projectId, target);
+      admission?.();
+      try { return await this.pendingPeer(target).request("project.thread.interaction", { ...scope, ...decision }); }
+      catch (error) {
+        // A remote refusal is certain, unlike a lost connection, but arrives without its class.
+        const code = errorCode(error);
+        throw FINAL.has(code) || REFUSED.has(code) ? new CommandError(code as CommandErrorCode, message(error)) : error;
+      }
+    };
+    const request = await send({}) as PiDialogRequest;
+    if (!request || request.id !== requestId || typeof request.title !== "string") {
+      throw new CommandError("interaction_resolved", "The original request changed");
+    }
+    return { name: target.name, host: target.hostAlias, kind, request, deny: async (reason) => { await send({ deny: reason }); }, read: () => send({ check: true }), respond: async (answer, admission) => { await send({ answer }, admission); } };
+  }
+
+  private pendingTarget(projectId: string, threadId: string): ListedThread {
+    const target = this.thread(projectId, threadId);
+    if (target.origin !== "coordinator" || target.archived) throw new CommandError("thread_unavailable", "Unknown coordinator-started thread");
+    return target;
+  }
+
+  private pendingPeer(target: ListedThread): Peer {
+    if (!this.timer || !this.host.confirmed() || this.stopping.has(target.threadId)) throw new CommandError("thread_busy", "The hub is paused or the thread is stopping");
+    const peer = this.peer(target.hostId);
+    if (!peer) throw new CommandError("resource_unavailable", "The thread's host is disconnected; the user can answer in its own conversation");
+    if (!peer.canRouteProjectRequests) throw new CommandError("unsupported_command", "The thread host does not support request routing");
+    return peer;
+  }
+
+  private async collectPending(peer: Peer, state: Exchange): Promise<void> {
+    if (!peer.canRouteProjectRequests) return;
+    const pending = pendingProjectRequests(await peer.request("project.thread.pending", {}));
+    if (!this.timer || !this.host.confirmed() || this.peer(peer.hostId) !== peer) return;
+    this.store.receivePending(peer.hostId, pending);
+    state.pendingCollected = true;
+    this.deliverReports();
+  }
+
   private peer(hostId: string): Peer | undefined { return hostId === this.host.hostId ? this.local : this.links.peers().find((peer) => peer.hostId === hostId); }
 
   private exchangeFor(hostId: string | undefined): Exchange | undefined {
@@ -436,6 +505,8 @@ export class ProjectHub {
         case "project.thread.configure": return projectThreads.configure(payload, admission);
         case "project.thread.read": return projectThreads.read(payload);
         case "project.thread.stop": return projectThreads.stop(payload, admission);
+        case "project.thread.pending": return projectThreads.pendingRequests();
+        case "project.thread.interaction": return projectThreads.interaction(payload, admission);
         case "project.thread.reports": return projectThreads.reports();
         case "project.thread.reports.ack": admission(); return projectThreads.acknowledge(payload);
         default: throw new Error(`Unknown hub request: ${method}`);
@@ -463,6 +534,7 @@ export class ProjectHub {
         if (peer !== this.local) await this.mirror(peer, state);
         await this.send(peer, state);
         await this.collect(peer, state);
+        await this.collectPending(peer, state);
       } while (state.again && this.timer);
     } catch (error) {
       // The next tick tries again. A lost connection is reported by its link.
@@ -643,19 +715,37 @@ export class ProjectHub {
 
   private async deliver(projectId: string): Promise<void> {
     let reports = this.store.waitingReports(projectId);
+    let pending = this.store.waitingPending(projectId).filter((item) => this.pendingSource(item));
+    if (!reports.length && !pending.length) return; // A notice can wait for its host to reconnect.
     const record = this.catalog.coordinator(projectId);
     let thread = record && this.host.lookup(record.id);
     if (!thread) {
       const held = record && await this.heldReports(record);
       for (const { id } of reports) if (held?.has(id)) this.held(id);
       reports = reports.filter(({ id }) => !held?.has(id));
+      for (const { id } of pending) if (held?.has(id)) this.pendingHeld(id);
+      pending = pending.filter(({ id }) => !held?.has(id));
       const launch = this.launches.get(projectId) ?? { count: 0, retryAt: 0 };
-      if (!reports.length || Date.now() < launch.retryAt) return;
+      if ((!reports.length && !pending.length) || Date.now() < launch.retryAt) return;
       this.launches.set(projectId, { count: launch.count + 1, retryAt: Date.now() + Math.min(MAX_BACKOFF_MS, TICK_MS * 2 ** Math.min(launch.count, 10)) });
       thread = this.host.lookup((await this.host.openCoordinator(projectId)).threadId);
     }
     if (!thread?.ready) return; // It calls wake() when ready.
+    for (const item of pending) {
+      const source = this.pendingSource(item);
+      if (!source || !this.store.isWaitingPending(item.id)) continue;
+      const { id, threadId, requestId, kind, time } = item, { name, hostAlias: host } = source;
+      const text = `Thread ${JSON.stringify(name)} (${threadId}) on ${JSON.stringify(host)} is waiting for ${kind === "permission" ? "a permission decision" : "an answer"} (request ${requestId}). This notice is not a report or a user decision. Use thread_request to inspect the request. If it is no longer waiting, do nothing.`;
+      if (await thread.deliverProjectMessage({ id, from: "pending", threadId, name, host, text, time })) this.pendingHeld(id);
+    }
     for (const report of reports) if (await thread.deliverProjectMessage(this.post(report))) this.held(report.id);
+  }
+
+  private pendingSource(item: HubPendingRequest): ListedThread | undefined {
+    const peer = this.peer(item.hostId);
+    if (!peer || !this.exchanges.get(peer)?.pendingCollected || this.stopping.has(item.threadId)) return;
+    return this.memberships(item.projectId).find((thread) => thread.threadId === item.threadId && thread.hostId === item.hostId
+      && thread.membershipId === item.membershipId && thread.origin === "coordinator" && !thread.archived);
   }
 
   private async heldReports({ id }: CatalogThread): Promise<Set<string> | undefined> {

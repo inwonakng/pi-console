@@ -174,6 +174,7 @@ start:
 | `thread_configure` | Change the model or thinking level of a thread it started, retry its failed turn, or both |
 | `thread_list` | Threads with host, status and branch |
 | `thread_read` | A thread's reports and latest reply |
+| `thread_request` | Inspect a request that a thread waits on, deny a permission prompt, or put the request to the user |
 | `thread_stop` | Stop a thread that the coordinator started, also while it works if forced |
 | `thread_cancel` | Cancel a start that no host has accepted yet, or dismiss a failed one |
 | `project_memory` | Read, write or delete one memory |
@@ -246,9 +247,44 @@ and subagents cannot propose changes. A remote thread needs a reachable, compati
 the requesting conversation still owns the dialog. The hub validates and saves against the
 reviewed revision. Rejected, invalid and stale proposals do not change the files.
 
+The diff shows characters that are invisible, reorder text or look like a plain space as
+`<U+code>`, for example `<U+202E>`. This includes joiners in Persian or Indic text, but not
+standard emoji. The file is saved with the characters themselves.
+
 Agent `write`, `edit` and sandboxed Bash cannot write either file directly. User editing is
 unchanged. Unrestricted Bash (full mode, approved unsandboxed Bash or paired-host Bash) and
 external tools or code running outside the sandbox are outside the file guard.
+
+## Waiting requests
+
+When a thread that the coordinator started waits on a permission prompt, a question or another
+dialog, the coordinator gets a notice with the thread, its host and the request ID. This does not
+depend on notification settings. A notice is not a report and leaves out the text of the request. It
+comes within seconds, or once the coordinator is idle and the host connected. Requests that end before
+that send none.
+
+`thread_request` then works on exactly that request:
+
+- **`inspect`** lists what the thread waits on, or shows one request. Previews of file edits are
+  left out, because they can show the user more than the thread may read.
+- **`deny`** refuses a permission prompt. The thread is told that the coordinator decided, not the
+  user, with the reason and what to do instead.
+- **`escalate`** shows the request to the user in the coordinator conversation. What the user chooses
+  there goes to the thread. Closing the dialog there leaves the request waiting.
+
+| Request | Coordinator | User, in either conversation |
+|---|---|---|
+| Permission prompt, project proposal | Deny | Allow or deny |
+| Question, commit, integration, discard, project trust | Escalate only | Answer |
+
+The coordinator cannot answer questions. The `question` tool reports every answer as the user's, and
+the same tool asks whether to commit sensitive files. Nor can it close one, which would be
+reported as the user cancelling.
+
+The first answer counts. A later one, or one for a request that ended, is refused and never stored for
+later. The thread's host checks the project, thread, running process and request ID again before it
+passes an answer on. Escalation leaves out "Review / modify", which works only in the thread. If the
+host is offline or its version lacks this, the user answers in the thread.
 
 ## Reports and memory
 
