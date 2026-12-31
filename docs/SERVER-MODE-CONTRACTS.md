@@ -13,9 +13,10 @@ Neovim reconnect acquires session control only if unclaimed and never takes over
 
 The `bash` tool's optional `host` selects an exact alias in the source service's
 registry. The bundled extension uses private, runtime-bound prepare/run messages on Pi's
-extension UI pipe; these are never projected as frontend interactions. The source checks
-live full mode before requesting a connection, again after preparation, and before sending
-the command. Workers, checks, coordinators, and standalone Pi receive no broker authority.
+extension UI pipe; these are never projected as frontend interactions. The extension
+asks for permission for the host before preparing a connection, except in full mode, where none
+is needed. The source refuses readonly mode before requesting a connection, again after
+preparation, and before sending the command; it does not see the approval itself. Workers, checks, coordinators, and standalone Pi receive no broker authority.
 
 The dedicated `/v1/peer/bash` WebSocket is outside the generic service stream and browser
 relay. It accepts only an enabled, pinned mTLS peer.

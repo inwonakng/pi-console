@@ -19,7 +19,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessGeneration, accessRevision, allowsWorkspaceWrites, effectiveSubagentMode, getAccessMode, onAccessChanged } from "./shared/access-state";
-import { canonicalPath, pathInside, validatePermissionScope, getSessionGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasAutomatic, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
+import { canonicalPath, pathInside, validatePermissionScope, getSavedGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasAutomatic, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
 import { readExtensionSettings, type SubagentModelSetting } from "./shared/read-extension-settings.mjs";
 import { saveSessionSetting } from "./shared/session-settings";
 import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
@@ -2742,7 +2742,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             wait.authorization = await requestPermission({ ...ctx, cwd: request.cwd,
               signal: AbortSignal.any([runtimeCancellation.signal, wait.cancellation.signal, ...(signal ? [signal] : [])]) },
               request.permission, request.tool, wait.userPreview, () => saveSessionSetting(pi, "access", {
-                mode: getAccessMode(), permissions: getSessionGrants().filter((grant) => grant.kind !== "unsandboxed" && grant.kind !== "unix-socket"),
+                mode: getAccessMode(), permissions: getSavedGrants(),
               }), request.remember, { authorityCwd, modelPreview: request.preview, onPrompt: automatic ? waitForUser : undefined, provenance: {
                 subagentId: run.id, parentId: run.parentId, assignmentId: request.assignmentId, requestId: request.id,
                 runtimeId: request.runtimeId, parentRuntimeId, workspaceId: request.workspaceId, directory: request.cwd,

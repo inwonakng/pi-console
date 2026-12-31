@@ -12,6 +12,8 @@ import {
 } from "./shared/notifications";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
+import { REMOTE_BASH_REQUEST } from "./shared/remote-bash-wire.mjs";
+import { SUBAGENT_REQUEST } from "./shared/team.mjs";
 import { getPendingWorkspaceId } from "./shared/workspace";
 
 const NOTIFICATIONS_SETTING = "notifications";
@@ -77,8 +79,8 @@ export default function notificationsExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("ui_prompt_start", (event, ctx) => {
-		// The parent thread's subagent channel uses input dialogs as private transport.
-		if (promptDisablesNotification(event.title) || event.title?.startsWith("ubipi-subagent:")) return;
+		// The subagent and remote Bash channels use input dialogs as private transport.
+		if (promptDisablesNotification(event.title) || event.title?.startsWith(SUBAGENT_REQUEST) || event.title?.startsWith(REMOTE_BASH_REQUEST)) return;
 		const notified = notifyNeedsInput(ctx, undefined, !questionNotification?.notified);
 		if (questionNotification && notified) questionNotification.notified = true;
 	});

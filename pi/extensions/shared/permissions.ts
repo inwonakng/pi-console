@@ -14,7 +14,8 @@ import { reviewPermission } from "./auto-permission";
 import { projectMemory } from "./project-memory";
 
 export type Permission = {
-  kind: "read" | "write" | "network" | "tool" | "unix-socket";
+  // For "remote", scope is the alias of the paired host that runs the command.
+  kind: "read" | "write" | "network" | "tool" | "unix-socket" | "remote";
   scope: string;
   // An edit or write of a file that can make Git run commands. Only a grant for exactly this covers it.
   git?: true;
@@ -255,6 +256,15 @@ export function getSessionGrants(): Permission[] {
   return sessionGrants.map((grant) => ({ ...grant }));
 }
 
+/** Unsandboxed, Unix-socket and remote grants last only as long as this process. */
+export function getSavedGrants(): Permission[] {
+  return getSessionGrants().filter(({ kind }) => savesGrant(kind));
+}
+
+function savesGrant(kind: Permission["kind"]): boolean {
+  return kind !== "unsandboxed" && kind !== "unix-socket" && kind !== "remote";
+}
+
 export function getGrantedScopes(kind: "read" | "write" | "network" | "unix-socket"): string[] {
   if (getAccessMode() === "readonly") return [];
   return sessionGrants.filter((grant) => grant.kind === kind || (kind === "read" && grant.kind === "write"))
@@ -276,7 +286,7 @@ export function restorePermissionGrants(values: unknown, reason: "mode" | "runti
     } else if (kind === "network" || kind === "tool") {
       sessionGrants.push({ kind, scope });
     }
-    // Unsandboxed and Unix-socket grants live only in this process/session.
+    // Unsandboxed, Unix-socket and remote grants live only in this process/session.
     // Never restore them from session history, including after a branch change.
   }
 }
@@ -320,6 +330,7 @@ function permissionSummary(permission: Permission): string {
       : `Allow network access to ${permission.scope}?`;
     case "tool": return `Allow running ${permission.scope}?`;
     case "unix-socket": return `Allow Unix-socket binding and connections at ${permission.scope}? Directory approval includes descendants and can expose local services. Filesystem and outbound-network restrictions remain in place.`;
+    case "remote": return `Run this command on ${permission.scope}? It runs there without a sandbox, with the full access of the user running ubipi on that host. Allow once, or allow any command on ${permission.scope} for this thread. Thread grants expire on thread/branch replacement or process exit.`;
     case "unsandboxed": return `Run this command outside the sandbox in ${permission.cwd}? Approval grants unrestricted host filesystem, environment, and network access, including child processes and future script modifications. Allow once, or remember this exact command/CWD, any command from this CWD, or any command from any CWD for this thread. CWD limits which executions qualify, not what they can access. Normally sandboxed commands remain sandboxed. Thread grants expire on thread/branch replacement or process exit.`;
   }
 }
@@ -336,6 +347,7 @@ function reviewAccess(permission: Permission): string {
       : `Network access to ${permission.scope}.`;
     case "tool": return `Run ${permission.scope}, which runs outside the command sandbox.`;
     case "unix-socket": return `Unix-socket access at ${permission.scope}, which can expose local services.`;
+    case "remote": return `UNSANDBOXED ON ANOTHER MACHINE: run this command on the paired host ${permission.scope} with no sandbox, with the full filesystem, environment and network access of the user running ubipi there.`;
     case "unsandboxed": return "UNSANDBOXED: run this command with no sandbox, with the user's full filesystem, environment and network access.";
   }
 }
@@ -363,6 +375,7 @@ export function requestPermission(
     ? "outbound network access to any host" : permission.scope;
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, state.lifetime.signal]) : state.lifetime.signal;
   const authorityCwd = options?.authorityCwd ?? ctx.cwd;
+  const directory = permission.kind === "remote" ? `Home directory on ${permission.scope}` : ctx.cwd;
   const modelPreview = options?.modelPreview ?? { text: `${tool}: ${permission.kind} ${permission.scope}`, filetype: "text" };
   const run = async () => {
     const assertCurrent = () => {
@@ -412,14 +425,14 @@ export function requestPermission(
     if (!question && !schedule && getAccessMode() === "auto") {
       try {
         const review = await reviewPermission(ctx, {
-          access: reviewAccess(permission), tool, action: modelPreview.text, directory: ctx.cwd, fromSubagent: !!options?.provenance?.subagentId,
+          access: reviewAccess(permission), tool, action: modelPreview.text, directory, fromSubagent: !!options?.provenance?.subagentId,
         }, signal);
         assertCurrent();
         // One request only: a classifier decision never becomes a session grant.
         if (review.decision === "allow") return { ...authorization(true), automatic: true };
         if (review.decision === "deny") {
           recordPermission(ctx, {
-            tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory: ctx.cwd,
+            tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory,
             preview: modelPreview.text, previewFiletype: modelPreview.filetype, previewAudience: "model",
             options: [], provenance: options?.provenance,
           })("denied", "Denied by auto mode", review.reason);
@@ -440,7 +453,7 @@ export function requestPermission(
     const contents = typeof userPreview === "function" ? userPreview() : userPreview;
     const title = JSON.stringify({
       kind: "ubipi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
-      request: reviewNote ? `[${reviewNote}] ${summary}` : summary, directory: ctx.cwd,
+      request: reviewNote ? `[${reviewNote}] ${summary}` : summary, directory,
       path: permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket"
         ? permission.scope : undefined,
       preview_filetype: contents.filetype, preview: contents.text, provenance: options?.provenance,
@@ -448,7 +461,8 @@ export function requestPermission(
     notifyToolApproval(ctx);
     const sessionChoice = permission.kind === "unsandboxed"
       ? "Allow this command outside the sandbox for this thread"
-      : permission.kind === "network" ? "Allow network for this thread" : "Allow for thread";
+      : permission.kind === "network" ? "Allow network for this thread"
+      : permission.kind === "remote" ? `Allow any command on ${permission.scope} for this thread` : "Allow for thread";
     const sessionChoices = new Map<string, Permission>([[sessionChoice, { ...permission }]]);
     if (permission.kind === "unsandboxed") {
       sessionChoices.set("Allow any command outside the sandbox from this working directory for this thread",
@@ -458,7 +472,7 @@ export function requestPermission(
     }
     const choices = schedule ? ["Approve for schedule", "Deny"] : remember ? ["Allow once", ...sessionChoices.keys(), "Deny"] : ["Allow once", "Deny"];
     const finish = recordPermission(ctx, {
-      tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory: ctx.cwd,
+      tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory,
       preview: modelPreview.text, previewFiletype: modelPreview.filetype, previewAudience: "model",
       options: choices, provenance: options?.provenance,
     });
@@ -483,7 +497,7 @@ export function requestPermission(
       if (grant) {
         sessionGrants.push(grant);
         advanceAccessRevision();
-        if (grant.kind !== "unsandboxed" && grant.kind !== "unix-socket") onSessionGrant();
+        if (savesGrant(grant.kind)) onSessionGrant();
       }
       finish("allowed", choice);
       return authorization(choice === "Allow once");

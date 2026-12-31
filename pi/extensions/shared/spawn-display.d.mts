@@ -19,7 +19,7 @@ export type SpawnInteractionRun = {
   /** Permission decision only. The optional action preview is model-safe text, never the private UI diff. */
   permission?: {
     tool: string;
-    kind: "read" | "write" | "network" | "tool" | "unix-socket" | "unsandboxed";
+    kind: "read" | "write" | "network" | "tool" | "unix-socket" | "remote" | "unsandboxed";
     preview?: string;
     decidedBy: "parent" | "user";
   };

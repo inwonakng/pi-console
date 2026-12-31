@@ -3178,8 +3178,8 @@ export class OwnedThread {
               this.commandRuntime(this.runtimeRevision, process);
               this.assertReady(this.runtimeRevision);
               if (this.serviceStopping || this.host?.shutdownStarted || this.aborting || process.interactionRuntime()?.id !== runtimeId
-                || this.conversation.status("ubipi-access-mode") !== "Mode: full") {
-                throw new Error("Remote Bash requires an active thread in full access mode");
+                || !["ask", "edit", "auto", "full"].some(mode => this.conversation.status("ubipi-access-mode") === `Mode: ${mode}`)) {
+                throw new Error("Remote Bash requires an active thread that is not in readonly mode");
               }
             },
           } : undefined,

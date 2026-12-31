@@ -39,7 +39,7 @@ const SYSTEM_PROMPT = [
 	"",
 	"Judge the effect of the whole action, not only the access named. Commands can usually read any file, including credentials, so network access can leak them.",
 	"If the user set a limit, such as not to push yet, it stays in force until the user lifts it.",
-	"Unsandboxed commands have unrestricted access to the machine, and nothing contains a mistake. Allow one only when the user's task needs it and you can tell what the entire command does. If it runs a script or code you cannot see, or you have any doubt, choose ask.",
+	"Unsandboxed commands, including every command on another machine, have unrestricted access to the machine they run on, and nothing contains a mistake. Allow one only when the user's task needs it and you can tell what the entire command does. If it runs a script or code you cannot see, or you have any doubt, choose ask.",
 	"",
 	"Output ONLY a JSON object, without Markdown fences: {\"decision\":\"allow|deny|ask\",\"reason\":\"one short sentence\"}",
 ].join("\n");

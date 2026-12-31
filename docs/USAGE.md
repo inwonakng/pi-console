@@ -585,7 +585,11 @@ Ask Pi to run the command on the host by its exact, case-sensitive alias. For ex
 Omit `host` for the usual local Bash tool. A missing match, offline host, or denied
 request never falls back to local Bash.
 
-Remote Bash requires a service-managed thread in `full` mode and an enabled pairing. Standalone Pi, subagents, checks, and project coordinators cannot use it.
+Remote Bash requires a service-managed thread and an enabled pairing. Standalone Pi, subagents, checks, and project coordinators cannot use it.
+In `ask` and `edit`, each command asks for approval; in `auto`, the classifier reviews it first. You
+can allow one command, or any command on that host for this thread. The thread-wide choice also skips
+the classifier, and ends when the thread's process does. `full` runs without asking, and `readonly`
+blocks remote Bash.
 It runs in the destination service account's home with that account's access. Use only
 foreground commands and leave out local sandbox options and `background`. The timeout
 defaults to 60 seconds (0.01–300 seconds); combined output is capped at 48 KiB or 2,000
@@ -728,8 +732,8 @@ In `auto`, a classifier model answers requests that `edit` would show you:
 - **Ask** opens the normal approval dialog, as does a request that no classifier
   model could answer.
 
-The classifier can allow unsandboxed commands, which have unrestricted host
-access. It sees your messages, the agent's tool calls and the pending request,
+The classifier can allow unsandboxed commands and commands on paired hosts, which
+have unrestricted access to the machine they run on. It sees your messages, the agent's tool calls and the pending request,
 but not tool output or the agent's messages. It does not review commands the
 sandbox already allows, including deletes inside the workspace. It can make
 mistakes; use `edit` when you want to approve each request yourself. Entering an

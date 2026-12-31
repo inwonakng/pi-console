@@ -27,7 +27,7 @@ import {
   admitPermissionSnapshot,
   capturePermissionSnapshot,
   getGrantedScopes,
-  getSessionGrants,
+  getSavedGrants,
   hasPermission,
   pathInside,
   requestPermission,
@@ -204,7 +204,7 @@ function setStatus(ctx: ExtensionContext): void {
 function saveAccessState(pi: ExtensionAPI): void {
   saveSessionSetting(pi, ACCESS_SETTING, {
     mode: getAccessMode(),
-    permissions: getSessionGrants().filter((grant) => grant.kind !== "unsandboxed" && grant.kind !== "unix-socket"),
+    permissions: getSavedGrants(),
   });
 }
 
@@ -387,13 +387,13 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     ...defaultBash,
     label: "bash (sandboxed)",
     executionMode: "sequential",
-    description: `${defaultBash.description} On Linux, sandboxed Bash calls in this thread share isolated localhost, so later calls can reach background servers. Host localhost and other threads remain isolated; outbound access still requires network permission. With background=true, returns an owned job launch receipt instead of command output. Completion notifies the agent automatically; bash_control inspect returns status/output and consumes a finished result. Reads are unrestricted by default. Temporary space and configured write paths are writable without approval; edit and auto modes also allow workspace writes. Request additional writePaths before execution, and narrow readPaths only when read access is configured to be restricted. networkAccess requests outbound access to any host, approved once or for this thread without lifting filesystem restrictions. workspaceWriteAccess requests writing the current directory. unixSocketPaths requests path-scoped Unix-socket binding and connections on macOS while retaining other sandbox restrictions. If granular sandbox permissions cannot support the operation, request unsandboxed for unrestricted access, approved once or for this thread: the exact command/CWD, any command from this CWD, or any command from any CWD. Normally sandboxed commands remain sandboxed. Use timeout for short diagnostic probes or a user-requested execution deadline; omit it otherwise. Execution deadlines start after approvals. When Git SSH fails because of sandbox proxy authentication, request one-time unsandboxed execution of the exact Git command. An explicit host alias selects foreground Bash on a paired service host, available only in eligible service-managed threads in full mode. Omit all local sandbox flags for remote Bash.`,
+    description: `${defaultBash.description} On Linux, sandboxed Bash calls in this thread share isolated localhost, so later calls can reach background servers. Host localhost and other threads remain isolated; outbound access still requires network permission. With background=true, returns an owned job launch receipt instead of command output. Completion notifies the agent automatically; bash_control inspect returns status/output and consumes a finished result. Reads are unrestricted by default. Temporary space and configured write paths are writable without approval; edit and auto modes also allow workspace writes. Request additional writePaths before execution, and narrow readPaths only when read access is configured to be restricted. networkAccess requests outbound access to any host, approved once or for this thread without lifting filesystem restrictions. workspaceWriteAccess requests writing the current directory. unixSocketPaths requests path-scoped Unix-socket binding and connections on macOS while retaining other sandbox restrictions. If granular sandbox permissions cannot support the operation, request unsandboxed for unrestricted access, approved once or for this thread: the exact command/CWD, any command from this CWD, or any command from any CWD. Normally sandboxed commands remain sandboxed. Use timeout for short diagnostic probes or a user-requested execution deadline; omit it otherwise. Execution deadlines start after approvals. When Git SSH fails because of sandbox proxy authentication, request one-time unsandboxed execution of the exact Git command. An explicit host alias selects foreground Bash on a paired service host, available only in eligible service-managed threads; it needs approval except in full mode. Omit all local sandbox flags for remote Bash.`,
     outputSchema: Type.Union([Type.Intersect([defaultBash.outputSchema!, Type.Object({
       sandbox_blocked: Type.Optional(Type.Boolean({ description: "The sandbox detected denied access; output may be partial even when exit_code is zero." })),
     })]), BashJobLaunchSchema]),
     parameters: Type.Object({
       ...defaultBash.parameters.properties,
-      host: Type.Optional(Type.String({ description: "Exact case-sensitive alias of a paired remote host; omit for local Bash. Foreground only, full mode and eligible service-managed threads only. Timeout defaults to 60 seconds (0.01–300 seconds); output is capped at 48 KiB and 2000 lines." })),
+      host: Type.Optional(Type.String({ description: "Exact case-sensitive alias of a paired remote host; omit for local Bash. Commands run there without a sandbox, in the service user's home. Needs approval, once or for this thread and host, except in full mode; blocked in readonly mode. Foreground only, eligible service-managed threads only; accepts no sandbox options. Timeout defaults to 60 seconds (0.01–300 seconds); output is capped at 48 KiB and 2000 lines." })),
       background: Type.Optional(Type.Boolean({ description: "Start an owned background command after approval. Returns a job identity, not an exit code. Use bash_control inspect to read status/output or wait, and stop to terminate it. No stdin or PTY; the job survives turn cancellation and frontend detach until its owner ends." })),
       timeout: Type.Optional(Type.Number({
         description: "Harness-enforced execution deadline in seconds, starting after approvals. Set for diagnostic probes expected to finish quickly or when the user requests a deadline; omit otherwise.",
