@@ -1,6 +1,7 @@
 -- Owner review data only. Owner paths never name frontend files or Git commands.
 local M = {}
 local resources = require("ubipi.service-resources")
+local ui = require("ubipi.ui")
 local sequence = 0
 local selected_ns = vim.api.nvim_create_namespace("UbipiReviewSelected")
 local function scratch_name(title)
@@ -172,9 +173,7 @@ function M.open(options, workspace_id, pinned)
 			if action.pending then vim.b[buf].ubipi_review_command_id, vim.b[buf].ubipi_review_command_epoch = action.pending, captured.epoch end
 		end
 		if operation == "restore" then
-			vim.ui.select({ "Restore baseline", "Cancel" }, { prompt = "Restore " .. path .. " in the workspace? Restores baseline bytes/index, or removes an added file while keeping its index entry. Original bytes remain in the receipt; local drafts stay unchanged." }, function(choice)
-				if choice == "Restore baseline" then send() end
-			end)
+			ui.confirm("Restore " .. path .. " in the workspace? Restores baseline bytes/index, or removes an added file while keeping its index entry. Original bytes remain in the receipt; local drafts stay unchanged.", "Restore baseline", send)
 		else send() end
 	end
 	local function show_file(review, path)

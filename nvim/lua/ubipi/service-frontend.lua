@@ -1756,9 +1756,9 @@ function M.show_host_request()
 			record_command(receipt, envelope)
 			if settle_host(envelope, receipt, captured, "attach") then return end
 		end
-		vim.ui.select({ "Allow a new host request", "Keep protected" }, { prompt = "Existing request may already have created/resumed a thread; review its outcome first." }, function(choice)
-			if choice == "Allow a new host request" and captured.generation == generation then settle_host(envelope) end
-		end)
+		require("ubipi.ui").confirm("Existing request may already have created/resumed a thread; review its outcome first.", "Allow a new host request", function()
+			if captured.generation == generation then settle_host(envelope) end
+		end, "Keep protected")
 	end)
 end
 end
@@ -1819,9 +1819,7 @@ ctx.ui.take_control = function()
 	local captured = stamp()
 	local controller = current_controller()
 	if controller then
-		vim.ui.select({ "Take over", "Cancel" }, { prompt = "Take control from " .. controller.label .. "?" }, function(choice)
-			if choice == "Take over" then acquire_control(true, captured) end
-		end)
+		require("ubipi.ui").confirm("Take control from " .. controller.label .. "?", "Take over", function() acquire_control(true, captured) end)
 	else acquire_control(false, captured) end
 end
 M.take_control = ctx.ui.take_control
@@ -2311,8 +2309,7 @@ end
 function M.restart()
 	if not thread_id then notify("Connection ready; no thread process exists yet."); return end
 	local captured, label = stamp(), "Restart thread process"
-	vim.ui.select({ label, "Cancel" }, { prompt = label .. " using the running server build? Active work is interrupted; history/workspaces and recovery text remain." }, function(choice)
-		if choice ~= label then return end
+	require("ubipi.ui").confirm(label .. " using the running server build? Active work is interrupted; history/workspaces and recovery text remain.", label, function()
 		command("thread.restart", { confirmed = true }, function(ok, result)
 			if not ok or (result.status ~= "accepted" and result.status ~= "completed") then return end
 			captured.restart_revision = captured.revision
@@ -2341,12 +2338,12 @@ local function kill_thread(confirmed, on_stopped)
 	if kill_pending then notify("Stop already pending; no duplicate request sent."); return end
 	if not can_kill_thread() then notify("Stop requires control of a started, live thread (:UbipiControl). Use Detach for a new frontend."); return end
 	if not on_stopped and not can_close_frontend() then return end
-	local captured, label = stamp(), "Stop thread"
+	local captured = stamp()
 	kill_pending = captured
 	captured.status = "confirming"
-	local function stop(choice)
+	local function stop(accepted)
 		if kill_pending ~= captured then return end
-		if choice ~= label or not current(captured) or not can_kill_thread() or not on_stopped and not can_close_frontend() then
+		if not accepted or not current(captured) or not can_kill_thread() or not on_stopped and not can_close_frontend() then
 			kill_pending = nil
 			render()
 			return
@@ -2375,8 +2372,8 @@ local function kill_thread(confirmed, on_stopped)
 		if sent then notify("Stopping thread...")
 		else kill_pending = nil; render() end
 	end
-	if confirmed then stop(label)
-	else vim.ui.select({ label, "Cancel" }, { prompt = "Stop thread and close its controller?" }, stop) end
+	if confirmed then stop(true)
+	else require("ubipi.ui").confirm("Stop thread and close its controller?", "Stop thread", function() stop(true) end, nil, function() stop(false) end) end
 end
 function M.controls_thread(entry)
 	return control_current() and hello and hello.hostId == entry.host_id and hello.serviceEpoch == entry.service_epoch
@@ -2827,11 +2824,6 @@ function M.toggle_side()
 		M.side_prompt()
 	end
 end
-function side_actions.confirm(prompt, choice, done)
-	vim.ui.select({ choice, "Cancel" }, { prompt = prompt, ubipi_select_layout = "compact" }, function(selected)
-		if selected == choice then done() end
-	end)
-end
 function side_actions.move(id)
 	if side_actions.pending or side_prompt_pending or side_after_draft then notify("Wait for the pending side action to finish."); return end
 	local side, captured = status_data("ubipi-side"), stamp()
@@ -2862,7 +2854,7 @@ function side_actions.move(id)
 		if valid(side_input_buf) and side_context and current(side_context) then save_side_draft(send) else send() end
 	end
 	if side.running then
-		side_actions.confirm("Abort this side chat and " .. (id and "switch chats?" or "start a new chat?"), "Abort and move", function() move(true) end)
+		require("ubipi.ui").confirm("Abort this side chat and " .. (id and "switch chats?" or "start a new chat?"), "Abort and move", function() move(true) end)
 	else move(false) end
 end
 function M.new_side() if side_allowed() then side_actions.move() end end
@@ -2875,7 +2867,7 @@ function M.pick_side()
 		select = side_actions.move,
 		delete = function(chat)
 			if chat.running then notify("Abort the side chat before deleting it."); return end
-			side_actions.confirm("Delete side chat '" .. chat.title .. "' and its saved history?", "Delete side chat", function()
+			require("ubipi.ui").confirm("Delete side chat '" .. chat.title .. "' and its saved history?", "Delete side chat", function()
 				if not current(captured) then return end
 				command("side.delete", { id = chat.id }, nil, captured, function(receipt)
 					if receipt.status == "completed" and current(captured) then
@@ -3232,19 +3224,17 @@ function M.restart_frontend()
 				local name = vim.api.nvim_buf_get_name(buf)
 				if name == "" then name = "[No Name] (" .. buf .. ")" end
 				local tick = vim.api.nvim_buf_get_changedtick(buf)
-				vim.ui.select({ "Discard", "Cancel" }, { prompt = "Discard unsaved changes to " .. name .. " and restart frontend?" }, function(choice)
-					if choice == "Discard" then
-						-- Do not change buffers until all confirmations succeed.
-						discarded[buf] = tick
-						proceed()
-					else
-						restart_confirming = false
-						if valid(buf) then
-							local win = buffer.find_window(buf)
-							if win then vim.api.nvim_set_current_win(win) else
-								vim.cmd("botright split")
-								vim.api.nvim_win_set_buf(0, buf)
-							end
+				require("ubipi.ui").confirm("Discard unsaved changes to " .. name .. " and restart frontend?", "Discard", function()
+					-- Do not change buffers until all confirmations succeed.
+					discarded[buf] = tick
+					proceed()
+				end, nil, function()
+					restart_confirming = false
+					if valid(buf) then
+						local win = buffer.find_window(buf)
+						if win then vim.api.nvim_set_current_win(win) else
+							vim.cmd("botright split")
+							vim.api.nvim_win_set_buf(0, buf)
 						end
 					end
 				end)

@@ -2,6 +2,7 @@ local store = require("ubipi.frontend-store")
 local directories = require("ubipi.directory-history")
 local transport = require("ubipi.service-connection")
 local mux = require("ubipi.mux")
+local ui = require("ubipi.ui")
 local M = {}
 local hosts, started, timer = {}, false, nil
 local reminder_checked = {}
@@ -171,14 +172,13 @@ function M.update_all()
 		elseif event.type == "error" then report(event.message, vim.log.levels.ERROR)
 		elseif event.type == "confirm" then
 			local answered = false
-			local function answer(choice)
+			local function answer(confirmed)
 				if answered or update_job ~= job then return end
 				answered = true
-				vim.fn.chansend(job, choice == "Update and restart" and "yes\n" or "no\n")
+				vim.fn.chansend(job, confirmed and "yes\n" or "no\n")
 			end
-			vim.ui.select({ "Update and restart", "Cancel" }, {
-				prompt = event.prompt .. "\n" .. event.warning, ubipi_on_failure = answer,
-			}, answer)
+			ui.confirm(event.prompt .. "\n" .. event.warning, "Update and restart",
+				function() answer(true) end, nil, function() answer(false) end)
 		elseif event.type == "updated" then commit = event.commit end
 	end, function(err)
 		report(err, vim.log.levels.ERROR)
@@ -726,15 +726,14 @@ function M.saved_operations()
 				end)
 				require("ubipi.logs").notify(item.envelope.operation .. ": " .. outcome_label(receipt), vim.log.levels.INFO, { title = "Saved-thread outcome" })
 				if receipt.status == "unknown" or receipt.status == "uncertain" then
-					vim.ui.select({ "Allow a new saved-thread request", "Keep protected" }, { prompt = "Original work may have partially or fully run. Inspect the thread/workspace state on that host first." }, function(choice)
-						if choice ~= "Allow a new saved-thread request" then return end
+					ui.confirm("Original work may have partially or fully run. Inspect the thread/workspace state on that host first.", "Allow a new saved-thread request", function()
 						local saved, err = store.update("saved-requests", vim.empty_dict(), function(records)
 							local entry = records[item.host_id .. "/" .. item.envelope.id]
 							if entry then entry.reviewed = true end
 							return true
 						end)
 						if not saved then notify(err) end
-					end)
+					end, "Keep protected")
 				end
 			else notify(receipt.message or "Status unavailable") end
 		end)
@@ -794,8 +793,7 @@ local function saved_actions(host, rows, operation, archived, done)
 				end
 			end
 		end
-		vim.ui.select({ verb, "Cancel" }, { prompt = table.concat(lines, "\n") }, function(choice)
-			if choice ~= verb then if done then done() end; return end
+		ui.confirm(table.concat(lines, "\n"), verb, function()
 			local ready = {}
 			for _, item in ipairs(allowed) do
 				if pending_deletions[pending_key(item.row)] then failed(item.row, "Deletion already pending")
@@ -831,7 +829,7 @@ local function saved_actions(host, rows, operation, archived, done)
 			end
 			send(1)
 			if background and done then done() end
-		end)
+		end, nil, done)
 	end
 	local function preview(index)
 		if not rows[index] then confirm(); return end
@@ -940,9 +938,7 @@ function M.history_picker(identity, opts)
 					for _, row in ipairs(chosen) do
 						table.insert(lines, host_label(owners[row].host) .. " | " .. thread_title(row) .. (row.cwd and (" | " .. row.cwd) or ""))
 					end
-					vim.ui.select({ "Resume", "Cancel" }, { prompt = table.concat(lines, "\n") }, function(choice)
-						if choice == "Resume" then open() end
-					end)
+					ui.confirm(table.concat(lines, "\n"), "Resume", open)
 					return
 				end
 				local select_opts = vim.tbl_extend("force", preview_opts, {
@@ -1039,11 +1035,11 @@ function M.maybe_prompt_archive(identity)
 		end)
 		if not saved then notify("Could not save archive reminder: " .. tostring(err)); return end
 		if not should_prompt then return end
-		vim.ui.select({ "Review threads", "Not now" }, { prompt = "Review " .. count .. " threads on " .. host_label(host) .. " inactive for over " .. days .. " days for archiving?" }, function(choice)
-			if choice == "Review threads" and host.connected and host.connection == connection and host.hello.serviceEpoch == epoch then
+		ui.confirm("Review " .. count .. " threads on " .. host_label(host) .. " inactive for over " .. days .. " days for archiving?", "Review threads", function()
+			if host.connected and host.connection == connection and host.hello.serviceEpoch == epoch then
 				M.history_picker(identity, { thread_ids = stale, select_all = true })
 			end
-		end)
+		end, "Not now")
 	end, true) -- Background archive reminder.
 end
 local function with_connected_host(host, callback)
@@ -1154,8 +1150,7 @@ function M.manage(entry, action, argument)
 	if action == "toggle_notifications" then return M.toggle_notifications(entry.host_id, entry.thread_id) end
 	if not entry.thread_id then
 		if action ~= "kill" or not entry.frontend_pane then return nil, "Frontend has no thread yet" end
-		vim.ui.select({ "Close frontend", "Cancel" }, { prompt = "Close this unstarted frontend? Local drafts are preserved." }, function(choice)
-			if choice ~= "Close frontend" then return end
+		ui.confirm("Close this unstarted frontend? Local drafts are preserved.", "Close frontend", function()
 			local closed, err = mux.close_frontend(entry)
 			if not closed then notify(err) end
 		end)
@@ -1222,9 +1217,7 @@ function M.manage(entry, action, argument)
 			prompt = 'Thread "' .. entry.title .. '" on ' .. host.alias .. ' is controlled by '
 				.. entry.controller.label .. '. Stop it and close that controller? Active work will be interrupted; history is preserved.'
 		end
-		vim.ui.select({ "Stop thread", "Cancel" }, { prompt = prompt }, function(choice)
-			if choice == "Stop thread" then send() end
-		end)
+		ui.confirm(prompt, "Stop thread", send)
 	else send() end
 	return true
 end
@@ -1269,8 +1262,7 @@ local function pair_browser(host)
 			if not name or vim.trim(name) == "" then return end
 			name = vim.trim(name)
 			local approve = "Approve owner access"
-			vim.ui.select({ approve, "Cancel" }, { prompt = "Pair " .. name .. " with " .. host_label(host) .. " at " .. result.origin .. "?\nVerify the address in the browser. This grants owner access on " .. host.alias .. "." }, function(choice)
-				if choice ~= approve then return end
+			ui.confirm("Pair " .. name .. " with " .. host_label(host) .. " at " .. result.origin .. "?\nVerify the address in the browser. This grants owner access on " .. host.alias .. ".", approve, function()
 				browser_request(host, "browser.pair.approve", { approvalId = result.approvalId, name = name, origin = result.origin, confirmed = true }, function()
 					tell("Approved. Return to the browser to finish pairing.")
 				end)
@@ -1285,8 +1277,7 @@ local function browser_devices(host)
 		vim.ui.select(devices, { prompt = "Paired browsers: select a device to revoke", format_item = label }, function(device)
 			if not device then return end
 			local revoke = "Revoke browser access"
-			vim.ui.select({ revoke, "Cancel" }, { prompt = "Revoke " .. label(device) .. "? It will disconnect and stop receiving notifications." }, function(choice)
-				if choice ~= revoke then return end
+			ui.confirm("Revoke " .. label(device) .. "? It will disconnect and stop receiving notifications.", revoke, function()
 				browser_request(host, "browser.devices.revoke", { id = device.id, confirmed = true }, function() tell("Browser access revoked.") end)
 			end)
 		end)
@@ -1379,8 +1370,8 @@ local function poll_restart(host, pending)
 				host.restart = nil
 				notify(restart_message(host, receipt))
 				if receipt.error and receipt.error.code == "thread_busy" and not pending.force then
-					vim.ui.select({ "Force restart server", "Cancel" }, { prompt = host.alias .. ": interrupt owned work? History/workspaces kept; threads stay stopped." }, function(choice)
-						if choice == "Force restart server" then restart_server(host, true) end
+					ui.confirm(host.alias .. ": interrupt owned work? History/workspaces kept; threads stay stopped.", "Force restart server", function()
+						restart_server(host, true)
 					end)
 				end
 			elseif receipt.status == "completed" then
@@ -1398,9 +1389,8 @@ restart_server = function(host, force)
 	if host.restart then notify("A restart is pending. Use Last server restart."); return end
 	local identity, epoch, connection = host.host_id, host.hello.serviceEpoch, host.connection
 	local label = force and "Force restart server" or "Restart server"
-	vim.ui.select({ label, "Cancel" }, { prompt = label .. " on " .. host_label(host) .. "? "
-		.. (force and "Interrupts owned work." or "The server must be idle.") }, function(choice)
-		if choice ~= label then return end
+	ui.confirm(label .. " on " .. host_label(host) .. "? "
+		.. (force and "Interrupts owned work." or "The server must be idle."), label, function()
 		if host.host_id ~= identity or host.connection ~= connection or host.hello.serviceEpoch ~= epoch then notify("Host connection changed; select restart again"); return end
 		local pending = { id = uid(), epoch = epoch, force = force == true, deadline = vim.uv.hrtime() / 1e6 + 120000 }
 		host.restart = pending

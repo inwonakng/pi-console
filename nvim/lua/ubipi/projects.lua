@@ -3,6 +3,7 @@
 local hosts = require("ubipi.service-hosts")
 local drafts = require("ubipi.service-drafts")
 local editor = require("ubipi.config-editor")
+local ui = require("ubipi.ui")
 local M = {}
 
 local function notify(message, level)
@@ -79,9 +80,8 @@ function M.archive(id)
 	if not project then return end
 	local archived = not project.archived
 	local label = archived and "Archive project" or "Unarchive project"
-	vim.ui.select({ label, "Cancel" }, { prompt = label .. " " .. M.label(project) .. "?"
-		.. (archived and " Its threads keep running and its reports wait. <leader>pu brings it back." or "") }, function(choice)
-		if choice ~= label then return end
+	ui.confirm(label .. " " .. M.label(project) .. "?"
+		.. (archived and " Its threads keep running and its reports wait. <leader>pu brings it back." or ""), label, function()
 		read(id, function(current)
 			edit({ action = "archive", projectId = id, expectedRevision = current.revision, archived = archived })
 		end)
@@ -316,13 +316,12 @@ end
 
 function M.cancel_start(id, start)
 	local label = start.error and "Dismiss failed start" or "Cancel start"
-	vim.ui.select({ label, "Keep" }, { prompt = clean(start.error and "Dismiss " .. start.name .. "? It failed on " .. start.hostAlias .. ": " .. start.error
-		or "Cancel " .. start.name .. ", which is waiting " .. M.waits_for(hosts.project(id), start) .. "?") }, function(choice)
-		if choice ~= label then return end
+	ui.confirm(clean(start.error and "Dismiss " .. start.name .. "? It failed on " .. start.hostAlias .. ": " .. start.error
+		or "Cancel " .. start.name .. ", which is waiting " .. M.waits_for(hosts.project(id), start) .. "?"), label, function()
 		hosts.hub_request("project.thread.cancel", { projectId = id, threadId = start.threadId }, function(ok, result)
 			if not ok then notify(result.message) end
 		end)
-	end)
+	end, "Keep")
 end
 
 -- Problems the hub reports for a project, one line each.

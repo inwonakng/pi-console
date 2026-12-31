@@ -1,17 +1,8 @@
 local M = {}
 local editor = require("ubipi.config-editor")
+local ui = require("ubipi.ui")
 local hosts_buf, marks
 local host_ns = vim.api.nvim_create_namespace("ubipi-host-labels")
-
-function M.choose(prompt, choices, done)
-	vim.ui.select(choices, { prompt = prompt, ubipi_select_layout = "compact" }, function(choice)
-		if choice then done(choice) end
-	end)
-end
-
-function M.confirm(action, warning, done, back)
-	M.choose(warning, { back or "Cancel", action }, function(choice) if choice == action then done() end end)
-end
 
 function M.input(label, default, done)
 	vim.ui.input({ prompt = label .. ": ", default = default }, function(value)
@@ -72,12 +63,13 @@ function M.merge_actions(row, request, merge, changed, failed)
 			local label = labels[action]
 			row(label, function()
 				local method = "hub.merge." .. action
-				M.confirm(label, action == "recover" and "Restore the previous network on this machine? Hosts already in the merged network may need to pair again."
-					or (label .. "?") .. (merge.warning and ("\n" .. merge.warning) or ""), function()
+				local warning = action == "recover" and "Restore the previous network on this machine? Hosts already in the merged network may need to pair again."
+					or (label .. "?") .. (merge.warning and ("\n" .. merge.warning) or "")
+				ui.confirm(warning, label, function()
 					request(method, { id = merge.id }, function(ok, result)
 						if not ok then return failed(result.message) end
 						if action == "recover" and result.warning then
-							M.confirm(label, result.warning, function()
+							ui.confirm(result.warning, label, function()
 								request(method, { id = merge.id, confirmed = true }, function(saved, reply)
 									if saved then changed(reply) else failed(reply.message) end
 								end)
@@ -172,7 +164,7 @@ function M.change_host(api, status, member, action)
 			api.refresh()
 		end)
 	end
-	if change[2] then M.confirm(action, change[2], send) else send() end
+	if change[2] then ui.confirm(change[2], action, send) else send() end
 end
 
 -- The service renders members in registry order, then waiting hosts. Extmarks
@@ -269,7 +261,7 @@ end
 function M.actions(api)
 	local function write_action(action, method, payload, warning)
 		if has_draft() then return warn("Save or discard your network edits first") end
-		M.confirm(action, warning, function()
+		ui.confirm(warning, action, function()
 			api.request(method, payload, function(ok, reply)
 				if not ok then return warn(reply.message) end
 				if reply.problem then return warn(reply.problem.message) end

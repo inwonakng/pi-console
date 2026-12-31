@@ -1,3 +1,4 @@
+local confirm = require("ubipi.ui").confirm
 local ui = require("ubipi.network-settings")
 local M = {}
 
@@ -104,8 +105,7 @@ function M.open(api, status, receive, endpoint)
 		if not address then return begin() end
 		local port = address.port or 8443
 		if (own.remote or own.endpoint) and here.endpoint == address.endpoint and (here.port or 8443) == port then return begin() end
-		ui.choose("Set this machine's endpoint to " .. address.endpoint .. " on port " .. port .. "?", { "Update endpoint and pair", "Go back" }, function(choice)
-			if choice == "Go back" then return end
+		confirm("Set this machine's endpoint to " .. address.endpoint .. " on port " .. port .. "?", "Update endpoint and pair", function()
 			if not valid() or vim.api.nvim_buf_get_changedtick(buf) ~= tick then return end
 			local previous = own.remote
 			own.remote, own.endpoint, own.port, busy = nil, address.endpoint, port, true
@@ -116,7 +116,7 @@ function M.open(api, status, receive, endpoint)
 				api.refresh()
 				begin()
 			end)
-		end)
+		end, "Go back")
 	end
 	buf = editor.open({ name = name, title = title, hint = ":w start pairing  :Pairing actions", schema = not automatic and kind,
 		load = function() return text end, save = function(_, value)
