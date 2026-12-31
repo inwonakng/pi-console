@@ -581,8 +581,12 @@ must transfer its role before leaving. Threads and workspaces stay; copied proje
 and remain on disk. If the old hub is unreachable, remove the departed machine there later.
 Hosts also shows unfinished merges and their available recovery actions.
 
+Both machines report when the networks are merged, even if you closed the pairing tab. The
+machine whose hub steps down first syncs with the staying hub, usually within 15 seconds.
+
 For headless machines, use `ubipi server receive-pair` on the receiving machine and
-`ubipi server pair --peer https://HOST:8443` on the initiating machine.
+`ubipi server pair --peer https://HOST:8443` on the initiating machine. `receive-pair` waits
+until the networks are merged; Ctrl-C stops the waiting, not the merge.
 
 ### Run Bash on a paired host
 

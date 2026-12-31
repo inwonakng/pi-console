@@ -6,7 +6,8 @@ local context, all_contexts, include_info = {}, false, false
 local pending, scheduled
 local max_entries = 1000
 local display_generation = 0
-local display_timeout_ms = { error = 10000, warn = 5000, info = 5000 }
+local display_timeout_ms = { error = 10000, warn = 5000, info = 5000, success = 10000 }
+local display_highlight = { error = "ErrorMsg", warn = "WarningMsg", success = "DiagnosticOk" }
 
 local function valid_win(win)
 	return win and vim.api.nvim_win_is_valid(win)
@@ -170,7 +171,7 @@ local function show_float(message, level)
 	local win = vim.api.nvim_open_win(buf, false, { relative = "editor", anchor = "SW", row = vim.o.lines - 1, col = 0,
 		width = width, height = 1, style = "minimal", border = "rounded", focusable = false })
 	vim.wo[win].wrap, vim.wo[win].linebreak = true, true
-	vim.wo[win].winhighlight = "NormalFloat:" .. (level == "error" and "ErrorMsg" or level == "warn" and "WarningMsg" or "Normal")
+	vim.wo[win].winhighlight = "NormalFloat:" .. (display_highlight[level] or "Normal")
 	vim.api.nvim_win_set_height(win, math.max(1, math.min(vim.api.nvim_win_text_height(win, {}).all, math.floor(vim.o.lines / 2))))
 	message_win = win
 	vim.defer_fn(function()
@@ -192,9 +193,8 @@ function M.display(message, level)
 		vim.cmd("redraw")
 		local width = math.max(0, math.min(vim.o.columns - 1, vim.v.echospace - 1))
 		if width == 0 then return end
-		local highlight = item.level == "error" and "ErrorMsg" or item.level == "warn" and "WarningMsg" or "None"
 		local text = M.truncate(item.message, width)
-		vim.api.nvim_echo({ { text, highlight } }, true, {})
+		vim.api.nvim_echo({ { text, display_highlight[item.level] or "None" } }, true, {})
 		display_generation = display_generation + 1
 		local generation = display_generation
 		-- Clear the preview after a while unless a newer message replaced it.

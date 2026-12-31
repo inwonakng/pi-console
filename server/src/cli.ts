@@ -8,6 +8,7 @@ import { listenerPort } from "./remote-transport.js";
 import { randomUUID } from "node:crypto";
 import { catalogOwnerEpochs } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
+import { hubOf, validateRegistry } from "./network.js";
 import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
 import { applicationRoot, defaultRoot, reconcileCommand, requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
@@ -134,6 +135,33 @@ async function reportStarted(hello: Record<string, unknown>, alreadyRunning = fa
   }
 }
 
+async function networkOf(client: LocalClient) {
+  const status = await client.request("hub.status", {});
+  if (!object(status)) throw new Error("Invalid network status");
+  return { registry: validateRegistry(status.registry), waiting: status.mergeWaiting === true };
+}
+
+/** The other machine runs the merge. This one only sees its network change. */
+async function awaitMerge(client: LocalClient, peer: unknown, known: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
+  console.error("Pairing confirmed. Waiting for the other machine to finish the merge. Ctrl-C stops waiting, not the merge.");
+  let announced = false;
+  for (;;) {
+    const { registry, waiting } = await networkOf(client);
+    if (registry.members.some(member => member.hostId === peer) && registry.lineage.some(entry => !known.has(entry.mergeId))) {
+      const hub = hubOf(registry).alias;
+      if (!waiting) { console.log(terminalText(`Networks merged. Hub: ${hub}`, "32", process.stdout)); return; }
+      if (!announced) console.error(`Networks merged. Waiting for the first sync with ${hub}, usually under 15 seconds.`);
+      announced = true;
+    }
+    try { await delay(750, undefined, { signal }); }
+    catch (error) {
+      if (!signal.aborted) throw error;
+      console.error("Stopped waiting. The other machine can still finish the merge.");
+      return;
+    }
+  }
+}
+
 async function managePeer(action: string, client: LocalClient, endpoint?: string): Promise<void> {
   if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("Pairing requires a local terminal or :UbipiHosts");
   const abort = new AbortController();
@@ -143,6 +171,7 @@ async function managePeer(action: string, client: LocalClient, endpoint?: string
   let id: string | undefined, paired = false;
   try {
     const receive = action === "receive-pair";
+    const before = receive ? await networkOf(client) : undefined;
     let status = await client.request("peer.pair.start", { endpoint, receive });
     if (!object(status) || typeof status.id !== "string") throw new Error("Invalid pairing response");
     id = status.id;
@@ -153,7 +182,7 @@ async function managePeer(action: string, client: LocalClient, endpoint?: string
       if (status.state === "failed") throw new Error(String(status.message ?? "Pairing failed"));
       if (status.state === "paired") {
         paired = true;
-        if (receive) console.log("Pairing confirmed. The other side can now preview the merge; no network has changed.");
+        if (before) await awaitMerge(client, status.hostId, new Set(before.registry.lineage.map(entry => entry.mergeId)), abort.signal);
         else {
           try { await chooseMerge(client, prompt, id, status.preview, abort.signal); }
           finally { await client.request("peer.pair.cancel", { id }).catch(() => undefined); }

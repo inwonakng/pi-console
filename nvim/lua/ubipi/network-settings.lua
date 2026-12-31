@@ -3,6 +3,7 @@ local editor = require("ubipi.config-editor")
 local ui = require("ubipi.ui")
 local hosts_buf, marks
 local host_ns = vim.api.nvim_create_namespace("ubipi-host-labels")
+local menu_ns = vim.api.nvim_create_namespace("ubipi-network-menu")
 
 function M.input(label, default, done)
 	vim.ui.input({ prompt = label .. ": ", default = default }, function(value)
@@ -23,25 +24,54 @@ local function show_text(title, text)
 	vim.wo.winbar = title .. "  :q close"
 end
 
--- Keep informational rows separate from the selectable actions.
+-- Color the chunks at the end of the preview, below its centering padding.
+local function highlight_chunks(buf, chunks, text)
+	vim.api.nvim_buf_clear_namespace(buf, menu_ns, 0, -1)
+	local row, col = vim.api.nvim_buf_line_count(buf) - #vim.split(text, "\n", { plain = true }), 0
+	for _, chunk in ipairs(chunks) do
+		for index, part in ipairs(vim.split(chunk[1], "\n", { plain = true })) do
+			if index > 1 then row, col = row + 1, 0 end
+			if chunk[2] then
+				vim.api.nvim_buf_set_extmark(buf, menu_ns, row, col, { end_col = col + #part, hl_group = chunk[2] })
+			end
+			col = col + #part
+		end
+	end
+end
+
+-- Keep informational rows separate from the selectable actions. A { key, value }
+-- label is colored like the approval preview. Returns a function that closes the picker.
 function M.menu(title, build)
-	local choices, info = {}, {}
-	build(function(label, run)
-		if run then table.insert(choices, { label = label, run = run })
-		else table.insert(info, label) end
+	local choices, chunks = {}, { { title, "UbipiSelectTitle" } }
+	build(function(label, run, group)
+		if run then return table.insert(choices, { label = group == "WarningMsg" and "\27[33m" .. label .. "\27[0m" or label, run = run }) end
+		table.insert(chunks, { "\n" })
+		if type(label) == "table" then
+			table.insert(chunks, { label[1] .. ": ", "UbipiApprovalKey" })
+			table.insert(chunks, { label[2], group or "UbipiApprovalValue" })
+		else table.insert(chunks, { label, group }) end
 	end)
-	if #info > 0 then title = title .. "\n" .. table.concat(info, "\n") end
-	if #choices == 0 then return vim.notify(title) end
-	vim.ui.select(choices, { prompt = title, format_item = function(item) return item.label end }, function(item)
+	if #choices == 0 then
+		chunks[2] = { ": " } -- A single row fits the message line without a prompt to continue.
+		vim.api.nvim_echo(chunks, true, {})
+		return function() end
+	end
+	local text = table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks))
+	local picker
+	vim.ui.select(choices, { prompt = text, format_item = function(item) return item.label end,
+		preview_highlight = function(buf) highlight_chunks(buf, chunks, text) end,
+		on_create = function(event) picker = event.bufnr end,
+	}, function(item)
 		if item then item.run() end
 	end)
+	return function() if picker then require("ubipi.pending-picker").close_fzf(picker) end end
 end
 
 local merge_status = {
 	merging = "Merging networks in the background. No action needed.",
 	prepared = "Waiting for the other hub to confirm the merge.",
 	committed = "Finishing the merge.",
-	waiting = "Waiting for the merged network to sync.",
+	waiting = "Networks merged. Waiting for the first sync with %s, usually under 15 seconds.",
 	cancelling = "Trying to stop the merge.",
 	installed = "Networks merged successfully.",
 	recovered = "Previous network restored.",
@@ -49,14 +79,16 @@ local merge_status = {
 	idle = "No merge in progress.",
 }
 
-function M.merge_status(merge)
-	return (merge_status[merge.state] or "Merge: " .. merge.state) .. (merge.message and (" " .. merge.message) or "")
+function M.merge_status(merge, hub)
+	local text = merge.state == "waiting" and merge_status.waiting:format(hub or "the hub")
+		or merge_status[merge.state] or "Merge: " .. merge.state
+	return text .. (merge.message and (" " .. merge.message) or "")
 end
 
-function M.merge_actions(row, request, merge, changed, failed)
+function M.merge_actions(row, request, merge, changed, failed, hub)
 	local labels = { cancel = "Stop merge", complete = "Complete merge", discard = "Discard staged merge", recover = "Recover previous network" }
 	if not merge or merge.state == "idle" then return end
-	row(M.merge_status(merge), nil, "Title")
+	row(M.merge_status(merge, hub), nil, "Title")
 	if merge.warning then row(merge.warning, nil, "WarningMsg") end
 	for _, action in ipairs(merge.actions or {}) do
 		if labels[action] then
