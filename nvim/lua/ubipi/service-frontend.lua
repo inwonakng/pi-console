@@ -563,7 +563,7 @@ local function command(operation, payload, callback, captured, terminal, submiss
 	end)
 	return envelope.id
 end
-local function draft_buffer(name, contents, on_save, on_hide, target_win)
+local function draft_buffer(name, contents, on_save, on_hide, target_win, wait_for_save)
 	local buf = layout.create_buffer(nil, name, "markdown", true)
 	-- Unlike nofile, acwrite tracks unsaved edits for restart confirmation.
 	vim.bo[buf].buftype = "acwrite"
@@ -574,7 +574,11 @@ local function draft_buffer(name, contents, on_save, on_hide, target_win)
 		if not on_save then notify("Recovered inspect-only draft: copy/review it explicitly before submitting."); return end
 		action_connection.run(function() if valid(buf) then on_save(buf) end end)
 	end
-	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = save })
+	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function()
+		-- These editors are pinned to their original thread context. A write must
+		-- not be queued for a future connection after the command has returned.
+		if wait_for_save then require("ubipi.editor-save").wait(on_save(buf)) else save() end
+	end })
 	if on_save then
 		for _, key in ipairs({ "<C-CR>", "<C-s>" }) do
 			vim.keymap.set({ "n", "i" }, key, function()
@@ -2065,19 +2069,28 @@ function M.pick_queue()
 					local expected_revision = item.revision
 					-- Only this editor's acknowledged edit advances its revision;
 					-- snapshots must not authorize saving over another edit/dispatch.
+					local waiting = false
+					local function saving() return waiting and current(captured) end
 					editor.buf = draft_buffer(scratch_name("queue-draft"), item.text, function(buf)
 						if queue_editor ~= editor then notify("Queue editing pause ended; reopen the queue before saving."); return end
-						local submitted = text(buf)
-						command("queue.edit", { itemId = item.id, expectedRevision = expected_revision, text = submitted }, function(saved, edit_receipt)
-							if saved and edit_receipt.result and edit_receipt.result.queueItemId == item.id then
+						if saving() then return saving end
+						local submitted, tick = text(buf), vim.api.nvim_buf_get_changedtick(buf)
+						waiting = true
+						local sent = command("queue.edit", { itemId = item.id, expectedRevision = expected_revision, text = submitted }, function(ok)
+							if not ok then waiting = false end
+						end, captured, function(edit_receipt)
+							waiting = false
+							if edit_receipt.status == "completed" and edit_receipt.result and edit_receipt.result.queueItemId == item.id then
 								expected_revision = edit_receipt.result.queueItemRevision
-								if valid(buf) and text(buf) == submitted then vim.bo[buf].modified = false end
+								if valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false end
 							end
-						end, captured)
+						end)
+						if not sent then waiting = false end
+						return saving
 					end, function()
 						if queue_editor == editor then queue_editor = nil end
 						if current(captured) then command("queue.release", { reservationId = reservation_id }, nil, captured) end
-					end)
+					end, nil, true)
 				end, captured)
 			elseif action == "Inspect" then draft_buffer(scratch_name("queue-inspect"), queue_summary(item)) end
 		end)
