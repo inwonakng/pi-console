@@ -588,7 +588,7 @@ keeps the pairing; **Enable host** restores them. The hub and the current machin
 Removing a member ends its access and leaves its local files intact. The removed machine
 starts a network of its own, as with **Leave network**, the next time it reaches the hub.
 You can then pair it again, also to rejoin with a replaced identity. A disabled machine
-stays a member. Revoke browsers separately.
+stays a member. Remove [paired browsers](../web/README.md#pair-a-browser-or-home-screen-app) separately.
 
 In Neovim, the hosts open as YAML, and `:w` saves them through the hub. In the browser,
 **Edit as YAML** opens a draft. Invalid or stale drafts remain unsaved, with the current hub

@@ -32,6 +32,8 @@ import { RexHost } from "./rex-host.js";
 import { readExtensionSettings } from "../../pi/extensions/shared/read-extension-settings.mjs";
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
 
+/** For the private socket and enabled peers, never for browsers. */
+const BROWSER_METHODS = new Set(["browser.pair.preview", "browser.pair.approve", "browser.devices.list", "browser.devices.revoke"]);
 /** What a hub asks of its members. */
 const HUB_METHODS = new Set(["project.mirror", "project.thread.start", "project.thread.message", "project.thread.configure", "project.thread.read", "project.thread.stop", "project.thread.pending", "project.thread.interaction", "project.thread.reports", "project.thread.reports.ack"]);
 
@@ -274,7 +276,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
         if (socket.destroyed) throw new CommandError("attachment_closed", "Connection closed");
         if (isRemote && !REMOTE_METHODS.has(record.method)
           && !(localBrowser && record.method === "hub.leave")
-          && !(access && (record.method === "browser.pair.preview" || record.method === "browser.pair.approve"))) {
+          && !(access && BROWSER_METHODS.has(record.method))) {
           throw new CommandError("unsupported_command", "Method is not available on remote transport");
         }
         if (access && !access() && !statusOnly) throw new CommandError("permission_denied", "Only network status is available to this peer");
@@ -293,8 +295,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             clearTimeout(handshakeDeadline);
             result = { version: PROTOCOL, capabilities: [...CAPABILITIES.filter((c) => !isRemote || c !== "service.stop" && c !== "notifications.desktop.toggle"),
               ...(owner.projectHub ? ["projects.hub", "projects.proposals"] : []),
-              ...(!isRemote && browserDevices ? ["browser.devices"] : []),
-              ...((!isRemote || access) && browserDevices ? ["browser.pair"] : [])],
+              ...((!isRemote || access) && browserDevices ? ["browser.devices", "browser.pair"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId,
               buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
@@ -360,7 +361,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             exact(p, []); result = browsers().list(); break;
           case "browser.devices.revoke": {
             exact(p, ["id", "confirmed"]);
-            if (p.confirmed !== true) throw new CommandError("invalid_command", "Confirm browser revocation locally");
+            if (p.confirmed !== true) throw new CommandError("invalid_command", "Confirm browser revocation");
             const id = await browsers().revoke(p.id);
             remote?.revokeBrowser(id); webPush?.forgetDevice(id);
             result = {};

@@ -36,11 +36,13 @@ provide authorization. Keep mutual TLS peer connections on the service's own por
 
 ## Pair a browser or Home Screen app
 
-Open the HTTPS address and select **Get pairing code**. In `:UbipiHosts` on the
-server serving the page, choose **Host actions > Pair browser** under that machine. Enter the
+Open the HTTPS address and select **Get pairing code**. In `:UbipiHosts` on any host in
+the network, choose **+ Pair browser**. Enter the
 four-digit code, name the device, verify the HTTPS address shown in the confirmation, then
 approve. The browser finishes automatically. The code expires after five minutes
-and can be used once. Five incorrect codes pause lookups for five minutes.
+and can be used once. Neovim asks every connected host for the code, so the host serving
+the page must be connected. Each host pauses lookups for five minutes after five codes it
+does not recognize, including codes meant for another host.
 For iPhone notifications, add the WebUI to the Home Screen
 and open it there before pairing. Safari and the Home Screen app can use separate
 browser storage, so pairing in Safari might not pair the Home Screen app. If an
@@ -56,8 +58,8 @@ Pairing survives service and browser restarts. It applies to the exact HTTPS
 origin (hostname and port), and service profile, and expires after 180
 days. Pair again after clearing site data or changing the origin. Use a hostname
 where you trust all HTTPS services; browser cookies are not isolated by port.
-To remove a device, select **Manage paired browsers** in that local host's
-`:UbipiHosts` menu. Revocation closes its live connections and stops new push
+`:UbipiHosts` on any host lists the paired browsers of all connected hosts, marked
+`[browser]`. Select one to remove it. Removal closes its live connections and stops new push
 sends. It cannot cancel work already accepted or notifications already sent.
 The terminal equivalents on the serving machine are `ubipi server pair-browser`,
 `ubipi server browsers`, and `ubipi server revoke-browser --device ID`.
@@ -70,8 +72,8 @@ Browser data routes (`/v1/hosts`, `/v1/push/*`) and same-origin browser WebSocke
 (`/v1/stream`, `/v1/hosts/<key>/stream`) require the enrolled browser's secure
 HttpOnly cookie. Browser credentials never go upstream. `browser-devices.json`
 (mode 0600) stores device names, origins, expirations and credential digests in
-the service profile. Device listing and revocation require private local IPC.
-Approve browsers on the serving machine. Browser relays only target enabled members in its
+the service profile. Approving, listing and revoking devices requires private local IPC or
+an enabled host of the network; browsers cannot do it. Browser relays only target enabled members in its
 service registry. Browser relay paths use host IDs.
 Service stop remains local-IPC-only.
 

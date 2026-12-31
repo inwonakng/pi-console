@@ -312,8 +312,9 @@ run [foreground Bash](../docs/USAGE.md#run-bash-on-a-paired-host). The dedicated
 Bash endpoint is separate from the generic service stream and the web UI.
 
 The [optional web UI](../web/README.md) serves assets over HTTPS. Registry data,
-push APIs and browser WebSockets require a browser paired on the serving machine.
-Only the private local socket can revoke access. Browser enrollment does not
+push APIs and browser WebSockets require a browser paired with the serving machine.
+The private local socket and enabled peers can approve, list and revoke browsers;
+browsers cannot. Browser enrollment does not
 change peer trust. For browser-trusted HTTPS through Tailscale
 Serve, proxy to the local TLS listener and preserve the browser-facing Host and
 Origin; proxy headers are never peer authentication.

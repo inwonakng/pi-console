@@ -1252,65 +1252,82 @@ function M.manage(entry, action, argument)
 	return true
 end
 
-local function browser_request(host, method, payload, callback)
-	local connection
-	connection = transport.open(host, function(record)
-		if record.type == "hello" then
-			local capabilities = record.result.capabilities or {}
-			local pairing = method == "browser.pair.preview" or method == "browser.pair.approve"
-			if pairing and (record.result.permissions or not host.remote and vim.tbl_contains(capabilities, "browser.devices")
-				and not vim.tbl_contains(capabilities, "browser.pair")) then
-				connection.close()
-				return tell("Update and restart " .. host.alias .. " for four-digit browser pairing.")
-			end
-			if not vim.tbl_contains(capabilities, pairing and "browser.pair" or "browser.devices") then
-				connection.close()
-				return tell("Enable the WebUI on " .. host.alias .. " and restart its server.")
-			end
-			if method == "browser.pair.preview" then
-				local previous = vim.fn.histnr("input")
-				local ok, code = pcall(vim.fn.input, "4-digit browser code for " .. host.alias .. " (Enter to cancel): ")
-				if vim.fn.histnr("input") > previous then vim.fn.histdel("input", -1) end
-				if not ok or code == "" then connection.close(); return end
-				payload.code = code
-			end
-			connection.request(method, payload, function(ok, result)
-				connection.close()
-				if ok then callback(result) else tell(result.message) end
-			end)
-		elseif record.type == "disconnected" then
-			tell(host.alias .. " unavailable: " .. tostring(record.message))
-		end
-	end)
-end
-local function pair_browser(host)
-	if host.remote and (not host.host_id or host.target.enabled == false) then
-		return tell("Pair and connect to " .. host.alias .. " before approving a browser.")
+-- Browser approvals live on the host serving the page, so ask every connected host with a web UI.
+-- `on_reply` returns true to stop early; otherwise `on_done` runs after the last reply or the timeout.
+local function ask_web_hosts(capability, method, payload, timeout, on_reply, on_done)
+	local targets, finished = {}, false
+	for _, host in pairs(hosts) do
+		if host.connected and vim.tbl_contains(host.hello.capabilities or {}, capability) then table.insert(targets, host) end
 	end
-	browser_request(host, "browser.pair.preview", {}, function(result)
-		vim.ui.input({ prompt = "Name this browser or Home Screen app: " }, function(name)
-			if not name or vim.trim(name) == "" then return end
-			name = vim.trim(name)
-			local approve = "Approve owner access"
-			ui.confirm("Pair " .. name .. " with " .. host_label(host) .. " at " .. result.origin .. "?\nVerify the address in the browser. This grants owner access on " .. host.alias .. ".", approve, function()
-				browser_request(host, "browser.pair.approve", { approvalId = result.approvalId, name = name, origin = result.origin, confirmed = true }, function()
-					tell("Approved. Return to the browser to finish pairing.")
-				end)
+	local waiting = #targets
+	local function finish()
+		if finished then return end
+		finished = true
+		on_done(#targets)
+	end
+	if waiting == 0 then return finish() end
+	for _, host in ipairs(targets) do
+		host.connection.request(method, payload, function(ok, result)
+			if finished then return end
+			if on_reply(host, ok, result) then finished = true; return end
+			waiting = waiting - 1
+			if waiting == 0 then finish() end
+		end)
+	end
+	if not finished then vim.defer_fn(finish, timeout) end
+end
+local function browser_host_request(host, method, payload, callback)
+	if not host.connected then return tell(host.alias .. " is not connected.") end
+	host.connection.request(method, payload, function(ok, result)
+		if ok then callback() else tell(host.alias .. ": " .. result.message) end
+	end)
+end
+local function approve_browser(host, attempt)
+	vim.ui.input({ prompt = "Name this browser or Home Screen app: " }, function(name)
+		if not name or vim.trim(name) == "" then return end
+		name = vim.trim(name)
+		ui.confirm("Pair " .. name .. " at " .. attempt.origin .. "?\nVerify the address in the browser. This grants owner access to "
+			.. host.alias .. " and, through it, to the other hosts in this network.", "Approve owner access", function()
+			browser_host_request(host, "browser.pair.approve", { approvalId = attempt.approvalId, name = name, origin = attempt.origin, confirmed = true }, function()
+				tell("Approved. Return to the browser to finish pairing.")
 			end)
 		end)
 	end)
 end
-local function browser_devices(host)
-	browser_request(host, "browser.devices.list", {}, function(devices)
-		if #devices == 0 then tell("No paired browsers for this service."); return end
-		local function label(device) return device.name .. " (" .. device.origin .. ", " .. device.id:sub(1, 8) .. ")" end
-		vim.ui.select(devices, { prompt = "Paired browsers: select a device to revoke", format_item = label }, function(device)
-			if not device then return end
-			local revoke = "Revoke browser access"
-			ui.confirm("Revoke " .. label(device) .. "? It will disconnect and stop receiving notifications.", revoke, function()
-				browser_request(host, "browser.devices.revoke", { id = device.id, confirmed = true }, function() tell("Browser access revoked.") end)
-			end)
-		end)
+local function pair_browser()
+	local previous = vim.fn.histnr("input")
+	local ok, code = pcall(vim.fn.input, "4-digit browser code (Enter to cancel): ")
+	if vim.fn.histnr("input") > previous then vim.fn.histdel("input", -1) end
+	if not ok or vim.trim(code) == "" then return end
+	code = vim.trim(code)
+	if not code:match("^%d%d%d%d$") then return tell("Enter the four digits shown in the browser.") end
+	local problems = {}
+	ask_web_hosts("browser.pair", "browser.pair.preview", { code = code }, 10000, function(host, found, result)
+		if found then approve_browser(host, result); return true end
+		-- Every host but the one serving the page rejects the code.
+		if result.code ~= "invalid_command" then table.insert(problems, host.alias .. ": " .. result.message) end
+	end, function(asked)
+		if asked == 0 then return tell("No connected host has the web UI enabled.") end
+		table.insert(problems, 1, "No connected host recognizes this code. Get a new code, and check that the host serving the page is connected.")
+		tell(table.concat(problems, "\n"))
+	end)
+end
+local function remove_browser(host, device)
+	ui.confirm("Remove browser " .. device.name .. "?\nPaired with " .. host.alias .. " at " .. device.origin .. " until "
+		.. os.date("%Y-%m-%d", math.floor(device.expiresAt / 1000)) .. ". It will disconnect and stop receiving notifications.", "Remove browser", function()
+		browser_host_request(host, "browser.devices.revoke", { id = device.id, confirmed = true }, function() tell("Removed browser " .. device.name .. ".") end)
+	end)
+end
+local function browser_choices(callback)
+	local choices = {}
+	ask_web_hosts("browser.devices", "browser.devices.list", {}, 1000, function(host, ok, devices)
+		if not ok then tell(host.alias .. ": could not list browsers: " .. devices.message); return end
+		for _, device in ipairs(devices) do
+			table.insert(choices, { alias = device.name .. " [browser]", run = function() remove_browser(host, device) end })
+		end
+	end, function()
+		table.sort(choices, function(left, right) return left.alias < right.alias end)
+		callback(choices)
 	end)
 end
 -- The host of the project's newest thread, else one its repositories name.
@@ -1442,7 +1459,6 @@ local function last_restart(host)
 end
 local function host_actions(host, on_attach)
 	local actions = { "Reconnect", "Restart server", "Last server restart" }
-	if host.key == "local" then vim.list_extend(actions, { "Pair browser", "Manage paired browsers" }) end
 	if on_attach then table.insert(actions, 1, "Attach current frontend") end
 	local status = network
 	local member = status and vim.iter(status.registry.members):find(function(entry) return entry.hostId == host.host_id end)
@@ -1459,8 +1475,6 @@ local function host_actions(host, on_attach)
 		if action == "Reconnect" then stop(host); host.retry_at = nil; M.refresh()
 		elseif action == "Restart server" then restart_server(host, false)
 		elseif action == "Last server restart" then last_restart(host)
-		elseif action == "Pair browser" then pair_browser(host)
-		elseif action == "Manage paired browsers" then browser_devices(host)
 		elseif action == "Attach current frontend" then with_connected_host(host, on_attach)
 		elseif action == "Edit host" then settings.open(network_api, member.hostId)
 		else settings.change_host(network_api, status, member, action) end
@@ -1468,12 +1482,15 @@ local function host_actions(host, on_attach)
 end
 function M.picker(on_attach)
 	M.start()
-	local choices = sorted_hosts()
-	table.insert(choices, { alias = "+ Add host", run = add_host })
-	table.insert(choices, { alias = "+ Receive pairing", run = function() settings.pair(network_api, true) end })
-	table.insert(choices, { alias = "Edit hosts", run = function() settings.open(network_api) end })
-	table.insert(choices, { alias = "Network actions", run = function() settings.actions(network_api) end })
-	show_hosts(choices, function(host) host_actions(host, on_attach) end)
+	browser_choices(function(browsers)
+		local choices = vim.list_extend(sorted_hosts(), browsers)
+		table.insert(choices, { alias = "+ Add host", run = add_host })
+		table.insert(choices, { alias = "+ Receive pairing", run = function() settings.pair(network_api, true) end })
+		table.insert(choices, { alias = "+ Pair browser", run = pair_browser })
+		table.insert(choices, { alias = "Edit hosts", run = function() settings.open(network_api) end })
+		table.insert(choices, { alias = "Network actions", run = function() settings.actions(network_api) end })
+		show_hosts(choices, function(host) host_actions(host, on_attach) end)
+	end)
 end
 vim.api.nvim_create_autocmd("VimLeavePre", { callback = function()
 	if timer then timer:stop(); timer:close(); timer = nil end
