@@ -18,7 +18,7 @@ end
 local function thread_counts(threads)
 	if threads.total == 0 then return "none open" end
 	local parts = {}
-	for _, state in ipairs({ "working", "idle", "offline" }) do
+	for _, state in ipairs({ "working", "blocked", "idle", "offline" }) do
 		if threads[state] > 0 then table.insert(parts, threads[state] .. " " .. state) end
 	end
 	return threads.total .. " total: " .. table.concat(parts, ", ")
@@ -44,11 +44,6 @@ function M.metadata_lines(ctx)
 			"repositories: " .. (project.repos and "[" .. table.concat(vim.tbl_map(yaml_value, project.repos), ", ") .. "]" or "null"),
 			"threads: " .. yaml_value(thread_counts(project.threads)),
 		})
-		local board = project.board
-		if board then
-			table.insert(lines, "board: " .. yaml_value(("%d open: %d need input, %d blocked, %d for review"):format(
-				board.open, board.input, board.blocked, board.review)))
-		end
 	else
 		vim.list_extend(lines, {
 			"integration: " .. yaml_value(state.integration_mode),
@@ -96,7 +91,7 @@ function M.is_focused(ctx)
 	return buffer.window_matches(vim.api.nvim_get_current_win(), ctx.state.transcript_buf)
 end
 
-function M.preserve_view(ctx, callback)
+function M.preserve_view(ctx, callback, rebase_view)
 	local buf = ctx.state.transcript_buf
 	local views = {}
 	for _, win in ipairs(vim.api.nvim_list_wins()) do
@@ -108,6 +103,7 @@ function M.preserve_view(ctx, callback)
 
 	for win, view in pairs(views) do
 		if buffer.window_matches(win, buf) then
+			if rebase_view then rebase_view(view) end
 			view.lnum = math.min(view.lnum, vim.api.nvim_buf_line_count(buf))
 			vim.api.nvim_win_call(win, function()
 				local header = vim.fn.foldclosed(view.lnum)
@@ -146,6 +142,7 @@ function M.update_metadata(ctx)
 			return
 		end
 	end
+	local follow = end_line and not M.is_focused(ctx) and M.is_at_bottom(ctx)
 	local quote_cache = state.transcript_quote_cache
 	local tick = vim.api.nvim_buf_get_changedtick(state.transcript_buf)
 	M.preserve_view(ctx, function()
@@ -156,7 +153,15 @@ function M.update_metadata(ctx)
 			vim.api.nvim_buf_set_lines(state.transcript_buf, 0, 0, false, lines)
 		end
 		ctx.buffer.set_modifiable(state.transcript_buf, false)
+	end, function(view)
+		if not end_line or end_line == #lines then return end
+		-- Keep positions in the body on the same text after the header changes size.
+		local delta = #lines - end_line
+		view.lnum = view.lnum >= end_line and view.lnum + delta or math.min(view.lnum, #lines)
+		view.topline = view.topline >= end_line and view.topline + delta or math.min(view.topline, #lines)
 	end)
+	-- A rewrapped header can push the end out of view even without a line-count change.
+	if follow then M.scroll_to_bottom(ctx, true) end
 	-- Equal-height metadata replacements leave body decorations and folds intact.
 	if end_line == #lines then
 		local updated = vim.api.nvim_buf_get_changedtick(state.transcript_buf)
@@ -419,29 +424,40 @@ function M.render(ctx)
 	end)
 end
 
-local function align_bottom(buf, win)
-	vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), 0 })
+local function at_bottom(win)
+	local view = vim.fn.winsaveview()
+	local height = vim.api.nvim_win_get_height(win)
+	local remaining = vim.api.nvim_win_text_height(win, {
+		start_row = view.topline - 1, start_vcol = view.skipcol, max_height = height + 1,
+	})
+	return remaining.all + view.topfill <= height
+end
+
+local function align_bottom(buf, win, keep_cursor)
 	-- Inside win_call, redraw paints the window's tab over the visible one.
 	local visible = vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()
 	vim.api.nvim_win_call(win, function()
+		if keep_cursor and at_bottom(win) then return end
+		local old = keep_cursor and vim.fn.winsaveview()
+		vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), 0 })
 		-- Reveal the end even when the last line wraps beyond the window.
 		vim.cmd("noautocmd normal! $zb")
 		-- Resolve wrapped-line skipcol while this window is current.
 		if visible then vim.cmd("redraw") end
+		if old then
+			local bottom = vim.fn.winsaveview()
+			-- Keep the cursor when both it and the end still fit in the viewport.
+			vim.fn.winrestview({ lnum = old.lnum, col = old.col, coladd = old.coladd, curswant = old.curswant })
+			if visible then vim.cmd("redraw") end
+			if not at_bottom(win) then vim.fn.winrestview(bottom) end
+		end
 	end)
 end
 
 function M.is_at_bottom(ctx)
 	if not M.win_valid(ctx) then return false end
 	local win = ctx.state.transcript_win
-	return vim.api.nvim_win_call(win, function()
-		local view = vim.fn.winsaveview()
-		local height = vim.api.nvim_win_get_height(win)
-		local remaining = vim.api.nvim_win_text_height(win, {
-			start_row = view.topline - 1, start_vcol = view.skipcol, max_height = height + 1,
-		})
-		return remaining.all + view.topfill <= height
-	end)
+	return vim.api.nvim_win_call(win, function() return at_bottom(win) end)
 end
 
 function M.update_lines(ctx, lines)
@@ -474,17 +490,17 @@ function M.finish_pending_scroll(ctx)
 		and buffer.window_matches(pending.win, pending.buf) and not M.is_focused(ctx) then
 		local view = vim.api.nvim_win_call(pending.win, vim.fn.winsaveview)
 		-- A render must not finish an old alignment after the user navigated.
-		if vim.deep_equal(view, pending.view) then align_bottom(pending.buf, pending.win) end
+		if vim.deep_equal(view, pending.view) then align_bottom(pending.buf, pending.win, pending.keep_cursor) end
 	end
 end
 
-function M.scroll_to_bottom(ctx)
+function M.scroll_to_bottom(ctx, keep_cursor)
 	local state = ctx.state
 	if state.frontend_visible == false then return end
 	if M.win_valid(ctx) and ctx.buffer.valid(state.transcript_buf) then
-		align_bottom(state.transcript_buf, state.transcript_win)
+		align_bottom(state.transcript_buf, state.transcript_win, keep_cursor)
 		state.pending_transcript_scroll = {
-			buf = state.transcript_buf, win = state.transcript_win,
+			buf = state.transcript_buf, win = state.transcript_win, keep_cursor = keep_cursor,
 			view = vim.api.nvim_win_call(state.transcript_win, vim.fn.winsaveview),
 		}
 	end
