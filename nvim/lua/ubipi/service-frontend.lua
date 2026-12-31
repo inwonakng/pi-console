@@ -1978,8 +1978,27 @@ function M.submit_prompt(original)
 		end, captured)
 		return
 	end
-	local trimmed = vim.trim(original)
-	if trimmed == "" then return end
+	-- The input sends messages, templates and skills. Extension commands run from the command picker.
+	local name = vim.trim(original):match("^/([^ ]+)")
+	if not name or vim.startswith(name, "skill:") then ctx.ui.submit_message(original); return end
+	M.get_commands(function(commands, err, captured)
+		if not err and not captured then notify("Thread context changed; message remains in input."); return end
+		for _, item in ipairs(commands) do
+			if item.source == "extension" and item.name == name then
+				-- The insert mode indicator would cover the notice, and leaving insert mode clears the message line.
+				-- Repeated warnings are not redisplayed, so use info.
+				vim.cmd.stopinsert()
+				vim.defer_fn(function() notify("/" .. name .. " is a command. Run it with <leader>uC; text remains in input.") end, 50)
+				return
+			end
+		end
+		if text(state.input_buf) ~= original then notify("Input changed before it was sent; submit again."); return end
+		-- An unavailable command list must not block a message.
+		ctx.ui.submit_message(original)
+	end)
+end
+ctx.ui.submit_message = function(original)
+	if vim.trim(original) == "" then return end
 	if ctx.ui.prompt_blocked() then return end
 	if state.history_send then notify("A message is already held for the revert."); return end
 	local history = state.history_operation
@@ -3213,6 +3232,18 @@ function M.pick_command()
 			if not choice then return end
 			if not M.command_context_current(captured) then
 				notify("Thread context changed; select a command again.", vim.log.levels.WARN)
+				return
+			end
+			if choice.source == "extension" then
+				if state.parent_thread_id then notify("Run commands on the parent thread."); return end
+				vim.ui.input({ prompt = "/" .. choice.name .. " (arguments optional): " }, function(arguments)
+					if not arguments then return end
+					if not M.command_context_current(captured) then
+						notify("Thread context changed; select a command again.", vim.log.levels.WARN)
+						return
+					end
+					ctx.ui.submit_message(vim.trim("/" .. choice.name .. " " .. arguments))
+				end)
 				return
 			end
 			M.show_input()

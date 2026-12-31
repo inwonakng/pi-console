@@ -71,7 +71,7 @@ function M.toggle(ctx)
 		"",
 		"- `:UbipiControl` acquire control; confirm before replacing another controller.",
 		"- `:UbipiCd [directory]` start in another directory on the current host. Existing threads prompt to stop (controllers only), detach, open a new tab, or cancel; unused new windows switch directly.",
-		"- `:UbipiCommand` pick a slash command, template, or skill from the attached runtime; input / completion also discovers them.",
+		"- `:UbipiCommand` (<leader>uC) run an extension command, or insert a template or skill into the input. Input / completion offers templates and skills.",
 		"- Pending questions/approvals use the input pane. Ctrl-h/j/k/l navigates; Esc leaves terminal-input mode; Ctrl-q cancels.",
 		"- `:UbipiPending` focuses the pending action; viewers inspect only. Esc Esc in the transcript aborts Pi and clears its pending action.",
 		"- `:UbipiQueue` inspect, edit, or remove queued messages. Ctrl+Enter saves an edit; editing pauses dispatch while connected.",
@@ -106,7 +106,7 @@ function M.toggle(ctx)
 		"- Transcript Enter inspects thinking, tools, skills, and file links; @ completion uses the thread directory.",
 		"- History, side chat, and workspace review views use `<leader>?` for their own help.",
 		"- Paged text: n next, p first, r reload. Skill f reads the current skill file.",
-		"- Slash commands run on the thread host through the shared prompt queue. TUI-only built-ins are unavailable through Pi RPC.",
+		"- Extension commands run on the thread host through the shared prompt queue. TUI-only built-ins are unavailable through Pi RPC.",
 		"- Excluded resource actions never use a local or raw RPC fallback.",
 		"- Service restart is available in Hosts. Installation and frontend restart remain separate; service stop is CLI-only: ubipi server stop [--force].",
 	})

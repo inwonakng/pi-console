@@ -23,6 +23,7 @@ M.specs = {
 		{ lhs = "<leader>pb", action = "project_board", desc = "Project board" },
 		{ lhs = "<leader>pB", action = "project_messages", desc = "Project messages" },
 		{ lhs = "<leader>/", action = "pick_command", desc = "Pick ubipi command" },
+		{ lhs = "<leader>uC", action = "pick_command", desc = "Pick ubipi command" },
 		{ lhs = "<leader>ui", action = "show_input", desc = "Show ubipi input" },
 		{ lhs = "<leader>uc", action = "take_control", desc = "Take control" },
 		{ lhs = "<leader>uH", action = "handoff", desc = "Continue with fresh context" },

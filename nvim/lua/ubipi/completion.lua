@@ -34,21 +34,24 @@ function source:get_completions(ctx, callback)
 		self.last_error = err
 		local items = {}
 		for _, command in ipairs(commands) do
-			local label = "/" .. command.name
-			local info = command.sourceInfo or {}
-			local description = command.description or ""
-			local path = info.path and ("\n\n`" .. info.path .. "`") or ""
-			local skill = command.source == "skill" and command.name:match("^skill:(.+)$")
-			table.insert(items, {
-				label = label,
-				kind = require("blink.cmp.types").CompletionItemKind.Text,
-				detail = command.source .. (info.scope and (" (" .. info.scope .. ")") or ""),
-				filterText = skill and (label .. " /" .. skill .. " " .. skill) or label,
-				sortText = ({ skill = "0", prompt = "1", extension = "2" })[command.source] .. label,
-				textEdit = { newText = label .. " ", range = range },
-				data = { ubipi_command_context = captured },
-				documentation = description ~= "" and { kind = "markdown", value = description .. path } or nil,
-			})
+			-- Extension commands run from :UbipiCommand, not the input.
+			if command.source ~= "extension" then
+				local label = "/" .. command.name
+				local info = command.sourceInfo or {}
+				local description = command.description or ""
+				local path = info.path and ("\n\n`" .. info.path .. "`") or ""
+				local skill = command.source == "skill" and command.name:match("^skill:(.+)$")
+				table.insert(items, {
+					label = label,
+					kind = require("blink.cmp.types").CompletionItemKind.Text,
+					detail = command.source .. (info.scope and (" (" .. info.scope .. ")") or ""),
+					filterText = skill and (label .. " /" .. skill .. " " .. skill) or label,
+					sortText = ({ skill = "0", prompt = "1" })[command.source] .. label,
+					textEdit = { newText = label .. " ", range = range },
+					data = { ubipi_command_context = captured },
+					documentation = description ~= "" and { kind = "markdown", value = description .. path } or nil,
+				})
+			end
 		end
 		callback({ items = items, is_incomplete_forward = true, is_incomplete_backward = true })
 	end)

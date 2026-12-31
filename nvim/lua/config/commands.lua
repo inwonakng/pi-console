@@ -82,7 +82,7 @@ end
 
 vim.api.nvim_create_user_command("UbipiCommand", function()
 	require("ubipi").pick_command()
-end, { desc = "Pick a Pi slash command/template/skill" })
+end, { desc = "Run a Pi extension command, or insert a template/skill" })
 
 vim.api.nvim_create_user_command("UbipiCd", function(opts)
 	require("ubipi").change_cwd(opts.args ~= "" and opts.args or nil)

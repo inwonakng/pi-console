@@ -351,7 +351,7 @@ arguments, confirmations and what completion means.
   to it. `<leader>uD` / `:UbipiCd` selects a directory on that host. These
   selections and new frontend windows create no thread until the first prompt
   submission. Pre-start settings are applied before that submission.
-- `<C-CR>` text or slash commands, `<Esc><Esc>` abort; shared queue via `:UbipiQueue` / `<leader>uq`.
+- `<C-CR>` text, templates or skills, `<Esc><Esc>` abort; shared queue via `:UbipiQueue` / `<leader>uq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
   A stale revision or dispatched item refuses saving and retains local text.
 - `:UbipiPending` inspects full retained payloads/previews; only the current controller
@@ -404,10 +404,12 @@ arguments, confirmations and what completion means.
   `gO` opens current owner content separately, `gD` opens the owner patch, and `gS`
   looks up the original review command ID. Uncertain/disconnected operations retain
   that identity; local text and its recovery remain separate and never replay.
-- `/` completion and `:UbipiCommand` / `<leader>/` discover the attached runtime's
-  extension commands, prompt templates and skills. They never use a frontend-local
-  command list. Slash submissions run through the owner's shared prompt queue;
-  TUI-only built-ins are not provided by Pi RPC. Excluded resource actions report
+- `:UbipiCommand` / `<leader>uC` / `<leader>/` runs the attached runtime's extension
+  commands, prompting for arguments, or inserts a prompt template or skill into the
+  input. `/` completion in the input offers only templates and skills, and submitting
+  an extension command there is refused with the text kept. Neither uses a
+  frontend-local command list. Slash submissions run through the owner's shared
+  prompt queue; TUI-only built-ins are not provided by Pi RPC. Excluded resource actions report
   unavailable. No raw RPC tunnel, frontend-local owner-path lookup or implicit
   Pi fallback exists. Owner `file://` links never reach the OS opener; only HTTP(S)
   links may open externally. Other received URI schemes refuse. Clipboard/Zotero and
