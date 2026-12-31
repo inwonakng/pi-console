@@ -79,8 +79,16 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
     },
   });
   pi.registerTool({
+    name: "thread_stop", label: "Stop thread", executionMode: "sequential", annotations: { ...changes, destructiveHint: true },
+    description: "Stop a thread this project's coordinator started. Its history stays available, and thread_message can resume it. User-started, pinned and recently viewed threads are protected. Use force deliberately: it can interrupt work and approvals. Publish work you need to keep before stopping.",
+    parameters: Type.Object({ threadId, force: Type.Optional(Type.Boolean({ description: "Allow interrupting active or unreported work, or stopping with unpublished worktree changes" })) }),
+    async execute(_id, params, signal, _update, ctx) {
+      return text(await request(ctx, "thread_stop", params, undefined, signal));
+    },
+  });
+  pi.registerTool({
     name: "thread_cancel", label: "Cancel thread start", executionMode: "sequential", annotations: changes,
-    description: "Cancel a thread start that no host has accepted yet, or dismiss a failed one. It cannot stop a running thread: send that one a message, or ask the user to stop it.",
+    description: "Cancel a thread start that no host has accepted yet, or dismiss a failed one. Use thread_stop for a thread that already started.",
     parameters: Type.Object({ threadId }),
     async execute(_id, params, signal, _update, ctx) {
       await request(ctx, "thread_cancel", params, undefined, signal);

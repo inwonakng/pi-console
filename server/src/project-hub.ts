@@ -10,7 +10,7 @@ import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
 import { CommandError } from "./thread-commands.js";
 import { threadBranches, type ThreadBranch } from "./project-thread-branches.js";
 import type { ProjectThreadHost } from "./project-thread-host.js";
-import { checkTarget, projectMirror, threadCancel, threadMessage, threadReports, threadStart, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope } from "./project-thread-requests.js";
+import { checkTarget, projectMirror, threadCancel, threadMessage, threadReports, threadStart, threadStopTarget, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStopResult } from "./project-thread-requests.js";
 
 const TICK_MS = 5000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
@@ -75,6 +75,7 @@ export class ProjectHub {
   private readonly rows = new Map<string, ProjectThreadRow[]>();
   private readonly savedRows = new Map<string, string>();
   private readonly delivering = new Set<string>();
+  private readonly stopping = new Set<string>();
   private readonly running = new Set<Promise<void>>();
   private readonly launches = new Map<string, { count: number; retryAt: number }>();
   private timer?: NodeJS.Timeout;
@@ -88,7 +89,7 @@ export class ProjectHub {
       summaries: (peer, value) => { if (this.updateRows(peer.hostId, value)) this.sync(peer); },
     });
     const hosts = () => this.links.hosts();
-    this.local = { hostId: host.hostId, get alias() { return hosts()[0]!.alias; }, request: (method, payload) => this.localRequest(method, payload), fail: (error) => this.reportHost(this.local, error.message) };
+    this.local = { hostId: host.hostId, canStopProjectThread: true, get alias() { return hosts()[0]!.alias; }, request: (method, payload) => this.localRequest(method, payload), fail: (error) => this.reportHost(this.local, error.message) };
   }
 
   open(): void {
@@ -208,6 +209,7 @@ export class ProjectHub {
       if (!this.store.known(messageId, input)) {
         this.links.refresh();
         const thread = this.currentThread(projectId, target);
+        if (this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread is being stopped; message it after the stop finishes");
         if (thread.check) throw new CommandError("thread_unavailable", "This thread only runs a check for another thread; message that thread instead");
         if (thread.archived) throw new CommandError("thread_unavailable", "The thread is archived; unarchive it first");
         const unavailable = this.links.unavailable(thread);
@@ -282,6 +284,49 @@ export class ProjectHub {
     return { ...thread, reports, ...reply };
   }
 
+  async stop(projectId: string, input: unknown): Promise<ProjectThreadStopResult> {
+    const { threadId, force } = threadStopTarget(input);
+    await this.projects.requireActive(projectId);
+    if (!this.timer || !this.host.confirmed()) throw new CommandError("thread_busy", "The hub cannot manage threads right now");
+    this.links.refresh();
+    const thread = this.thread(projectId, threadId);
+    // A live thread can have the status "Starting" too, and can be stopped.
+    if (!this.rows.get(thread.hostId)?.some((row) => row.threadId === threadId)) {
+      if (thread.status === "Starting") throw new CommandError("thread_busy", `${thread.hostAlias} is still creating this thread; retry in a moment`);
+      if (["Waiting for host", "Failed to start"].includes(thread.status)) throw new CommandError("thread_unavailable", "This thread has not started; use thread_cancel");
+    }
+    if (thread.origin !== "coordinator" || thread.check || thread.archived) {
+      throw new CommandError("thread_unavailable", "Only this project's unarchived coordinator-started threads can be stopped");
+    }
+    const { hostId, hostAlias, membershipId } = thread;
+    const unavailable = this.links.unavailable(thread);
+    if (unavailable) throw new CommandError("resource_unavailable", unavailable);
+    const refused = this.links.hosts().find((host) => host.hostId === hostId)?.refused;
+    if (refused) throw new CommandError("unsupported_command", `${hostAlias}: ${refused}`);
+    const peer = this.peer(hostId);
+    if (!peer) throw new CommandError("resource_unavailable", `${hostAlias} is offline; the stop was not queued`);
+    if (!peer.canStopProjectThread) throw new CommandError("unsupported_command", `${hostAlias} does not support thread_stop; update ubipi there and restart it`);
+    if (this.stopping.has(threadId)) throw new CommandError("thread_busy", "A stop is already in progress");
+    const queued = this.store.queued(hostId).flatMap((item) => item.threadId === threadId && item.kind === "message"
+      && (item.request.report || item.request.projectId === projectId && item.request.membershipId === membershipId) ? [item.id] : []);
+    if (queued.length && force !== true) throw new CommandError("thread_busy", "The hub still has messages to send to this thread. Use force: true to interrupt them.");
+    this.stopping.add(threadId);
+    try {
+      let result: ProjectThreadStopResult;
+      try {
+        result = await peer.request("project.thread.stop", { threadId, projectId, membershipId, ...(force === undefined ? {} : { force }) }) as ProjectThreadStopResult;
+      } catch (error) {
+        if (answered(error)) throw error;
+        throw new CommandError("resource_unavailable", `Stop not confirmed by ${hostAlias}: ${message(error)}. Check the thread before retrying.`);
+      }
+      if (queued.length) {
+        const cancelled = this.store.interruptMessages(queued);
+        if (cancelled) result.interrupted.push(`${cancelled} queued project message(s) at the hub`);
+      }
+      return result;
+    } finally { this.stopping.delete(threadId); }
+  }
+
   /** Cancel a waiting start or dismiss a failed one. */
   cancel(input: unknown, byUser: boolean): void {
     const { projectId, threadId } = threadCancel(input);
@@ -345,6 +390,7 @@ export class ProjectHub {
         case "project.thread.start": return projectThreads.start(payload, admission);
         case "project.thread.message": return projectThreads.message(payload);
         case "project.thread.read": return projectThreads.read(payload);
+        case "project.thread.stop": return projectThreads.stop(payload, admission);
         case "project.thread.reports": return projectThreads.reports();
         case "project.thread.reports.ack": admission(); return projectThreads.acknowledge(payload);
         default: throw new Error(`Unknown hub request: ${method}`);
@@ -417,6 +463,7 @@ export class ProjectHub {
       : projectLane(item.projectId, item.kind === "start" ? item.threadId : item.request.membershipId ?? item.threadId);
     for (const key of delayed.keys()) if (!queued.some((item) => lane(item) === key)) delayed.delete(key);
     for (const item of queued) {
+      if (this.stopping.has(item.threadId)) continue;
       const result = isResult(item), key = lane(item);
       if (item.kind === "message" && !result && (!item.request.membershipId || item.request.projectId !== item.projectId)) {
         this.failed(item, "The message has no project membership");

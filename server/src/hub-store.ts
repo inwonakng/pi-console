@@ -111,6 +111,16 @@ export class HubStore {
     });
   }
 
+  /** Stop's caller gets the outcome directly, so no report is made. */
+  interruptMessages(ids: string[]): number {
+    return this.change((db) => {
+      const interrupt = db.prepare("UPDATE hub_requests SET state='cancelled', request=NULL WHERE id=? AND kind='message' AND state='queued'");
+      const count = ids.reduce((total, id) => total + Number(interrupt.run(id).changes), 0);
+      this.prune(db);
+      return count;
+    });
+  }
+
   /** The coordinator learns of a failure through a report. Messages behind a failed start fail with it. */
   fail(item: RequestKey, error: string): void { this.change((db) => this.failIn(db, item, error)); }
 
@@ -282,9 +292,9 @@ export class HubStore {
     this.database.use((db) => db.prepare("INSERT INTO hub_threads VALUES(?,?) ON CONFLICT(host_id) DO UPDATE SET threads=excluded.threads").run(hostId, threads));
   }
 
-  private change(update: (db: DatabaseSync) => void): void {
+  private change<T>(update: (db: DatabaseSync) => T): T {
     this.startCache = this.startingCache = undefined;
-    this.database.transaction(update);
+    return this.database.transaction(update);
   }
 }
 

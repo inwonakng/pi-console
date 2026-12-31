@@ -391,8 +391,9 @@ export class ThreadCatalog {
     return validateManagedFile(this.root, this.get(id));
   }
 
-  async claimOwnership(id: string): Promise<void> {
+  async claimOwnership(id: string, admission?: () => void): Promise<void> {
     await this.change(() => {
+      admission?.();
       const thread = this.get(id);
       if (thread.ownerEpoch !== undefined || thread.archived || thread.deleted) throw new Error("Thread is owned, archived, or deleted");
       thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
@@ -557,18 +558,39 @@ export class ThreadCatalog {
         if (copy.receipt.operation === "thread.kill") {
           const thread = this.get(copy.receipt.threadId);
           if (thread.ownerEpoch !== this.epoch || thread.stopReason === "user") throw new CommandError("thread_unavailable", "Thread is no longer live");
-          // Persist intent atomically with acceptance, retaining the ownership
-          // fence until process cleanup (or explicit reconciliation) completes.
-          thread.stopReason = "user";
-          this.schedules.pauseThread(thread.id);
-          thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
-          this.updateThread(thread);
+          this.markStopped(thread);
         }
         insertCommand(this.db, copy);
         this.transactionBytes += commandBytes(copy);
         return copy.receipt;
       });
     });
+  }
+
+  /** A coordinator stop can also reach a thread that is starting or already stopped. */
+  async stopProjectThread(id: string, live: boolean, admission: () => void): Promise<void> {
+    await this.change(() => {
+      admission();
+      const thread = this.get(id);
+      if (thread.ownerEpoch !== undefined && (!live || thread.ownerEpoch !== this.epoch)) {
+        throw new CommandError("thread_unavailable", "Thread has unresolved ownership; recovery is required");
+      }
+      this.markStopped(thread);
+      if (!live) {
+        const queue = this.queue(id);
+        const failed = queue.map((item): AcceptedQueueItem => item.status === "failed" ? item : { ...item, status: "failed", revision: item.revision + 1,
+          error: { code: item.status === "sending" ? "delivery_uncertain" : "thread_stopped", message: "Thread stopped; review accepted work before explicitly editing/resubmitting" } });
+        if (queue.some((item) => item.status !== "failed")) this.setQueue(id, failed);
+      }
+    });
+  }
+
+  /** Persist the stop without releasing ownership before managed cleanup. */
+  private markStopped(thread: CatalogThread): void {
+    thread.stopReason = "user";
+    this.schedules.pauseThread(thread.id);
+    thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
+    this.updateThread(thread);
   }
 
   /** Register a detached thread with its command receipt, leaving the source handle untouched. */
