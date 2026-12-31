@@ -292,7 +292,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             writer.chunks = p.responseChunks === true;
             clearTimeout(handshakeDeadline);
             result = { version: PROTOCOL, capabilities: [...CAPABILITIES.filter((c) => !isRemote || c !== "service.stop" && c !== "notifications.desktop.toggle"),
-              ...(owner.projectHub ? ["projects.hub"] : []),
+              ...(owner.projectHub ? ["projects.hub", "projects.proposals"] : []),
               ...(!isRemote && browserDevices ? ["browser.devices"] : []),
               ...((!isRemote || access) && browserDevices ? ["browser.pair"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId,
@@ -468,6 +468,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             result = projectSettingsDraft(p.draft);
             break;
           case "project.edit": result = await owner.editProject(p, remoteAdmission); break;
+          case "project.proposal":
+            exact(p, ["projectId", "action", "change", "revision", "save", "group"]);
+            if (!access) throw new CommandError("permission_denied", "Project proposal relay requires a paired host");
+            result = await owner.projectProposal(p, () => { remoteAdmission(); hubSync!.assertProjectRelay(p.group); });
+            break;
           case "project.coordinator":
             exact(p, ["projectId"]);
             result = await owner.openCoordinator(p.projectId, remoteAdmission);

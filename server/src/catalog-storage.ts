@@ -110,12 +110,13 @@ export async function replacePrivateJson(path: string, value: unknown, limit: nu
   await replacePrivateFile(path, json);
 }
 
-export async function replacePrivateFile(path: string, text: string): Promise<void> {
+export async function replacePrivateFile(path: string, text: string, beforeRename?: () => Promise<void>): Promise<void> {
   const temporary = join(dirname(path), `.replace-${randomUUID()}.tmp`);
   try {
     const file = await open(temporary, "wx", 0o600);
     try { await file.writeFile(text); await file.sync(); }
     finally { await file.close(); }
+    if (beforeRename) await beforeRename();
     await rename(temporary, path);
     await syncDirectory(dirname(path));
   } finally {

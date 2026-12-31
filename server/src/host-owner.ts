@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
-import { INSTRUCTIONS_BYTES, projectEdit, validInstructions, validMemoryName, validProjectId } from "./project-definition.js";
+import { projectEdit, validMemoryName, validProjectId } from "./project-definition.js";
 import { checkHostName, checkRequest, checkTarget, checkTexts } from "./project-thread-requests.js";
 import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
 import { projectRunContext, publishingThread, threadToolSelection, type ProjectThreadToolSelection } from "./project-context.js";
@@ -311,6 +311,7 @@ export class HostOwner {
   }
 
   get projectHub(): boolean { return this.projects.hub; }
+  forwardProjectProposal?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
   refreshProjects(): Promise<void> { return this.projects.refresh(); }
 
   async checkoutProject(projectId: unknown, repo: unknown): Promise<{ path: string }> {
@@ -341,6 +342,37 @@ export class HostOwner {
       this.hub?.changed();
       return project;
     } finally { this.hostAdmitting--; }
+  }
+
+  /** Hub endpoint for the Pi proposal tool and its authenticated member-host relay. */
+  async projectProposal({ projectId, action, change, revision, save }: Record<string, unknown>, admission: () => void): Promise<unknown> {
+    const check = () => {
+      this.assertOpen();
+      if (!this.projectHub || this.transferring || this.unconfirmed) throw new CommandError("resource_unavailable", "Project proposals require the active hub");
+      admission();
+    };
+    check();
+    if (!validProjectId(projectId) || (action !== "instructions" && action !== "update")
+      || (save !== undefined && save !== true) || (save && change === undefined)) {
+      throw new CommandError("invalid_command", "Invalid project proposal");
+    }
+    if (change === undefined) return this.projects.previewEdit(projectId, action);
+    let fields: Record<string, unknown>;
+    if (action === "instructions") fields = { instructions: change };
+    else {
+      if (!object(change) || !Object.keys(change).length || ["action", "projectId", "expectedRevision"].some(key => Object.hasOwn(change, key))) {
+        throw new CommandError("invalid_command", "Specify only the project settings to change");
+      }
+      fields = change;
+    }
+    const input = { ...fields, action, projectId, expectedRevision: revision };
+    if (save) {
+      const { revision: next } = await this.editProject(input, check);
+      return { revision: next };
+    }
+    const edit = projectEdit(input);
+    if (edit.action !== "instructions" && edit.action !== "update") throw new Error("Invalid project proposal action");
+    return this.projects.previewEdit(projectId, action, edit);
   }
 
   private scheduleTimer?: NodeJS.Timeout;
@@ -466,20 +498,32 @@ export class HostOwner {
       if (typeof requestId !== "string" || !requestId) throw new Error("Invalid project request");
       return call === "thread_start" ? this.startThread(id, requestId, params as StartRequest) : this.messageThread(id, requestId, params as { threadId: string; text: string });
     }
+    if (call === "project_instructions" || call === "project_config") {
+      const thread = this.catalog.getMetadata(id);
+      const { projectId } = thread;
+      if (!projectId || thread.parentThreadId || thread.check || thread.deleted || thread.archived || !caller.ready) {
+        throw new CommandError("thread_unavailable", "Only an active project thread or coordinator can use project proposals");
+      }
+      const signal = caller.stopSignal;
+      const check = () => {
+        signal.throwIfAborted();
+        if (!caller.ready || this.catalog.find(id)?.projectId !== projectId) throw new CommandError("thread_unavailable", "Project thread changed; read the project again");
+      };
+      check();
+      if (params.change !== undefined && !params.save && !caller.canPromptProjectEdit) {
+        throw new CommandError("thread_unavailable", "Open this conversation in Neovim or web to approve project changes");
+      }
+      const input = { projectId, action: call === "project_config" ? "update" : "instructions", change: params.change, revision: params.revision, save: params.save };
+      if (this.projectHub) return this.projectProposal(input, check);
+      if (!this.forwardProjectProposal) throw new CommandError("resource_unavailable", "Project proposals require a connection to the hub");
+      return this.forwardProjectProposal(input, signal);
+    }
     const projectId = this.coordinatorProject(id);
     switch (call) {
       case "thread_list": return this.listThreads(id);
       case "thread_read": return this.readThread(id, String(params.threadId));
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
       case "project_memory": return this.projectMemory(projectId, params);
-      case "project_instructions": {
-        // Checked before the extension asks the user, so nobody approves text that cannot be saved.
-        if (params.proposed !== undefined && !validInstructions(params.proposed)) throw new CommandError("invalid_command", `Instructions must be text of at most ${INSTRUCTIONS_BYTES / 1024} KiB`);
-        // The extension has the user's approval for a change.
-        const { name, instructions, revision } = params.instructions === undefined ? await this.projects.read(projectId)
-          : await this.editProject({ action: "instructions", projectId, expectedRevision: params.revision, instructions: params.instructions }, () => undefined);
-        return { name, instructions, revision };
-      }
       default: throw new Error("Unknown project request");
     }
   }
@@ -1540,6 +1584,8 @@ export class OwnedThread {
     return this.phase === "ready" && !this.stopRequested && !this.error && !this.aborting && this.usableWorkspace()
       && !this.workspaceTransitionPending && this.bundled?.operation !== "thread.handoff";
   }
+
+  get canPromptProjectEdit(): boolean { return this.viewers.size > 0 && !!this.control.current(); }
 
   /** Its turn is not over, it waits for an answer, or something is about to start a turn. */
   get midTurn(): boolean {

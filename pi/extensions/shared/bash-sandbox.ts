@@ -354,6 +354,11 @@ async function executeRestricted(
     assertAuthority();
     parentAdmitted = await admitPermissionSnapshot(context, snapshot!);
   };
+  for (const path of request.writePaths ?? []) {
+    const target = resolveToolPath(path, root);
+    const block = projectWriteBlock(target) ?? projectWriteBlock(canonicalPath(target));
+    if (block) throw new Error(block);
+  }
   if (getAccessMode() === "full" && !subagentProtectedRoots().length) {
     sealAuthority();
     return withRepositoryMutation(["/"], [], () => launchManaged(command, cwd, options, assertAuthority, admit));
@@ -380,7 +385,7 @@ async function executeRestricted(
   const protectedPaths = projectProtectedPaths([...initialPaths.write, ...writes, ...getGrantedScopes("write")].map(canonicalPath));
   const refused = writes.find((path) => protectedPaths.some((root) => pathInside(root, path)));
   if (refused) throw new Error(protectedPaths.includes(refused)
-    ? `Bash cannot write to ${refused} as a whole, because it holds project memory and the coordinator's directory. Request the project's home/ or a single file instead.`
+    ? `Bash cannot write to ${refused} as a whole, because it holds protected project files. Request the project's home/ or a file outside the protected paths instead.`
     : `Bash cannot write to ${refused}, because a wider writable path contains the projects directory, which makes all of it read-only. Use edit or write, or ask the user to narrow that path.`);
   const preview = { text: command, filetype: "sh" };
   const authorizations: PermissionAuthorization[] = [];

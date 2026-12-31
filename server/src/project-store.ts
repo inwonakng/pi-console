@@ -45,6 +45,9 @@ export type Project = ProjectDefinition & {
   memories: { name: string; summary: string }[];
   memoryErrors?: string[];
 };
+type ProjectProposalAction = "update" | "instructions";
+type ProjectProposalPreview = { name: string; revision: string; current: string; proposed?: string };
+
 export type ProjectSummary = { id: string; name: string; color: string; repos: string[]; archived?: true; memoryErrors?: string[] }
   /** `name` is the last one that could be read. */
   | { id: string; name?: string; error: string };
@@ -247,21 +250,41 @@ export class ProjectStore {
     });
   }
 
+  previewEdit(id: string, action: ProjectProposalAction, edit?: Extract<ProjectEdit, { action: ProjectProposalAction }>): Promise<ProjectProposalPreview> {
+    return this.serial(async () => {
+      const content = await this.load(id);
+      const current = action === "instructions" ? content.instructions : content.source;
+      const proposed = edit && await this.prepareEdit(edit, content);
+      return { name: content.definition.name, revision: content.revision, current, proposed };
+    });
+  }
+
+  private assertEditRevision(expected: string, actual: string): void {
+    if (expected !== actual) throw new CommandError("resource_conflict", "Project changed since it was read; review the current version and edit again");
+  }
+
+  private async prepareEdit(edit: Exclude<ProjectEdit, { action: "create" }>, { source, revision, definition }: Content): Promise<string> {
+    this.assertEditRevision(edit.expectedRevision, revision);
+    // Hand edits can repeat a name. Such a project can still be changed.
+    if (edit.action === "update" && edit.name !== undefined && edit.name !== definition.name) {
+      await this.requireFreeName(edit.name, edit.projectId);
+      this.assertEditRevision(edit.expectedRevision, (await this.load(edit.projectId)).revision);
+    }
+    if (edit.action === "instructions") return edit.instructions;
+    const { action: _action, projectId: _projectId, expectedRevision: _expectedRevision, ...changes } = edit;
+    return this.encode(source, "archived" in changes ? { archived: changes.archived || undefined } : changes);
+  }
+
   edit(edit: ProjectEdit, admission: () => void): Promise<Project> {
     return this.change(async () => {
       const id = edit.action === "create" ? await this.create(edit, admission) : edit.projectId;
       if (edit.action !== "create") {
-        const { source, revision, definition } = await this.load(id);
-        if (edit.expectedRevision !== revision) throw new CommandError("resource_conflict", "Project changed since it was read; review the current version and edit again");
-        // Hand edits can repeat a name. Such a project can still be changed.
-        if (edit.action === "update" && edit.name !== undefined && edit.name !== definition.name) await this.requireFreeName(edit.name, id);
+        const text = await this.prepareEdit(edit, await this.load(id));
         admission();
-        if (edit.action === "instructions") await replacePrivateFile(join(this.root, id, "INSTRUCTIONS.md"), edit.instructions);
-        else {
-          const { action: _action, projectId: _projectId, expectedRevision: _expectedRevision, ...changes } = edit;
-          await replacePrivateFile(join(this.root, id, "project.yaml"),
-            this.encode(source, "archived" in changes ? { archived: changes.archived || undefined } : changes));
-        }
+        await replacePrivateFile(join(this.root, id, edit.action === "instructions" ? "INSTRUCTIONS.md" : "project.yaml"), text, async () => {
+          this.assertEditRevision(edit.expectedRevision, (await this.load(id)).revision);
+          admission();
+        });
       }
       return this.project(id, await this.load(id));
     });

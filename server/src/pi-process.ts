@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { COORDINATOR_TOOLS, PROJECT_ROLE } from "../../pi/extensions/shared/project-tools.mjs";
+import { COORDINATOR_TOOLS, PROJECT_PROPOSALS, PROJECT_ROLE } from "../../pi/extensions/shared/project-tools.mjs";
 import { managedSpawn, managedResult, stopManaged, type ManagedExit } from "../../pi/scripts/managed-process.mjs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
@@ -125,11 +125,12 @@ export class PiProcess {
     if (options.assignment?.promptFile) args.push("--append-system-prompt", options.assignment.promptFile);
     const env = { ...options.environment };
     for (const key of ["TMUX", "TMUX_PANE", "OSC7577_TOKEN", "UBIPI_OVERVIEW", "UBIPI_SIDEBAR", "UBIPI_THREAD", "UBIPI_RESTART_FILE",
-      "UBIPI_SIDE_AGENT", "UBIPI_SPAWN_AGENT", "UBIPI_SPAWN_ACCESS_MODE", "UBIPI_WORKSPACE_ID", "UBIPI_SUBAGENT_NAME", "PI_INTERACTION_MODE", PROJECT_ROLE]) delete env[key];
+      "UBIPI_SIDE_AGENT", "UBIPI_SPAWN_AGENT", "UBIPI_SPAWN_ACCESS_MODE", "UBIPI_WORKSPACE_ID", "UBIPI_SUBAGENT_NAME", "PI_INTERACTION_MODE", PROJECT_ROLE, PROJECT_PROPOSALS]) delete env[key];
     for (const key of Object.keys(env)) if (key.startsWith("REX_")) delete env[key];
     Object.assign(env, options.assignment?.environment);
     env.UBIPI_SERVICE = "1";
     if (options.role) env[PROJECT_ROLE] = options.role;
+    if (options.role || (options.threadTools && !options.threadTools.check)) env[PROJECT_PROPOSALS] = "1";
     env.UBIPI_THREAD_FILE = "file" in options.session ? options.session.file : "";
     env.UBIPI_WORKSPACE_ROOT = options.workspaceRoot;
     env.PI_BINARY = binary;
