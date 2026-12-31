@@ -49,8 +49,9 @@ export type ProjectThread = {
 };
 type ListedThread = ProjectThread & Pick<ProjectThreadScope, "membershipId">;
 export type ProjectThreadDetails = ProjectThread & { reports: Pick<ProjectThreadReport, "outcome" | "summary" | "text" | "time">[]; reply?: string; replyError?: string };
-export type StartRequest = { name: string; repo: string | null; task: string; host?: string; model?: { provider: string; modelId: string }; thinking?: string };
+export type StartRequest = { topicId?: number; name: string; repo: string | null; task: string; host?: string; model?: { provider: string; modelId: string }; thinking?: string };
 export type HubProjectFields = {
+  board?: ReturnType<HubStore["board"]["summary"]>;
   starts?: Omit<WaitingStart, "projectId">[];
   /** Hosts that cannot take this project's files or threads, although they are connected. */
   hostErrors?: { hostId: string; hostAlias: string; error: string }[];
@@ -162,9 +163,11 @@ export class ProjectHub {
   }
 
   projectFields(projectId: string): HubProjectFields {
-    let starts: WaitingStart[];
-    try { starts = this.store.starts().filter((start) => start.projectId === projectId); }
-    catch { return {}; }
+    let starts: WaitingStart[], board: HubProjectFields["board"];
+    try {
+      starts = this.store.starts().filter((start) => start.projectId === projectId);
+      board = this.store.board.summary(projectId);
+    } catch { return {}; }
     const hosts = this.links.hosts();
     const hostErrors = hosts.flatMap(({ hostId, alias, refused }) => {
       const exchange = this.exchangeFor(hostId);
@@ -172,21 +175,22 @@ export class ProjectHub {
         : exchange?.refused.get(projectId)?.error ?? [...exchange?.delayed.values() ?? []].find((delay) => delay.projectId === projectId)?.error;
       return error ? [{ hostId, hostAlias: alias, error }] : [];
     });
-    return { ...(starts.length ? { starts: starts.map(({ projectId: _, ...start }) => ({ ...start, hostAlias: alias(hosts, start) })) } : {}),
+    return { board, ...(starts.length ? { starts: starts.map(({ projectId: _, ...start }) => ({ ...start, hostAlias: alias(hosts, start) })) } : {}),
       ...(hostErrors.length ? { hostErrors } : {}) };
   }
 
   // Requests. `id` identifies the caller's request, so repeating it does nothing more.
 
-  async start(projectId: string, threadId: string, { name, repo, task, host, model, thinking }: StartRequest): Promise<{ threadId: string; hostId: string; hostAlias: string }> {
-    const input = ["start", projectId, name, repo, task, host ?? null, model ?? null, thinking ?? null];
+  async start(projectId: string, threadId: string, { name, repo, task, host, model, thinking, topicId }: StartRequest): Promise<{ threadId: string; hostId: string; hostAlias: string }> {
+    const input: unknown[] = ["start", projectId, name, repo, task, host ?? null, model ?? null, thinking ?? null];
+    if (topicId !== undefined) input.push(topicId);
     const request = threadStart({ threadId, projectId, name, repo, task, ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) });
     if (!this.store.known(threadId, input)) {
       await this.projects.requireRepo(projectId, repo);
       if (!this.timer) throw new CommandError("thread_busy", "The hub is paused");
       const target = this.chooseHost(host);
       if (!this.store.known(threadId, input)) {
-        this.store.enqueue({ id: threadId, threadId, projectId, hostId: target.hostId, hostAlias: target.alias, kind: "start", request }, input);
+        this.store.enqueue({ id: threadId, threadId, projectId, hostId: target.hostId, hostAlias: target.alias, kind: "start", request }, input, topicId);
         this.changed();
       }
     }
@@ -213,6 +217,34 @@ export class ProjectHub {
       }
     }
     return { messageId };
+  }
+
+  boardContext(projectId: string) { return this.store.board.context(projectId); }
+
+  boardView(projectId: string, messages: boolean) {
+    return { topics: this.store.board.list(projectId), threads: this.list(projectId),
+      ...(messages ? { messages: this.store.board.messages(projectId) } : {}) };
+  }
+
+  boardRequest(projectId: string, params: Record<string, unknown>) {
+    if (params.action === "list") {
+      const threads = new Map(this.list(projectId).map(t => [t.threadId, t]));
+      return this.store.board.list(projectId).sort((a, b) => Number(b.status === "needs input") - Number(a.status === "needs input")
+        || b.updated.localeCompare(a.updated)).map(({ id, title, status, next, decisions, threadIds }) => ({
+        id, title, status, next: next?.slice(0, 200), question: status === "needs input" ? decisions.at(-1)?.question.slice(0, 200) : undefined,
+        threads: threadIds.map(threadId => {
+          const thread = threads.get(threadId);
+          return { threadId, status: thread?.offline ? "Offline" : thread?.status ?? "Unavailable" };
+        }),
+      }));
+    }
+    if (params.action === "read") {
+      const topic = this.store.board.list(projectId).find(t => t.id === params.topicId);
+      if (!topic) throw new CommandError("invalid_command", "Unknown project topic");
+      return { ...topic, threads: this.list(projectId).filter(t => topic.threadIds.includes(t.threadId)) };
+    }
+    if (params.action === "link") this.thread(projectId, String(params.threadId));
+    return this.store.board.change(projectId, params);
   }
 
   list(projectId: string): ProjectThread[] {

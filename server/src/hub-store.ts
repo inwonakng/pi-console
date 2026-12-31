@@ -1,3 +1,4 @@
+import { ProjectBoard, recordDispatch } from "./project-board.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
@@ -36,7 +37,8 @@ export type HubReport = ProjectThreadReport & { hostId: string; hostAlias: strin
 export class HubStore {
   private startCache?: WaitingStart[];
   private startingCache?: WaitingStart[];
-  constructor(private readonly database: ProjectDatabase) {}
+  readonly board: ProjectBoard;
+  constructor(private readonly database: ProjectDatabase) { this.board = new ProjectBoard(database); }
 
   /** Whether this ID was used before. `input` is what the caller asked for, before defaults were resolved. */
   known(id: string, input: unknown): boolean {
@@ -47,12 +49,14 @@ export class HubStore {
     });
   }
 
-  enqueue(item: HubRequest, input: unknown): void {
+  enqueue(item: HubRequest, input: unknown, topicId?: number): void {
     this.change((db) => {
       if (this.full(db)) throw new CommandError("queue_limit", QUEUE_FULL);
       db.prepare(`INSERT INTO hub_requests(id,kind,thread_id,project_id,host_id,host_alias,name,fingerprint,state,request)
         VALUES(?,?,?,?,?,?,?,?,'queued',?)`).run(item.id, item.kind, item.threadId, item.projectId, item.hostId, item.hostAlias,
         item.kind === "start" ? item.request.name : null, fingerprint(input), JSON.stringify(item.request));
+      recordDispatch(db, item.projectId, { threadId: item.threadId, time: new Date().toISOString(), kind: item.kind,
+        text: item.kind === "start" ? item.request.task : item.request.text }, topicId);
     });
   }
 

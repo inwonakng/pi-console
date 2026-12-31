@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 
-const VERSION = 4;
+const VERSION = 5;
 
 export const fingerprint = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const changed = (result: { changes: number | bigint }): boolean => Number(result.changes) > 0;
@@ -53,7 +53,8 @@ export class ProjectDatabase {
           ${version < 3 ? `CREATE TABLE report_positions(thread_id TEXT PRIMARY KEY, entry_id TEXT, entry_time TEXT, bytes INTEGER NOT NULL);
           CREATE TABLE report_start(time TEXT NOT NULL);
           INSERT INTO report_start VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));` : ""}
-          ALTER TABLE hub_requests ADD COLUMN requester TEXT;
+          ${version < 4 ? `ALTER TABLE hub_requests ADD COLUMN requester TEXT;` : ""}
+          CREATE TABLE hub_boards(project_id TEXT PRIMARY KEY, topics TEXT NOT NULL DEFAULT '[]', posts TEXT NOT NULL DEFAULT '[]');
           PRAGMA user_version=${VERSION}; COMMIT;`);
       }
       if (db.prepare("PRAGMA quick_check(1)").get()!.quick_check !== "ok") throw new Error("projects.sqlite is damaged");

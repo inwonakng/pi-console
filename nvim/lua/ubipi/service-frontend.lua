@@ -719,7 +719,7 @@ local function thread_project_display()
 	local row = thread_row(host and host.rows, true)
 	if not row then return nil end
 	local project = hosts.project(row.projectId)
-	return project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
+	return project and { id = project.id, name = project.name, color = project.color, role = row.role, board = row.role and project.board } or { role = row.role }
 end
 local function notification_status()
 	return require("ubipi.service-hosts").notification_status(M.config.expected_host, thread_id)
@@ -743,8 +743,11 @@ function M.host_rows_changed(identity, desktop_changed)
 	if identity ~= M.config.expected_host and not desktop_changed and not require("ubipi.service-hosts").is_hub(identity) then return end
 	local pinned, notifications, project = thread_pinned(), notification_status(), thread_project_display()
 	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project) then return end
+	local board_changed = not vim.deep_equal(state.project and state.project.board, project and project.board)
 	state.pinned, state.notification_status, state.project = pinned, notifications, project
-	if state.frontend_visible then statusline.update(ctx) end
+	if state.frontend_visible then
+		if board_changed then render(true) else statusline.update(ctx) end
+	end
 end
 local function update_status_state()
 	if state.history_operation and snapshot and snapshot.conversation.statuses["ubipi-history-revert"] == "pending" then
@@ -2429,6 +2432,21 @@ function M.move_to_project()
 	if ctx.ui.refused_by_coordinator("moved to another project") then return end
 	require("ubipi.projects").move({ host_id = M.config.expected_host, thread_id = thread_id, project_id = row.projectId })
 end
+local function project_board(messages)
+	local project = state.project
+	if not project or not project.id then return notify("This thread has no project.") end
+	local captured = stamp()
+	local function reply(topic, decision, answer)
+		local scope = "Topic #" .. topic .. (decision and (", decision " .. decision) or "")
+		if not current(captured) or not state.project or state.project.id ~= project.id then
+			return notify("Coordinator changed; reopen the board before replying.")
+		end
+		command("prompt.submit", { text = scope .. ": " .. answer }, nil, captured)
+	end
+	require("ubipi.project-board").open(project.id, messages, notify, project.role == "coordinator" and reply or nil)
+end
+function M.project_board() project_board(false) end
+function M.project_messages() project_board(true) end
 function M.pick_project_thread()
 	local host = require("ubipi.service-hosts").find(M.config.expected_host)
 	require("ubipi.service-hosts").history_picker(nil, { all_hosts = true,
@@ -2893,7 +2911,7 @@ function M.pick_jobs()
 end
 function M.open_member(id)
 	if not hello then return notify("Connect to the thread host first.") end
-	local ok, err = require("ubipi.service-hosts").open({ host_id = hello.hostId, thread_id = id }, false)
+	local ok, err = require("ubipi.service-hosts").open({ host_id = hello.hostId, thread_id = id })
 	if not ok then notify(err) end
 end
 function M.show_team(run)
@@ -2903,7 +2921,7 @@ function M.show_team(run)
 	require("ubipi.team").open({ members = members, resources = owner_resources(), ui = { notify = notify },
 		parent_id = state.parent_thread_id or thread_id, current_id = thread_id,
 		open = function(id)
-			local ok, err = require("ubipi.service-hosts").open({ host_id = hello.hostId, thread_id = id }, false)
+			local ok, err = require("ubipi.service-hosts").open({ host_id = hello.hostId, thread_id = id })
 			if not ok then notify(err) end
 		end }, run and run.runId or state.parent_thread_id and thread_id)
 end

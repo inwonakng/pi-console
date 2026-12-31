@@ -129,7 +129,7 @@ function M.from_list(entry, subagent)
 			M.open({ members = entry.subagent_runs, resources = resource, ui = { notify = vim.notify },
 				parent_id = entry.thread_id,
 				close = connection.close, open = function(id)
-					local opened, err = require("ubipi.service-hosts").open({ host_id = entry.host_id, thread_id = id }, false)
+					local opened, err = require("ubipi.service-hosts").open({ host_id = entry.host_id, thread_id = id })
 					if not opened then vim.notify(err) end
 				end }, subagent and subagent.runId)
 		end)

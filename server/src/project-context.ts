@@ -25,7 +25,8 @@ export async function threadToolSelection(projects: ProjectStore, thread: Thread
 }
 
 /** Subagents can read their parent thread's project context, but only the calling thread determines eligibility. */
-export async function projectRunContext(projects: ProjectStore, caller: Thread, { parent, hostId, hosts, stopSignal }: {
+export async function projectRunContext(projects: ProjectStore, caller: Thread, { parent, hostId, hosts, board, stopSignal }: {
+  board?: string[];
   parent?: Thread; hostId: string; hosts?: () => { hostId: string; alias: string }[] | undefined; stopSignal: AbortSignal;
 }): Promise<ProjectRunContext> {
   const canPublish = canPublishBranch(caller);
@@ -40,7 +41,7 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
   try {
     if (stopSignal.aborted) giveUp();
     const project = await Promise.race([late, projects.read(projectId)]);
-    return { canPublish, memory, section: projectSection(project, { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), memory }) };
+    return { canPublish, memory, section: projectSection(project, { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), board, memory }) };
   } catch (error) {
     return { canPublish, memory, section: unavailableSection(error instanceof Error ? error.message : String(error)) };
   } finally {

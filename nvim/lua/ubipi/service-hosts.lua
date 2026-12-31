@@ -615,24 +615,18 @@ local function launch_thread(host, thread_id, cwd, project_id)
 	return mux.launch_service(config.launcher, M.target(host), thread_id, cwd, project_id,
 		{ on_open = config.role == "sidebar" and add_sidebar or nil })
 end
-function M.open(entry, in_place)
+function M.open(entry)
 	navigations = navigations + 1
 	if entry.frontend_pane then return mux.focus(entry.frontend_pane) end
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected; cached rows cannot be attached or mutated" end
-	local resume = entry.status == "Stopped"
+	local live = false
 	for _, row in ipairs(host.rows or {}) do
 		if row.id == entry.thread_id then
 			if row.archived and not entry.resumed then notify("Thread is archived on " .. host.alias .. "; explicitly unarchive it in :UbipiThreads before resuming."); return true end
-			-- Picker rows can predate the overview's current live summary.
-			if row.live then resume = false end
+			live = row.live and row.live.status ~= "Stopped"
+			break
 		end
-	end
-	local frontend = require("ubipi.service-frontend")
-	if in_place == nil then in_place = frontend.config.role == "thread" end
-	if in_place then
-		frontend.select_owner(M.target(host), entry.thread_id, resume)
-		return true
 	end
 	if not mux.available() then return nil, "Opening a thread from this view requires a supported terminal multiplexer" end
 	local panes, err = mux.list()
@@ -640,7 +634,7 @@ function M.open(entry, in_place)
 	for _, pane in ipairs(panes) do
 		if pane.host_id == entry.host_id and pane.thread_id == entry.thread_id then
 			-- A reserved pane is already launching with --resume.
-			if not pane.is_starting then
+			if not live and not pane.is_starting and pane.pid ~= vim.fn.getpid() then
 				local requested, failure, code = mux.resume_frontend(pane)
 				if not requested then
 					if code == "busy" then return nil, failure end
@@ -664,7 +658,7 @@ function M.open_project(id)
 		if not wanted() then return end
 		if not ok then return tell(result.message) end
 		-- The hub's summaries can still show the coordinator as archived or stopped.
-		local function open() return M.open({ host_id = hub.host_id, thread_id = result.threadId, status = "Idle", resumed = true }) end
+		local function open() return M.open({ host_id = hub.host_id, thread_id = result.threadId, resumed = true }) end
 		local opened, err
 		if as_client then opened, err = as_client(open) else opened, err = open() end
 		if not opened then tell(err) end
@@ -890,7 +884,10 @@ function M.history_picker(identity, opts)
 				end
 			end
 			rows = vim.tbl_filter(function(row) return not protected[owners[row].host.host_id .. "/" .. row.id] end, rows)
+			local function status(row) return row.live and (row.live.status or "Idle") or "Stopped" end
 			table.sort(rows, function(a, b)
+				local stopped = status(a) == "Stopped"
+				if stopped ~= (status(b) == "Stopped") then return not stopped end
 				local left, right = a.lastActivityAt or a.createdAt or "", b.lastActivityAt or b.createdAt or ""
 				if left ~= right then return left > right end
 				if owners[a].host.host_id ~= owners[b].host.host_id then return owners[a].host.host_id < owners[b].host.host_id end
@@ -916,19 +913,16 @@ function M.history_picker(identity, opts)
 			end
 			require("ubipi.history-picker").pick(label, rows, owners, function(row)
 				local timestamp = tostring(row.lastActivityAt or row.createdAt or "Unknown time"):gsub("T", " "):gsub("%.%d+Z$", " UTC")
-				return timestamp .. " | " .. (all and (owners[row].host.alias .. " | ") or "")
-					.. thread_title(row) .. (row.cwd and (" | " .. row.cwd) or "") .. " | " .. row.id .. " (" .. (row.live and row.live.status or "Stopped") .. ")"
+				return status(row) .. " | " .. (all and (owners[row].host.alias .. " | ") or "") .. thread_title(row)
+					.. " | " .. timestamp .. (row.cwd and (" | " .. row.cwd) or "") .. " | " .. row.id
 			end, function(chosen, preview_opts)
 				if #chosen == 0 then return end
 				if not opts.archived then
 					local function open()
-						local in_place
-						if #chosen > 1 then in_place = false end
 						for _, row in ipairs(chosen) do
 							local owner = owners[row]
 							if owner.current() then
-								local ok, err = M.open({ host_id = owner.host.host_id, thread_id = row.id,
-									status = row.live and "Idle" or "Stopped" }, in_place)
+								local ok, err = M.open({ host_id = owner.host.host_id, thread_id = row.id })
 								if not ok then notify(err) end
 							else notify(host_label(owner.host) .. ": host connection changed; thread was not opened") end
 						end

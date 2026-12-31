@@ -563,7 +563,10 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 			}
 			role = "toolResult"
 		end
-		if role == "tool_execution_start" or role == "tool_execution_update" then
+		if message.toolName == "project_board" and not message.isError then
+			-- Routine board maintenance is visible on the board itself.
+			appended = false
+		elseif role == "tool_execution_start" or role == "tool_execution_update" then
 			if role == "tool_execution_start" then
 				record_execution_call(message.toolName, message.toolCallId, message.args,
 					message.state == "interrupted" and "interrupted" or "running", message.parentToolCallId, message.startedAt)
@@ -652,7 +655,8 @@ function M.collect_message_lines(ctx, messages, tools, cache)
 				appended, rendered_kind = true, "error"
 			end
 		elseif role == "custom" then
-			if message.display == false then
+			if message.display == false or message.customType == "project_message" and type(message.details) == "table"
+				and message.details.from == "thread" and ctx.state.project and ctx.state.project.role == "coordinator" then
 				appended = false
 			else
 				local text = message_utils.extract_text(message)

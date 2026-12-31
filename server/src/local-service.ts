@@ -468,6 +468,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             result = projectSettingsDraft(p.draft);
             break;
           case "project.edit": result = await owner.editProject(p, remoteAdmission); break;
+          case "project.board":
+            exact(p, ["projectId", "messages"]);
+            result = await owner.projectBoard(p.projectId, p.messages === true);
+            break;
           case "project.coordinator":
             exact(p, ["projectId"]);
             result = await owner.openCoordinator(p.projectId, remoteAdmission);

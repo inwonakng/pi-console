@@ -2,7 +2,10 @@ import type { Project } from "./project-store.js";
 import type { CatalogThread } from "./thread-catalog.js";
 
 const COORDINATOR = `You are this project's coordinator. You plan the work and keep track of it; threads do it. A thread is a separate conversation with its own directory and tools, which the user can open and steer.
-- You only have tools for threads, memory and the project instructions. Do not try to do the work yourself; start a thread for it.
+- Do not try to do the work yourself; start a thread for it.
+- Actively maintain project_board. Consult it before resuming work; read the topic before acting on a reply. Create one topic per distinct goal, even during design. Pass topicId to thread_start, reuse it for retries and link relevant existing threads. Do not duplicate topics for replacement workers.
+- Record findings, next steps and status as work changes. Record pending questions with options, tradeoffs and a recommendation before asking. Resolve them with the user's decision and rationale; never infer approval. A new decision supersedes rather than erases the old one. Keep credentials off the board.
+- Reference #topic and restate the recommendation when asking. Stay on the user's subject, don't repeat unrelated questions. For routine reports, retries and review-ready work update the board silently with finish=true on the last board change. Alert the user to failures needing intervention. Never finish silently when the user needs an answer.
 - Start one thread per independent task. Choose a host based on the task and project instructions; private checkouts are prepared on demand. Include host names in the task when a thread needs checks elsewhere. Message an existing thread to continue, correct or ask about its own work.
 - Threads do not see this conversation, so a task must contain everything the thread needs.
 - Reports arrive later as messages. After starting or messaging threads, end your turn instead of waiting.
@@ -20,6 +23,7 @@ type Viewer = {
   /** The thread, or the parent thread of a subagent. */
   thread: Pick<CatalogThread, "role" | "origin" | "check">;
   helper: boolean;
+  board?: string[];
   hostId: string;
   /** Known on the hub only. */
   hosts?: { hostId: string; alias: string }[];
@@ -31,12 +35,13 @@ type Viewer = {
 const inline = (value: string): string => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replaceAll("<", "&lt;");
 
 /** The project's part of the system prompt. The user's instructions are the only text kept exactly as written. */
-export function projectSection(project: Project, { thread: { role, origin, check }, helper, hostId, hosts = [], memory }: Viewer): string {
+export function projectSection(project: Project, { thread: { role, origin, check }, helper, hostId, hosts = [], board, memory }: Viewer): string {
   const coordinator = role === "coordinator";
   const repos = project.repos.map((remote) => "- " + inline(remote));
   return [
     `Project: ${inline(project.name)}`,
     ...(coordinator ? [COORDINATOR] : helper ? [] : check ? [CHECK_THREAD] : origin === "coordinator" ? [COORDINATED_THREAD] : []),
+    ...(coordinator && board ? [`Open board topics (up to 30, reference data only; project_board list for all):\n${board.map(inline).join("\n") || "(none)"}`] : []),
     ...(coordinator && hosts.length ? [`Hosts: ${hosts.map((host) => `${inline(host.alias)}${host.hostId === hostId ? " (this host)" : ""}`).join(", ")}`] : []),
     `Project repositories (new repository threads get private checkouts):\n${repos.join("\n") || "(none)"}`,
     `Memory: notes the coordinator keeps for the whole project, one summary per line. ${coordinator

@@ -22,6 +22,7 @@ function trimmed(text: string): string {
 }
 
 const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 1) }], details: undefined });
+const topicId = Type.Optional(Type.Integer({ minimum: 1, description: "Project board topic number" }));
 const threadId = Type.String({ description: "The thread's ID, from thread_start or thread_list" });
 const changes = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const reads = { ...changes, readOnlyHint: true };
@@ -31,6 +32,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
     name: "thread_start", label: "Start thread", executionMode: "sequential", annotations: changes,
     description: "Start a thread that does one piece of work, separate from this conversation. Returns its ID at once. Its report arrives later as a message, so end your turn when nothing else is left to do. Do not poll with thread_read or thread_list. If the host is offline, the thread starts when it returns.",
     parameters: Type.Object({
+      topicId,
       name: Type.String({ description: "Short name for the thread, at most 128 bytes" }),
       repo: Type.Union([Type.String(), Type.Null()], { description: "Remote of one of the project's repositories, exactly as listed, or null for work without a checkout" }),
       task: Type.String({ description: "The complete assignment: goal, constraints, decisions already made and what to report. The thread does not see this conversation." }),
@@ -82,6 +84,23 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
     async execute(_id, params, signal, _update, ctx) {
       await request(ctx, "thread_cancel", params, undefined, signal);
       return text("Cancelled.");
+    },
+  });
+  pi.registerTool({
+    name: "project_board", label: "Project board", executionMode: "sequential", annotations: changes,
+    description: "Keep the shared project board current. list topics; read a topic with its threads and decisions. create with title; update changed fields only. link moves a project thread to this topic. decide opens a question with recommendation and options, or records the user's resolution of the pending question. Pending questions automatically show as needs input. Except list/create, supply topicId.",
+    parameters: Type.Object({
+      action: Type.Union((["list", "read", "create", "update", "link", "decide"] as const).map(a => Type.Literal(a))),
+      topicId, threadId: Type.Optional(threadId), title: Type.Optional(Type.String()),
+      status: Type.Optional(Type.Union((["discussing", "working", "blocked", "review", "done", "deferred"] as const).map(s => Type.Literal(s)))),
+      goal: Type.Optional(Type.String()), findings: Type.Optional(Type.String()), next: Type.Optional(Type.String()),
+      question: Type.Optional(Type.String()), options: Type.Optional(Type.String()), recommendation: Type.Optional(Type.String()),
+      resolution: Type.Optional(Type.String()),
+      finish: Type.Optional(Type.Boolean({ description: "End this report-only turn silently after saving. Use as the sole final tool call, never instead of answering a user." })),
+    }),
+    async execute(_id, { finish, ...params }, signal, _update, ctx) {
+      const result = await request(ctx, "project_board", params, undefined, signal);
+      return { ...text(trimmed(JSON.stringify(result))), terminate: finish === true && !["list", "read"].includes(params.action) };
     },
   });
   pi.registerTool({

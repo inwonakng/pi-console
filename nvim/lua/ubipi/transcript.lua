@@ -31,6 +31,11 @@ function M.metadata_lines(ctx)
 		"directory: " .. yaml_value(state.workspace and state.workspace.project),
 		"workspace: " .. yaml_value(cwd),
 	}
+	local board = state.project and state.project.board
+	if board then
+		table.insert(lines, "board: " .. yaml_value(("%d open: %d need input, %d blocked, %d for review"):format(
+			board.open, board.input, board.blocked, board.review)))
+	end
 	vim.list_extend(lines, {
 		"host: " .. yaml_value(state.host_name),
 		"connection: " .. yaml_value(state.connection_status),

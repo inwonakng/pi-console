@@ -419,6 +419,12 @@ export class HostOwner {
   // For a coordinator's tools. The project is always the calling thread's own. `requestId` names one
   // call, so repeating it with the same arguments does nothing more.
 
+  async projectBoard(projectId: unknown, messages: boolean) {
+    if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
+    await this.projects.read(projectId);
+    return this.requireHub().boardView(projectId, messages);
+  }
+
   async startThread(callerId: string, requestId: string, request: StartRequest): Promise<{ threadId: string; hostId: string; hostAlias: string }> {
     return this.requireHub().start(this.coordinatorProject(callerId), requestUuid(callerId, "start", requestId), request);
   }
@@ -450,7 +456,8 @@ export class HostOwner {
       const thread = this.catalog.getMetadata(id);
       return projectRunContext(this.projects, thread, {
         parent: thread.parentThreadId ? this.catalog.find(thread.parentThreadId) : undefined,
-        hostId: this.hostId, hosts: () => this.hub?.hosts(), stopSignal: caller.stopSignal,
+        hostId: this.hostId, hosts: () => this.hub?.hosts(),
+        board: thread.role && thread.projectId ? this.hub?.boardContext(thread.projectId) : undefined, stopSignal: caller.stopSignal,
       });
     }
     if (call === "thread") return this.projectThread(caller);
@@ -471,6 +478,7 @@ export class HostOwner {
       case "thread_list": return this.listThreads(id);
       case "thread_read": return this.readThread(id, String(params.threadId));
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
+      case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
       case "project_instructions": {
         // Checked before the extension asks the user, so nobody approves text that cannot be saved.

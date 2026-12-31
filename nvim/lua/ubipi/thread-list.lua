@@ -30,6 +30,9 @@ function M.project_summary(node)
 		if counts[status] then table.insert(parts, icons.get(status).icon .. " " .. counts[status]) end
 	end
 	if #node.starts > 0 then table.insert(parts, #node.starts .. " not started") end
+	local board = node.project and node.project.board
+	if board and board.input > 0 then table.insert(parts, board.input .. " need input") end
+	if board and board.review > 0 then table.insert(parts, board.review .. " for review") end
 	return parts
 end
 
@@ -304,6 +307,13 @@ function M.new()
 		map("n", new_project_thread, "New thread in selected project")
 		map("<leader>un", new_project_thread, "New thread in selected project on chosen host")
 		map("<leader>pa", function() projects.move(thread()) end, "Move thread to a project or to none")
+		local function board(messages)
+			local id = section()
+			if not id or id == layout.NONE then return report(nil, "Select a project first") end
+			require("ubipi.project-board").open(id, messages, function(err) report(nil, err) end)
+		end
+		map("<leader>pb", function() board(false) end, "Project board")
+		map("<leader>pB", function() board(true) end, "Project messages")
 		map("<leader>pn", projects.create, "New project")
 		map("<leader>pi", function() projects.edit_instructions(section()) end, "Edit project instructions")
 		map("<leader>pe", function() projects.edit_settings(section()) end, "Edit project settings")
