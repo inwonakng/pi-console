@@ -11,6 +11,7 @@ import { defaultRoot, snapshotCommit } from "./service-paths.js";
 type UpdateHost = { alias: string; enabled: boolean; hostId?: string; remote?: string };
 
 const frontend = process.argv[2] === "--frontend";
+const yes = process.argv[2] === "-y" || process.argv[2] === "--yes";
 function progress(message: string) {
   console.log(frontend ? JSON.stringify({ type: "progress", message }) : message);
 }
@@ -134,13 +135,15 @@ async function update() {
     const prompt = `Update and restart ${names}?`;
     if (frontend) console.log(JSON.stringify({ type: "confirm", prompt, warning }));
     else console.log(warning);
-    const terminal = createInterface({ input: process.stdin, output: frontend ? undefined : process.stdout });
-    const cancel = new AbortController();
-    terminal.once("close", () => cancel.abort());
-    try {
-      const answer = await terminal.question(frontend ? "" : `${prompt} [y/N] `, { signal: cancel.signal });
-      if (!/^y(es)?$/i.test(answer.trim())) { progress("Cancelled."); return; }
-    } finally { terminal.close(); }
+    if (!yes) {
+      const terminal = createInterface({ input: process.stdin, output: frontend ? undefined : process.stdout });
+      const cancel = new AbortController();
+      terminal.once("close", () => cancel.abort());
+      try {
+        const answer = await terminal.question(frontend ? "" : `${prompt} [y/N] `, { signal: cancel.signal });
+        if (!/^y(es)?$/i.test(answer.trim())) { progress("Cancelled."); return; }
+      } finally { terminal.close(); }
+    }
     await all(targets, async host => {
       progress(`${host.alias}: installing...`);
       const { buildId } = await peers.get(host)!.install(revisions.get(host)!.replacesLocal ? "replace-local" : "install");
@@ -169,6 +172,6 @@ async function update() {
 }
 
 try {
-  if (!frontend && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("Updates require an interactive terminal");
+  if (!frontend && !yes && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("Updates require an interactive terminal, or -y to skip confirmation");
   await update();
 } catch (error) { reportError(message(error)); process.exitCode = 1; }

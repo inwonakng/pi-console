@@ -21,6 +21,7 @@ ubipi
 `--local` snapshots the checkout, including uncommitted edits. Both builds show
 `dev` in the footer. `ubipi update` follows remote `main` and warns before
 replacing a local snapshot. It never needs or changes your checkout.
+Pass `-y` to skip the confirmation, including the one for replacing a local snapshot.
 
 There is one installation: a dev build replaces a **stable**
 release and the other way around. Both use the same command, settings, service and
