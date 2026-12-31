@@ -76,7 +76,7 @@ function M.toggle(ctx)
 		"- `:UbipiPending` focuses the pending action; viewers inspect only. Esc Esc in the transcript aborts Pi and clears its pending action.",
 		"- `:UbipiQueue` inspect, edit, or remove queued messages. Ctrl+Enter saves an edit; editing pauses dispatch while connected.",
 		"- `:UbipiFollowUp` sends to the native follow-up queue.",
-		"- `:UbipiHandoff` (<leader>uh) continue with fresh context; requires an idle thread.",
+		"- `:UbipiHandoff` (<leader>uH) continue with fresh context; requires an idle thread.",
 		"- `:UbipiThreadBoard` (<leader>ub) edit persistent tasks and notes.",
 		"- `:UbipiAssign` (<leader>pA) assign to the coordinator; `:UbipiTakeOver` (<leader>pt) make independent.",
 		"- `:UbipiSide` toggle the side chat; hiding preserves its draft and thread.",

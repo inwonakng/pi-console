@@ -248,7 +248,7 @@ function M.new()
 			refresh()
 		end
 		do
-			map("<leader>uH", function() require("ubipi.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
+			map("<leader>uh", function() require("ubipi.service-hosts").picker() end, "Hosts: add/connect/disconnect/edit/forget")
 			map("H", function()
 				local choices, seen = { { name = "All hosts" } }, {}
 				local entries, err = hosts.list()
