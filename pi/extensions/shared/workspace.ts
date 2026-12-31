@@ -28,9 +28,9 @@ import { HOOKS_OFF, addWorktree, discardWorktree, gitAsync as runGitAsync, gitDi
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 import { assertRepositoryIdle, historyCleanupWorktrees as historyCleanup } from "./subagent-state";
 import { commitDestination, copyIndex, prepareWorkspaceCommit, publishWorkspaceCommit, previewCommitUndo, prepareCommitUndo,
-  fastForwardUpstream, pushIntegration, type PushPlan, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
+  fastForwardUpstream, pushIntegration, validateCommitMessage, type PushPlan, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
 import { commitFilter, commitMerged, commitThreadBranch, deleteThreadBranch, fetchBranches, isThreadBranchRef, plainMerge, pushThreadBranch,
-  remoteHeads, sameRepository, threadBranchRef, threadRemote, unpushedCommits,
+  remoteHeads, sameRepository, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
   type BranchDeletion, type ProjectThread, type ThreadBranch, type UnpushedCommit } from "./thread-branch";
 
 export type WorkspaceKind = "task" | "child";
@@ -1391,9 +1391,27 @@ export type PublishOutcome = { status: "published" | "unchanged"; remote: string
   /** These commits of the user would be published too. Ask, then call again with their IDs. */
   | { status: "unpushed"; remote: string; ref: string; commits: UnpushedCommit[] };
 
+export type PublishOptions = { checkpoint?: boolean; commitMessage?: string };
+
+function publishCommitMessage(thread: ProjectThread, { checkpoint, commitMessage }: PublishOptions): string {
+  if (checkpoint === true) {
+    if (commitMessage !== undefined) throw new Error("Supply either commitMessage for finished work or checkpoint=true for a WIP snapshot, not both.");
+    return `Work in progress: ${thread.name.replace(/\s+/g, " ").trim() || "unnamed thread"}`;
+  }
+  if (commitMessage === undefined) throw new Error("Publishing finished work requires commitMessage. Use checkpoint=true only for an intermediate snapshot.");
+  const message = validateCommitMessage(commitMessage).replace(/\r\n?/g, "\n");
+  const [subject, separator, ...body] = message.split("\n");
+  if (!subject || /^(?:\[|\()?(?:wip|work\s+in\s+progress)\b/i.test(subject) || separator?.trim() !== ""
+    || !body.some((line) => line.trim() && !/^\s*Ubipi-(?:Workspace|Thread):/i.test(line))) {
+    throw new Error("A finished publication needs a descriptive, non-WIP title, then a blank line and a body explaining what changed and why.");
+  }
+  return message;
+}
+
 /** Push the workspace's current state to its thread's branch. Neither the user's checkout, index and branches nor the
  * workspace change. The result commit is never pushed: it descends from a snapshot of the user's uncommitted edits. */
-export async function publishWorkspaceBranch(id: string, thread: ProjectThread, approved: ReadonlySet<string>, signal?: AbortSignal): Promise<PublishOutcome> {
+export async function publishWorkspaceBranch(id: string, thread: ProjectThread, options: PublishOptions, approved: ReadonlySet<string>, signal?: AbortSignal): Promise<PublishOutcome> {
+  const description = publishCommitMessage(thread, options);
   return withWorkspaceLock(id, async (record) => {
     assertManagedCleanup(record);
     assertWorkspaceAvailable(record);
@@ -1465,15 +1483,17 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     for (const { path } of record.includedIgnoredFiles ?? []) {
       if (gitBuffer(root, ["--no-replace-objects", "ls-tree", "-r", "-z", tree, "--", path]).length > 0) throw new Error(`Included ignored file became tracked in the workspace: ${path}. Nothing was pushed.`);
     }
-    if (branch.published?.tree === tree) {
+    const message = `${description}\n\nUbipi-Workspace: ${id}\n`
+      + (record.sourceSessionFile ? `Ubipi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : "");
+    // A checkpoint can reuse the current tree. Finished publication must record its message, even after a same-tree checkpoint.
+    if (branch.published?.tree === tree && (options.checkpoint === true || threadCommitHasMessage(root, branch.published.commit, message))) {
       save();
       return { status: "unchanged", remote, ref, commit: branch.published.commit };
     }
 
     const commits = await unpushedCommits(root, remote, base, heads, signal);
     if (commits.some(({ oid }) => !approved.has(oid))) return { status: "unpushed", remote, ref, commits };
-    const next = commitThreadBranch(root, branch, base, tree, `Work in progress: ${thread.name.replace(/\s+/g, " ").trim() || "unnamed thread"}\n\nUbipi-Workspace: ${id}\n`
-      + (record.sourceSessionFile ? `Ubipi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : ""));
+    const next = commitThreadBranch(root, branch, base, tree, message);
     checkCancellation(signal);
     // Saved first, so that a push whose reply is lost is recognized by the next call.
     updateRef(root, snapshotRef(id, "thread-branch"), next.commit);

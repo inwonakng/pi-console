@@ -12,7 +12,10 @@ export type ProjectPost = { id: string; text: string; time: string } & (
 );
 export type ScheduleCheck = { command: string; trigger: "exit_success" | "exit_failure" | "output_changed"; networkAccess?: boolean; unsandboxed?: boolean };
 export type ScheduledWake = { id: string; run: string; message: string; attempt: number; check?: ScheduleCheck; result?: string };
-export type TeamDelivery = { schedule: ScheduledWake } | { assignmentId?: string; post: TeamPost } | { project: ProjectPost; startTurn: boolean };
+/** A model and thinking level for an idle thread. With `retry`, only if its last turn can be continued. */
+export type ThreadSettings = { model?: { provider: string; modelId: string }; thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"; retry?: boolean };
+/** `retry` is the ID of the message that continues the thread's failed turn. */
+export type TeamDelivery = { settings: ThreadSettings } | { retry: string } | { schedule: ScheduledWake } | { assignmentId?: string; post: TeamPost } | { project: ProjectPost; startTurn: boolean };
 export const PROJECT_MESSAGE: "project_message";
 export function validTeamMessage(value: unknown): value is string;
 export function teamBoardPath(root: string, sessionFile: string): string;

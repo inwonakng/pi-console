@@ -1,7 +1,7 @@
 import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./thread-history.js";
 import { lstat, open } from "node:fs/promises";
 import { SubagentThread, subagentLaunch } from "./subagent-thread.js";
-import { PROJECT_MESSAGE, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, SUBAGENT_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery } from "../../pi/extensions/shared/team.mjs";
+import { PROJECT_MESSAGE, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, SUBAGENT_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery, type ThreadSettings } from "../../pi/extensions/shared/team.mjs";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
 import { tmpdir } from "node:os";
@@ -120,7 +120,8 @@ export type HostSummaries = {
   hostId: string;
   serviceEpoch: string;
 };
-export type OriginNotification = DesktopNotification & { hostId: string; serviceEpoch: string; threadId: string };
+/** `origin` is set for a thread its project's coordinator started, so each receiver can apply its own default. */
+export type OriginNotification = DesktopNotification & { hostId: string; serviceEpoch: string; threadId: string; origin?: "coordinator" };
 export type EffectOffer = {
   id: string; policy: "recipient_bound"; source: "owned_pi_stream";
   recipient: { attachmentId: string; grantId: string };
@@ -534,6 +535,7 @@ export class HostOwner {
       case "thread_list": return this.listThreads(id);
       case "thread_read": return this.readThread(id, String(params.threadId));
       case "thread_stop": return this.requireHub().stop(projectId, params);
+      case "thread_configure": return this.requireHub().configure(projectId, params);
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
       case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
@@ -995,7 +997,11 @@ export class HostOwner {
     const thread = new OwnedThread(this.catalog, record, this.options, previousState?.runtimeRevision ?? 0, previousState?.sequence ?? 0, () => {
       if (this.savedMutations.size || this.workspaceCleanupRunning) throw new CommandError("thread_busy", "Saved-thread operation or workspace cleanup in progress; retry workspace changes explicitly after inspecting its outcome");
     }, (notification) => {
-      if (!this.closing) this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, threadId: id });
+      if (this.closing) return;
+      // Read now: moving the thread between projects makes it the user's.
+      const coordinated = this.catalog.find(id)?.origin === "coordinator";
+      this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, threadId: id,
+        ...(coordinated ? { origin: "coordinator" as const } : {}) });
     }, previous?.retainedTranscript(), this, assignment);
     if (previous) thread.keepViewed(previous);
     this.threads.set(id, thread);
@@ -1614,6 +1620,53 @@ export class OwnedThread {
       if (result?.status !== "held") return false;
       this.projectMessageStarting = false;
       return true;
+    } catch (error) { this.projectMessageStarting = false; throw error; }
+    finally { this.scheduleQueue(); }
+  }
+
+  /** Change the settings of an idle thread. A busy one is refused, not interrupted. */
+  async configure(settings: ThreadSettings, authorize: () => void): Promise<{ model: string; thinking: string }> {
+    if (this.threadProcess?.interactionCount) throw new CommandError("thread_busy", "The thread waits for an approval or an answer");
+    if (!this.ready || !this.queueCanDispatch() || this.midTurn || this.waitingForSubagents
+      || this.catalog.queue(this.id).some((item) => item.status !== "failed")) throw new CommandError("thread_busy", "The thread is busy");
+    const { check: current, ...runtime } = this.teamRuntime();
+    const check = () => {
+      authorize();
+      current();
+      if (this.midTurn) throw new CommandError("thread_busy", "The thread is busy");
+    };
+    this.startupPending = true;
+    try {
+      const result = await this.interruptOperation(runtime.revision, runtime.threadProcess, "team-deliver", "spawn.ts", {}, { check, claim: () => ({ settings }) });
+      if (result?.status !== "done") throw new CommandError("thread_unavailable", result?.status ?? "The settings were not confirmed");
+      await runtime.threadProcess.request({ type: "get_state" }, current);
+      const { model, thinkingLevel } = this.conversation.threadState ?? {};
+      return { model: model ? `${model.provider}/${model.id}` : "an unknown model", thinking: thinkingLevel ?? "unknown" };
+    } finally { this.startupPending = false; this.scheduleQueue(); }
+  }
+
+  /** Continue the failed turn from the history. `take` runs just before Pi gets the request. False if Pi refused it. */
+  async retryTurn(id: string, authorize: () => void, take: () => void): Promise<boolean> {
+    const runtime = this.teamRuntime(), stop = this.stopSignal;
+    let failed: ProjectReply | undefined;
+    const check = () => {
+      authorize();
+      runtime.check();
+      if (stop.aborted || !this.queueCanDispatch() || this.midTurn) throw new CommandError("thread_busy", "The turn was not retried: something else started in the thread");
+    };
+    try {
+      const result = await this.interruptOperation(runtime.revision, runtime.threadProcess, "team-deliver", "spawn.ts", {}, { check, claim: () => {
+        take();
+        // The retry replaces a failure that is not reported yet; its outcome would stick to the new reply.
+        if (this.projectReply && this.projectReply.outcome !== "completed") { failed = this.projectReply; this.projectReply = undefined; }
+        this.projectMessageStarting = true;
+        this.sentProjectMessages.add(id);
+        return { retry: id };
+      } });
+      if (result?.status === "sent") return true;
+      this.projectMessageStarting = false;
+      this.projectReply ??= failed;
+      return false;
     } catch (error) { this.projectMessageStarting = false; throw error; }
     finally { this.scheduleQueue(); }
   }

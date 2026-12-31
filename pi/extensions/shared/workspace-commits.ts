@@ -253,7 +253,7 @@ export async function pushIntegration(root: string, commit: WorkspaceCommit, pla
   }
 }
 
-function validateCommitMessage(message: string): string {
+export function validateCommitMessage(message: string): string {
   if (!message.trim() || message.includes("\0") || Buffer.byteLength(message) > 16 * 1024) {
     throw new Error("A commit message describing the change and its reason is required (maximum 16 KiB, no NUL bytes).");
   }

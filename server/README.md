@@ -233,7 +233,9 @@ ALERTER and UBIPI_NOTIFICATION_*/UBIPI_COMPLETION_*/UBIPI_PERMISSION_* notificat
 are also captured. The running service delivers desktop alerts for its own and
 registered remote threads, even when Neovim is closed. Neovim's notification
 toggle saves an override on the local service for that host and thread. Threads
-without an override use the local `notifications.default` (enabled by default).
+without an override use the local `notifications.default` (enabled by default),
+except that threads started by a project's coordinator are off. The thread's host
+marks their events, so it must also run a version with this rule.
 Previously saved host-side thread toggles don't carry over. Update and restart
 both ends of remote connections when switching to these preferences. Linux
 requires `notify-send` and access to the user's notification service; macOS
@@ -566,7 +568,7 @@ reports capabilities, host, service epoch, resolved application path, running
 service build and separate runtime-resource fingerprint. CLI status compares the
 selected service build; it never silently restarts a different running build.
 
-Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.read`, `project.thread.stop`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
+Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.configure`, `project.thread.read`, `project.thread.stop`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `thread.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
 `service.restart`, `service.restart.status`, and `service.stop` (local-only). All have typed allowlisted fields; raw RPC is rejected. A connection
 owns at most one thread attachment. `command` accepts the existing version-1 thread
@@ -717,6 +719,9 @@ The hub uses these methods on every thread host. All need the `projects` capabil
   edit access and the project's `merge` as integration mode. `check` makes it a check thread.
 - `project.thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
 - A check result instead uses `project.thread.message` `{messageId,threadId,text,report:{threadId,name,host,outcome}}`, without scope. It follows the requesting thread even if it has moved or the original project is unavailable.
+- `project.thread.configure` `{threadId,projectId,membershipId,model?:{provider,modelId},thinking?,retry?}` returns `{model,thinking}`, the settings now
+  in use. It is not stored: the host applies it to an idle thread, opening a stopped one, or refuses it. With `retry` the thread's failed or interrupted
+  turn continues, and its report follows. Only for threads with origin `coordinator`, and not for checks. A host without the method answers `unsupported_command`.
 - `project.thread.read` `{threadId,projectId,membershipId}` returns `{reply?}`, the latest reply after the membership's join boundary, cut like a report. If the boundary entry was deleted, no reply is exported. There is no unscoped fallback.
 - `project.thread.stop` `{threadId,projectId,membershipId,force?}` returns `{threadId,status:"stopped",interrupted,warnings}` once the
   process has ended. It needs the `project.thread.stop` capability. Like `thread.kill` it sets `stopReason: "user"` and pauses
@@ -828,6 +833,9 @@ eligibility check again. The extension enforces publish permissions and pushes f
   on top of the last published commit. The user's uncommitted edits stay out; if the changes conflict with them, nothing is pushed.
   This merge ignores `merge=union`, custom drivers, `merge.default` and rename settings, which could keep those edits; integration honours them.
   Ignored files are not included, and the publish is refused if a carried-over one is no longer ignored.
+  Finished publication requires a non-WIP title and an explanatory body in `commitMessage`. Manual `checkpoint=true` and
+  automatic check snapshots use WIP messages for new snapshots. A finished publication can append a commit with the same
+  tree as a checkpoint to record its message without rewriting history.
 - **Unpushed commits** below that commit are compared with the remote's current branches and need the user's confirmation, which covers
   only the commits shown.
 - **Push:** with a lease on the last published commit. A branch that someone else moved is refused, and so is a
@@ -914,13 +922,14 @@ very large checkout can fail; the asking thread is told.
 
 ##### Coordinator
 
-A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_list`,
+A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_configure`, `thread_list`,
 `thread_read`, `thread_stop`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
 role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
 The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one
 that owns the process, never a field of the request. `thread_start` and `thread_message` use an ID derived from the tool call, so
-repeating that request does nothing more. Only `project_instructions` and `project_config` ask the user: they show the change as a diff in every
+repeating that request does nothing more. `thread_configure` has no such ID; after an unconfirmed attempt, the thread's state decides whether
+another one is accepted. Only `project_instructions` and `project_config` ask the user: they show the change as a diff in every
 access mode, including auto and full, and wait until someone answers. The change must quote the current `revision`, which is
 checked before asking and again when writing. `thread_read` returns the last 5 reports and the latest reply, each cut to 8 KiB
 with a marker.

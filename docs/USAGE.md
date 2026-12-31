@@ -365,6 +365,10 @@ stop threads that it started, also while they work, but not threads that you sta
 or have open or had open within the last minute. A stopped thread keeps its history and
 worktree, and continues when you or the coordinator send it a message.
 
+If a thread stops at a usage limit, tell the coordinator to continue it with another model.
+It can change the model and thinking level of an idle thread that it started, and retry
+the failed turn where it stopped.
+
 A coordinator can't be cloned, forked, handed off or moved, and has no side chat or workspace.
 
 ### Start a thread yourself
@@ -420,12 +424,14 @@ or instructions require the hub.
 
 ### Publish a branch
 
-When another host needs unfinished work, a thread can push its active workspace to a branch
-of its own, `ubipi/<project>/<thread-name>-<short-id>`. Ask for it, or let the agent use
-`workspace action=publish`. This integrates nothing and leaves your checkout alone. The
-remote must belong to one of the project's repositories, and a branch that someone else
-changed is not overwritten. The branch keeps its name if you rename the project or the thread
-later.
+A thread can push its active workspace to a branch of its own,
+`ubipi/<project>/<thread-name>-<short-id>`, with `workspace action=publish`. To share finished
+work for review, supply `commitMessage` with a descriptive title, a blank line, and a body
+explaining what changed and why. For an intermediate snapshot, supply `checkpoint=true`
+instead; this uses a "Work in progress" title. Publishing integrates nothing and leaves
+your checkout alone. The remote must belong to one of the project's repositories, and a
+branch that someone else changed is not overwritten. The branch keeps its name if you rename
+the project or the thread later.
 
 - **Your uncommitted edits** are not published. Where the thread changed the same lines,
   nothing is pushed and the conflict is reported. One case can't be told apart: if the thread
@@ -448,7 +454,7 @@ for at least 7 days, in `refs/ubipi/workspaces/<id>/thread-branch`.
 ### Check on another host
 
 A thread can have something checked on another host, for example a test that only runs on a
-Mac. Ask for it; the agent uses `check_on_host`. This publishes the active workspace as above,
+Mac. Ask for it; the agent uses `check_on_host`. This automatically publishes a checkpoint,
 and a separate thread on that host runs the check at exactly that commit. The result comes
 back as a message. If the host is offline, the check waits for it. The check request must name a host.
 
@@ -632,8 +638,9 @@ access-mode:
 ```
 
 - Desktop notifications accept `enabled` or `disabled`. In Neovim, `<leader>n`
-  overrides the local service's default for the selected thread. WebUI device
-  and thread opt-ins are separate.
+  overrides the local service's default for the selected thread. Threads started
+  by a project's coordinator are off unless you turn them on with `<leader>n`.
+  WebUI device and thread opt-ins are separate.
 - Integration mode `ask` requests confirmation before integrating or discarding
   workspaces. `allowed` skips that confirmation. Choose with `<leader>I`.
 - Access mode controls file and shell permissions, as described below.

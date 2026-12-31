@@ -10,7 +10,7 @@ import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
 import { CommandError } from "./thread-commands.js";
 import { threadBranches, type ThreadBranch } from "./project-thread-branches.js";
 import type { ProjectThreadHost } from "./project-thread-host.js";
-import { checkTarget, projectMirror, threadCancel, threadMessage, threadReports, threadStart, threadStopTarget, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStopResult } from "./project-thread-requests.js";
+import { checkTarget, projectMirror, threadCancel, threadConfigure, threadMessage, threadReports, threadStart, threadStopTarget, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStopResult } from "./project-thread-requests.js";
 
 const TICK_MS = 5000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
@@ -221,6 +221,28 @@ export class ProjectHub {
     return { messageId };
   }
 
+  /** Asked of the thread's host directly: a change that waits for a busy thread or an offline host could hit another turn. */
+  async configure(projectId: string, params: Record<string, unknown>): Promise<unknown> {
+    const target = this.thread(projectId, String(params.threadId));
+    const request = threadConfigure({ ...params, projectId, membershipId: target.membershipId });
+    await this.projects.requireActive(projectId);
+    if (!this.timer) throw new CommandError("thread_busy", "The hub is paused");
+    this.links.refresh();
+    const thread = this.currentThread(projectId, target);
+    if (this.stopping.has(thread.threadId)) throw new CommandError("thread_busy", "The thread is being stopped; configure it after the stop finishes");
+    if (thread.origin !== "coordinator" || thread.check) throw new CommandError("thread_unavailable", "Only threads that you started can be configured, and no checks");
+    if (["Waiting for host", "Starting", "Failed to start"].includes(thread.status)) throw new CommandError("thread_unavailable", "The thread has not started");
+    const unavailable = this.links.unavailable(thread), peer = this.peer(thread.hostId);
+    if (unavailable || !peer) throw new CommandError("resource_unavailable", unavailable ?? `${thread.hostAlias} is offline; nothing was changed`);
+    if (this.store.queued(thread.hostId).some(({ threadId }) => threadId === thread.threadId)) throw new CommandError("thread_busy", "The thread has not taken its last message yet");
+    try { return await peer.request("project.thread.configure", request); }
+    catch (error) {
+      if (errorCode(error) === "unsupported_command") throw new CommandError("unsupported_command", `${thread.hostAlias} runs a version of ubipi without this request; update it and restart its service`);
+      if (answered(error)) throw new Error(hostError(error));
+      throw new CommandError("resource_unavailable", `${thread.hostAlias} did not confirm the request (${message(error)}). Read the thread before trying again`);
+    }
+  }
+
   boardContext(projectId: string) { return this.store.board.context(projectId); }
 
   boardView(projectId: string, messages: boolean) {
@@ -411,6 +433,7 @@ export class ProjectHub {
       switch (method) {
         case "project.thread.start": return projectThreads.start(payload, admission);
         case "project.thread.message": return projectThreads.message(payload);
+        case "project.thread.configure": return projectThreads.configure(payload, admission);
         case "project.thread.read": return projectThreads.read(payload);
         case "project.thread.stop": return projectThreads.stop(payload, admission);
         case "project.thread.reports": return projectThreads.reports();

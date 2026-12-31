@@ -25,6 +25,9 @@ function trimmed(text: string): string {
 const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 1) }], details: undefined });
 const topicId = Type.Optional(Type.Integer({ minimum: 1, description: "Project board topic number" }));
 const threadId = Type.String({ description: "The thread's ID, from thread_start or thread_list" });
+const model = Type.Optional(Type.Object({ provider: Type.String(), modelId: Type.String() }, { description: "Only if the user asked for a specific model" }));
+const thinking = Type.Optional(Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)),
+  { description: "Only if the user asked for a specific level" }));
 const changes = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const reads = { ...changes, readOnlyHint: true };
 
@@ -38,9 +41,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
       repo: Type.Union([Type.String(), Type.Null()], { description: "Remote of one of the project's repositories, exactly as listed, or null for work without a checkout" }),
       task: Type.String({ description: "The complete assignment: goal, constraints, decisions already made and what to report. The thread does not see this conversation." }),
       host: Type.Optional(Type.String({ description: "Host name or ID. Omit for the hub. The selected host prepares a private checkout automatically." })),
-      model: Type.Optional(Type.Object({ provider: Type.String(), modelId: Type.String() }, { description: "Only if the user asked for a specific model" })),
-      thinking: Type.Optional(Type.Union((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((level) => Type.Literal(level)),
-        { description: "Only if the user asked for a specific level" })),
+      model, thinking,
     }),
     async execute(id, params, signal, _update, ctx) {
       const { threadId, hostAlias } = await request<{ threadId: string; hostAlias: string }>(ctx, "thread_start", params, callId(ctx, id), signal);
@@ -54,6 +55,15 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
     async execute(id, params, signal, _update, ctx) {
       await request(ctx, "thread_message", params, callId(ctx, id), signal);
       return text("Message queued. The thread's next report will arrive as a message.");
+    },
+  });
+  pi.registerTool({
+    name: "thread_configure", label: "Configure thread", executionMode: "sequential", annotations: changes,
+    description: "Change the model or thinking level of a thread you started, retry its failed or interrupted turn, or both at once. A retry continues from the saved history without a new message, and its report arrives as a message. Takes effect at once or is refused with the reason, never queued: the thread must be idle and its host online. A stopped thread is opened. A new model without a level gets that model's default level.",
+    parameters: Type.Object({ threadId, model, thinking, retry: Type.Optional(Type.Boolean({ description: "Continue the failed turn, for example after a usage limit" })) }),
+    async execute(_id, params, signal, _update, ctx) {
+      const used = await request<{ model: string; thinking: string }>(ctx, "thread_configure", params, undefined, signal);
+      return text(`The thread uses ${used.model} with thinking level ${used.thinking}.${params.retry ? " Its turn is being retried; the report will arrive as a message." : " No turn was started."}`);
     },
   });
   pi.registerTool({

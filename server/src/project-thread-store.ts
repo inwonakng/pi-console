@@ -97,6 +97,14 @@ export class ProjectThreadStore {
     });
   }
 
+  /** A retry the thread is about to take. Its turn is reported like one after a message. */
+  retrying(id: string, threadId: string): void {
+    this.database.use((db) => db.prepare("INSERT INTO deliveries(id,kind,thread_id,fingerprint,state) VALUES(?,'retry',?,'','delivered')").run(id, threadId));
+  }
+
+  /** The thread refused the retry. */
+  withdraw(id: string): void { this.database.use((db) => db.prepare("DELETE FROM deliveries WHERE id=? AND kind='retry'").run(id)); }
+
   /** A delivery that can never succeed. Its report tells the hub why. */
   fail(id: string, error: string, report?: ProjectThreadReport): void {
     this.database.transaction((db) => {

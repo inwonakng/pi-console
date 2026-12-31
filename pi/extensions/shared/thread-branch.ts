@@ -168,13 +168,18 @@ export async function fetchBranches(root: string, remote: string, refs: string[]
   await remoteGit(root, ["fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", remote, ...refs], signal);
 }
 
+export function threadCommitHasMessage(root: string, commit: string, message: string): boolean {
+  return text(root, ["show", "--no-patch", "--no-show-signature", "--encoding=none", "--format=%B", commit]) === message.trimEnd();
+}
+
 /** Commit the thread's work with the user's Git identity, on the published commit and on `base` where that is newer.
- * An earlier attempt with the same content is used again. */
+ * An earlier attempt with the same content and message is used again. */
 export function commitThreadBranch(root: string, { published, attempts = [] }: ThreadBranch, base: string, tree: string, message: string): Published {
   const contained = published && !text(root, ["rev-list", "--max-count=1", base, `^${published.commit}`]);
   const parents = [...(published ? [published.commit] : []), ...(contained ? [] : [base])];
   const repeated = attempts.find((attempt) => attempt.tree === tree
-    && text(root, ["rev-list", "--parents", "--max-count=1", attempt.commit]) === [attempt.commit, ...parents].join(" "));
+    && text(root, ["rev-list", "--parents", "--max-count=1", attempt.commit]) === [attempt.commit, ...parents].join(" ")
+    && threadCommitHasMessage(root, attempt.commit, message));
   if (repeated) return repeated;
   git(root, ["var", "GIT_AUTHOR_IDENT"]);
   git(root, ["var", "GIT_COMMITTER_IDENT"]);

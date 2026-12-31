@@ -102,6 +102,7 @@ export class RemoteNotifications {
         if (record.type !== "desktop_notification") return;
         const event = record.notification;
         const threadId = object(event) ? event.threadId : undefined;
+        const coordinated = object(event) && event.origin === "coordinator";
         if (!identity || !object(event) || event.hostId !== identity.hostId || event.serviceEpoch !== identity.serviceEpoch
           || !identifier(threadId) || !validDesktopNotification(event)) {
           fail(new Error("Invalid origin notification"));
@@ -114,7 +115,7 @@ export class RemoteNotifications {
         // Separate consumers only; never republish into the owner's origin feed.
         this.onNotification({ id: event.id, kind: event.kind, title: event.title,
           body: `${follower.target.alias}\n${event.body}`, hostId: identity.hostId,
-          serviceEpoch: identity.serviceEpoch, threadId });
+          serviceEpoch: identity.serviceEpoch, threadId, ...(coordinated ? { origin: "coordinator" as const } : {}) });
       }, follower.abort.signal);
       if (!this.current(follower) || failed) { client.close(); return; }
       follower.client = client;
