@@ -630,8 +630,9 @@ access-mode:
 ```
 
 - Desktop notifications accept `enabled` or `disabled`. In Neovim, `<leader>n`
-  overrides the local service's default for the selected thread. WebUI device
-  and thread opt-ins are separate.
+  overrides the local service's default for the selected thread. Threads started
+  by a project's coordinator are off unless you turn them on with `<leader>n`.
+  WebUI device and thread opt-ins are separate.
 - Integration mode `ask` requests confirmation before integrating or discarding
   workspaces. `allowed` skips that confirmation. Choose with `<leader>I`.
 - Access mode controls file and shell permissions, as described below.

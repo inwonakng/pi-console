@@ -388,10 +388,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             return;
           }
           case "notifications.desktop.toggle":
-            exact(p, ["hostId", "threadId"]);
-            if (!identifier(p.hostId) || !identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid notification thread");
+            exact(p, ["hostId", "threadId", "origin"]);
+            if (!identifier(p.hostId) || !identifier(p.threadId) || p.origin !== undefined && p.origin !== "coordinator") throw new CommandError("invalid_command", "Invalid notification thread");
             if (owner.shutdownStarted) throw new CommandError("thread_unavailable", "Service is stopping");
-            result = { enabled: await desktop.toggle(p.hostId, p.threadId) };
+            result = { enabled: await desktop.toggle(p.hostId, p.threadId, p.origin) };
             break;
           case "notifications.subscribe": {
             exact(p, []);

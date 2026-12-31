@@ -118,7 +118,8 @@ export type HostSummaries = {
   hostId: string;
   serviceEpoch: string;
 };
-export type OriginNotification = DesktopNotification & { hostId: string; serviceEpoch: string; threadId: string };
+/** `origin` is set for a thread its project's coordinator started, so each receiver can apply its own default. */
+export type OriginNotification = DesktopNotification & { hostId: string; serviceEpoch: string; threadId: string; origin?: "coordinator" };
 export type EffectOffer = {
   id: string; policy: "recipient_bound"; source: "owned_pi_stream";
   recipient: { attachmentId: string; grantId: string };
@@ -889,7 +890,11 @@ export class HostOwner {
     const thread = new OwnedThread(this.catalog, record, this.options, previousState?.runtimeRevision ?? 0, previousState?.sequence ?? 0, () => {
       if (this.savedMutations.size || this.workspaceCleanupRunning) throw new CommandError("thread_busy", "Saved-thread operation or workspace cleanup in progress; retry workspace changes explicitly after inspecting its outcome");
     }, (notification) => {
-      if (!this.closing) this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, threadId: id });
+      if (this.closing) return;
+      // Read now: moving the thread between projects makes it the user's.
+      const coordinated = this.catalog.find(id)?.origin === "coordinator";
+      this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, threadId: id,
+        ...(coordinated ? { origin: "coordinator" as const } : {}) });
     }, previous?.retainedTranscript(), this, assignment);
     this.threads.set(id, thread);
     return thread;

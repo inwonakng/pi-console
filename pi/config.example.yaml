@@ -14,6 +14,8 @@ server:
 
 notifications:
   # enabled | disabled
+  # Threads started by a project's coordinator stay off either way.
+  # In Neovim, <leader>n overrides the default for one thread.
   default: enabled
 
 integration-mode:

@@ -233,7 +233,9 @@ ALERTER and UBIPI_NOTIFICATION_*/UBIPI_COMPLETION_*/UBIPI_PERMISSION_* notificat
 are also captured. The running service delivers desktop alerts for its own and
 registered remote threads, even when Neovim is closed. Neovim's notification
 toggle saves an override on the local service for that host and thread. Threads
-without an override use the local `notifications.default` (enabled by default).
+without an override use the local `notifications.default` (enabled by default),
+except that threads started by a project's coordinator are off. The thread's host
+marks their events, so it must also run a version with this rule.
 Previously saved host-side thread toggles don't carry over. Update and restart
 both ends of remote connections when switching to these preferences. Linux
 requires `notify-send` and access to the user's notification service; macOS
