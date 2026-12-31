@@ -88,6 +88,12 @@ local function cache(host, result)
 	if frontend and frontend.host_rows_changed then frontend.host_rows_changed(host.host_id, desktop_changed) end
 end
 local function stop(host)
+	if host.connected then
+		vim.schedule(function()
+			local frontend = package.loaded["ubipi.service-frontend"]
+			if frontend and frontend.host_rows_changed then frontend.host_rows_changed(host.host_id) end
+		end)
+	end
 	if host.connection then host.connection.close() end
 	if reading_network == host.connection then reading_network = nil end
 	host.connection, host.connected, host.connecting = nil, false, false
@@ -480,6 +486,23 @@ function M.coordinator_status(project)
 	for _, row in ipairs(hub and hub.connected and project.coordinatorThreadId and hub.rows or {}) do
 		if row.id == project.coordinatorThreadId then return row.live and (row.live.status or "Idle") end
 	end
+end
+
+-- Statuses of a thread in a turn, including one that waits for the user. Other live threads count as idle.
+local working = { Working = true, Waiting = true, Compacting = true, Retrying = true, Busy = true }
+-- Counts a project's open threads on all hosts. Those on disconnected hosts were open when last seen.
+function M.project_threads(id)
+	local counts = { total = 0, working = 0, idle = 0, offline = 0 }
+	for _, host in pairs(known_hosts()) do
+		for _, row in ipairs(host.rows) do
+			if row.projectId == id and not row.parentThreadId and row.role ~= "coordinator" and not row.archived
+				and row.live and row.live.status ~= "Stopped" then
+				local state = not host.connected and "offline" or working[row.live.status] and "working" or "idle"
+				counts.total, counts[state] = counts.total + 1, counts[state] + 1
+			end
+		end
+	end
+	return counts
 end
 
 function M.is_hub(identity)

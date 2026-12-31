@@ -15,10 +15,18 @@ local function yaml_value(value)
 	return vim.json.encode(tostring(value))
 end
 
+local function thread_counts(threads)
+	if threads.total == 0 then return "none open" end
+	local parts = {}
+	for _, state in ipairs({ "working", "idle", "offline" }) do
+		if threads[state] > 0 then table.insert(parts, threads[state] .. " " .. state) end
+	end
+	return threads.total .. " total: " .. table.concat(parts, ", ")
+end
+
 function M.metadata_lines(ctx)
 	local state = ctx.state
 	local title = state.thread_name or "Untitled thread"
-	local cwd = state.thread_cwd
 	local lines = {
 		"---",
 		"title: " .. yaml_value(title),
@@ -27,14 +35,26 @@ function M.metadata_lines(ctx)
 		"provider: " .. yaml_value(state.provider or ctx.config.provider),
 		"thinking: " .. yaml_value(state.thinking_level),
 		"access: " .. yaml_value(state.access_mode),
-		"integration: " .. yaml_value(state.integration_mode),
-		"directory: " .. yaml_value(state.workspace and state.workspace.project),
-		"workspace: " .. yaml_value(cwd),
 	}
-	local board = state.project and state.project.board
-	if board then
-		table.insert(lines, "board: " .. yaml_value(("%d open: %d need input, %d blocked, %d for review"):format(
-			board.open, board.input, board.blocked, board.review)))
+	local project = state.project
+	if project and project.role == "coordinator" then
+		-- A coordinator has no workspace, and its own directory is internal to ubipi.
+		vim.list_extend(lines, {
+			"project: " .. yaml_value(project.name),
+			"repositories: " .. (project.repos and "[" .. table.concat(vim.tbl_map(yaml_value, project.repos), ", ") .. "]" or "null"),
+			"threads: " .. yaml_value(thread_counts(project.threads)),
+		})
+		local board = project.board
+		if board then
+			table.insert(lines, "board: " .. yaml_value(("%d open: %d need input, %d blocked, %d for review"):format(
+				board.open, board.input, board.blocked, board.review)))
+		end
+	else
+		vim.list_extend(lines, {
+			"integration: " .. yaml_value(state.integration_mode),
+			"directory: " .. yaml_value(state.workspace and state.workspace.project),
+			"workspace: " .. yaml_value(state.thread_cwd),
+		})
 	end
 	vim.list_extend(lines, {
 		"host: " .. yaml_value(state.host_name),
