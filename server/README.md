@@ -743,10 +743,14 @@ report (see [Hub link](#hub-link)). `project.thread.message` refuses a
 coordinator thread.
 
 A turn that included such a message is reported once it settles, no subagent or background command
-is still running, and nothing has happened for a second, so the follow-up turn of a finished subagent or
-command is included. If only background commands remain after 10 minutes, one interim report
-gives the latest reply and `N background command(s) still running`; the final report still follows. Text over 32 KiB is cut and ends with `[Report truncated: N bytes in total]`. A
-thread that stops mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be delivered as `error`. After a restart the host can recover a reply to its exact unreported delivery IDs from history independently of the live read cutoff.
+is still running, and nothing has happened for a second. Replies to notices from subagent assignments
+started or retried during that work follow the main reply in order. A user turn or an unrelated notice
+contributes no text. If only background commands remain after 10 minutes, one interim report gives
+the reply and, space permitting, `N background command(s) still running`; the final report still follows.
+Reports are limited to 32 KiB: follow-ups use only the space left by earlier replies. A thread that stops
+mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be
+delivered as `error`. After a restart the host can recover the main reply to its exact unreported
+delivery IDs from history independently of the live read cutoff.
 
 `projects/projects.sqlite` holds this state, apart from the thread catalog. If it is damaged,
 the thread methods except `project.mirror` fail with `storage_pressure` and threads keep working. `deliveries` has a row

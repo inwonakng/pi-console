@@ -8,7 +8,7 @@ import type { ProjectThreadStartup } from "./thread-queue.js";
 import { CommandError } from "./thread-commands.js";
 import { object } from "./pi-records.js";
 import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, threadStop, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
-import { reportText, ProjectThreadStore, type Delivery } from "./project-thread-store.js";
+import { appendReportText, reportText, ProjectThreadStore, type Delivery } from "./project-thread-store.js";
 import { ProjectThreadSummaries, type SummaryReply, type SummaryRequest } from "./project-thread-summaries.js";
 
 const TICK_MS = 5000;
@@ -184,8 +184,10 @@ export class ProjectThreadHost {
   /** The turn for the coordinator is over, and something else is running. */
   answered(threadId: string, reply: ProjectReply | undefined): void {
     if (!reply || !this.awaiting.has(threadId) || this.stopping.has(threadId)) return;
-    try { this.finish(threadId, reply, this.store.unreported(threadId)); }
-    catch { /* Logged by the store and retried on the next tick. */ }
+    try {
+      this.finish(threadId, reply, this.store.unreported(threadId));
+      if (!this.awaiting.has(threadId)) this.host.lookup(threadId)?.projectReported(reply);
+    } catch { /* Logged by the store and retried on the next tick. */ }
   }
 
   private check(threadId: string): void {
@@ -199,7 +201,7 @@ export class ProjectThreadHost {
     if (quietMs < INTERIM_MS || this.interim.has(threadId)) return;
     try {
       // Without message IDs the deliveries stay open for the final report.
-      this.report(threadId, reply.outcome, `${reply.text}\n\n${runningCommands} background command(s) still running`.trim());
+      this.report(threadId, reply.outcome, appendReportText(reply.text, `${runningCommands} background command(s) still running`));
       this.interim.add(threadId);
     } catch { /* Logged by the store and retried on the next tick. */ }
   }

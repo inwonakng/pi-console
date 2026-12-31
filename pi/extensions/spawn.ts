@@ -152,6 +152,8 @@ type SpawnRun = {
   sessionCwd?: string;
   parentSessionFile?: string;
   ownerEntryId?: string;
+  /** Correlates an attempt's notices with the parent tool result that started it. */
+  noticeAttemptId?: string;
   cancellationRequested?: boolean;
   settled: boolean;
   worktree?: RunWorkspace;
@@ -1077,7 +1079,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const permissionExecutions = new Map<string, PermissionWait>();
   const permissionRecords = () => [...permissionWaits, ...permissionExecutions];
   const pendingJoins = new Set<{ runIds: Set<string>; delivery: "tool" | "command"; cancellation: AbortController; finished: Promise<void> }>();
-  const eventQueue = new Map<string, { run: SpawnRun; content: string; details: SpawnInteractionDetails }>();
+  const eventQueue = new Map<string, { run: SpawnRun; content: string;
+    details: SpawnInteractionDetails & { noticeAttemptId?: string } }>();
   let runtimeContext: ExtensionContext | undefined;
   let compacting = false;
 
@@ -1158,7 +1161,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
   const queueEvent = (run: SpawnRun, key: string, outcome: SpawnInteractionOutcome, content: string) => {
     signalChange(run);
     if (retired || run.cancellationRequested || run.deliveredEvents.includes(key)) return;
-    eventQueue.set(key, { run, content, details: spawnDisplayDetails("event", [outcomeFields(run, outcome, content)]) });
+    eventQueue.set(key, { run, content, details: { ...spawnDisplayDetails("event", [outcomeFields(run, outcome, content)]),
+      noticeAttemptId: run.noticeAttemptId } });
     flushEvents();
   };
   function recordAssignmentPost(from: string, to: string, text: string): void {
@@ -2284,6 +2288,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       consumeEvents(run);
       run.assignments.push(newAssignment(message));
     }
+    run.noticeAttemptId = randomUUID();
     run.execution = "working";
     run.joined = false;
     run.error = undefined;
@@ -2565,13 +2570,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
         signal,
       });
 
+      const noticeAttemptId = run.noticeAttemptId = randomUUID();
       await startRun(run, { model: modelSelection.id, provider: modelSelection.provider, timeoutSeconds: params.timeoutSeconds });
 
       if (mode === "background") {
         const progress = `${runLabel(run)} ${run.id} started (${accessMode}).`;
         onUpdate?.({ content: [{ type: "text", text: progress }], details: spawnDisplayDetails("spawn", [spawnFields(run, progress)]) });
         const text = formatSpawnStarted(run);
-        return { content: [{ type: "text", text }], details: spawnDisplayDetails("spawn", [spawnFields(run, text)]) };
+        return { content: [{ type: "text", text }], details: { ...spawnDisplayDetails("spawn", [spawnFields(run, text)]), noticeAttemptId } };
       }
 
       const progress = `${runLabel(run)} ${run.id} running in foreground (${accessMode}).`;
@@ -2579,7 +2585,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       return finalizeJoin([run], signal, "tool", (waitedMs) => {
         const text = resultSummary(run);
         return { content: [{ type: "text" as const, text }], isError: runHasError(run),
-          details: spawnDisplayDetails("spawn", [spawnFields(run, text)], waitedMs) };
+          details: { ...spawnDisplayDetails("spawn", [spawnFields(run, text)], waitedMs), noticeAttemptId } };
       });
     },
   });
@@ -2641,7 +2647,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         throw new Error("Only configure accepts model, thinking and accessMode");
       }
       if (params.request !== undefined && params.action !== "approve" && params.action !== "deny") throw new Error("Only approve and deny accept a permission handle");
-      const joinSubagent = (run: SpawnRun, acknowledgment?: string, decision?: ReturnType<typeof spawnDisplayDetails>) =>
+      const joinSubagent = (run: SpawnRun, acknowledgment?: string, decision?: SpawnInteractionDetails & { noticeAttemptId?: string }) =>
         finalizeJoin([run], signal, "tool", (waitedMs) => {
           const text = resultSummary(run);
           return { content: [{ type: "text" as const, text: acknowledgment ? acknowledgment + "\n" + text : text }], isError: runHasError(run),
@@ -2808,11 +2814,13 @@ export default function spawnExtension(pi: ExtensionAPI) {
         if (params.action === "retry" || params.action === "followup") {
           const action = params.action;
           await resumeRun(run, action, params.assignmentId, params.message, ctx, signal);
+          const { noticeAttemptId } = run;
           if (action === "followup") recordAssignmentPost("parent", run.id, params.message!);
-          if (params.wait) return joinSubagent(run, action === "retry" ? "Retry requested." : "Followup sent.", spawnDisplayDetails(action, [runDisplayFields(run)]));
+          if (params.wait) return joinSubagent(run, action === "retry" ? "Retry requested." : "Followup sent.",
+            { ...spawnDisplayDetails(action, [runDisplayFields(run)]), noticeAttemptId });
           const text = formatSpawnStarted(run);
           return { content: [{ type: "text", text }],
-            details: spawnDisplayDetails(action, [outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error)]) };
+            details: { ...spawnDisplayDetails(action, [outcomeFields(run, waitOutcome(run), text, run.cleanupError ?? run.error)]), noticeAttemptId } };
         }
         if (params.action === "close") {
           if (!run.settled && run.execution !== "idle") throw new Error("Close requires an idle subagent; use stop to cancel active work");

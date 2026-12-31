@@ -182,10 +182,16 @@ export class ProjectThreadStore {
 }
 
 /** Keep the start of a long report and say that it was cut. */
-export function reportText(text: string): string {
+export function reportText(text: string, limit = REPORT_BYTES): string {
   const bytes = Buffer.from(text);
-  if (bytes.length <= REPORT_BYTES) return text;
+  if (bytes.length <= limit) return text;
   const marker = `\n\n[Report truncated: ${bytes.length} bytes in total]`;
+  if (limit < marker.length) return "";
   // Decoding in stream mode leaves out a character cut in half.
-  return new TextDecoder().decode(bytes.subarray(0, REPORT_BYTES - marker.length), { stream: true }) + marker;
+  return new TextDecoder().decode(bytes.subarray(0, limit - marker.length), { stream: true }) + marker;
+}
+
+/** Fit a follow-up in the remaining space without trimming any earlier reply. */
+export function appendReportText(text: string, followUp: string): string {
+  return followUp ? text + reportText(`${text ? "\n\n" : ""}${followUp}`, REPORT_BYTES - Buffer.byteLength(text)) : text;
 }
