@@ -30,6 +30,8 @@ export class PeerPairing {
 
   start(actor: string, endpoint: string | undefined, self: Member, names: string[]): unknown {
     if (this.attempt && this.live(this.attempt)) throw new CommandError("resource_conflict", "A pairing is already open; cancel it before starting another");
+    // An abandoned preview would keep the other hub reserved until it expires.
+    void this.attempt?.preview?.release().catch(() => undefined);
     const a: Attempt = { id: randomUUID(), actor, endpoint, expiresAt: Date.now() + PAIR_MS, state: "waiting", receive: !endpoint,
       names, needsEndpoint: !self.remote, abort: new AbortController(), timer: setTimeout(() => this.stop(a, "Pairing expired"), PAIR_MS) };
     this.attempt = a;

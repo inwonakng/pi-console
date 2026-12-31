@@ -52,7 +52,7 @@ function M.open(api, status, receive, endpoint)
 	local urls = host and host.hello and host.hello.network and host.hello.network.urls or {}
 	local entries = ui.entries(status)
 	local own = vim.iter(entries):find(function(entry) return entry.hostId == status.self end)
-	local buf, render, pair, merge, preview, hub, busy
+	local buf, render, pair, merge, preview, hub, busy, submitted
 	local here = fields(own.remote or urls[1])
 	local automatic = receive and not own.remote
 	local instruction = "On the new host, run: ubipi server receive-pair"
@@ -72,9 +72,14 @@ function M.open(api, status, receive, endpoint)
 	local function error_(message)
 		vim.notify(message, vim.log.levels.WARN, { title = title })
 	end
+	-- Without this, the other hub stays reserved until the preview expires.
+	local function abandon(attempt)
+		if receive or submitted or not attempt or attempt.state == "failed" then return end
+		api.request("peer.pair.cancel", { id = attempt.id }, function() end, true)
+	end
 	local function applied(ok, result)
 		busy = false
-		if not valid() then return end
+		if not valid() then return abandon(ok and result) end
 		if not ok then return error_(result.message) end
 		pair = result
 		if result.preview and not preview then
@@ -129,6 +134,7 @@ function M.open(api, status, receive, endpoint)
 			end)
 		end })
 	if automatic then vim.bo[buf].modifiable = false end
+	vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, callback = function() abandon(pair) end })
 	local function cancel()
 		api.request("peer.pair.cancel", { id = pair.id }, applied)
 	end
@@ -153,7 +159,7 @@ function M.open(api, status, receive, endpoint)
 				local action = i == 1 and "Keep this network's hub" or "Follow the other network's hub"
 				row(action .. " (" .. candidate.alias .. ")", function()
 					hub = candidate
-					render()
+					render(true)
 				end)
 			end
 			return
@@ -195,7 +201,7 @@ function M.open(api, status, receive, endpoint)
 					blocked = blocked or clash
 					row(label .. " in " .. (item.side == preview["local"] and "your" or "the other") .. " network: " .. name
 						.. (clash and " (choose a distinct name)" or ""), function()
-						ui.input("New " .. label:lower(), name, function(value) renames[item.id] = value; render() end)
+						ui.input("New " .. label:lower(), name, function(value) renames[item.id] = value; render(true) end)
 					end, clash and "WarningMsg" or nil)
 				end
 			end
@@ -203,20 +209,21 @@ function M.open(api, status, receive, endpoint)
 		names(hosts, host_renames, "Host alias", function(value) return value end)
 		names(projects, project_renames, "Project name", vim.fn.tolower)
 		if not blocked then row("Add host using " .. (host_renames[winner] or hub.alias) .. " as hub", function()
-			busy = true
+			busy, submitted = true, true
 			api.request("hub.merge.start", { id = pair.id, winner = winner, localGeneration = preview["local"].generation,
 				peerGeneration = preview.peer.generation, hostRenames = host_renames, projectRenames = project_renames, confirmed = true }, function(ok, result)
-				busy = false
-				if not valid() then return end
+				busy, submitted = false, ok
+				if not valid() then return abandon(pair) end
 				if ok then merge_update(result) else error_(result.message) end
 			end)
 		end) end
 		row("Change hub", function()
 			hub = nil
 			host_renames, project_renames = vim.empty_dict(), vim.empty_dict()
-			render()
+			render(true)
 		end)
 	end
+	-- Picker callbacks still run in terminal mode, so menus the user asked for are manual.
 	render = function(manual)
 		if not valid() or busy then return end
 		if not manual then

@@ -201,6 +201,8 @@ export class HubMerge {
     this.outgoing = { offer, local, peer, id, actor };
     return { preview: { ...mergePreview(local, peer), expiresAt: offer.expiresAt }, expiresAt: offer.expiresAt,
       release: async () => {
+        // The merge now owns the other hub's session.
+        if (this.run?.id === id && this.run.state === "merging") return;
         if (this.outgoing?.id === id) this.outgoing = undefined;
         await this.ask(offer, "hub.merge.release", AbortSignal.timeout(5000));
       } };
