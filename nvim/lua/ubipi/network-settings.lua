@@ -157,17 +157,22 @@ end
 
 function M.change_host(api, status, member, action)
 	if has_draft() then return warn("Save or discard the draft before changing the network") end
-	if action ~= "Set as hub" and action ~= "Remove host" then return end
-	local transfer = action == "Set as hub"
-	local warning = transfer and ("Transfer the hub to " .. member.alias .. "? Stop coordinators first and keep both hosts online. Worker threads stay where they are.")
-		or ("Remove " .. member.alias .. " from the network? Local files stay on that machine.")
-	M.confirm(action, warning, function()
-		api.request("hub.change", { action = transfer and "transfer" or "remove", hostId = member.hostId,
+	-- The service's "enable" action flips the flag; the revision keeps a stale menu from flipping it back.
+	local change = ({
+		["Set as hub"] = { "transfer", "Transfer the hub to " .. member.alias .. "? Stop coordinators first and keep both hosts online. Worker threads stay where they are." },
+		["Remove host"] = { "remove", "Remove " .. member.alias .. " from the network? Local files stay on that machine." },
+		["Disable host"] = { "enable", "Disable " .. member.alias .. " for the whole network? Its connections close until you enable it again. The pairing stays." },
+		["Enable host"] = { "enable" },
+	})[action]
+	if not change then return end
+	local function send()
+		api.request("hub.change", { action = change[1], hostId = member.hostId,
 			revision = status.revision, confirmed = true }, function(ok, result)
 			if not ok then return warn(result.message) end
 			api.refresh()
 		end)
-	end)
+	end
+	if change[2] then M.confirm(action, change[2], send) else send() end
 end
 
 -- The service renders members in registry order, then waiting hosts. Extmarks

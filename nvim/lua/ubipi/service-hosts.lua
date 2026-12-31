@@ -1429,7 +1429,9 @@ local function host_actions(host, on_attach)
 	if member then
 		table.insert(actions, "Edit host")
 		if settings.can_transfer(status, member) then table.insert(actions, "Set as hub") end
-		if not member.hub and member.hostId ~= status.self and not status.mergeWaiting then table.insert(actions, "Remove host") end
+		if not member.hub and member.hostId ~= status.self and not status.mergeWaiting then
+			vim.list_extend(actions, { member.enabled == false and "Enable host" or "Disable host", "Remove host" })
+		end
 	end
 	vim.ui.select(actions, { prompt = host.alias, ubipi_select_layout = "compact" }, function(action)
 		if not action then return M.picker(on_attach) end

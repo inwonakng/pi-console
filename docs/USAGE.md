@@ -538,6 +538,8 @@ time, detach and reattach existing tmux clients. Graphics need the
 Use `:UbipiHosts` in Neovim or **Settings > Hosts > Network settings** in the browser.
 Edit aliases, reachable HTTPS addresses, connectivity and replication together, then save.
 A waiting entry is a name and address, not a member; use **Pair this address** to add it.
+In Neovim, **Disable host** in a host's actions closes its connections across the network but
+keeps the pairing; **Enable host** restores them. The hub and the current machine cannot be disabled.
 Removing a member ends its access and leaves its local files intact. To rejoin with a
 replaced identity, remove the old member and pair again. Revoke browsers separately.
 
