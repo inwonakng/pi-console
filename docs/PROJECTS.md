@@ -102,6 +102,7 @@ parent thread's project.
 | `project.thread.message` | hub | Deliver a message to a thread in a specific project membership, or a check result to its requester |
 | `project.thread.reports` / `project.thread.reports.ack` | hub | Collect stored reports, then acknowledge them |
 | `project.thread.read` | hub | A thread's latest reply within its current project membership |
+| `project.thread.stop` | hub | Stop a coordinator-started thread within its current project membership (`project.thread.stop` capability) |
 | `project.thread.cancel` | clients, hub only | Cancel a waiting start, or dismiss a failed one |
 | `project.thread.report` | clients, on the thread's host | Report the unreported part of a thread now |
 
@@ -171,6 +172,7 @@ start:
 | `thread_message` | Send a follow-up to a thread |
 | `thread_list` | Threads with host, status and branch |
 | `thread_read` | A thread's reports and latest reply |
+| `thread_stop` | Stop a thread that the coordinator started, also while it works if forced |
 | `thread_cancel` | Cancel a start that no host has accepted yet, or dismiss a failed one |
 | `project_memory` | Read, write or delete one memory |
 | `project_instructions` | Read or propose replacing the project instructions |
@@ -185,6 +187,28 @@ instructions without the user. So `edit`, `write` and sandboxed Bash of every th
 kept out of `coordinator/`, as they are out of `memory/`. Pi also reads `AGENTS.md` and
 `.agents/skills` in the parent directories. A thread in `home/` needs approval to write
 there directly. None of this covers code that runs outside the sandbox.
+
+## Stopping threads
+
+`thread_stop` ends the process of a thread that the coordinator started in its project, on any
+host, and pauses its schedules. History, worktrees and branches stay, and the thread is not
+archived. `thread_message` resumes it; its schedules stay paused.
+
+- **Without `force`** it refuses, and says why, while the thread has an active turn, a pending
+  approval, subagents, background commands, unreported work, a pending schedule, an open check on
+  another host or unpublished changes. Changes count
+  as published if the files are the same as a commit the thread published. If the worktrees cannot
+  be inspected, it also refuses.
+- **With `force: true`** it stops the thread and returns what was interrupted and which work is
+  unpublished. Interrupted work is not repeated and sends no report. Unpublished work stays in the
+  worktree until the usual workspace cleanup.
+- **Schedules:** the result lists those it paused. Message the thread to have it resume them.
+- **Checks on another host** go on. Their results do not resume the thread. Its host keeps them
+  until the user or coordinator resumes the thread.
+- **Never,** also with `force`: threads the user started, checks, pinned threads, and threads that a
+  client has open or had open within the last minute. A host whose service started less than a
+  minute ago refuses too, because clients may still be reconnecting.
+- A stop is never queued. It fails if the host is offline or its version does not support it.
 
 ## Project proposals
 

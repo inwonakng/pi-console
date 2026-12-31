@@ -9,7 +9,8 @@ import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
 import { projectEdit, validMemoryName, validProjectId } from "./project-definition.js";
-import { checkHostName, checkRequest, checkTarget, checkTexts } from "./project-thread-requests.js";
+import { checkHostName, checkRequest, checkTarget, checkTexts, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
+import { stopWorktrees } from "./project-thread-worktrees.js";
 import { ProjectStore, type Project, type ProjectSummary } from "./project-store.js";
 import { projectRunContext, publishingThread, threadToolSelection, type ProjectThreadToolSelection } from "./project-context.js";
 import { ProjectThreadBranches, type ThreadBranch } from "./project-thread-branches.js";
@@ -160,6 +161,7 @@ export class HostOwner {
   readonly notifications = new EventEmitter<{ notification: [OriginNotification] }>();
   private readonly threads = new Map<string, OwnedThread>();
   private closing = false;
+  private readonly openedAt = performance.now();
   private hostAdmission: Promise<void> = Promise.resolve();
   private hostAdmitting = 0;
   private draining = false;
@@ -241,7 +243,8 @@ export class HostOwner {
     private readonly projects: ProjectStore, private readonly projectDatabase: ProjectDatabase) {
     this.branches = new ProjectThreadBranches(join(catalog.root, "workspaces"));
     this.projectThreads = new ProjectThreadHost(new ProjectThreadStore(projectDatabase), projects, catalog, { hostId: catalog.hostId, lookup: (id) => this.lookup(id),
-      resume: (id) => this.resume(id), admit: (run) => this.admitThread(run), putAway: (id) => this.putAwayCheck(id), summarize: (request, signal) => this.summarizeThread(request, signal) });
+      resume: (id) => this.resume(id), admit: (run) => this.admitThread(run), stop: (scope, validate, interrupt) => this.stopProjectThread(scope, validate, interrupt),
+      putAway: (id) => this.putAwayCheck(id), summarize: (request, signal) => this.summarizeThread(request, signal) });
     void catalog.whenFailed.then((error) => {
       for (const thread of this.threads.values()) thread.storageFailed(error);
     });
@@ -529,6 +532,7 @@ export class HostOwner {
     switch (call) {
       case "thread_list": return this.listThreads(id);
       case "thread_read": return this.readThread(id, String(params.threadId));
+      case "thread_stop": return this.requireHub().stop(projectId, params);
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
       case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
@@ -578,6 +582,63 @@ export class HostOwner {
 
   threadTools(id: string): Promise<ProjectThreadToolSelection | undefined> {
     return threadToolSelection(this.projects, this.catalog.getMetadata(id));
+  }
+
+  private async stopProjectThread({ threadId, force }: ProjectThreadStop, validate: () => string[], interrupt: () => { interrupted: string[]; warnings: string[] }): Promise<ProjectThreadStopResult> {
+    const { result, finished } = await this.admitThread(async () => {
+      const live = this.lookup(threadId);
+      let schedules: string[] = [];
+      const check = (): string[] => {
+        this.assertOpen();
+        const projectWork = validate();
+        const candidate = this.threads.get(threadId);
+        if (candidate?.viewed || [...this.threads.values()].some((thread) => thread.parentThreadId === threadId && thread.viewed)) {
+          throw new CommandError("thread_busy", "The thread or one of its subagents is open or was recently viewed");
+        }
+        // Clients that had it open before a service restart may still be reconnecting.
+        if (performance.now() - this.openedAt < REOPEN_MS) {
+          throw new CommandError("thread_busy", "This host's service started less than a minute ago, so it does not know yet who has the thread open; retry in a minute");
+        }
+        if (this.lookup(threadId) !== live || live?.lifecycleInProgress) {
+          throw new CommandError("thread_busy", "The thread lifecycle is already changing; inspect it and retry");
+        }
+        schedules = this.catalog.schedules.pending(threadId);
+        return [...live?.projectStopReasons() ?? [], ...projectWork, ...schedules,
+          ...this.catalog.queue(threadId).some((item) => item.status !== "failed") ? ["accepted user prompts"] : []];
+      };
+      const requireForce = (reasons: string[]) => {
+        if (reasons.length && force !== true) throw new CommandError("thread_busy", `Cannot stop: ${reasons.join("; ")}. Use force: true to interrupt or leave this work in place.`);
+      };
+      requireForce(check());
+      const revision = live?.projectStopRevision;
+      const threadIds = new Set([threadId, ...this.catalog.listSummaries().filter((row) => row.parentThreadId === threadId).map((row) => row.id)]);
+      const worktrees = await stopWorktrees(this.catalog.root, this.catalog.get(threadId).cwd, threadIds);
+      let interrupted: string[] = [];
+      let workspaceWarning = worktrees.risk;
+      await this.catalog.stopProjectThread(threadId, !!live, () => {
+        interrupted = check();
+        if (live?.projectStopRevision !== revision) workspaceWarning ??= "thread activity changed during the worktree check; inspect unpublished work before relying on it";
+        requireForce([...interrupted, ...(workspaceWarning ? [workspaceWarning] : [])]);
+      });
+      // Request process shutdown even if recording interrupted deliveries fails after the durable stop intent.
+      const finished = live?.stop(true).catch((error: unknown) => asError(error));
+      const warnings = [workspaceWarning,
+        worktrees.cleanup || workspaceWarning ? "No worktree was discarded by this stop. Normal workspace retention cleanup still applies; publish anything you need to keep." : undefined,
+        schedules.length ? "Its schedules are now paused and stay paused when the thread is resumed. Message the thread to resume them." : undefined]
+        .filter((warning): warning is string => warning !== undefined);
+      try {
+        const work = interrupt();
+        interrupted.push(...work.interrupted);
+        warnings.push(...work.warnings);
+      } catch {
+        warnings.push("Could not record interrupted project requests; check the thread for deferred reports or retries.");
+      }
+      const result: ProjectThreadStopResult = { threadId, status: "stopped", interrupted, warnings };
+      return { result, finished };
+    });
+    const error = await finished;
+    if (error) throw new CommandError("resource_conflict", `Stop requested but managed cleanup is unresolved: ${error.message}. Worktrees were not discarded.`);
+    return result;
   }
 
   /** Stop a finished check, remove its worktree and archive it. False while someone has it open or it is busy. Its edits stay
@@ -935,6 +996,7 @@ export class HostOwner {
     }, (notification) => {
       if (!this.closing) this.notifications.emit("notification", { ...notification, hostId: this.hostId, serviceEpoch: this.serviceEpoch, threadId: id });
     }, previous?.retainedTranscript(), this, assignment);
+    if (previous) thread.keepViewed(previous);
     this.threads.set(id, thread);
     return thread;
   }
@@ -1421,6 +1483,7 @@ export class OwnedThread {
   private exit?: PiExit;
   private stopRequested = false;
   private serviceStopping = false;
+  private projectStopping = false;
   private restartRequested = false;
   private lifecyclePending = false;
   private lifecycle?: Promise<void>;
@@ -1659,6 +1722,8 @@ export class OwnedThread {
   get finished(): boolean { return this.done && !this.lifecyclePending; }
   /** A client shows it, or did until a moment ago and may only have lost its connection. */
   get viewed(): boolean { return this.viewers.size > 0 || performance.now() - this.lastViewed < REOPEN_MS; }
+  /** Reopening the thread must not hide that a client just had it open. */
+  keepViewed(previous: OwnedThread): void { this.lastViewed = previous.viewers.size ? performance.now() : previous.lastViewed; }
   get recoverable(): boolean { return !this.stopRequested && !this.error && !this.done; }
 
   snapshot(): OwnedThreadSnapshot {
@@ -3127,6 +3192,25 @@ export class OwnedThread {
     void this.stop().catch(() => undefined);
   }
 
+  get projectStopRevision(): string { return `${this.runtimeRevision}:${this.settledAt}`; }
+
+  get lifecycleInProgress(): boolean { return this.lifecyclePending || this.stopRequested && !this.done; }
+
+  /** Everything that a stop by the coordinator would interrupt. */
+  projectStopReasons(): string[] {
+    if (this.done) return [];
+    const { subagentRuns, runningCommands } = this.activity();
+    const reasons = [
+      this.phase === "ready" && !this.conversation.settled ? "an active turn" : undefined,
+      this.threadProcess?.interactionCount ? "a pending approval or question" : undefined,
+      subagentRuns.some((run) => !run.quiescent || run.writerOwned || run.pendingRequests.length) ? "active subagents or subagent changes that were not accepted" : undefined,
+      runningCommands ? `${runningCommands} running background command(s)` : this.bashBlockReason() ? "unresolved background commands" : undefined,
+      this.sideRunning() ? "a running side chat" : undefined,
+    ].filter((reason): reason is string => reason !== undefined);
+    if (!reasons.length && (this.stopBlockReason() || this.busyForProjectMove || this.scheduledRun || this.interrupts.size)) reasons.push("a start, command or transition in progress");
+    return reasons;
+  }
+
   stopBlockReason(): string | undefined {
     if (this.lifecyclePending) return `Thread ${this.id} has a pending lifecycle outcome; stop refused`;
     if (this.done) return;
@@ -3157,8 +3241,9 @@ export class OwnedThread {
   }
 
   /** Explicit owner shutdown, not frontend detach or a guarded service-stop API. */
-  async stop(): Promise<void> {
+  async stop(byProject = false): Promise<void> {
     this.serviceStopping = true;
+    this.projectStopping ||= byProject;
     if (!this.done) {
       // Administrative shutdown supersedes a pending thread restart.
       this.restartRequested = false;
@@ -3203,7 +3288,7 @@ export class OwnedThread {
     try {
       const header = await this.catalog.validateSessionFile(this.id);
       this.checkRunning();
-      await this.catalog.claimOwnership(this.id);
+      await this.catalog.claimOwnership(this.id, () => this.checkRunning());
       owned = true;
       this.checkRunning();
       this.startupTimings.validationMs = performance.now() - started;
@@ -3293,7 +3378,8 @@ export class OwnedThread {
           this.exit = await this.threadProcess.stop();
           this.syncRevision();
           if (this.exit.descendantsUnresolved) throw new Error("Known Pi managed work remains unresolved; retain thread ownership for recovery");
-          if (this.exit.error || this.exit.code !== 0) this.error ??= new Error(this.exit.error ?? "Pi exited abnormally");
+          const terminatedByStop = this.projectStopping && (this.exit.signal === "SIGTERM" || this.exit.signal === "SIGKILL");
+          if (this.exit.error || this.exit.code !== 0 && !terminatedByStop) this.error ??= new Error(this.exit.error ?? "Pi exited abnormally");
         }
         // A failed ownership claim may have an uncertain commit: never undo it.
         // stop() awaits the managed supervisor's terminal evidence. Unknown
@@ -3304,7 +3390,7 @@ export class OwnedThread {
         await this.interruptQueue("thread_stopped", "Thread stopped; review accepted work before explicitly editing/resubmitting");
         if (this.error) failure = describeFailure();
         if (owned) {
-          await this.catalog.releaseOwnership(this.id, this.error ? "error" : this.serviceStopping ? "service_shutdown" : undefined, failure);
+          await this.catalog.releaseOwnership(this.id, this.projectStopping ? "user" : this.error ? "error" : this.serviceStopping ? "service_shutdown" : undefined, failure);
           persisted = !!failure;
         }
       } catch (error) {
