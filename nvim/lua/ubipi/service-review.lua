@@ -193,17 +193,17 @@ function M.open(options, workspace_id, pinned)
 			local saver = resources.saver(options, captured, page)
 			local buf
 			local function lookup()
-				if saver.pending and alive() then saver.lookup() end
+				if saver.pending and alive() then return saver.lookup() end
 			end
 			local function save(target)
-				if saver.pending then options.notify("Unresolved save; checking the original request only."); lookup(); return end
+				if saver.pending then options.notify("Unresolved save; checking the original request only."); return lookup() end
 				if lookup_action(target) then return end
 				if not editable then options.notify(page.unsupported or "Historical reviews are read-only"); return end
 				if not alive() then options.notify("Review context changed; cannot save."); return end
-				saver.send(target)
+				return saver.send(target)
 			end
 			local before_buf = readonly(options, prefix .. "before", page.before, resources.filetype(path), false, before_win)
-			buf = editable and options.draft(prefix .. "after", page.after, save, nil, after_win)
+			buf = editable and options.draft(prefix .. "after", page.after, save, nil, after_win, true)
 				or readonly(options, prefix .. "after", page.after, resources.filetype(path), false, after_win)
 			local value, eol = lines(page.after)
 			vim.bo[buf].modeline, vim.bo[buf].filetype = false, resources.filetype(path)

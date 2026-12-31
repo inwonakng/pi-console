@@ -1,4 +1,5 @@
 local store = require("ubipi.frontend-store")
+local editor_save = require("ubipi.editor-save")
 local M = {}
 
 local function attach(buf, kind)
@@ -80,8 +81,8 @@ local function file_callbacks(path)
 end
 
 -- Use path for local YAML. Service editors provide a stable name, load() -> text
--- and save(buf, validated value, source). Only the service knows when a save
--- has succeeded and may clear 'modified'. A key can outlive a display name.
+-- and save(buf, validated value, source), optionally returning a pending predicate.
+-- Only the service may clear 'modified' on success. A key can outlive a display name.
 function M.open(opts)
 	local name = opts.path or opts.name
 	local key = opts.key or name
@@ -121,7 +122,7 @@ function M.open(opts)
 			value, err = parse(opts.schema, source)
 			if not value then return vim.notify(err, vim.log.levels.WARN) end
 		end
-		save(buf, value, source)
+		editor_save.wait(save(buf, value, source))
 	end })
 	vim.api.nvim_create_autocmd({ "FileWriteCmd", "FileAppendCmd" }, { buffer = buf, callback = function()
 		vim.notify("Use :w to save all settings", vim.log.levels.WARN)
