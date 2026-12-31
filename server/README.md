@@ -905,13 +905,13 @@ very large checkout can fail; the asking thread is told.
 ##### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_list`,
-`thread_read`, `thread_cancel`, `project_memory` and `project_instructions`, plus `--no-mcp`. This follows from the stored
+`thread_read`, `thread_cancel`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
 role at every start, whatever the user's settings add. Side chats, workspaces, subagents, cloning, forking and handoff are refused.
 
 The tools call the service through the private channel of the `team` tool. The calling thread, and so its project, is the one
 that owns the process, never a field of the request. `thread_start` and `thread_message` use an ID derived from the tool call, so
-repeating that request does nothing more. Only `project_instructions` asks the user: it shows the change as a diff in every
-access mode, including auto and full, and waits until someone answers. The change must quote the current `revision`, which is
+repeating that request does nothing more. Only `project_instructions` and `project_config` ask the user: they show the change as a diff in every
+access mode, including auto and full, and wait until someone answers. The change must quote the current `revision`, which is
 checked before asking and again when writing. `thread_read` returns the last 5 reports and the latest reply, each cut to 8 KiB
 with a marker.
 

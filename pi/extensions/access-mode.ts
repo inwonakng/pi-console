@@ -40,7 +40,7 @@ import {
 import { classifierConfigured, classifierProblem } from "./shared/auto-permission";
 import { loadSessionSetting, saveSessionSetting } from "./shared/session-settings";
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
-import { COORDINATOR_TOOLS, PROJECT_ROLE } from "./shared/project-tools.mjs";
+import { COORDINATOR_TOOLS, PROJECT_PROPOSALS, PROJECT_PROPOSAL_TOOLS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { workspaceToolBlock } from "./shared/workspace-policy";
 import { setsGitCommands } from "./shared/git-command-files";
 import { exposeToBash, forgetExposure, rememberRepository } from "./shared/bash-exposure";
@@ -570,7 +570,8 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     // Codemode's nested tool calls pass through this hook and enforce their own permissions.
     if (mode === "full" || event.toolName === "bash" || event.toolName === "codemode") return undefined;
 
-    // project_instructions asks the user itself, in every mode.
+    // Project proposals own their one-time diff approval in every mode.
+    if (process.env[PROJECT_PROPOSALS] === "1" && PROJECT_PROPOSAL_TOOLS.includes(event.toolName)) return undefined;
     if (process.env[PROJECT_ROLE] === "coordinator" && COORDINATOR_TOOLS.includes(event.toolName)) return undefined;
 
     const input = event.input as Record<string, unknown>;

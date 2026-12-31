@@ -95,6 +95,7 @@ parent thread's project.
 |---|---|---|
 | `project.edit` | clients, hub only | Create, update or archive a project; edit instructions |
 | `project.read` | clients | Read a project's files |
+| `project.proposal` | paired thread hosts, hub only | Preview a project change or save it after user approval on the requesting host (`projects.proposals` capability) |
 | `project.coordinator` | clients, hub only | Return the project's coordinator, creating, unarchiving or resuming it as needed |
 | `project.mirror` | hub | Replace one project's mirror if its revision changed |
 | `project.thread.start` | hub | Create a thread with a caller-chosen ID |
@@ -172,7 +173,8 @@ start:
 | `thread_read` | A thread's reports and latest reply |
 | `thread_cancel` | Cancel a start that no host has accepted yet, or dismiss a failed one |
 | `project_memory` | Read, write or delete one memory |
-| `project_instructions` | Propose an instruction change; always asks the user |
+| `project_instructions` | Read or propose replacing the project instructions |
+| `project_config` | Read or propose changes to `project.yaml` settings, including adding or removing repos |
 
 The coordinator is created when first opened or first needed, and resumed by the hub when a
 report arrives. Each project has exactly one. It is always named "Coordinator".
@@ -183,6 +185,25 @@ instructions without the user. So `edit`, `write` and sandboxed Bash of every th
 kept out of `coordinator/`, as they are out of `memory/`. Pi also reads `AGENTS.md` and
 `.agents/skills` in the parent directories. A thread in `home/` needs approval to write
 there directly. None of this covers code that runs outside the sandbox.
+
+## Project proposals
+
+Coordinators and ordinary project threads can use `project_instructions` and `project_config`,
+subject to the thread's tool selection at startup. Reopen the thread after moving it into a
+project if the tools are absent. Read the file and revision with no arguments before proposing
+a change. For repo changes, pass the complete desired list in `settings.repos`. Archiving
+and unarchiving remain user actions.
+
+Propose only when the user requests a change or it clearly follows a user decision. Every
+change needs a fresh approval of the diff in that conversation in Neovim or web, including
+in full and auto modes. Thread reports and coordinator messages are never approval. Checks
+and subagents cannot propose changes. A remote thread needs a reachable, compatible hub;
+the requesting conversation still owns the dialog. The hub validates and saves against the
+reviewed revision. Rejected, invalid and stale proposals do not change the files.
+
+Agent `write`, `edit` and sandboxed Bash cannot write either file directly. User editing is
+unchanged. Unrestricted Bash (full mode, approved unsandboxed Bash or paired-host Bash) and
+external tools or code running outside the sandbox are outside the file guard.
 
 ## Reports and memory
 

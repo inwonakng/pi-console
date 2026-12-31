@@ -97,6 +97,7 @@ export class HubSync {
     // A crash while it stepped down can have left projects without a marker. No mirror is accepted yet.
     if (!sync.isHub) await owner.hubData.projects.deactivate("unmarked");
     await sync.file?.poll(); // Finish an interrupted write before the first change. An edit waits for the next polls.
+    owner.forwardProjectProposal = (input, signal) => sync.forwardProjectProposal(input, signal);
     return sync;
   }
   start() {
@@ -132,10 +133,10 @@ export class HubSync {
     this.syncing = this.pull().catch(error => this.leaveAfterRemoval(error)).then(() => { this.issue = undefined; }, error => { this.issue = message(error); })
       .finally(() => { this.syncing = undefined; });
   }
-  private async contact<T>(hostId: string, run: (client: LocalClient) => Promise<T>, { timeout = 120000, address, signal }: { timeout?: number; address?: string; signal?: AbortSignal } = {}) {
+  private async contact<T>(hostId: string, run: (client: LocalClient, hello: Record<string, unknown>) => Promise<T>, { timeout = 120000, address, signal }: { timeout?: number; address?: string; signal?: AbortSignal } = {}) {
     const deadline = AbortSignal.timeout(timeout);
-    const { client } = await LocalClient.openRemote(this.root, hostId, undefined, signal ? AbortSignal.any([signal, deadline]) : deadline, address);
-    try { return await run(client); } finally { client.close(); }
+    const { client, hello } = await LocalClient.openRemote(this.root, hostId, undefined, signal ? AbortSignal.any([signal, deadline]) : deadline, address);
+    try { return await run(client, hello); } finally { client.close(); }
   }
   private async statusOf(client: LocalClient): Promise<{ registry: Registry; active: boolean }> {
     const status = await client.request("hub.status", {});
@@ -419,6 +420,23 @@ export class HubSync {
     }
   }
 
+  /** Review against the hub's files, never a possibly stale local mirror. The dialog stays on the requesting host. */
+  private async forwardProjectProposal(input: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    this.check();
+    const { registry, previous } = this.network, hub = hubOf(registry);
+    if (hub.hostId === this.owner.hostId || this.detaching || this.changing || this.mergeLocked() || previous?.waiting || this.problem) {
+      throw new CommandError("resource_unavailable", "Project proposals require a connection to the active hub");
+    }
+    return this.contact(hub.hostId, (client, hello) => {
+      signal.throwIfAborted();
+      if (!Array.isArray(hello.capabilities) || !hello.capabilities.includes("projects.proposals")) {
+        throw new CommandError("unsupported_command", "This hub does not support project proposals; update the hub and try again");
+      }
+      if (revisionOf(this.network.registry) !== revisionOf(registry)) throw new CommandError("resource_conflict", "The project network changed; read the project again");
+      return client.request("project.proposal", { ...input, group: registry.group });
+    }, { timeout: 20000, signal });
+  }
+
   /** The hub's refusal keeps its code. */
   private async forward(method: string, p: Record<string, unknown>, address?: string): Promise<unknown> {
     const hub = hubOf(this.network.registry);
@@ -481,6 +499,13 @@ export class HubSync {
     if (!hub) await this.owner.hubData.catalog.leaveProjects();
     await this.replica.load(next.group);
     if (!hub) await this.owner.promote();
+  }
+
+  assertProjectRelay(group: unknown): void {
+    const { registry, previous } = this.network;
+    if (group !== registry.group || !this.isHub || this.detaching || this.changing || this.mergeLocked() || previous?.waiting || this.problem) {
+      throw new CommandError("resource_unavailable", "Project proposal relay requires the active hub of this network");
+    }
   }
 
   /** Mirrors and thread requests from the network come from the current hub only. */
