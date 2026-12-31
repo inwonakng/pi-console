@@ -85,7 +85,7 @@ export function registerThreadRequestTool(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "thread_request", label: "Thread request", executionMode: "sequential",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    description: "Handle a permission prompt or question that a thread you started is waiting on. inspect lists the waiting requests, or shows one with requestId. deny refuses a permission prompt; the thread is told that you decided, with your reason. escalate shows the request to the user in this conversation and passes the user's answer to the thread. You cannot allow a permission or answer a question yourself. The user can also answer in the thread.",
+    description: "Handle a permission prompt or question that a thread you started is waiting on. inspect lists the waiting requests, or shows one with requestId. deny refuses a permission prompt; the thread is told that you decided, with your reason; a check gets a fixed reason instead. escalate shows the request to the user in this conversation and passes the user's answer to the thread. You cannot allow a permission or answer a question yourself. The user can also answer in the thread.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("inspect"), Type.Literal("deny"), Type.Literal("escalate")]),
       threadId: Type.String(),

@@ -197,7 +197,9 @@ export class ProjectStore {
         if (digest(content) !== expected) throw new Error("A memory changed while it was read");
         contents.push({ name, content });
       }
-      return { projectId: id, contentRevision, content: { definition, instructions, memories: contents } };
+      // Only the hub uses this policy. A member with an older version refuses unknown settings, so the default is left out.
+      const { delivery, ...shared } = definition;
+      return { projectId: id, contentRevision, content: { definition: { ...shared, ...(delivery === "ask" ? {} : { delivery }) }, instructions, memories: contents } };
     });
   }
 
@@ -456,7 +458,7 @@ export class ProjectStore {
     await this.requireFreeName(name);
     const id = randomUUID();
     const colors = this.summaries().flatMap((project) => "color" in project ? [project.color] : []);
-    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", tools: [], repos: [], ...settings });
+    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", delivery: "ask", tools: [], repos: [], ...settings });
     // Publish a complete directory in one rename.
     const temporary = join(this.root, `.create-${randomUUID()}`);
     try {

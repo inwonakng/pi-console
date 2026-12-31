@@ -8,9 +8,10 @@ import { object } from "./pi-records.js";
 import { projectMirror, threadStart, threadMessage, threadReports } from "./project-thread-requests.js";
 import { validProjectId } from "./project-definition.js";
 import { validateBoard } from "./project-board.js";
+import { validateDelivery } from "./project-delivery.js";
 import { scheduleRow } from "./schedules.js";
 
-const tables = ["hub_requests", "hub_reports", "hub_threads", "hub_boards"] as const;
+const tables = ["hub_requests", "hub_reports", "hub_threads", "hub_boards", "hub_deliveries"] as const;
 const block = 512 * 1024;
 const hash = (s: unknown): s is string => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 type Copy = { projectId: string; files: string[]; coordinator?: string; history: string[]; bytes: number };
@@ -178,10 +179,14 @@ export class HubReplica {
         const insert = db.prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")}) ON CONFLICT DO NOTHING`);
         for (const row of state[i]) {
           if (!object(row) || columns.some(key => !(key in row) || row[key] !== null && typeof row[key] !== "string" && !Number.isSafeInteger(row[key]))
-            || table !== "hub_boards" && !(validHostId(row.host_id) || table === "hub_requests" && row.host_id === "" && row.state === "dismissed" && row.request === null)) throw new Error("Incompatible hub database row");
+            || table !== "hub_boards" && table !== "hub_deliveries" && !(validHostId(row.host_id) || table === "hub_requests" && row.host_id === "" && row.state === "dismissed" && row.request === null)) throw new Error("Incompatible hub database row");
           if (table === "hub_boards") {
             if (!validProjectId(row.project_id)) throw new Error("Invalid project board ID");
             validateBoard(row);
+            if (shared.has(row.project_id)) continue;
+          } else if (table === "hub_deliveries") {
+            if (!validProjectId(row.project_id)) throw new Error("Invalid project delivery ID");
+            validateDelivery(row);
             if (shared.has(row.project_id)) continue;
           } else if (table === "hub_threads") {
             if (!Array.isArray(JSON.parse(String(row.threads)))) throw new Error("Invalid hub thread rows");
@@ -261,6 +266,7 @@ export class HubReplica {
         for (const row of state[i]) {
           if (!object(row) || columns.some(key => !(key in row))) throw new Error("Incompatible hub database");
           if (table === "hub_boards") validateBoard(row);
+          if (table === "hub_deliveries") validateDelivery(row);
           if (install) insert.run(...columns.map(key => row[key] as string | number | null));
         }
       }

@@ -1,7 +1,9 @@
 import { ProjectBoard, recordDispatch } from "./project-board.js";
+import { DeliveryStore } from "./project-delivery.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
+import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import type { PendingProjectRequest, ReportSource, ProjectThreadMessage, ProjectThreadReport, ProjectThreadStart } from "./project-thread-requests.js";
 
@@ -24,7 +26,7 @@ export type QueuedRequest = HubRequest & { sent: boolean };
 /** The thread that asked for a check. Its result goes there instead of to the coordinator. */
 export type Requester = { threadId: string; hostId: string; hostAlias: string };
 export type WaitingStart = { threadId: string; name: string; error?: string;
-  /** A check, and the thread that asked for it. */
+  /** A check, and the thread that asked for it. A delivery's check has none. */
   check?: true; requestedBy?: string } & Target;
 export type StartState = Target & { name: string; state: "queued" | "accepted" | "started" | "failed" | "cancelled" | "dismissed" };
 export type HubReport = ProjectThreadReport & { hostId: string; hostAlias: string };
@@ -39,7 +41,11 @@ export class HubStore {
   private startCache?: WaitingStart[];
   private startingCache?: WaitingStart[];
   readonly board: ProjectBoard;
-  constructor(private readonly database: ProjectDatabase) { this.board = new ProjectBoard(database); }
+  readonly deliveries: DeliveryStore;
+  constructor(private readonly database: ProjectDatabase) {
+    this.board = new ProjectBoard(database);
+    this.deliveries = new DeliveryStore(database);
+  }
 
   /** Whether this ID was used before. `input` is what the caller asked for, before defaults were resolved. */
   known(id: string, input: unknown): boolean {
@@ -105,9 +111,10 @@ export class HubStore {
     return this.database.use((db) => changed(db.prepare("UPDATE hub_requests SET sent=? WHERE id=? AND state='queued'").run(sent ? 1 : 0, id)));
   }
 
+  /** A check keeps its request until its thread is listed: it shows that the thread takes no messages. */
   accept(id: string): void {
     this.change((db) => {
-      db.prepare("UPDATE hub_requests SET state='accepted', request=NULL WHERE id=? AND state='queued'").run(id);
+      db.prepare("UPDATE hub_requests SET state='accepted', request=iif(kind='start' AND json_extract(request, '$.check') IS NOT NULL, request, NULL) WHERE id=? AND state='queued'").run(id);
       this.prune(db);
     });
   }
@@ -321,6 +328,14 @@ export class HubStore {
       .all(threadId, projectId, READ_REPORTS).reverse().map(hubReport));
   }
 
+  /** The latest report that is not a summary of the user's own conversation, however many of those followed it. */
+  threadResult(projectId: string, threadId: string): HubReport | undefined {
+    return this.database.use((db) => {
+      const row = db.prepare("SELECT * FROM hub_reports WHERE thread_id=? AND project_id=? AND json_extract(report, '$.summary') IS NULL ORDER BY seq DESC LIMIT 1").get(threadId, projectId);
+      return row && hubReport(row);
+    });
+  }
+
   /** Each host's threads as last seen, kept for when it is offline. */
   loadThreads(): Map<string, string> {
     return this.database.use((db) => new Map(db.prepare("SELECT host_id, threads FROM hub_threads").all().map((row) => [String(row.host_id), String(row.threads)])));
@@ -339,6 +354,7 @@ export class HubStore {
 function waitingStart(row: Record<string, unknown>): WaitingStart {
   return { threadId: String(row.thread_id), name: String(row.name), projectId: String(row.project_id), hostId: String(row.host_id),
     hostAlias: String(row.host_alias), ...(row.error === null ? {} : { error: String(row.error) }),
+    ...(row.request !== null && object(JSON.parse(String(row.request)).check) ? { check: true as const } : {}),
     ...(row.requester === null ? {} : { check: true as const, requestedBy: (JSON.parse(String(row.requester)) as Requester).threadId }) };
 }
 

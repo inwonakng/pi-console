@@ -324,6 +324,7 @@ later. Then press `<leader>pe` to edit its settings as YAML:
 name: app
 color: "#81c8be"
 merge: ask
+delivery: ask
 tools: []
 repos:
   - git@github.com:me/app.git
@@ -335,7 +336,9 @@ repos:
   Neovim. Only the URL is saved. Each host clones it with its own Git access, and every new
   thread starts from the remote's default branch in a private checkout.
 - `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
-  or `allowed-push` to also commit and push.
+  or `allowed-push` to also commit and push. It does not affect `delivery`.
+- `delivery` says how [published work lands](#land-published-work) on a repository's default
+  branch: `manual`, `ask` or `auto`.
 - An empty `tools` list keeps your defaults. A plain list selects tools by name or `*`
   pattern; listing `workspace` also selects `check_on_host` for ordinary project threads.
   A list of `+name` and `-name` entries changes the defaults instead. For example,
@@ -370,6 +373,30 @@ It can change the model and thinking level of an idle thread that it started, an
 the failed turn where it stopped.
 
 A coordinator can't be cloned, forked, handed off or moved, and has no side chat or workspace.
+
+### Land published work
+
+Threads publish their work on `ubipi/` branches. The coordinator arranges reviews, combines the
+published commits on the current default branch, and has a separate thread check the result.
+What happens then depends on the project's `delivery` setting:
+
+- `manual`: nothing. The coordinator tells you which commits are ready.
+- `ask` (default): you see the commits, the check results and the combined diff, and the
+  change is pushed only if you choose **Allow once**. You are asked in every access mode.
+- `auto`: it is pushed when the check passes.
+
+A change whose check failed or did not finish never lands this way. If the default branch, one of the
+published branches or the setting changes in the meantime, your approval no longer counts and the
+coordinator starts over with the current state. A diff over 256 KiB is cut; the question says so and
+shows the command to see all of it.
+
+Afterwards the landed branches are marked as merged on the project board and deleted, except those of
+threads you started and of threads that are offline or still in use. Finished threads whose work
+landed are stopped and keep their history. The branch lists of threads outside
+the board show what the thread's own host recorded, so a landed branch may not be marked there.
+
+Checks run like any other thread, on the hub unless the coordinator names another host. One
+that needs network access or another permission waits for you, with `auto` too.
 
 ### Start a thread yourself
 

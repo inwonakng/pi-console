@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { getInteractionMode } from "./shared/interaction-mode";
 import { requestPermission } from "./shared/permissions";
 import { setProjectRunContext } from "./shared/project-memory";
+import { registerProjectMerge } from "./shared/project-merge";
 import { callId, projectRequest as request } from "./shared/project-request";
 import { PROJECT_PROPOSALS, PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
 import { serviceManaged } from "./shared/service-ui";
@@ -34,6 +35,7 @@ const reads = { ...changes, readOnlyHint: true };
 
 function registerCoordinatorTools(pi: ExtensionAPI): void {
   registerThreadRequestTool(pi);
+  registerProjectMerge(pi);
   pi.registerTool({
     name: "thread_start", label: "Start thread", executionMode: "sequential", annotations: changes,
     description: "Start a thread that does one piece of work, separate from this conversation. Returns its ID at once. Its report arrives later as a message, so end your turn when nothing else is left to do. Do not poll with thread_read or thread_list. If the host is offline, the thread starts when it returns.",
@@ -70,7 +72,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_list", label: "List threads", annotations: reads,
-    description: "List the project's threads with their host, status and published branches. `origin` is who started a thread. A branch's `merged` says whether its host has recorded that all work on it was integrated, committed and pushed. Archived threads are left out unless requested.",
+    description: "List the project's threads with their host, status and published branches. `origin` is who started a thread. A branch's `merged` says that exactly this commit was landed with project_merge, or that its host recorded all work on it as integrated, committed and pushed. Archived threads are left out unless requested.",
     parameters: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived threads instead" })) }),
     async execute(_id, { archived = false }, signal, _update, ctx) {
       const threads = (await request<Thread[]>(ctx, "thread_list", {}, undefined, signal)).filter((thread) => !!thread.archived === archived);
@@ -192,6 +194,7 @@ function registerProposalTools(pi: ExtensionAPI): void {
         name: Type.Optional(Type.String()),
         color: Type.Optional(Type.String({ description: "Lowercase #rrggbb" })),
         merge: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("allowed"), Type.Literal("allowed-push")])),
+        delivery: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("ask"), Type.Literal("auto")], { description: "Landing published work on the default branch" })),
         tools: Type.Optional(Type.Array(Type.String())),
         repos: Type.Optional(Type.Array(Type.String(), { description: "Complete repository remote list after additions or removals; use [] to remove all" })),
       }, { additionalProperties: false })),
