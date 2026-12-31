@@ -1475,6 +1475,7 @@ export class OwnedThread {
   private queueScheduled = false;
   private queueAgain = false;
   private queueRunPending = false;
+  private queueBusyRevision?: number;
   private startupPending = false;
   private discarding = false;
   private rename?: RenameFlight;
@@ -2383,7 +2384,7 @@ export class OwnedThread {
     return !this.threadProcess?.interactionCount && !this.stopRequested && !this.error && !this.exit && this.phase === "ready" && this.usableWorkspace()
       && !this.bashTransitionToken && !this.lifecyclePending
       && !this.startupPending && !this.projectMessageStarting && !this.aborting && !this.rename && !this.nativePending && !this.bundled && !this.bundledInterrupt && !this.queueRunPending
-      && !this.conversation.continuationPending && this.conversation.executionSettled;
+      && this.queueBusyRevision !== this.runtimeRevision && !this.conversation.continuationPending && this.conversation.executionSettled;
   }
 
   private async pumpQueue(): Promise<void> {
@@ -2408,9 +2409,21 @@ export class OwnedThread {
         item.error = { code: "stale_runtime", message: "Runtime changed during prompt delivery; inspect the thread before editing/resubmitting" };
         this.queueRunPending = false;
       } else if (outcome && "error" in outcome) {
-        item.status = outcome.error instanceof QueueDeferred ? "queued" : "failed";
+        const error = outcome.error;
+        // Pi can start a continuation before we see agent_start. Only this explicit
+        // preflight rejection confirms that a dispatched prompt wasn't accepted.
+        const busy = error instanceof PiCommandError && error.outcome === "rejected"
+          && error.message === "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+        if (busy) {
+          // Don't immediately resend against the same idle snapshot. Refresh in
+          // case agent_settled already arrived while the rejection was in flight.
+          this.queueBusyRevision = this.runtimeRevision;
+          this.scheduleRefresh();
+        }
+        const deferred = busy || error instanceof QueueDeferred;
+        item.status = deferred ? "queued" : "failed";
         item.revision++;
-        item.error = outcome.error instanceof QueueDeferred ? undefined : queueError(outcome.error);
+        item.error = deferred ? undefined : queueError(error);
       } else if (outcome && outcome.disposition === "started" && !flight.observedMessage) {
         item.status = "failed"; item.revision++;
         item.error = { code: "delivery_uncertain", message: "Pi settled without an observed user message; review before editing/resubmitting" };
@@ -3775,6 +3788,7 @@ export class OwnedThread {
       this.previewGeneration++;
     }
     if (event.type === "agent_settled") {
+      this.queueBusyRevision = undefined;
       this.queueRunPending = false;
       this.settledAt = Date.now();
       this.projectMessageStarting = false;
@@ -4009,6 +4023,7 @@ export class OwnedThread {
         }
         this.trackCommand(this.catalog.updateTitle(this.id, response.data.sessionName));
         this.retain({ type: "pi_state", state: response.data });
+        this.queueBusyRevision = undefined;
         this.changed();
       }
     }
