@@ -17,35 +17,48 @@ export function projectMemory(): string | undefined {
   catch { return; }
 }
 
-/** Where this service keeps its projects. */
-function projectsRoot(): string | undefined {
+function projectPath(): string | undefined {
   const workspaces = process.env.UBIPI_SERVICE === "1" ? process.env.UBIPI_WORKSPACE_ROOT : undefined;
-  if (!workspaces) return;
-  try { return realpathSync.native(join(dirname(workspaces), "projects")); }
-  catch { return; }
+  return workspaces && join(dirname(workspaces), "projects");
+}
+
+/** Protect project files even before the projects directory is created. */
+function projectsRoot(): string | undefined {
+  const root = projectPath();
+  if (!root) return;
+  try { return realpathSync.native(root); }
+  catch {
+    try { return join(realpathSync.native(dirname(root)), "projects"); }
+    catch { return root; }
+  }
 }
 
 /** Directories of a project that no session writes. In coordinator/, Pi would take files for instructions or settings. */
 const PROTECTED = ["memory", "coordinator"];
+const PROPOSALS = new Map([
+  ["instructions.md", { file: "INSTRUCTIONS.md", tool: "project_instructions" }],
+  ["project.yaml", { file: "project.yaml", tool: "project_config" }],
+]);
 
 /** What sandboxed Bash must not write, given what it otherwise could. Both must be canonical. Denying only memory/ and
- * coordinator/ would leave a project without them open, so anything that holds them is denied as a whole. */
+ * coordinator/ (or the settings files) would leave their parent directories writable, so deny the parents as a whole. */
 export function projectProtectedPaths(writable: string[]): string[] {
   const root = projectsRoot();
   if (!root) return [];
   if (writable.some((path) => pathInside(path, root))) return [root];
   return writable.filter((path) => {
     if (!pathInside(root, path)) return false;
-    const entry = relative(root, path).split(sep)[1];
-    return entry === undefined || PROTECTED.includes(entry);
+    const entry = relative(root, path).split(sep)[1]?.toLowerCase();
+    return entry === undefined || PROTECTED.includes(entry) || PROPOSALS.has(entry);
   });
 }
 
-/** Memory changes only through the coordinator's project_memory tool, and nothing changes the coordinator's directory.
- * `target` must be canonical. */
+/** Block agent writes to project-owned files and directories. Callers check both the supplied and resolved paths. */
 export function projectWriteBlock(target: string): string | undefined {
-  const root = projectsRoot();
-  const entry = root && pathInside(root, target) ? relative(root, target).split(sep)[1] : undefined;
+  const root = [projectPath(), projectsRoot()].find((path) => path && pathInside(path, target));
+  const entry = root ? relative(root, target).split(sep)[1]?.toLowerCase() : undefined;
+  const proposal = entry && PROPOSALS.get(entry);
+  if (proposal) return `Do not write ${proposal.file} directly. Use ${proposal.tool} to propose a change for the user to approve.`;
   if (entry === "memory") return "Project memory is written only by the project's coordinator. Put what should be remembered in your reply instead.";
   if (entry === "coordinator") return "The coordinator's directory is closed to threads, because files there could change its instructions. Only the user writes there.";
 }

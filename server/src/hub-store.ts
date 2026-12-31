@@ -1,4 +1,5 @@
 import { ProjectBoard, recordDispatch } from "./project-board.js";
+import { DeliveryStore } from "./project-delivery.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
@@ -38,7 +39,11 @@ export class HubStore {
   private startCache?: WaitingStart[];
   private startingCache?: WaitingStart[];
   readonly board: ProjectBoard;
-  constructor(private readonly database: ProjectDatabase) { this.board = new ProjectBoard(database); }
+  readonly deliveries: DeliveryStore;
+  constructor(private readonly database: ProjectDatabase) {
+    this.board = new ProjectBoard(database);
+    this.deliveries = new DeliveryStore(database);
+  }
 
   /** Whether this ID was used before. `input` is what the caller asked for, before defaults were resolved. */
   known(id: string, input: unknown): boolean {

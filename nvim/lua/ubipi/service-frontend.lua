@@ -563,7 +563,7 @@ local function command(operation, payload, callback, captured, terminal, submiss
 	end)
 	return envelope.id
 end
-local function draft_buffer(name, contents, on_save, on_hide, target_win)
+local function draft_buffer(name, contents, on_save, on_hide, target_win, wait_for_save)
 	local buf = layout.create_buffer(nil, name, "markdown", true)
 	-- Unlike nofile, acwrite tracks unsaved edits for restart confirmation.
 	vim.bo[buf].buftype = "acwrite"
@@ -574,7 +574,11 @@ local function draft_buffer(name, contents, on_save, on_hide, target_win)
 		if not on_save then notify("Recovered inspect-only draft: copy/review it explicitly before submitting."); return end
 		action_connection.run(function() if valid(buf) then on_save(buf) end end)
 	end
-	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = save })
+	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function()
+		-- These editors are pinned to their original thread context. A write must
+		-- not be queued for a future connection after the command has returned.
+		if wait_for_save then require("ubipi.editor-save").wait(on_save(buf)) else save() end
+	end })
 	if on_save then
 		for _, key in ipairs({ "<C-CR>", "<C-s>" }) do
 			vim.keymap.set({ "n", "i" }, key, function()
@@ -711,7 +715,7 @@ ctx.ui.refused_by_coordinator = function(action)
 	notify("A project's coordinator can't be " .. action .. ".")
 	return true
 end
--- The thread's project as the hub shows it; the statusline redraws when it changes.
+-- The thread's project as the hub shows it, for the statusline and a coordinator's transcript header.
 local function thread_project_display()
 	if not thread_id then return nil end
 	local hosts = require("ubipi.service-hosts")
@@ -719,7 +723,12 @@ local function thread_project_display()
 	local row = thread_row(host and host.rows, true)
 	if not row then return nil end
 	local project = hosts.project(row.projectId)
-	return project and { id = project.id, name = project.name, color = project.color, role = row.role, board = row.role and project.board } or { role = row.role }
+	local display = project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
+	if row.role == "coordinator" then
+		display.repos, display.threads = project and project.repos, hosts.project_threads(row.projectId)
+		display.board = project and project.board
+	end
+	return display
 end
 local function notification_status()
 	return require("ubipi.service-hosts").notification_status(M.config.expected_host, thread_id)
@@ -740,14 +749,15 @@ function M.update_team_members()
 end
 function M.host_rows_changed(identity, desktop_changed)
 	if identity == M.config.expected_host and M.update_team_members() and state.frontend_visible then refresh(true) end
-	if identity ~= M.config.expected_host and not desktop_changed and not require("ubipi.service-hosts").is_hub(identity) then return end
+	-- A coordinator's header counts the project's threads on every host.
+	local coordinator = state.project and state.project.role == "coordinator"
+	if identity ~= M.config.expected_host and not coordinator and not desktop_changed and not require("ubipi.service-hosts").is_hub(identity) then return end
 	local pinned, notifications, project = thread_pinned(), notification_status(), thread_project_display()
-	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project) then return end
-	local board_changed = not vim.deep_equal(state.project and state.project.board, project and project.board)
+	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project)
+		and not (coordinator and current_owner_label() ~= state.host_name) then return end
 	state.pinned, state.notification_status, state.project = pinned, notifications, project
-	if state.frontend_visible then
-		if board_changed then render(true) else statusline.update(ctx) end
-	end
+	if project and project.role == "coordinator" then render(true)
+	elseif state.frontend_visible then statusline.update(ctx) end
 end
 local function update_status_state()
 	if state.history_operation and snapshot and snapshot.conversation.statuses["ubipi-history-revert"] == "pending" then
@@ -905,7 +915,10 @@ render = function(metadata_only)
 		selection = selection, revision = current_revision(), generation = generation,
 		handoff = display_snapshot and display_snapshot.handoffId }
 	local metadata = transcript.metadata_lines(ctx)
-	local body_changed = not (metadata_only and rendered_transcript) and not vim.deep_equal(inputs, rendered_transcript)
+	-- Collected items hold absolute line numbers, so a header of another height needs them collected again.
+	local header_resized = rendered_metadata and #metadata ~= #rendered_metadata
+	local body_changed = header_resized
+		or not (metadata_only and rendered_transcript) and not vim.deep_equal(inputs, rendered_transcript)
 	local metadata_changed = not vim.deep_equal(metadata, rendered_metadata)
 	if body_changed then
 		local visible, unplaced = feedback_ui.timeline_messages(previewing and {} or feedback, thread_id, display_snapshot)
@@ -2056,19 +2069,28 @@ function M.pick_queue()
 					local expected_revision = item.revision
 					-- Only this editor's acknowledged edit advances its revision;
 					-- snapshots must not authorize saving over another edit/dispatch.
+					local waiting = false
+					local function saving() return waiting and current(captured) end
 					editor.buf = draft_buffer(scratch_name("queue-draft"), item.text, function(buf)
 						if queue_editor ~= editor then notify("Queue editing pause ended; reopen the queue before saving."); return end
-						local submitted = text(buf)
-						command("queue.edit", { itemId = item.id, expectedRevision = expected_revision, text = submitted }, function(saved, edit_receipt)
-							if saved and edit_receipt.result and edit_receipt.result.queueItemId == item.id then
+						if saving() then return saving end
+						local submitted, tick = text(buf), vim.api.nvim_buf_get_changedtick(buf)
+						waiting = true
+						local sent = command("queue.edit", { itemId = item.id, expectedRevision = expected_revision, text = submitted }, function(ok)
+							if not ok then waiting = false end
+						end, captured, function(edit_receipt)
+							waiting = false
+							if edit_receipt.status == "completed" and edit_receipt.result and edit_receipt.result.queueItemId == item.id then
 								expected_revision = edit_receipt.result.queueItemRevision
-								if valid(buf) and text(buf) == submitted then vim.bo[buf].modified = false end
+								if valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false end
 							end
-						end, captured)
+						end)
+						if not sent then waiting = false end
+						return saving
 					end, function()
 						if queue_editor == editor then queue_editor = nil end
 						if current(captured) then command("queue.release", { reservationId = reservation_id }, nil, captured) end
-					end)
+					end, nil, true)
 				end, captured)
 			elseif action == "Inspect" then draft_buffer(scratch_name("queue-inspect"), queue_summary(item)) end
 		end)

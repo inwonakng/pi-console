@@ -132,16 +132,21 @@ local function resolve_repos(buf, value, source, done)
 	for index, repo in ipairs(value.repos or {}) do
 		if repo:match("^[~/]") then table.insert(paths, { index = index, path = repo }) end
 	end
-	if #paths == 0 then return done(value, source) end
+	if #paths == 0 then return done(value) end
 	local host = vim.iter(hosts.identified()):find(function(host) return not host.remote and host.connected end)
 	if not host then return notify("Not saved: this machine's service is not connected, so local checkouts can't be read. Enter remote URLs instead.") end
 	local tick = vim.api.nvim_buf_get_changedtick(buf)
+	local connection, resolving = host.connection, true
 	local function resolve(position)
 		local entry = paths[position]
 		if entry then
-			return host.connection.request("host.directories", { path = entry.path, origin = true, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
-				if not ok then return notify("Not saved: " .. entry.path .. ": " .. page.message:gsub("^resource_%w+:%s*", "")) end
+			return connection.request("host.directories", { path = entry.path, origin = true, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
+				if not ok then
+					resolving = false
+					return notify("Not saved: " .. entry.path .. ": " .. page.message:gsub("^resource_%w+:%s*", ""))
+				end
 				if not page.origin then
+					resolving = false
 					return notify("Not saved: " .. entry.path .. " is not the top directory of a Git checkout with a usable origin URL. Enter its remote URL instead.")
 				end
 				value.repos[entry.index] = page.origin
@@ -149,13 +154,13 @@ local function resolve_repos(buf, value, source, done)
 				resolve(position + 1)
 			end)
 		end
+		resolving = false
 		if not vim.api.nvim_buf_is_valid(buf) then return end
 		if vim.api.nvim_buf_get_changedtick(buf) ~= tick then return notify("Not saved: the text changed meanwhile. Use :w again.") end
-		source = require("ubipi.frontend-store").yaml("repos", vim.json.encode({ text = source, urls = urls }))
-		editor.replace(buf, source)
-		done(value, source)
+		done(value, require("ubipi.frontend-store").yaml("repos", vim.json.encode({ text = source, urls = urls })))
 	end
 	resolve(1)
+	return function() return resolving and not connection.closed end
 end
 
 local function to_lines(text) return vim.split((text:gsub("\n$", "")), "\n", { plain = true }) end
@@ -193,6 +198,10 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		-- `sent_on` is the connection of a save, or of its read, without an answer yet. `uncertain` means that such an answer
 		-- was lost, or may have been before the text was restored.
 		local sent_on, uncertain, other = nil, draft ~= nil, nil
+		local resolving
+		local function saving()
+			return (resolving and resolving()) or (sent_on and not sent_on.closed)
+		end
 		-- Not wiped when hidden: Neovim crashes when :only or :tabclose wipes both buffers of a diff.
 		local function show_current()
 			other = other or vim.api.nvim_create_buf(false, true)
@@ -205,9 +214,8 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			vim.wo[side].winbar = " Current version on the hub (read-only)"
 			for _, target in ipairs({ mine, side }) do vim.api.nvim_win_call(target, function() vim.cmd("diffthis") end) end
 		end
-		local function save(_, value, source)
-			if sent_on and not sent_on.closed then return notify("Still saving") end
-			local lines, tick = input_lines(), vim.api.nvim_buf_get_changedtick(buf)
+		local function write(value, source, resolved_source)
+			local lines, tick = to_lines(resolved_source or source), vim.api.nvim_buf_get_changedtick(buf)
 			local fields = parse(value or source)
 			local function changes()
 				if vim.deep_equal(lines, to_lines(render(project))) then return end
@@ -217,7 +225,10 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			end
 			local function done(message)
 				uncertain, settled = false, project
-				if vim.api.nvim_buf_get_changedtick(buf) == tick then vim.bo[buf].modified = false end
+				if vim.api.nvim_buf_get_changedtick(buf) == tick then
+					if resolved_source then editor.replace(buf, resolved_source) end
+					vim.bo[buf].modified = false
+				end
 				backup()
 				notify(message, vim.log.levels.INFO)
 			end
@@ -231,7 +242,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 					local same = render(current) == render(project)
 					project, uncertain = current, false
 					if not changes() then done(saved)
-					elseif same and vim.api.nvim_buf_get_changedtick(buf) == tick then save(buf, value, source)
+					elseif same and vim.api.nvim_buf_get_changedtick(buf) == tick then write(value, source, resolved_source)
 					elseif same then notify("Newer edits remain. Use :w to save them.")
 					else
 						show_current()
@@ -256,6 +267,15 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 				else notify("Not saved: " .. result.message) end
 			end)
 		end
+		local function save(_, value, source)
+			if saving() then return saving end
+			if kind == "settings" then
+				resolving = resolve_repos(buf, value, source, function(resolved, replacement)
+					write(resolved, source, replacement)
+				end)
+			else write(value, source) end
+			return saving
+		end
 		-- :w FILE and :saveas write a copy; only a plain :w saves to the hub.
 		local function copy(file)
 			if vim.api.nvim_buf_get_name(buf) ~= name then
@@ -274,9 +294,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			name = name, key = key, title = kind:gsub("^%l", string.upper) .. " of " .. M.label(project),
 			filetype = filetype, schema = kind == "settings" and "project" or nil,
 			load = function() return render(project) end, copy = copy, reload = true,
-			save = kind ~= "settings" and save or function(_, value, source)
-				resolve_repos(buf, value, source, function(...) save(buf, ...) end)
-			end,
+			save = save,
 		})
 		if draft then vim.api.nvim_buf_set_lines(buf, 0, -1, false, draft.value.input_lines) end
 		-- Not on VimLeavePre: when the terminal closes, the buffers are already empty there.
@@ -306,11 +324,12 @@ end
 
 local function settings_text(project)
 	return editor.encode({ name = project.name, color = project.color,
-		merge = project.merge, tools = project.tools, repos = project.repos }, "project")
+		merge = project.merge, delivery = project.delivery or "ask", tools = project.tools, repos = project.repos }, "project")
 end
 
 local function parse_settings(value)
 	value.tools, value.repos, value.merge = value.tools or {}, value.repos or {}, value.merge or "ask"
+	value.delivery = value.delivery or "ask"
 	return value
 end
 

@@ -1,9 +1,11 @@
-import { generateUnifiedPatch, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { generateUnifiedPatch, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { getInteractionMode } from "./shared/interaction-mode";
 import { requestPermission } from "./shared/permissions";
 import { setProjectRunContext } from "./shared/project-memory";
+import { registerProjectMerge } from "./shared/project-merge";
 import { callId, projectRequest as request } from "./shared/project-request";
-import { PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
+import { PROJECT_PROPOSALS, PROJECT_ROLE, type ProjectRunContext } from "./shared/project-tools.mjs";
 import { serviceManaged } from "./shared/service-ui";
 
 /** Of one report or reply. Reports reach the coordinator in full as messages. */
@@ -28,6 +30,7 @@ const changes = { readOnlyHint: false, destructiveHint: false, openWorldHint: fa
 const reads = { ...changes, readOnlyHint: true };
 
 function registerCoordinatorTools(pi: ExtensionAPI): void {
+  registerProjectMerge(pi);
   pi.registerTool({
     name: "thread_start", label: "Start thread", executionMode: "sequential", annotations: changes,
     description: "Start a thread that does one piece of work, separate from this conversation. Returns its ID at once. Its report arrives later as a message, so end your turn when nothing else is left to do. Do not poll with thread_read or thread_list. If the host is offline, the thread starts when it returns.",
@@ -57,7 +60,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "thread_list", label: "List threads", annotations: reads,
-    description: "List the project's threads with their host, status and published branches. `origin` is who started a thread. A branch's `merged` says whether its host has recorded that all work on it was integrated, committed and pushed. Archived threads are left out unless requested.",
+    description: "List the project's threads with their host, status and published branches. `origin` is who started a thread. A branch's `merged` says that exactly this commit was landed with project_merge, or that its host recorded all work on it as integrated, committed and pushed. Archived threads are left out unless requested.",
     parameters: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived threads instead" })) }),
     async execute(_id, { archived = false }, signal, _update, ctx) {
       const threads = (await request<Thread[]>(ctx, "thread_list", {}, undefined, signal)).filter((thread) => !!thread.archived === archived);
@@ -115,25 +118,58 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
       return text(await request<string>(ctx, "project_memory", params, undefined, signal));
     },
   });
+}
+
+async function propose(ctx: ExtensionContext, tool: "project_instructions" | "project_config", change: unknown, revision?: string, signal?: AbortSignal) {
+  const operationSignal = signal ?? ctx.signal;
+  if (change !== undefined && getInteractionMode(ctx) !== "interactive") throw new Error("Project proposals require user approval in this conversation");
+  // The save must send what the user reviewed, even if something changes the tool's input meanwhile.
+  const params = { change: structuredClone(change), revision };
+  const { name, revision: currentRevision, current, proposed } = await request<{
+    name: string; revision: string; current: string; proposed?: string;
+  }>(ctx, tool, params, undefined, operationSignal);
+  if (proposed === undefined) return text(`Revision: ${currentRevision}\n\n${current}`);
+  if (proposed === current) return text("There is no change to approve.");
+  const file = tool === "project_instructions" ? "INSTRUCTIONS.md" : "project.yaml";
+  const patch = generateUnifiedPatch(file, current, proposed);
+  // If the difference has no visible diff hunk, show the exact strings.
+  const preview = /^@@ /m.test(patch) ? { text: patch, filetype: "diff" }
+    : { text: JSON.stringify({ before: current, after: proposed }, null, 2), filetype: "json" };
+  const approval = await requestPermission({ ...ctx, signal: operationSignal }, { kind: "tool", scope: tool }, tool, preview, () => {}, false,
+    { modelPreview: preview, question: `Change ${file} for project ${name}? This changes shared project settings.` });
+  await approval.validate();
+  operationSignal?.throwIfAborted();
+  const { revision: next } = await request<{ revision: string }>(ctx, tool, { ...params, save: true }, undefined, operationSignal);
+  return text(`The user approved the change. New revision: ${next}`);
+}
+
+function registerProposalTools(pi: ExtensionAPI): void {
+  const proposal = { executionMode: "sequential", exposure: "model-only", annotations: { ...changes, destructiveHint: true } } as const;
+  const revision = Type.Optional(Type.String({ description: "The revision returned when reading the current project file; required for a proposal" }));
   pi.registerTool({
-    name: "project_instructions", label: "Project instructions", executionMode: "sequential", annotations: { ...changes, destructiveHint: true },
-    description: "Propose new project instructions. The user always reviews the change and decides; nothing changes until they approve. Pass the complete new text and the revision it is based on. Call without arguments to read the current text and revision.",
+    ...proposal, name: "project_instructions", label: "Project instructions",
+    description: "Read the current project instructions and revision with no arguments, or propose replacement instructions for the user to review and approve in this conversation.",
+    parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: "The complete new instructions" })), revision }),
+    execute(_id, { instructions, revision }, signal, _update, ctx) {
+      return propose(ctx, "project_instructions", instructions, revision, signal);
+    },
+  });
+  pi.registerTool({
+    ...proposal, name: "project_config", label: "Project config",
+    description: "Read project.yaml and the current revision with no arguments, or propose settings changes for the user to review and approve in this conversation. Omitted settings are kept unchanged.",
     parameters: Type.Object({
-      instructions: Type.Optional(Type.String({ description: "The complete new text, replacing the current one" })),
-      revision: Type.Optional(Type.String({ description: "The current revision, from the project section or from reading" })),
+      settings: Type.Optional(Type.Object({
+        name: Type.Optional(Type.String()),
+        color: Type.Optional(Type.String({ description: "Lowercase #rrggbb" })),
+        merge: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("allowed"), Type.Literal("allowed-push")])),
+        delivery: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("ask"), Type.Literal("auto")], { description: "Landing published work on the default branch" })),
+        tools: Type.Optional(Type.Array(Type.String())),
+        repos: Type.Optional(Type.Array(Type.String(), { description: "Complete repository remote list after additions or removals; use [] to remove all" })),
+      }, { additionalProperties: false })),
+      revision,
     }),
-    async execute(_id, { instructions, revision }, signal, _update, ctx) {
-      type Current = { name: string; instructions: string; revision: string };
-      const current = await request<Current>(ctx, "project_instructions", { proposed: instructions }, undefined, signal);
-      if (instructions === undefined) return text(`Revision: ${current.revision}\n\n${current.instructions}`);
-      if (revision !== current.revision) throw new Error(`The project changed since that revision. Read the instructions again; the current revision is ${current.revision}`);
-      if (instructions === current.instructions) return text("The instructions already have this text.");
-      const preview = { text: generateUnifiedPatch("INSTRUCTIONS.md", current.instructions, instructions), filetype: "diff" };
-      const approval = await requestPermission({ ...ctx, signal }, { kind: "tool", scope: "project_instructions" }, "project_instructions", preview, () => {}, false,
-        { modelPreview: preview, question: `Change the instructions of project ${current.name}? They apply to every thread of the project.` });
-      await approval.validate();
-      const { revision: next } = await request<Current>(ctx, "project_instructions", { instructions, revision }, undefined, signal);
-      return text(`The user approved the change. New revision: ${next}`);
+    execute(_id, { settings, revision }, signal, _update, ctx) {
+      return propose(ctx, "project_config", settings, revision, signal);
     },
   });
 }
@@ -142,6 +178,7 @@ function registerCoordinatorTools(pi: ExtensionAPI): void {
 export default function projectExtension(pi: ExtensionAPI): void {
   if (process.env.UBIPI_SERVICE !== "1") return;
   if (process.env[PROJECT_ROLE] === "coordinator") registerCoordinatorTools(pi);
+  if (process.env[PROJECT_PROPOSALS] === "1") registerProposalTools(pi);
   pi.on("session_shutdown", () => setProjectRunContext());
   // Asked for on every run: the project can change, and the session can move to another one.
   pi.on("before_agent_start", async (event, ctx) => {

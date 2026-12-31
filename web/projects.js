@@ -17,7 +17,7 @@ export function projectMessageLabel(details) {
   return details.summary ? `Summary of your conversation in ${name}` : `Report from ${name} · ${details.outcome || "unknown outcome"}`;
 }
 
-const settingsOf = ({ name, color, merge, tools, repos }) => ({ name, color, merge, tools, repos });
+const settingsOf = ({ name, color, merge, delivery = "ask", tools, repos }) => ({ name, color, merge, delivery, tools, repos });
 const toolList = text => text.split(/[,\s]+/).filter(Boolean);
 const element = (tag, className = "") => Object.assign(document.createElement(tag), { className });
 function action(label, run, className = "button quiet") {
@@ -34,9 +34,10 @@ function labelled(text, field) {
 }
 
 function settingsForm(settings, suggestions, hosts, directories) {
-  const name = $("project-name"), merge = $("project-merge"), tools = $("project-tools"), picker = $("project-tool-picker");
+  const name = $("project-name"), merge = $("project-merge"), delivery = $("project-delivery"), tools = $("project-tools"), picker = $("project-tool-picker");
   name.value = settings.name;
   merge.value = settings.merge;
+  delivery.value = settings.delivery ?? "ask";
   tools.value = settings.tools.join(", ");
   const color = element("input", "project-custom-color");
   color.type = "color";
@@ -159,7 +160,7 @@ function settingsForm(settings, suggestions, hosts, directories) {
   for (const url of settings.repos) addRepo(url);
   $("project-add-repo").onclick = () => addRepo("").focus();
   $("project-add-local").onclick = () => addRepo("", true).focus();
-  const collect = () => ({ name: name.value.trim(), color: color.value, merge: merge.value, tools: toolList(tools.value),
+  const collect = () => ({ name: name.value.trim(), color: color.value, merge: merge.value, delivery: delivery.value, tools: toolList(tools.value),
     repos: [...repos.children].map(section => {
       const remote = section.querySelector(".project-remote").value.trim();
       if (!remote) throw new Error("Enter a Git remote or choose a checkout with a usable origin.");

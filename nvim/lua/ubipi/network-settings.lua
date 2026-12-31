@@ -242,13 +242,15 @@ function M.open(api, host_id, file_text)
 	api.request("hub.status", {}, function(ok, status)
 		if not ok then return warn(status.message) end
 		if focus() then return end
-		local saving = false
+		local pending
 		local function save(buf, _, source)
-			if saving then return warn("Still saving") end
+			if pending and pending() then return pending end
 			local tick = vim.api.nvim_buf_get_changedtick(buf)
-			saving = true
+			local connection = api.local_host().connection
+			local waiting = true
+			pending = function() return waiting and connection and not connection.closed end
 			api.request("hub.edit", { text = source }, function(saved, result)
-				saving = false
+				waiting = false
 				if saved then api.refresh() end
 				if not vim.api.nvim_buf_is_valid(buf) then return end
 				if not saved then
@@ -265,6 +267,7 @@ function M.open(api, host_id, file_text)
 				vim.bo[buf].modified = not unchanged
 				if not unchanged then warn("Submitted version saved. Newer edits remain unsaved.") end
 			end)
+			return pending
 		end
 		local buf = editor.open({ name = name, title = "Hosts", hint = ":w save  :NetworkActions", schema = "network",
 			load = function() return file_text or status.text end, save = save })

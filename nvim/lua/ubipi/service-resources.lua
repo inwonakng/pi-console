@@ -133,7 +133,7 @@ end
 -- `settles` optionally drops direct responses that arrive for a stale context.
 function M.saver(options, captured, page, settles)
 	local saver = { resource_id = page.resourceId }
-	local version, submitted, buf = page.version, nil, nil
+	local version, submitted, tick, buf = page.version, nil, nil, nil
 	local function contents()
 		return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. (vim.bo[buf].endofline and "\n" or "")
 	end
@@ -141,7 +141,8 @@ function M.saver(options, captured, page, settles)
 		if not receipt or receipt.id ~= saver.pending or receipt.status == "accepted" then return end
 		if receipt.status == "completed" and receipt.result and receipt.result.resourceId then
 			version, saver.resource_id = receipt.result.resourceVersion, receipt.result.resourceId
-			if vim.api.nvim_buf_is_valid(buf) and contents() == submitted then vim.bo[buf].modified = false end
+			if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick
+				and contents() == submitted then vim.bo[buf].modified = false end
 			saver.pending = nil
 			options.notify("Workspace file saved. Later local edits remain unsaved.")
 		elseif receipt.status == "failed" then
@@ -149,20 +150,30 @@ function M.saver(options, captured, page, settles)
 		end
 	end
 	function saver.lookup()
-		options.request("command.status", { commandId = saver.pending, serviceEpoch = captured.epoch }, function(ok, receipt)
+		local id, waiting = saver.pending, true
+		local sent = options.request("command.status", { commandId = id, serviceEpoch = captured.epoch }, function(ok, receipt)
 			if settles and not settles() then return end
-			if ok then status(receipt) else options.notify("Save status unavailable.") end
+			if ok then status(receipt)
+			else waiting = false; options.notify("Save status unavailable.") end
 		end)
+		if sent then return function() return waiting and saver.pending == id and options.current(captured) end end
 	end
 	function saver.send(target)
 		buf = target
-		submitted = contents()
-		saver.pending = options.command("workspace.review.save", { resourceId = saver.resource_id, expectedVersion = version, text = submitted }, function(ok, receipt)
+		submitted, tick = contents(), vim.api.nvim_buf_get_changedtick(buf)
+		local failed, not_sent
+		local id = options.command("workspace.review.save", { resourceId = saver.resource_id, expectedVersion = version, text = submitted }, function(ok, receipt)
 			if settles and not settles() then return end
 			if ok then status(receipt)
-			elseif receipt.delivery == "not_sent" then saver.pending = nil end
+			else
+				failed, not_sent = true, receipt.delivery == "not_sent"
+				if not_sent then saver.pending = nil end
+			end
 		end, options.control_stamp(), status)
-		if saver.pending then vim.b[buf].ubipi_review_command_id, vim.b[buf].ubipi_review_command_epoch = saver.pending, captured.epoch end
+		if not id or not_sent then return end
+		saver.pending = id
+		vim.b[buf].ubipi_review_command_id, vim.b[buf].ubipi_review_command_epoch = id, captured.epoch
+		return function() return not failed and saver.pending == id and options.current(captured) end
 	end
 	return saver
 end
@@ -183,15 +194,15 @@ function M.edit(options, resource, query, title, filetype, anchor)
 		local function lookup()
 			if not saver.pending then return end
 			if not alive() then options.notify("Thread context changed; inspect the original command via :UbipiLogs / :UbipiDrafts."); return end
-			saver.lookup()
+			return saver.lookup()
 		end
 		local function save()
-			if saver.pending then options.notify("Unresolved save; checking the original request only."); lookup(); return end
+			if saver.pending then options.notify("Unresolved save; checking the original request only."); return lookup() end
 			if not alive() then options.notify("Thread context changed; cannot save."); return end
-			saver.send(buf)
+			return saver.send(buf)
 		end
 		buffer_sequence = buffer_sequence + 1
-		buf = options.draft("ubipi://owner-file/" .. buffer_sequence .. "/" .. (title or page.path):gsub("[^%w._-]", "-"), page.text, save)
+		buf = options.draft("ubipi://owner-file/" .. buffer_sequence .. "/" .. (title or page.path):gsub("[^%w._-]", "-"), page.text, save, nil, nil, true)
 		local value = vim.split(page.text, "\n", { plain = true })
 		local eol = #value > 1 and value[#value] == ""
 		if eol then table.remove(value) end
