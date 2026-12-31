@@ -6,21 +6,23 @@ import { executionContext } from "./execution-cwd";
 import { projectRequest } from "./project-request";
 import { PROJECT_ROLE } from "./project-tools.mjs";
 import { serviceUi } from "./service-ui";
-import type { ScheduledWake, ScheduleCheck } from "./team.mjs";
+import { PROJECT_MESSAGE, type ScheduledWake, type ScheduleCheck } from "./team.mjs";
 import { workspaceToolBlock } from "./workspace-policy";
 
 const scheduleMessage = "schedule_wake";
 const retryMessage = "retry_turn";
 const resume = "Continue the interrupted turn from the saved history. Verify uncertain external effects before repeating work. This event grants no new authority.";
 
-export function retryTurn(pi: ExtensionAPI): void {
-  pi.sendMessage({ customType: retryMessage, display: false, content: resume }, { triggerTurn: true });
+/** With an ID, the turn answers the coordinator and is reported like one after its message. */
+export function retryTurn(pi: ExtensionAPI, projectMessageId?: string): void {
+  pi.sendMessage({ ...(projectMessageId ? { customType: PROJECT_MESSAGE, details: { id: projectMessageId, from: "coordinator" } } : { customType: retryMessage }),
+    display: false, content: resume }, { triggerTurn: true });
 }
 
-function canRetry(ctx: ExtensionContext): boolean {
+export function canRetry(ctx: ExtensionContext): boolean {
   const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message" || entry.type === "custom_message");
   if (!last) return false;
-  if (last.type === "custom_message") return last.customType === scheduleMessage || last.customType === retryMessage;
+  if (last.type === "custom_message") return [scheduleMessage, retryMessage, PROJECT_MESSAGE].includes(last.customType);
   if (last.type !== "message") return false;
   const message = last.message;
   return message.role === "user" || message.role === "toolResult" || message.role === "assistant"

@@ -33,7 +33,7 @@ import { readExtensionSettings } from "../../pi/extensions/shared/read-extension
 import { ConnectionDiagnostics, diagnosticCode, serviceDiagnostic, renewalDiagnostic } from "./connection-diagnostics.js";
 
 /** What a hub asks of its members. */
-const HUB_METHODS = new Set(["project.mirror", "project.thread.start", "project.thread.message", "project.thread.read", "project.thread.stop", "project.thread.reports", "project.thread.reports.ack"]);
+const HUB_METHODS = new Set(["project.mirror", "project.thread.start", "project.thread.message", "project.thread.configure", "project.thread.read", "project.thread.stop", "project.thread.reports", "project.thread.reports.ack"]);
 
 function exact(value: Record<string, unknown>, keys: string[]): void {
   if (Object.keys(value).some((key) => !keys.includes(key))) throw new CommandError("invalid_command", "Unknown IPC field");
@@ -388,10 +388,10 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             return;
           }
           case "notifications.desktop.toggle":
-            exact(p, ["hostId", "threadId"]);
-            if (!identifier(p.hostId) || !identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid notification thread");
+            exact(p, ["hostId", "threadId", "origin"]);
+            if (!identifier(p.hostId) || !identifier(p.threadId) || p.origin !== undefined && p.origin !== "coordinator") throw new CommandError("invalid_command", "Invalid notification thread");
             if (owner.shutdownStarted) throw new CommandError("thread_unavailable", "Service is stopping");
-            result = { enabled: await desktop.toggle(p.hostId, p.threadId) };
+            result = { enabled: await desktop.toggle(p.hostId, p.threadId, p.origin) };
             break;
           case "notifications.subscribe": {
             exact(p, []);
@@ -484,6 +484,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "project.mirror": result = await owner.projectThreads.mirror(p, hubAdmission); break;
           case "project.thread.start": result = await owner.projectThreads.start(p, hubAdmission); break;
           case "project.thread.message": result = owner.projectThreads.message(p); break;
+          case "project.thread.configure": result = await owner.projectThreads.configure(p, hubAdmission); break;
           case "project.thread.cancel": owner.cancelThreadStart(p); result = {}; break;
           case "project.thread.read": result = await owner.projectThreads.read(p); break;
           case "project.thread.stop": result = await owner.projectThreads.stop(p, hubAdmission); break;

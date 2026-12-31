@@ -392,13 +392,25 @@ local function notification_service(identity)
 	local host = M.find(identity)
 	return host and not host.remote and host or hosts["local"]
 end
+-- A service without a separate default for these threads treats them like any other.
+local function coordinator_started(prefs, identity, thread_id)
+	if not prefs or prefs.coordinatorDefaultEnabled == nil then return false end
+	local host = M.find(identity)
+	for _, row in ipairs(host and host.rows or {}) do
+		if row.id == thread_id then return row.origin == "coordinator" end
+	end
+	return false
+end
 function M.notification_status(identity, thread_id)
 	if not identity or not thread_id then return nil end
 	local service = notification_service(identity)
 	local prefs = service and service.connected and service.desktop_notifications
 	if not prefs then return nil end
 	local enabled = prefs.overrides[identity .. ":" .. thread_id]
-	if enabled == nil then enabled = prefs.defaultEnabled end
+	if enabled == nil then
+		if coordinator_started(prefs, identity, thread_id) then enabled = prefs.coordinatorDefaultEnabled
+		else enabled = prefs.defaultEnabled end
+	end
 	return enabled and "notify on" or "notify off"
 end
 function M.toggle_notifications(identity, thread_id)
@@ -409,7 +421,8 @@ function M.toggle_notifications(identity, thread_id)
 	if not vim.tbl_contains(service.hello.capabilities or {}, "notifications.desktop.toggle") then
 		return nil, "Update and restart the local notification service"
 	end
-	service.connection.request("notifications.desktop.toggle", { hostId = identity, threadId = thread_id }, function(ok, result)
+	local origin = coordinator_started(service.desktop_notifications, identity, thread_id) and "coordinator" or nil
+	service.connection.request("notifications.desktop.toggle", { hostId = identity, threadId = thread_id, origin = origin }, function(ok, result)
 		if ok then notify(result.enabled and "Desktop notifications on" or "Desktop notifications off")
 		else notify(result.message or "Could not change desktop notifications") end
 	end)

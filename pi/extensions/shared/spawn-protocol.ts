@@ -1,14 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { randomUUID } from "node:crypto";
 import { registerAdmissionRouter, registerPermissionRouter, type PermissionAttempt, type PermissionPreview, type PermissionSnapshot } from "./permissions";
 import { getAccessMode, parseAccessMode, synchronizeSubagentAccess } from "./access-state";
 import { executionCwd } from "./execution-cwd";
-import { deliverSchedule, registerSchedules, retryTurn } from "./schedule";
+import { canRetry, deliverSchedule, registerSchedules, retryTurn } from "./schedule";
 import { registerServiceOperation } from "./service-operation";
 import { registerSubagentRuntime } from "./subagent-state";
 import { repositoryWriteRoots } from "./workspace";
-import { PROJECT_MESSAGE, SUBAGENT_REQUEST, type ProjectPost, type TeamDelivery } from "./team.mjs";
+import { PROJECT_MESSAGE, SUBAGENT_REQUEST, type ProjectPost, type TeamDelivery, type ThreadSettings } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
 export const SPAWN_PROTOCOL_TITLE = "ubipi-spawn-protocol:";
@@ -46,6 +47,23 @@ function deliverProjectMessage(pi: ExtensionAPI, ctx: ExtensionContext, sent: Se
   return { changed: true, status: "sent" };
 }
 
+const idle = (ctx: ExtensionContext) => ctx.isIdle() && !ctx.hasPendingMessages();
+
+/** Everything is checked first, so a refusal changes nothing. Returns "done" or the reason. */
+async function applySettings(pi: ExtensionAPI, ctx: ExtensionContext, { model, thinking, retry }: ThreadSettings): Promise<string> {
+  if (!idle(ctx)) return "The thread is busy";
+  if (retry && !canRetry(ctx)) return "The thread has no failed or interrupted turn to retry";
+  const selected = model ? ctx.modelRegistry.find(model.provider, model.modelId) : ctx.model;
+  const name = model ? `${model.provider}/${model.modelId}` : selected ? `${selected.provider}/${selected.id}` : "The thread's model";
+  const unavailable = `${name} is not available on this host, or its provider is not signed in there`;
+  if (!selected || !ctx.modelRegistry.hasConfiguredAuth(selected)) return unavailable;
+  const levels = getSupportedThinkingLevels(selected);
+  if (thinking && !levels.includes(thinking)) return `${name} does not support thinking level ${thinking}, only ${levels.join(", ")}`;
+  if (model && !await pi.setModel(selected).catch(() => false)) return unavailable;
+  if (thinking) pi.setThinkingLevel(thinking);
+  return "done";
+}
+
 export function registerTeamProtocol(pi: ExtensionAPI, subagent?: { id: string; assignment: () => string | undefined }): void {
   const sent = new Set<string>();
   registerServiceOperation(pi, "team.deliver", async (_payload, ctx, { invocationId }) => {
@@ -53,6 +71,13 @@ export function registerTeamProtocol(pi: ExtensionAPI, subagent?: { id: string; 
     // An ordinary slash prompt cannot manufacture an attributed message.
     const raw = await ctx.ui.input(SUBAGENT_REQUEST + JSON.stringify({ action: "team-delivery", invocationId }));
     const delivery: TeamDelivery | undefined = raw ? JSON.parse(raw).result : undefined;
+    if (delivery && "settings" in delivery) return subagent ? undefined : { changed: true, status: await applySettings(pi, ctx, delivery.settings) };
+    if (delivery && "retry" in delivery) {
+      if (subagent) return;
+      if (!idle(ctx) || !canRetry(ctx)) return { changed: true, status: "refused" };
+      retryTurn(pi, delivery.retry);
+      return { changed: true, status: "sent" };
+    }
     if (delivery && "schedule" in delivery) return subagent ? undefined : deliverSchedule(pi, ctx, delivery.schedule);
     if (delivery && "project" in delivery) return subagent ? undefined : deliverProjectMessage(pi, ctx, sent, delivery.project, delivery.startTurn);
     if (!delivery || delivery.post.to !== (subagent?.id ?? "parent")

@@ -7,7 +7,7 @@ import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
 import type { ProjectThreadStartup } from "./thread-queue.js";
 import { CommandError } from "./thread-commands.js";
 import { object } from "./pi-records.js";
-import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, threadStop, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
+import { projectMirror, reportAcknowledgement, threadConfigure, threadMessage, threadRead, threadReport, threadStart, threadStop, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
 import { appendReportText, reportText, ProjectThreadStore, type Delivery } from "./project-thread-store.js";
 import { ProjectThreadSummaries, type SummaryReply, type SummaryRequest } from "./project-thread-summaries.js";
 
@@ -16,6 +16,8 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000;
 const MAX_LAUNCHES = 5;
 /** Longer than the quiet period a finished run needs before it is reported. */
 const SETTLE_MS = 1100;
+/** Less than the hub waits for an answer. */
+const OPEN_MS = 30_000;
 const INTERIM_MS = 10 * 60 * 1000;
 /** How long clients have to reconnect before a finished check is put away. */
 export const REOPEN_MS = 60_000;
@@ -105,6 +107,63 @@ export class ProjectThreadHost {
     }
     this.wake();
     return { messageId };
+  }
+
+  /** Done at once or refused, never stored for later. */
+  async configure(input: unknown, admission: () => void): Promise<{ model: string; thinking: string }> {
+    const { threadId, projectId, membershipId, ...settings } = threadConfigure(input);
+    const authorize = () => {
+      admission();
+      const record = this.catalog.find(threadId);
+      this.assertThread(record, { projectId, membershipId });
+      if (record.origin !== "coordinator" || record.check) throw new CommandError("thread_unavailable", "Only threads that the coordinator started can be configured");
+      if (this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread is being stopped; configure it after the stop finishes");
+      if (this.store.pending().some((delivery) => delivery.threadId === threadId)) {
+        throw new CommandError("thread_busy", record.stoppedByCoordinator ? "The stopped thread has unread check results; message it to resume it with them" : "The thread has not taken its last message yet");
+      }
+    };
+    await this.projects.requireActive(projectId);
+    authorize();
+    if (!this.timer || this.busy.has(threadId)) throw new CommandError("thread_busy", "The thread is busy");
+    this.busy.add(threadId);
+    try {
+      const thread = this.host.lookup(threadId) ?? await this.opened(threadId);
+      const used = await thread.configure(settings, authorize);
+      if (settings.retry) {
+        try { await this.retry(thread, authorize); }
+        catch (error) {
+          if (!settings.model && !settings.thinking) throw error;
+          throw new CommandError(error instanceof CommandError ? error.code : "thread_unavailable", `The thread now uses ${used.model} with thinking level ${used.thinking}. ${message(error)}`);
+        }
+      }
+      return used;
+    } finally { this.busy.delete(threadId); }
+  }
+
+  private async opened(threadId: string): Promise<OwnedThread> {
+    const thread = this.host.resume(threadId), deadline = Date.now() + OPEN_MS;
+    while (!thread.ready) {
+      if (thread.finished || !this.timer) throw new CommandError("thread_unavailable", `The thread could not be opened: ${this.catalog.find(threadId)?.lastFailure?.message ?? "it stopped"}`);
+      if (Date.now() >= deadline) throw new CommandError("thread_busy", "The thread is still opening, or waits for an answer; nothing was changed");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return thread;
+  }
+
+  private async retry(thread: OwnedThread, authorize: () => void): Promise<void> {
+    const id = randomUUID();
+    let taken = false, sent: boolean;
+    try { sent = await thread.retryTurn(id, authorize, () => { this.store.retrying(id, thread.id); taken = true; }); }
+    catch (error) {
+      if (!taken) throw error;
+      this.held(thread.id, id); // The history decides what is reported.
+      throw new CommandError("resource_unavailable", "The retry could not be confirmed. Wait for the thread's report before trying again");
+    }
+    if (!sent) {
+      this.store.withdraw(id);
+      throw new CommandError("thread_busy", "The turn was not retried: something else started in the thread");
+    }
+    this.held(thread.id, id);
   }
 
   /** The thread's latest reply, also while it is working. */

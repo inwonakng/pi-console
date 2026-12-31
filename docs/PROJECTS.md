@@ -101,6 +101,7 @@ parent thread's project.
 | `project.thread.start` | hub | Create a thread with a caller-chosen ID |
 | `project.thread.message` | hub | Deliver a message to a thread in a specific project membership, or a check result to its requester |
 | `project.thread.reports` / `project.thread.reports.ack` | hub | Collect stored reports, then acknowledge them |
+| `project.thread.configure` | hub | Change an idle thread's model or thinking level, retry its failed turn, or both |
 | `project.thread.read` | hub | A thread's latest reply within its current project membership |
 | `project.thread.stop` | hub | Stop a coordinator-started thread within its current project membership (`project.thread.stop` capability) |
 | `project.thread.cancel` | clients, hub only | Cancel a waiting start, or dismiss a failed one |
@@ -170,6 +171,7 @@ start:
 |---|---|
 | `thread_start` | Start a thread; returns its ID immediately |
 | `thread_message` | Send a follow-up to a thread |
+| `thread_configure` | Change the model or thinking level of a thread it started, retry its failed turn, or both |
 | `thread_list` | Threads with host, status and branch |
 | `thread_read` | A thread's reports and latest reply |
 | `thread_stop` | Stop a thread that the coordinator started, also while it works if forced |
@@ -209,6 +211,25 @@ archived. `thread_message` resumes it; its schedules stay paused.
   client has open or had open within the last minute. A host whose service started less than a
   minute ago refuses too, because clients may still be reconnecting.
 - A stop is never queued. It fails if the host is offline or its version does not support it.
+
+## Changing a thread's model and retrying
+
+`thread_configure` takes a thread ID and any of `model`, `thinking` and `retry`. It covers threads
+that the coordinator started, except checks, and changes no other setting. Unlike a message it is
+done at once or refused, and never queued: a change that waited could reach another turn.
+
+- **Refused without any change:** the host is offline, disabled or runs a version without the
+  request; the thread is busy, waits for an approval or has not taken its last message; the model is
+  unknown or not signed in on that host; it lacks the thinking level; or there is no turn to retry.
+- **Retry** continues the last turn if it failed, was interrupted or never got its reply. It works like
+  `/retry`: the history and the workspace stay, and a hidden message asks the model to go on. The task is
+  not sent again and finished tool calls are not run again. If a tool call was cut off, the
+  model is told to check its effects before repeating it.
+- The retried turn is reported like one after a coordinator message.
+- If something else starts in the thread between the change and the retry, the error says that the new
+  settings are in use and that nothing was retried.
+- A stopped thread is opened first. It stays open if the request is then refused.
+- Without `thinking`, a new model gets the level configured for it on that host.
 
 ## Project proposals
 
@@ -271,8 +292,10 @@ ubipi/<project-name>/<thread-name>-<short-id>
 
 - One branch per thread per repo. The name is fixed at first push, also when the thread or the
   project is renamed, or the thread moves to another project.
-- Pushed only when another host needs the work, through the workspace tool's `publish`
-  action, which builds the refspec itself. Bash push rules are unchanged.
+- Pushed through the workspace tool's `publish` action, which builds the refspec itself.
+  For finished work, `commitMessage` must give a descriptive title and a body explaining
+  what changed and why, separated by a blank line. `checkpoint=true` selects a WIP snapshot.
+  Bash push rules are unchanged.
 - Pushing any other ref follows the integration mode.
 - **Never push a workspace's result commit.** It descends from a snapshot that can include
   the user's uncommitted edits. Publish a clean commit: merge the result onto the real HEAD at
@@ -300,10 +323,10 @@ ubipi/<project-name>/<thread-name>-<short-id>
 
 ## Checks on another host
 
-A thread calls `check_on_host` with a host, what to run and what should happen. Its branch is
-published, and the hub starts a short-lived thread on that host at exactly that commit. The
-result returns to the requesting thread. While the host is offline the request shows as
-`Waiting for <host>`. Checks must be safe to run again.
+A thread calls `check_on_host` with a host, what to run and what should happen. The tool
+publishes a checkpoint, and the hub starts a short-lived thread on that host at exactly
+that commit. The result returns to the requesting thread. While the host is offline the
+request shows as `Waiting for <host>`. Checks must be safe to run again.
 
 Thread hosts never dial the hub, so the request is stored on the thread's host and collected by
 the hub like a report. The hub starts the check thread, and sends its report back to the

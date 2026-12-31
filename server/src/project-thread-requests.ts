@@ -1,4 +1,5 @@
 import { INSTRUCTIONS_BYTES, projectDefinition, validDisplayName, validInstructions, validMemoryName, validProjectId, type ProjectDefinition } from "./project-definition.js";
+import type { ThreadSettings } from "../../pi/extensions/shared/team.mjs";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import { validNative } from "./thread-operations.js";
@@ -16,8 +17,8 @@ export type ProjectThreadStart = {
   /** One of the project's repositories; null runs in the project's home directory. */
   repo: string | null;
   task: string;
-  model?: { provider: string; modelId: string };
-  thinking?: string;
+  model?: ThreadSettings["model"];
+  thinking?: ThreadSettings["thinking"];
   /** Check this commit of a thread's branch, in a worktree of its own. */
   check?: { ref: string; commit: string };
 };
@@ -26,6 +27,8 @@ export type ReportSource = { threadId: string; name: string; host: string; outco
 export type ProjectThreadScope = { threadId: string; projectId: string; membershipId: string };
 export type ProjectThreadStop = ProjectThreadScope & { force?: boolean };
 export type ProjectThreadStopResult = { threadId: string; status: "stopped"; interrupted: string[]; warnings: string[] };
+/** Change an idle thread's model or thinking level, continue its failed turn, or both. */
+export type ProjectThreadConfigure = ProjectThreadScope & ThreadSettings;
 export type ProjectThreadMessage = { messageId: string; threadId: string; text: string } & (
   | (ProjectThreadScope & { report?: never })
   // A result follows the thread that asked for the check, even if it changes projects.
@@ -72,16 +75,29 @@ export function threadStart(value: unknown): ProjectThreadStart {
   if (!validDisplayName(name)) fail("A thread name must be trimmed text of at most 128 bytes");
   if (repo !== null && (typeof repo !== "string" || !repo || Buffer.byteLength(repo) > 2048)) fail("repo must be one of the project's remotes, or null");
   if (!text(task, THREAD_TEXT_BYTES)) fail(`A task must be text of at most ${THREAD_TEXT_BYTES / 1024} KiB`);
-  if (model !== undefined && (!object(model) || !validNative("model.set", model))) fail("Invalid model");
-  if (thinking !== undefined && !validNative("thinking.set", { level: thinking })) fail("Invalid thinking level");
+  const settings = modelSettings(model, thinking);
   if (check !== undefined) {
     known(check, ["ref", "commit"]);
     if (repo === null || !branchCommit(check.ref, check.commit)) fail("A check needs a repository, a thread branch and a full commit ID");
   }
   return { threadId, projectId, name, repo, task,
-    ...(object(model) ? { model: { provider: String(model.provider), modelId: String(model.modelId) } } : {}),
-    ...(thinking === undefined ? {} : { thinking: String(thinking) }),
+    ...settings,
     ...(object(check) ? { check: { ref: String(check.ref), commit: String(check.commit) } } : {}) };
+}
+
+function modelSettings(model: unknown, thinking: unknown): Pick<ThreadSettings, "model" | "thinking"> {
+  if (model !== undefined && (!object(model) || !validNative("model.set", model))) fail("Invalid model");
+  if (thinking !== undefined && !validNative("thinking.set", { level: thinking })) fail("Invalid thinking level");
+  return { ...(object(model) ? { model: { provider: String(model.provider), modelId: String(model.modelId) } } : {}),
+    ...(thinking === undefined ? {} : { thinking: thinking as ThreadSettings["thinking"] }) };
+}
+
+export function threadConfigure(value: unknown): ProjectThreadConfigure {
+  known(value, ["threadId", "projectId", "membershipId", "model", "thinking", "retry"]);
+  const { model, thinking, retry } = value;
+  if (retry !== undefined && typeof retry !== "boolean") fail("retry must be true or false");
+  if (model === undefined && thinking === undefined && !retry) fail("Specify a model, a thinking level or retry");
+  return { ...threadScope(value), ...modelSettings(model, thinking), ...(retry ? { retry } : {}) };
 }
 
 export function threadMessage(value: unknown): ProjectThreadMessage {

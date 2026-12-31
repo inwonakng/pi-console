@@ -78,6 +78,7 @@ import {
   workspaceForContext,
   workspaceStorageRoot,
   type PublishedBranch,
+  type PublishOptions,
   type WorkspaceDisplayState,
   type WorkspaceRecord,
 } from "./shared/workspace";
@@ -365,13 +366,13 @@ async function deleteUnmergedBranch(branch: PublishedBranch, workspaceId: string
 }
 
 /** Push the active workspace to its thread's branch. Only commits of the user that are not on the remote need an answer. */
-async function publishBranch(record: WorkspaceRecord, thread: ProjectThread, ctx: ExtensionContext, signal: AbortSignal): Promise<{ text: string; published?: { ref: string; commit: string } }> {
+async function publishBranch(record: WorkspaceRecord, thread: ProjectThread, options: PublishOptions, ctx: ExtensionContext, signal: AbortSignal): Promise<{ text: string; published?: { ref: string; commit: string } }> {
   const approved = new Set<string>();
   while (true) {
     // The mode can change while a question is open.
     if (getAccessMode() === "readonly") throw new Error("Publishing is blocked in readonly mode. Nothing was pushed.");
     assertBashTransitionAllowed();
-    const result = await publishWorkspaceBranch(record.id, thread, approved, signal);
+    const result = await publishWorkspaceBranch(record.id, thread, options, approved, signal);
     if (result.status === "conflict") {
       return { text: `Nothing was pushed: this workspace's changes conflict with uncommitted edits that were in the original checkout when the workspace was created. Those edits are never published, so the changes must also apply without them. Ask the user how to separate them.\n\n${result.diagnostics}` };
     }
@@ -749,7 +750,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     },
   });
 
-  type WorkspaceParams = { action: WorkspaceAction; id?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; reason?: string };
+  type WorkspaceParams = { action: WorkspaceAction; id?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
   type Move = (action: "enter" | "return", id: string) => Promise<void>;
   let executeWorkspace: (callId: string, params: WorkspaceParams, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext, move?: Move) => Promise<{ content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean; cleanupAttempted?: boolean }>;
   const registerWorkspaceTool = (available: boolean, guidance: string[], publishes = false) => pi.registerTool({
@@ -758,7 +759,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     label: "Workspace",
     exposure: available ? "direct" : "hidden",
     description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/thread IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup."
-      + (publishes ? " Publish pushes the active workspace's current state to this thread's own branch, for work on another host." : ""),
+      + (publishes ? " Publish pushes the active workspace to this thread's own branch. Supply commitMessage for finished work or checkpoint=true for an intermediate WIP snapshot." : ""),
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
     promptGuidelines: subagent ? SUBAGENT_GUIDANCE : [
       "Before editing a different Git repository, use workspace action=enter projectDir=<absolute checkout path> instead of writing directly. Use projectDir or id to switch between unfinished tasks. Integrate each separately; integration or discard returns to the previous unfinished task or thread home.",
@@ -782,7 +783,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
       ignoredFiles: Type.Optional(Type.Array(Type.String(), { description: "Paths relative to the original cwd. Enter: copy existing ignored files or reserve absent paths. Integrate: select newly created ignored files absent from the origin. Selected files are copied separately, never committed." })),
       approved: Type.Optional(Type.Boolean({ description: "User approval when no interactive UI is available: required for undo in every mode, and for integration/discard in ask mode. Does not bypass interactive confirmation." })),
-      commitMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, description: "Integration commit message: describe the changes and why. Required when automatic commits are enabled; reverts get a default message." })),
+      commitMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, description: publishes
+        ? "For finished publish: a descriptive title, blank line, and body explaining what changed and why. For integrate: required when automatic commits are enabled; reverts get a default message."
+        : "Integration commit message: describe the changes and why. Required when automatic commits are enabled; reverts get a default message." })),
+      ...(publishes ? { checkpoint: Type.Optional(Type.Boolean({ description: "Publish only: set true for an intermediate WIP snapshot instead of supplying commitMessage." })) } : {}),
       reason: Type.Optional(Type.String({ minLength: 1, maxLength: 8192, description: "Undo/revert only: why the recorded integration should be undone. id identifies that integration's workspace." })),
     }),
     executionMode: "sequential",
@@ -815,7 +819,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         queueCommand(pi, `/ubipi-workspace-enter ${record.id}`);
         return { content: [{ type: "text", text: `Workspace ${record.label} is ready. Cwd switch to ${record.workspaceCwd} is queued; wait before using repository tools.` }], details: record, terminate: true };
       }
-      if (params.commitMessage !== undefined && action !== "integrate") throw new Error("commitMessage only applies to action=integrate.");
+      if (params.commitMessage !== undefined && action !== "integrate" && action !== "publish") throw new Error("commitMessage only applies to action=integrate or action=publish.");
+      if (params.checkpoint !== undefined && action !== "publish") throw new Error("checkpoint only applies to action=publish.");
       if (params.reason !== undefined && action !== "revert" && action !== "undo") throw new Error("reason only applies to action=undo or action=revert.");
       if (params.ignoredFiles !== undefined && action !== "enter" && action !== "integrate") {
         throw new Error("ignoredFiles only applies to action=enter or action=integrate.");
@@ -823,11 +828,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (action === "enter" || action === "integrate" || action === "discard") assertBashTransitionAllowed();
       else if (TRANSITION_ACTIONS.has(action)) assertTransitionAllowed();
       if (action === "publish") {
-        if (Object.keys(params).some((key) => key !== "action")) throw new Error("action=publish takes no other parameters: it publishes the active task workspace to the thread's own branch.");
+        if (Object.keys(params).some((key) => key !== "action" && key !== "commitMessage" && key !== "checkpoint")) {
+          throw new Error("action=publish takes only commitMessage or checkpoint=true and publishes the active task workspace to the thread's own branch.");
+        }
         const active = taskForCurrentContext(ctx);
         if (!active) throw new Error("Enter the task workspace to publish first.");
         const publishing = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
-        const { text } = await publishBranch(active, await projectRequest(ctx, "thread", {}, undefined, publishing), ctx, publishing);
+        const { text } = await publishBranch(active, await projectRequest(ctx, "thread", {}, undefined, publishing),
+          { commitMessage: params.commitMessage, checkpoint: params.checkpoint }, ctx, publishing);
         return { content: [{ type: "text", text }], details: loadWorkspace(active.id) };
       }
       if (action === "undo") {
@@ -1132,7 +1140,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   const registerCheckTool = (available: boolean) => pi.registerTool({
     name: "check_on_host", label: "Check on another host", executionMode: "sequential", exposure: available ? "direct" : "hidden",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    description: "Have something checked on another host, for example a test that only runs on a Mac. This publishes the active task workspace's current state to this thread's own branch, as workspace action=publish does, and a separate thread on that host runs the check at exactly that commit, in a worktree of its own. It returns at once; the result arrives later as a message, also when the host is offline now or the check cannot run. Do not poll or wait for it. A check must be safe to run again. What it changes is thrown away, so it cannot fix anything.",
+    description: "Have something checked on another host, for example a test that only runs on a Mac. This automatically publishes a checkpoint of the active task workspace to this thread's own branch, and a separate thread on that host runs the check at exactly that commit, in a worktree of its own. It returns at once; the result arrives later as a message, also when the host is offline now or the check cannot run. Do not poll or wait for it. A check must be safe to run again. What it changes is thrown away, so it cannot fix anything.",
     parameters: Type.Object({
       host: Type.String({ description: "Name or ID of the other host." }),
       run: Type.String({ description: "What to run, with everything needed: the check thread does not see this conversation, and its worktree has no ignored files or installed dependencies. At most 16 KiB." }),
@@ -1147,7 +1155,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const check = { host, repo: threadRemote(active.destinationRoot, thread.repos).repo, run, expect };
       // What is known to be impossible is refused before anything is pushed.
       const target = await projectRequest<string>(ctx, "check_target", check, undefined, operationSignal);
-      const { text, published } = await publishBranch(active, thread, ctx, operationSignal);
+      const { text, published } = await publishBranch(active, thread, { checkpoint: true }, ctx, operationSignal);
       if (published) await projectRequest(ctx, "check", { ...check, ...published }, callId(ctx, toolCallId), operationSignal);
       return { content: [{ type: "text", text: `${published ? `Requested a check on ${target}. The result will arrive as a message. If your turn ends before that, say in your reply that this check is pending.` : "No check was requested."}\n\n${text}` }], details: loadWorkspace(active.id) };
     },
@@ -1180,7 +1188,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         ? "Workspace integration commits are enabled. Supply a descriptive commitMessage. Revert integrations always create a commit."
         : "Automatic integration commits are disabled by user configuration; normal integration applies changes uncommitted.",
       "The workspace tool enforces the current integration mode for task integration and discard. Follow the latest mode notice.",
-      ...(publishes ? ["Use action=publish only when another host needs this thread's unfinished work. It commits the active workspace's current state to the thread's own branch, creates or updates that branch on the remote, and returns the remote, ref and commit. It does not integrate anything and is not a backup. Publish again after further changes. The branch is deleted once its work is integrated, committed and pushed. Never push that branch, or any other, yourself."] : []),
+      ...(publishes ? ["When sharing finished work for review, call workspace action=publish with commitMessage: a short, specific title followed by a blank line and a body explaining what changed and why. Use workspace action=publish with checkpoint=true only to share an intermediate snapshot, and omit commitMessage. Publishing creates or updates the thread's own remote branch, returns the remote, ref and commit, and does not integrate anything. The branch is deleted once its work is integrated, committed and pushed. Never push that branch, or any other, yourself."] : []),
     ];
     const nextContext = JSON.stringify([available, guidance]);
     if (nextContext === toolContext) return;
