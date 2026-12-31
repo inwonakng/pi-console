@@ -735,8 +735,9 @@ In `auto`, a classifier model answers requests that `edit` would show you:
 
 - **Allow** covers that one request and is not recorded in the transcript.
 - **Deny** returns the reason to the agent and is recorded in the transcript.
-- **Ask** opens the normal approval dialog, as does a request that no classifier
-  model could answer.
+- **Ask** opens the normal approval dialog with the classifier's question first. The
+  question is also kept in the request's transcript details. A request that no
+  classifier model could answer opens the dialog too, with the reason the review failed.
 
 The classifier can allow unsandboxed commands and commands on paired hosts, which
 have unrestricted access to the machine they run on. It sees your messages, the agent's tool calls and the pending request,

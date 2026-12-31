@@ -3213,8 +3213,10 @@ function createThreadView(host, row) {
   }
   function appendDialog(target, title, heading = false) {
     const data = dialogDescription(title);
-    const label = data.prompt || data.request || data.title || data.summary;
+    const label = data.prompt || data.reviewQuestion || data.request || data.title || data.summary;
     if (label) target.append(text(heading ? "h3" : "p", label));
+    if (data.reviewQuestion) target.append(text("p", data.request));
+    if (data.reviewError) target.append(text("p", `Auto review failed: ${data.reviewError}`));
     const origin = data.provenance;
     if (origin && typeof origin === "object" && typeof origin.subagentId === "string") {
       const subagent = owner?.subagentRuns?.find(run => run.runId === origin.subagentId);
@@ -3224,7 +3226,7 @@ function createThreadView(host, row) {
       }
     }
     for (const key of ["tool", "summary", "path", "directory", "mode"]) {
-      if (typeof data[key] === "string" && data[key] !== label) target.append(text("p", `${key}: ${data[key]}`));
+      if (typeof data[key] === "string" && data[key] !== label && data[key] !== data.preview) target.append(text("p", `${key}: ${data[key]}`));
     }
     if (typeof data.preview === "string") target.append(text("pre", data.preview));
     for (const [choice, preview] of Object.entries(data.previews || {})) {

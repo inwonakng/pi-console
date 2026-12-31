@@ -6,6 +6,8 @@ export type PermissionHistoryItem = {
   tool: string;
   mode: string;
   scope: string;
+  /** What the auto mode classifier asked the user, when it asked. */
+  reviewQuestion?: string;
   request: string;
   directory: string;
   preview: string;

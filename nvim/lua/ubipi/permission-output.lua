@@ -38,6 +38,7 @@ function M.append(ctx, lines, items, permission)
 	local status = labels[permission.state] or "No recorded decision"
 	local response = type(permission.choice) == "string" and permission.choice ~= "" and permission.choice or status
 	local detail = { response, "" }
+	field(detail, "Question", permission.reviewQuestion)
 	local preview = permission.preview or ""
 	local scope = permission.scope
 	if permission.tool == "bash" and type(scope) == "string" and vim.trim(scope) ~= ""

@@ -128,7 +128,7 @@ local function publish_attachment(heartbeat_only)
 				local description = dialog_description(item.request.title)
 				waiting_kind = description and description.kind == "ubipi_approval_preview" and "permission" or "question"
 				local data = description or { title = item.request.title }
-				status_message = data.prompt or data.request or data.summary or data.title
+				status_message = data.prompt or data.reviewQuestion or data.request or data.summary or data.title
 				if waiting_kind == "permission" and type(data.tool) == "string" and type(status_message) == "string" then
 					status_message = data.tool .. ": " .. status_message
 				end
@@ -2077,7 +2077,7 @@ end
 local function request_label(item)
 	local request_data = item.request
 	local data = dialog_description(request_data.title)
-	local title = data and (data.prompt or data.request or data.summary or data.title) or request_data.title
+	local title = data and (data.prompt or data.reviewQuestion or data.request or data.summary or data.title) or request_data.title
 	return request_data.method .. ": " .. preview(title)
 end
 local function dialog_preview(value, lines, label)
@@ -2089,7 +2089,8 @@ local function dialog_preview(value, lines, label)
 			workspace = origin.workspaceId or "(none)", request = origin.requestId },
 			{ { "subagent", "Subagent" }, { "assignment", "Assignment" }, { "workspace", "Workspace" }, { "request", "Request ID" } })
 	end
-	fields(lines, data, { { "title", "Title" }, { "prompt", "Prompt" }, { "tool", "Tool" },
+	fields(lines, data, { { "title", "Title" }, { "prompt", "Prompt" }, { "reviewQuestion", "Question" },
+		{ "reviewError", "Auto review failed" }, { "tool", "Tool" },
 		{ "request", "Request" }, { "summary", "Summary" }, { "path", "Access scope" },
 		{ "directory", "Command directory" }, { "mode", "Mode" }, { "preview", "Preview" } })
 	for choice, contents in pairs(data.previews or {}) do

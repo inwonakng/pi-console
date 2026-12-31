@@ -421,7 +421,7 @@ export function requestPermission(
     const key = schedule && JSON.stringify([schedule, canonicalPath(authorityCwd), permission, modelPreview.text, accessRevision()]);
     if (key && state.scheduleGrants?.has(key)) return authorization(true);
     const summary = schedule ? "Schedule " + schedule + ": " + permissionSummary(permission) : question ?? permissionSummary(permission);
-    let reviewNote = "";
+    let reviewQuestion: string | undefined, reviewError: string | undefined;
     if (!question && !schedule && getAccessMode() === "auto") {
       try {
         const review = await reviewPermission(ctx, {
@@ -439,21 +439,23 @@ export function requestPermission(
           throw Object.assign(new Error(`${permission.kind} access denied by auto mode: ${scopeLabel}\nReason: ${review.reason}\nDo not work around this decision. Use an approach within your current access, or ask the user.`),
             { permissionDecision: "denied", automatic: true });
         }
-        reviewNote = `Auto mode wants your decision: ${review.reason}`;
+        reviewQuestion = review.reason;
       } catch (error) {
         assertCurrent();
         if (permissionWasAutomatic(error)) throw error;
-        reviewNote = `Auto mode could not review this request: ${error instanceof Error ? error.message : String(error)}`.replace(/\s+/g, " ");
+        reviewError = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ");
       }
     }
     if (getInteractionMode(ctx) !== "interactive") {
-      throw new Error(`${permission.kind} access requires approval, but interaction mode is noninteractive: ${scopeLabel}${reviewNote && `\n${reviewNote}`}`);
+      const review = reviewQuestion ? `\nAuto mode wants the user's decision: ${reviewQuestion}`
+        : reviewError ? `\nAuto mode could not review this request: ${reviewError}` : "";
+      throw new Error(`${permission.kind} access requires approval, but interaction mode is noninteractive: ${scopeLabel}${review}`);
     }
     options?.onPrompt?.();
     const contents = typeof userPreview === "function" ? userPreview() : userPreview;
     const title = JSON.stringify({
       kind: "ubipi_approval_preview", notify: false, resumable: true, tool, mode: getAccessMode(), summary: scopeLabel,
-      request: reviewNote ? `[${reviewNote}] ${summary}` : summary, directory,
+      reviewQuestion, reviewError, request: summary, directory,
       path: permission.kind === "read" || permission.kind === "write" || permission.kind === "unix-socket"
         ? permission.scope : undefined,
       preview_filetype: contents.filetype, preview: contents.text, provenance: options?.provenance,
@@ -472,7 +474,7 @@ export function requestPermission(
     }
     const choices = schedule ? ["Approve for schedule", "Deny"] : remember ? ["Allow once", ...sessionChoices.keys(), "Deny"] : ["Allow once", "Deny"];
     const finish = recordPermission(ctx, {
-      tool, mode: getAccessMode(), scope: scopeLabel, request: summary, directory,
+      tool, mode: getAccessMode(), scope: scopeLabel, reviewQuestion, request: summary, directory,
       preview: modelPreview.text, previewFiletype: modelPreview.filetype, previewAudience: "model",
       options: choices, provenance: options?.provenance,
     });

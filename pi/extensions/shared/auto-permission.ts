@@ -41,7 +41,9 @@ const SYSTEM_PROMPT = [
 	"If the user set a limit, such as not to push yet, it stays in force until the user lifts it.",
 	"Unsandboxed commands, including every command on another machine, have unrestricted access to the machine they run on, and nothing contains a mistake. Allow one only when the user's task needs it and you can tell what the entire command does. If it runs a script or code you cannot see, or you have any doubt, choose ask.",
 	"",
-	"Output ONLY a JSON object, without Markdown fences: {\"decision\":\"allow|deny|ask\",\"reason\":\"one short sentence\"}",
+	"The reason is one short sentence. For ask, it is shown to the user above the exact action: write a plain question to them that names the specific effect or doubt they need to decide on, such as \"This deletes the build cache on the shared server, which you have not mentioned. Should it run?\" Do not repeat the command or ask only whether to allow it.",
+	"",
+	"Output ONLY a JSON object, without Markdown fences: {\"decision\":\"allow|deny|ask\",\"reason\":\"...\"}",
 ].join("\n");
 
 function shorten(text: string, limit: number): string {
@@ -131,7 +133,7 @@ async function review(ctx: ExtensionContext, input: string, signal?: AbortSignal
 
 export async function reviewPermission(ctx: ExtensionContext, request: ReviewRequest, signal: AbortSignal): Promise<PermissionReview> {
 	// Never judge an action from only part of it.
-	if (request.action.length > REQUEST_LIMIT) return { decision: "ask", reason: "The action is too long to review automatically." };
+	if (request.action.length > REQUEST_LIMIT) return { decision: "ask", reason: "This action is too long to review automatically. Should it run?" };
 	return review(ctx, JSON.stringify({ ...reviewHistory(ctx), request }), signal);
 }
 

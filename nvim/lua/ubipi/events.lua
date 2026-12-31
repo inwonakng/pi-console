@@ -28,6 +28,8 @@ local function approval_select_opts(payload, prompt)
 			table.insert(header, { key, (value:gsub("[\r\n]+", " ")) })
 		end
 	end
+	field("Question", payload.reviewQuestion)
+	if payload.reviewError then field("Auto review", "Failed: " .. payload.reviewError) end
 	if payload.sideChatId then field("Chat", "Side") end
 	local origin = type(payload.provenance) == "table" and payload.provenance or {}
 	if origin.subagentId then
