@@ -79,13 +79,13 @@ function settingsForm(settings, suggestions, hosts, directories) {
   repos.replaceChildren();
   let listId = 0;
   const resolving = new Set();
-  function addRepo(repo, detect = false) {
+  function addRepo(url, detect = false) {
     const section = element("section", "project-repo"), heading = element("div", "dialog-heading"), title = element("h3");
     title.textContent = "Repository";
     heading.append(title, action("Remove", () => section.remove()));
     const remote = element("input");
     remote.className = "project-remote";
-    remote.value = repo.remote;
+    remote.value = url;
     remote.placeholder = "Git remote URL";
     remote.spellcheck = false;
     remote.autocapitalize = "off";
@@ -156,14 +156,14 @@ function settingsForm(settings, suggestions, hosts, directories) {
     repos.append(section);
     return focus;
   }
-  for (const repo of settings.repos) addRepo(repo);
-  $("project-add-repo").onclick = () => addRepo({ remote: "" }).focus();
-  $("project-add-local").onclick = () => addRepo({ remote: "" }, true).focus();
+  for (const url of settings.repos) addRepo(url);
+  $("project-add-repo").onclick = () => addRepo("").focus();
+  $("project-add-local").onclick = () => addRepo("", true).focus();
   const collect = () => ({ name: name.value.trim(), color: color.value, merge: merge.value, tools: toolList(tools.value),
     repos: [...repos.children].map(section => {
       const remote = section.querySelector(".project-remote").value.trim();
       if (!remote) throw new Error("Enter a Git remote or choose a checkout with a usable origin.");
-      return { remote };
+      return remote;
     }) });
   return { collect, async resolve() { await Promise.all(resolving); return collect(); } };
 }

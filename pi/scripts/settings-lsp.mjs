@@ -1,4 +1,7 @@
-import { createConnection, TextDocuments, TextDocumentSyncKind } from "vscode-languageserver/node";
+import { readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { CompletionItemKind, createConnection, TextDocuments, TextDocumentSyncKind } from "vscode-languageserver/node";
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { getLanguageService } from "yaml-language-server";
 import { schemas } from "./settings-schemas.mjs";
@@ -19,16 +22,38 @@ connection.onInitialize(({ capabilities }) => {
     workspaceContext: { resolveRelativePath: path => path },
   });
   yaml.configure({
-    validate: true, completion: true, hover: true, hoverSchemaSource: false, indentation: "  ",
+    validate: true, completion: true, hover: true, hoverSchemaSource: false, indentation: "  ", format: true,
   });
   yaml.registerCustomSchemaProvider(async uri => "ubipi-schema:///" + documents.get(uri).languageId);
   return { capabilities: {
-    textDocumentSync: TextDocumentSyncKind.Full, hoverProvider: true,
-    completionProvider: { triggerCharacters: [" ", ":", "-"] },
+    textDocumentSync: TextDocumentSyncKind.Full, hoverProvider: true, documentFormattingProvider: true,
+    completionProvider: { triggerCharacters: [" ", ":", "-", "/"] },
   } };
 });
+connection.onDocumentFormatting(({ textDocument, options }) => yaml.doFormat(documents.get(textDocument.uri), options));
+
+// Subdirectories for a local checkout typed as a list entry, or undefined for other text.
+async function completeDirectory(document, position) {
+  const line = document.getText({ start: { line: position.line, character: 0 }, end: position });
+  const [, parent, typed] = /^\s*-\s+["']?(~?\/(?:.*\/)?)([^/]*)$/.exec(line) ?? [];
+  if (!parent) return;
+  const path = parent.startsWith("~") ? join(homedir(), parent.slice(1)) : parent;
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+  // The path is complete, and Enter must not accept a subdirectory.
+  if (entries.some(({ name }) => name === ".git")) return [];
+  const items = await Promise.all(entries.map(async entry => {
+    if (entry.name.startsWith(".") && !typed.startsWith(".")) return;
+    if (!entry.isDirectory() && !(entry.isSymbolicLink() && (await stat(join(path, entry.name)).catch(() => {}))?.isDirectory())) return;
+    const newText = entry.name + "/";
+    return { label: newText, kind: CompletionItemKind.Folder,
+      textEdit: { range: { start: { line: position.line, character: position.character - typed.length }, end: position }, newText } };
+  }));
+  return items.filter(Boolean);
+}
 connection.onCompletion(async ({ textDocument, position }) => {
   const document = documents.get(textDocument.uri);
+  const directories = document.languageId === "project" && await completeDirectory(document, position);
+  if (directories) return directories;
   const result = await yaml.doComplete(document, position, false);
   // Property snippets have relative indentation. Send literal key edits so
   // snippet expansion and autoindent cannot each add the surrounding indent.

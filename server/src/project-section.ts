@@ -33,7 +33,7 @@ const inline = (value: string): string => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/g
 /** The project's part of the system prompt. The user's instructions are the only text kept exactly as written. */
 export function projectSection(project: Project, { thread: { role, origin, check }, helper, hostId, hosts = [], memory }: Viewer): string {
   const coordinator = role === "coordinator";
-  const repos = project.repos.map(({ remote }) => "- " + inline(remote));
+  const repos = project.repos.map((remote) => "- " + inline(remote));
   return [
     `Project: ${inline(project.name)}`,
     ...(coordinator ? [COORDINATOR] : helper ? [] : check ? [CHECK_THREAD] : origin === "coordinator" ? [COORDINATED_THREAD] : []),

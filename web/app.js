@@ -1382,7 +1382,7 @@ function showProjectActions(id) {
   $("project-actions-name").textContent = name;
   $("project-actions-status").textContent = !project ? "" : !online ? `The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
     : project.error ? `Invalid on the hub; repair its files there: ${project.error}`
-    : [project.archived ? "archived" : "", ...(project.repos || []).map(repo => repo.remote)].filter(Boolean).join(" · ");
+    : [project.archived ? "archived" : "", ...(project.repos || [])].filter(Boolean).join(" · ");
   $("project-actions-buttons").replaceChildren(...choices);
   dialog.showModal();
 }
@@ -1435,7 +1435,7 @@ function showCreate({ host = null, directory = "", projectId = noProject } = {})
 function projectPlaces(project) {
   const repos = project.repos || [];
   if (!repos.length) return [[placeHome, "Project home directory (no repositories)"]];
-  return repos.map(({ remote }) => [placeRepo + remote, "Managed: " + remote]);
+  return repos.map(remote => [placeRepo + remote, "Managed: " + remote]);
 }
 function renderCreateProject(directory) {
   const host = createHost(), id = $("create-project").value, project = findProject(id);

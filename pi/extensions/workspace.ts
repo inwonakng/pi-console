@@ -1199,7 +1199,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     let record = taskWorkspacesForSession(source).find(({ startedFrom }) => startedFrom?.commit === commit);
     if (!record || taskForCurrentContext(ctx)?.id !== record.id) {
       try {
-        record ??= await createBranchWorkspace({ checkout, repos: [{ remote: repo }], repo, ref, commit, ancestor: true, sourceSessionFile: source }, runtimeCancellation.signal);
+        record ??= await createBranchWorkspace({ checkout, repos: [repo], repo, ref, commit, ancestor: true, sourceSessionFile: source }, runtimeCancellation.signal);
       } catch (error) { return { changed: false, status: (error instanceof Error ? error.message : String(error)).slice(0, 512) }; }
       if (!await moveToLocation(ctx, record.workspaceCwd, ctx.sessionManager.getLeafId(), { markLocation: true, workspaceId: record.id, workspaceLabel: record.label })) {
         throw new Error("Workspace switch was cancelled.");

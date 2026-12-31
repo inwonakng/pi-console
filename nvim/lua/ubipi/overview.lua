@@ -417,6 +417,15 @@ function M.open(config)
 		end
 		hosts.history_picker(nil, { all_hosts = true, project_id = node.section })
 	end, "Search project threads (including stopped)")
+	map("<leader>pd", function()
+		local node = selected()
+		local project = hosts.project(node and node.section)
+		if not project then
+			require("ubipi.logs").notify("Select a project first", vim.log.levels.WARN, { title = "ubipi overview" })
+			return
+		end
+		hosts.measure_storage(project)
+	end, "Measure project storage")
 	vim.api.nvim_buf_create_user_command(list_buf, "UbipiNew", function()
 		local node = selected()
 		hosts.new_thread(node and node.section)

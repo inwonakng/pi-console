@@ -20,8 +20,31 @@ local function attach(buf, kind)
 	}, { bufnr = buf })
 end
 
-function M.encode(value)
-	return store.yaml("encode", vim.json.encode(value))
+function M.encode(value, kind)
+	return store.yaml("encode", vim.json.encode(value), kind)
+end
+
+-- Change only the lines that differ, so the cursor and extmarks stay in place.
+function M.replace(buf, text)
+	local old = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
+	local lines = vim.split(text, "\n", { plain = true })
+	local hunks = vim.text.diff(old, text, { result_type = "indices" })
+	for index = #hunks, 1, -1 do
+		local start, count, new_start, new_count = unpack(hunks[index])
+		if count > 0 then start = start - 1 end
+		vim.api.nvim_buf_set_lines(buf, start, start + count, false, vim.list_slice(lines, new_start, new_start + new_count - 1))
+	end
+end
+
+-- Invalid YAML stays as it is; its diagnostics show why.
+local function format(buf)
+	local client = vim.lsp.get_clients({ bufnr = buf, name = "ubipi-settings" })[1]
+	if not client then return end
+	local response = client:request_sync("textDocument/formatting", {
+		textDocument = vim.lsp.util.make_text_document_params(buf), options = { tabSize = 2, insertSpaces = true },
+	}, 2000, buf)
+	local edit = response and response.result and response.result[1]
+	if edit then M.replace(buf, edit.newText) end
 end
 
 -- Validate the actual write, even if the language server is still starting.
@@ -82,12 +105,16 @@ function M.open(opts)
 	vim.wo.winbar = " " .. opts.title:gsub("%%", "%%%%") .. "  " .. (opts.hint or ":w save") .. "  :q close"
 	-- The tab inherits the overview's jumplist; <C-o> would show a dead second copy here.
 	vim.wo[0][0].winfixbuf = true
-	if opts.schema then attach(buf, opts.schema) end
+	if opts.schema then
+		attach(buf, opts.schema)
+		vim.keymap.set("n", "<leader>cf", function() format(buf) end, { buffer = buf, desc = "Format" })
+	end
 	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function(event)
 		if event.file ~= name then
 			if opts.copy then return opts.copy(event.file) end
 			return vim.notify("Use :w without a filename", vim.log.levels.WARN)
 		end
+		if opts.schema then format(buf) end
 		local source = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
 		local value, err
 		if opts.schema then

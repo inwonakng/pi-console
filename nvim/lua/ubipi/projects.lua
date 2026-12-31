@@ -15,8 +15,8 @@ local function clean(text) return (tostring(text):gsub("%c", " ")) end
 
 function M.label(project) return clean(project.name) end
 
-local function read(id, callback, editor)
-	hosts.hub_request("project.read", { projectId = id, editor = editor }, function(ok, result)
+local function read(id, callback)
+	hosts.hub_request("project.read", { projectId = id }, function(ok, result)
 		if ok then callback(result) else notify(result.message) end
 	end)
 end
@@ -124,6 +124,38 @@ local function offer_draft(name, host_id, title, open)
 			offer_draft(name, host_id, title, open)
 		end
 	end)
+end
+
+-- Replace local checkouts in `repos` with their origin URL, as this machine's service reads it.
+local function resolve_repos(buf, value, source, done)
+	local paths, urls = {}, {}
+	for index, repo in ipairs(value.repos or {}) do
+		if repo:match("^[~/]") then table.insert(paths, { index = index, path = repo }) end
+	end
+	if #paths == 0 then return done(value, source) end
+	local host = vim.iter(hosts.identified()):find(function(host) return not host.remote and host.connected end)
+	if not host then return notify("Not saved: this machine's service is not connected, so local checkouts can't be read. Enter remote URLs instead.") end
+	local tick = vim.api.nvim_buf_get_changedtick(buf)
+	local function resolve(position)
+		local entry = paths[position]
+		if entry then
+			return host.connection.request("host.directories", { path = entry.path, origin = true, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
+				if not ok then return notify("Not saved: " .. entry.path .. ": " .. page.message:gsub("^resource_%w+:%s*", "")) end
+				if not page.origin then
+					return notify("Not saved: " .. entry.path .. " is not the top directory of a Git checkout with a usable origin URL. Enter its remote URL instead.")
+				end
+				value.repos[entry.index] = page.origin
+				table.insert(urls, { index = entry.index - 1, url = page.origin })
+				resolve(position + 1)
+			end)
+		end
+		if not vim.api.nvim_buf_is_valid(buf) then return end
+		if vim.api.nvim_buf_get_changedtick(buf) ~= tick then return notify("Not saved: the text changed meanwhile. Use :w again.") end
+		source = require("ubipi.frontend-store").yaml("repos", vim.json.encode({ text = source, urls = urls }))
+		editor.replace(buf, source)
+		done(value, source)
+	end
+	resolve(1)
 end
 
 local function to_lines(text) return vim.split((text:gsub("\n$", "")), "\n", { plain = true }) end
@@ -241,11 +273,12 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		buf = editor.open({
 			name = name, key = key, title = kind:gsub("^%l", string.upper) .. " of " .. M.label(project),
 			filetype = filetype, schema = kind == "settings" and "project" or nil,
-			hint = kind == "settings" and ":w save  :ProjectActions" or nil,
-			load = function() return render(project) end, save = save, copy = copy, reload = true,
+			load = function() return render(project) end, copy = copy, reload = true,
+			save = kind ~= "settings" and save or function(_, value, source)
+				resolve_repos(buf, value, source, function(...) save(buf, ...) end)
+			end,
 		})
 		if draft then vim.api.nvim_buf_set_lines(buf, 0, -1, false, draft.value.input_lines) end
-		if kind == "settings" then require("ubipi.project-settings").actions(buf, project, notify) end
 		-- Not on VimLeavePre: when the terminal closes, the buffers are already empty there.
 		vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, { buffer = buf, callback = function()
 			if backup_scheduled then return end
@@ -262,7 +295,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 		offer_draft(key, hub.host_id, kind:gsub("^%l", string.upper) .. " of " .. M.label(project), function(draft)
 			open(project, hub.host_id, draft)
 		end)
-	end, kind == "settings" or nil)
+	end)
 end
 
 function M.edit_instructions(id)
@@ -273,7 +306,7 @@ end
 
 local function settings_text(project)
 	return editor.encode({ name = project.name, color = project.color,
-		merge = project.merge, tools = project.tools, repos = project.repos })
+		merge = project.merge, tools = project.tools, repos = project.repos }, "project")
 end
 
 local function parse_settings(value)
@@ -283,7 +316,8 @@ end
 
 function M.edit_settings(id)
 	if not editable(id) then return end
-	local header = "# Each repository needs only a remote URL. Project threads use private checkouts.\n\n"
+	local header = "# repos: one Git remote URL or local checkout per line, e.g. - ~/projects/app\n"
+		.. "# :w replaces a local path with its origin URL. Threads use private checkouts of it.\n\n"
 	edit_buffer(id, "settings", "update", "yaml", function(project) return header .. settings_text(project) end, parse_settings)
 end
 

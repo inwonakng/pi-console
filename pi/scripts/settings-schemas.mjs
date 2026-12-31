@@ -2,6 +2,7 @@ import { configSchema } from "../extensions/shared/config-schema.mjs";
 
 // The editor and the write path use the same closed set of keys. The hub still
 // checks identities, permissions, revisions and network-wide constraints.
+// errorMessage replaces the validator's text in diagnostics and when saving.
 const mapping = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
 const text = { type: "string", pattern: "\\S" };
 const endpoint = { type: "string", pattern: "^(?:https?://)?(?:[^:/?#@\\[\\]\\\\%\\s]+|\\[[0-9a-fA-F:.]+\\]|[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*)/?$", description: "Hostname or IP address. Connections use HTTPS." };
@@ -16,13 +17,20 @@ const local = { ...mapping({ endpoint, port }, ["endpoint"]), description: "This
 export const schemas = {
   ubipi: configSchema,
   project: mapping({
-    name: { ...text, maxLength: 128, description: "Display name of this project." },
-    color: { type: "string", pattern: "^#[0-9a-f]{6}$", description: 'Quoted lowercase hex color, e.g. "#89b4fa".' },
-    merge: { type: "string", enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Integration permission for coordinator threads. Defaults to ask." },
-    tools: { type: "array", maxItems: 64, items: { type: "string", maxLength: 128, pattern: "^[+-]?[\\w*][\\w.*-]*$" },
-      description: "Allowed tool names or +name/-name adjustments. An empty list uses the defaults." },
-    repos: { type: "array", maxItems: 64, uniqueItems: true, description: "Git repositories for private project checkouts.",
-      items: mapping({ remote: { ...text, maxLength: 2048, description: "Git remote URL without credentials." } }, ["remote"]) },
+    name: { ...text, maxLength: 128, description: "Display name of this project.", errorMessage: "Enter a project name." },
+    color: { type: "string", pattern: "^#[0-9a-f]{6}$", description: 'Quoted lowercase hex color, e.g. "#89b4fa".',
+      errorMessage: 'Enter a quoted lowercase hex color, e.g. "#89b4fa".' },
+    merge: { type: "string", enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Integration permission for coordinator threads. Defaults to ask.",
+      errorMessage: "Enter ask, allowed or allowed-push." },
+    tools: { type: "array", maxItems: 64, description: "Allowed tool names or +name/-name adjustments. An empty list uses the defaults.",
+      errorMessage: "Enter a list of tool names, e.g. [read, bash], or adjust the defaults, e.g. [+workspace]. Use [] for the defaults.",
+      items: { type: "string", maxLength: 128, pattern: "^[+-]?[\\w*][\\w.*-]*$", errorMessage: "Enter a tool name, optionally prefixed with + or -." } },
+    repos: { type: "array", maxItems: 64, uniqueItems: true,
+      description: "Git remote URLs or local checkouts, e.g. ~/projects/app. Saving replaces a local path with its origin URL.",
+      errorMessage: "Enter a list with one Git remote URL or local checkout per line, e.g. - ~/projects/app. Use [] for none.",
+      // The hub checks the URL itself.
+      items: { type: "string", maxLength: 2048, pattern: "^(?:~?/|(?:ssh|https?|git)://|(?:\\w[\\w.-]*@)?[A-Za-z0-9][\\w.-]*:(?!:|//))",
+        errorMessage: "Enter a Git remote URL or the path of a local checkout, e.g. ~/projects/app." } },
   }, ["name", "color"]),
 
   network: { type: "array", minItems: 1, items: mapping({ ...host,

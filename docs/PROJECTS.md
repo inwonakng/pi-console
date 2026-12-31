@@ -56,7 +56,7 @@ color: "#81c8be"
 merge: ask                   # ask | allowed | allowed-push, for coordinator-started threads
 tools: []                    # optional tools for threads, see below
 repos:
-  - remote: git@github.com:me/app.git
+  - git@github.com:me/app.git
 ```
 
 A repo can belong to several projects. An archived project has `archived: true`.

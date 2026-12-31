@@ -2,13 +2,13 @@ import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.m
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 
-export type ProjectRepo = { remote: string };
 export type ProjectSettings = {
   name: string;
   color: string;
   merge: "ask" | "allowed" | "allowed-push";
   tools: string[];
-  repos: ProjectRepo[];
+  /** Git remote URLs. */
+  repos: string[];
 };
 export type ProjectDefinition = ProjectSettings & { archived?: true };
 export type ProjectEdit =
@@ -47,13 +47,6 @@ export function validRemote(value: unknown): value is string {
     && !url.password && (!url.username || url.protocol === "ssh:") && !url.search && !url.hash;
 }
 
-function repo(value: unknown, path: string): ProjectRepo {
-  if (!object(value)) fail(`${path} must be a mapping`);
-  knownKeys(value, ["remote"], path);
-  if (!validRemote(value.remote)) fail(`${path}.remote must be an SSH, HTTP or git remote without credentials`);
-  return { remote: value.remote };
-}
-
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
   const { name, color, merge, tools, repos } = value;
   if (name !== undefined && !validDisplayName(name)) fail("name must be trimmed text of at most 128 bytes");
@@ -68,9 +61,10 @@ function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
   if (adjustments.length && adjustments.length !== (tools as string[]).length) fail("tools must be either only plain names, which are then the only tools, or only +name and -name entries, which adjust the defaults");
   if (adjustments.some((tool) => tool.includes("*"))) fail("tools: +name and -name entries take exact tool names, not patterns");
   if (repos !== undefined && (!Array.isArray(repos) || repos.length > 64)) fail("repos must be a list of at most 64 repositories");
-  const parsed = (repos as unknown[] | undefined)?.map((item, index) => repo(item, `repos[${index}]`));
-  if (parsed && new Set(parsed.map(({ remote }) => remote)).size !== parsed.length) fail("repos must not repeat a remote");
-  return Object.fromEntries(Object.entries({ name, color, merge, tools, repos: parsed }).filter(([, item]) => item !== undefined));
+  const invalid = (repos as unknown[] | undefined)?.findIndex((remote) => !validRemote(remote)) ?? -1;
+  if (invalid >= 0) fail(`repos[${invalid}] must be an SSH, HTTP or git remote URL without credentials`);
+  if (repos && new Set(repos as string[]).size !== (repos as string[]).length) fail("repos must not repeat a remote");
+  return Object.fromEntries(Object.entries({ name, color, merge, tools, repos }).filter(([, item]) => item !== undefined));
 }
 
 export function projectDefinition(value: unknown): ProjectDefinition {

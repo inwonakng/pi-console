@@ -116,7 +116,7 @@ local function storage(api, selected, render, enabled)
 		end
 		render(results)
 	end
-	if selected then return measure({ name = selected.name, id = selected.projectId }) end
+	if selected then return measure(selected) end
 	local hub = api.status() and api.find(api.status().hub)
 	local projects = hub and hub.projects or {}
 	if #projects == 0 then render({ "No projects available to measure." }); return end

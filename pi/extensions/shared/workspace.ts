@@ -727,7 +727,7 @@ export async function createBranchWorkspace(input: {
   const { repo, ref, commit } = input;
   if (!isThreadBranchRef(ref)) throw new Error(`Not a thread branch: ${ref}`);
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new Error("A thread branch starts at a full commit ID.");
-  const listed = input.repos.find(({ remote }) => remote === repo);
+  const listed = input.repos.find(remote => remote === repo);
   if (!listed) throw new Error("That repository is not one of the project's repositories.");
   const root = findGitRoot(input.checkout);
   if (!root) throw new Error("Workspaces require a Git repository.");

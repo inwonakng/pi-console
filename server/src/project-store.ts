@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, rename, rm, unlink } from "node:fs/promise
 import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
-import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit, type ProjectRepo } from "./project-definition.js";
+import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import { ProjectRepositories } from "./project-repositories.js";
@@ -45,7 +45,7 @@ export type Project = ProjectDefinition & {
   memories: { name: string; summary: string }[];
   memoryErrors?: string[];
 };
-export type ProjectSummary = { id: string; name: string; color: string; repos: ProjectRepo[]; archived?: true; memoryErrors?: string[] }
+export type ProjectSummary = { id: string; name: string; color: string; repos: string[]; archived?: true; memoryErrors?: string[] }
   /** `name` is the last one that could be read. */
   | { id: string; name?: string; error: string };
 
@@ -398,7 +398,7 @@ export class ProjectStore {
 
   async requireRepo(id: string, remote: string | null): Promise<void> {
     const { repos } = await this.requireActive(id);
-    if (remote !== null && !repos.some(repo => repo.remote === remote)) throw unavailable("The repository is not part of this project");
+    if (remote !== null && !repos.includes(remote)) throw unavailable("The repository is not part of this project");
   }
 
   async directory(id: string, remote: string | null, task?: string, check = false): Promise<string> {

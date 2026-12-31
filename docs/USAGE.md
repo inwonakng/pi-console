@@ -179,6 +179,7 @@ Both lists use the same controls:
 | `n` or `<leader>un` | Start a thread yourself in the selected project |
 | `<leader>uN` | Overview only: new thread with the selected thread's host, directory and project |
 | `<leader>ps` | Overview only: search the project's threads, including stopped ones |
+| `<leader>pd` | Overview only: measure the project's storage on each host |
 | `<leader>pa` | Move a thread to a project or to none |
 | `<leader>pn` | Create a project |
 | `<leader>pi` / `<leader>pe` | Edit the project's instructions / its settings |
@@ -317,12 +318,7 @@ hub returns, it backs up its data and steps down. Recover on only one machine.
 
 Press `<leader>pn` in the overview and enter a name. Each project needs its own name,
 also among archived ones; upper and lower case count as the same. You can change the name
-later. Then press `<leader>pe` to edit the name, color, integration,
-tools and repositories. Press Enter on a field to change it. Choose **Add remote URL** or
-**Read origin from local checkout**. The latter reads the Git remote on the selected host.
-Project threads use private checkouts.
-
-Choose **Edit as YAML** to edit the settings directly. For example:
+later. Then press `<leader>pe` to edit its settings as YAML:
 
 ```yaml
 name: app
@@ -330,9 +326,14 @@ color: "#81c8be"
 merge: ask
 tools: []
 repos:
-  - remote: git@github.com:me/app.git
+  - git@github.com:me/app.git
+  - ~/projects/docs
 ```
 
+- `repos` takes Git remote URLs and paths of local checkouts. Directories complete as you
+  type. `:w` replaces a path with the checkout's `origin` URL, read on the machine that runs
+  Neovim. Only the URL is saved. Each host clones it with its own Git access, and every new
+  thread starts from the remote's default branch in a private checkout.
 - `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
   or `allowed-push` to also commit and push.
 - An empty `tools` list keeps your defaults. A plain list selects tools by name or `*`
@@ -535,6 +536,9 @@ time, detach and reattach existing tmux clients. Graphics need the
 
 ## Configuration
 
+Neovim edits hosts, project settings and `:UbipiConfig` as YAML with completion and
+diagnostics. `<leader>cf` formats the text, and `:w` formats it before saving.
+
 Use `:UbipiHosts` in Neovim or **Settings > Hosts > Network settings** in the browser.
 Edit aliases, reachable HTTPS addresses, connectivity and replication together, then save.
 A waiting entry is a name and address, not a member; use **Pair this address** to add it.
@@ -545,10 +549,10 @@ starts a network of its own, as with **Leave network**, the next time it reaches
 You can then pair it again, also to rejoin with a replaced identity. A disabled machine
 stays a member. Revoke browsers separately.
 
-**Edit as YAML** opens a draft. In Neovim, press Enter on a setting to edit it, use `:w` to
-save through the hub, and `:HostsForm` to return from YAML. Invalid or stale drafts remain
-unsaved, with the current hub version available for comparison. Moving `hub: true` in the
-text does not transfer the hub; use **Set as hub**.
+In Neovim, the hosts open as YAML, and `:w` saves them through the hub. In the browser,
+**Edit as YAML** opens a draft. Invalid or stale drafts remain unsaved, with the current hub
+version available for comparison. Moving `hub: true` in the text does not transfer the hub;
+use **Set as hub**.
 
 The default service projects its configuration at `${XDG_CONFIG_HOME:-~/.config}/ubipi/hosts.yaml`
 when it has another member or a waiting entry. You can edit that file directly; keep the first

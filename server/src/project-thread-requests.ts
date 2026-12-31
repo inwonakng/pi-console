@@ -117,7 +117,7 @@ export function checkRequest(value: unknown): CheckRequest["check"] {
 /** Only the hub can resolve an alias to a host ID. */
 export function checkTarget<T extends { hostId?: string; alias: string }>(repos: ProjectDefinition["repos"], { repo, host }: Pick<CheckRequest["check"], "repo" | "host">,
   from: string, find: (host: string) => T): T {
-  if (!repos.some(({ remote }) => remote === repo)) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+  if (!repos.includes(repo)) throw new CommandError("resource_unavailable", "The repository is not part of this project");
   const target = find(host);
   if (target.hostId === from) throw new CommandError("invalid_command", "The thread already runs on that host, so it can run the check itself");
   return target;

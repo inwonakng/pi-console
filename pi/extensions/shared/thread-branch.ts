@@ -5,7 +5,7 @@ import { backgroundGit, git, remoteGit, text as gitText, trustedEnvironment, ups
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
 
 /** The calling thread, and the current name and remotes of its project. */
-export type ProjectThread = { threadId: string; name: string; projectName: string; repos: { remote: string }[] };
+export type ProjectThread = { threadId: string; name: string; projectName: string; repos: string[] };
 
 type Published = { commit: string; tree: string };
 /** A thread's branch in one repository, kept on the record of the workspace that published last. */
@@ -63,8 +63,8 @@ export function threadRemote(root: string, repos: ProjectThread["repos"], curren
   for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
     const at = repositoryAt(remoteUrl(root, remote));
     if (!at) continue;
-    const repo = repos.find(repo => repositoryAt(repo.remote) === at);
-    if (repo) accepted.set(remote, { remote, repo: repo.remote, at });
+    const repo = repos.find(repo => repositoryAt(repo) === at);
+    if (repo) accepted.set(remote, { remote, repo, at });
   }
   if (current) {
     const existing = accepted.get(current);
