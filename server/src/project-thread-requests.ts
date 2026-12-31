@@ -24,6 +24,8 @@ export type ProjectThreadStart = {
 /** Where a result comes from. */
 export type ReportSource = { threadId: string; name: string; host: string; outcome: ProjectThreadReport["outcome"] };
 export type ProjectThreadScope = { threadId: string; projectId: string; membershipId: string };
+export type ProjectThreadStop = ProjectThreadScope & { force?: boolean };
+export type ProjectThreadStopResult = { threadId: string; status: "stopped"; interrupted: string[]; warnings: string[] };
 export type ProjectThreadMessage = { messageId: string; threadId: string; text: string } & (
   | (ProjectThreadScope & { report?: never })
   // A result follows the thread that asked for the check, even if it changes projects.
@@ -133,6 +135,22 @@ export function reportAcknowledgement(value: unknown): string[] {
 export function threadRead(value: unknown): ProjectThreadScope {
   known(value, ["threadId", "projectId", "membershipId"]);
   return threadScope(value);
+}
+
+export function threadStopTarget(value: unknown): Pick<ProjectThreadStop, "threadId" | "force"> {
+  known(value, ["threadId", "force"]);
+  return stopTarget(value);
+}
+
+export function threadStop(value: unknown): ProjectThreadStop {
+  known(value, ["threadId", "projectId", "membershipId", "force"]);
+  return { ...threadScope(value), ...stopTarget(value) };
+}
+
+function stopTarget({ threadId, force }: Record<string, unknown>): Pick<ProjectThreadStop, "threadId" | "force"> {
+  if (!uuid(threadId)) fail("A thread ID must be a lowercase UUID");
+  if (force !== undefined && typeof force !== "boolean") fail("force must be a boolean");
+  return { threadId, ...(force === undefined ? {} : { force }) };
 }
 
 function threadScope({ threadId, projectId, membershipId }: Record<string, unknown>): ProjectThreadScope {

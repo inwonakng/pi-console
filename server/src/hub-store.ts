@@ -111,6 +111,24 @@ export class HubStore {
     });
   }
 
+  /** Checks that a thread requested and that have not reported yet. */
+  openChecks(requester: string): (Omit<Target, "projectId"> & { threadId: string; name: string; started: boolean })[] {
+    return this.database.use((db) => db.prepare(`SELECT id, name, host_id, host_alias, state FROM hub_requests WHERE kind='start' AND state IN ('queued','accepted','started')
+      AND json_extract(requester, '$.threadId')=? AND NOT EXISTS (SELECT 1 FROM hub_reports WHERE hub_reports.thread_id=hub_requests.thread_id
+      AND json_extract(report, '$.summary') IS NULL) ORDER BY seq`).all(requester)
+      .map((row) => ({ threadId: String(row.id), name: String(row.name), hostId: String(row.host_id), hostAlias: String(row.host_alias), started: row.state === "started" })));
+  }
+
+  /** Stop's caller gets the outcome directly, so no report is made. */
+  interruptMessages(ids: string[]): number {
+    return this.change((db) => {
+      const interrupt = db.prepare("UPDATE hub_requests SET state='cancelled', request=NULL WHERE id=? AND kind='message' AND state='queued'");
+      const count = ids.reduce((total, id) => total + Number(interrupt.run(id).changes), 0);
+      this.prune(db);
+      return count;
+    });
+  }
+
   /** The coordinator learns of a failure through a report. Messages behind a failed start fail with it. */
   fail(item: RequestKey, error: string): void { this.change((db) => this.failIn(db, item, error)); }
 
@@ -282,9 +300,9 @@ export class HubStore {
     this.database.use((db) => db.prepare("INSERT INTO hub_threads VALUES(?,?) ON CONFLICT(host_id) DO UPDATE SET threads=excluded.threads").run(hostId, threads));
   }
 
-  private change(update: (db: DatabaseSync) => void): void {
+  private change<T>(update: (db: DatabaseSync) => T): T {
     this.startCache = this.startingCache = undefined;
-    this.database.transaction(update);
+    return this.database.transaction(update);
   }
 }
 

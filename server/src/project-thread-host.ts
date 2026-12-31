@@ -7,7 +7,7 @@ import type { CatalogThread, ThreadCatalog } from "./thread-catalog.js";
 import type { ProjectThreadStartup } from "./thread-queue.js";
 import { CommandError } from "./thread-commands.js";
 import { object } from "./pi-records.js";
-import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope } from "./project-thread-requests.js";
+import { projectMirror, reportAcknowledgement, threadMessage, threadRead, threadReport, threadStart, threadStop, type CheckRequest, type ProjectThreadReport, type ProjectThreadScope, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
 import { reportText, ProjectThreadStore, type Delivery } from "./project-thread-store.js";
 import { ProjectThreadSummaries, type SummaryReply, type SummaryRequest } from "./project-thread-summaries.js";
 
@@ -26,6 +26,7 @@ type Host = {
   resume: (id: string) => OwnedThread;
   /** Run in the host's thread admission lane. */
   admit: <T>(run: () => Promise<T>) => Promise<T>;
+  stop: (scope: ProjectThreadStop, validate: () => string[], interrupt: () => { interrupted: string[]; warnings: string[] }) => Promise<ProjectThreadStopResult>;
   /** Stop a finished check, remove its worktree and archive it. False while it is in use. */
   putAway: (id: string) => Promise<boolean>;
   /** Have a helper process sum up a part of a session file. */
@@ -41,6 +42,7 @@ export class Undeliverable extends CommandError {
 /** Threads on this host: accepts the hub's requests, delivers them, and keeps reports until collected. */
 export class ProjectThreadHost {
   private readonly busy = new Set<string>();
+  private readonly stopping = new Set<string>();
   /** Threads holding a coordinator message whose turn is not reported yet. */
   private readonly awaiting = new Set<string>();
   /** Threads whose wait for background commands was already reported. */
@@ -93,6 +95,7 @@ export class ProjectThreadHost {
     const request = threadMessage(input), { messageId, threadId } = request;
     const delivery: Delivery = { id: messageId, threadId, kind: "message", request };
     if (!this.store.accepted(delivery)) {
+      if (this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread is being stopped; message it after the stop finishes");
       const record = this.catalog.find(threadId);
       const start = !record && this.store.starting(threadId);
       if (!start || !request.report && (request.projectId !== start.projectId || request.membershipId !== threadId)) {
@@ -113,6 +116,38 @@ export class ProjectThreadHost {
     return latest ? { reply: reportText(latest) } : {};
   }
 
+  async stop(input: unknown, admission: () => void): Promise<ProjectThreadStopResult> {
+    const scope = threadStop(input), { threadId } = scope;
+    if (!this.timer || this.stopping.has(threadId)) throw new CommandError("thread_busy", "The thread host is paused or a stop is already in progress");
+    this.stopping.add(threadId);
+    try {
+      return await this.host.stop(scope, () => {
+        admission();
+        if (!this.timer) throw new CommandError("thread_busy", "The thread host is closing");
+        const record = this.catalog.find(threadId);
+        this.assertThread(record, scope);
+        if (record.origin !== "coordinator" || record.check || record.pinned) {
+          throw new CommandError("thread_unavailable", "User-started, check and pinned threads cannot be stopped by the coordinator");
+        }
+        const checks = this.store.uncollectedChecks(threadId);
+        return [...this.store.unfinished(threadId) ? ["project work that it has not finished or reported"] : [],
+          ...checks ? [`${checks} requested check(s) that the hub has not collected yet; they still run, and their results wait until the thread is resumed`] : []];
+      }, () => {
+        const task = this.store.starting(threadId);
+        this.store.interrupt(threadId);
+        this.awaiting.delete(threadId);
+        this.interim.delete(threadId);
+        this.attempts.delete(threadId);
+        const results = this.store.pending().filter((delivery) => delivery.threadId === threadId).length;
+        return { interrupted: task ? ["its opening task, which it never received; start a new thread instead of messaging this one"] : [],
+          warnings: results ? [`${results} check result(s) that it has not read are kept until the thread is resumed.`] : [] };
+      });
+    } finally {
+      this.stopping.delete(threadId);
+      this.wake();
+    }
+  }
+
   /** For clients: report now what the user did in this thread since its last report. */
   async summarize(input: unknown): Promise<SummaryReply> { return this.summaries.request(threadReport(input)); }
 
@@ -131,12 +166,12 @@ export class ProjectThreadHost {
 
   /** The thread's history contains the message. `stopped`: the user pressed Stop before a turn read it. */
   held(threadId: string, messageId: string, stopped = false): void {
-    // Tracked even if storing fails: redelivery finds the message and records it again.
-    this.awaiting.add(threadId);
-    this.interim.delete(threadId);
-    this.attempts.delete(threadId);
     try {
-      this.store.delivered(messageId);
+      // Late acknowledgement of a delivery interrupted by thread_stop must not reopen it.
+      if (!this.store.delivered(messageId)) return;
+      this.awaiting.add(threadId);
+      this.interim.delete(threadId);
+      this.attempts.delete(threadId);
       if (stopped) this.report(threadId, "aborted", "The user stopped the thread before it answered.", [messageId]);
     } catch { /* Logged by the store. */ }
   }
@@ -148,13 +183,13 @@ export class ProjectThreadHost {
 
   /** The turn for the coordinator is over, and something else is running. */
   answered(threadId: string, reply: ProjectReply | undefined): void {
-    if (!reply || !this.awaiting.has(threadId)) return;
+    if (!reply || !this.awaiting.has(threadId) || this.stopping.has(threadId)) return;
     try { this.finish(threadId, reply, this.store.unreported(threadId)); }
     catch { /* Logged by the store and retried on the next tick. */ }
   }
 
   private check(threadId: string): void {
-    if (!this.timer || !this.awaiting.has(threadId)) return;
+    if (!this.timer || !this.awaiting.has(threadId) || this.stopping.has(threadId)) return;
     const thread = this.host.lookup(threadId);
     const turn = thread?.projectTurn();
     if (thread && !turn) return;
@@ -227,7 +262,7 @@ export class ProjectThreadHost {
 
   /** One operation per thread, so its messages stay in order. */
   private async exclusive(threadId: string, run: () => Promise<void>): Promise<void> {
-    if (this.busy.has(threadId) || !this.timer) return;
+    if (this.busy.has(threadId) || this.stopping.has(threadId) || !this.timer) return;
     this.busy.add(threadId);
     try { await run(); }
     catch (error) {
@@ -247,19 +282,24 @@ export class ProjectThreadHost {
 
   private async deliver(threadId: string, deliveries: Delivery[]): Promise<void> {
     for (const delivery of deliveries) {
+      if (!this.canDeliver(delivery)) return;
       try {
         const thread = await this.thread(delivery);
+        if (!this.canDeliver(delivery)) return;
         if (thread === "held") { this.held(threadId, delivery.id); continue; }
+        if (thread === "stopped") continue; // A later message resumes the thread, which then takes this first.
         if (!thread?.ready) return; // It calls wake() when ready; a failed start is seen on a later tick.
         const { id } = delivery;
         const text = delivery.kind === "start" ? delivery.request.task : delivery.request.text;
         const startup = delivery.kind === "start" ? await this.startup(delivery) : undefined;
         const report = delivery.kind === "message" ? delivery.request.report : undefined;
+        if (!this.canDeliver(delivery)) return;
         this.deliveryThread(delivery);
         const post: ProjectPost = { id, ...(report ? { from: "thread", ...report } : { from: "coordinator" }), text, time: new Date().toISOString() };
         if (await thread.deliverProjectMessage(post, startup)) this.held(threadId, id);
       } catch (error) {
         if (!(error instanceof Undeliverable)) throw error;
+        if (!this.canDeliver(delivery)) return;
         const { projectId } = delivery.request;
         this.attempts.delete(threadId);
         // A check result and an older unscoped message have no coordinator to notify here.
@@ -269,9 +309,13 @@ export class ProjectThreadHost {
     }
   }
 
+  private canDeliver({ threadId, id }: Delivery): boolean {
+    return !this.stopping.has(threadId) && this.store.isPending(id);
+  }
+
   /** The live thread for a delivery, created or resumed when needed; "held" if a stopped one already has it,
-   * undefined while a failed launch waits for its next try. */
-  private async thread(delivery: Delivery): Promise<OwnedThread | "held" | undefined> {
+   * "stopped" if it is the result of a check and the coordinator stopped the thread, undefined while a failed launch waits for its next try. */
+  private async thread(delivery: Delivery): Promise<OwnedThread | "held" | "stopped" | undefined> {
     const { threadId } = delivery;
     if (!this.catalog.find(threadId) && delivery.kind === "start") {
       const { projectId, repo, name, check } = delivery.request;
@@ -282,14 +326,18 @@ export class ProjectThreadHost {
         await this.projects.requireRepo(projectId, repo).catch((error: unknown) => {
           throw error instanceof CommandError ? new Undeliverable(error.message) : error;
         });
+        if (!this.canDeliver(delivery)) return;
         await this.catalog.create(directory, undefined, undefined, { id: threadId, projectId, name, origin: "coordinator", ...(check ? { check: true } : {}) });
         if (check) this.checks.set(threadId, 0);
       });
     }
+    if (!this.canDeliver(delivery)) return;
     const record = this.deliveryThread(delivery);
     const live = this.host.lookup(threadId);
     if (live) return live;
+    if (record.stoppedByCoordinator && delivery.kind === "message" && delivery.request.report) return "stopped";
     const history = await this.history(threadId);
+    if (!this.canDeliver(delivery)) return;
     this.deliveryThread(delivery);
     if (!history) throw new Undeliverable("The thread's history file is missing");
     if (history.held.has(delivery.id)) return "held";
@@ -350,7 +398,9 @@ export class ProjectThreadHost {
     const history = await this.history(threadId, messages), reply = history?.reply;
     const problem = !history ? "The thread was deleted before its result was reported."
       : reply?.finished ? "" : "The thread stopped before this turn finished.";
-    this.finish(threadId, { outcome: problem ? "aborted" : "completed", text: [reply?.text, problem].filter(Boolean).join("\n\n") }, messages);
+    if (this.stopping.has(threadId)) return;
+    const remaining = new Set(this.store.unreported(threadId));
+    this.finish(threadId, { outcome: problem ? "aborted" : "completed", text: [reply?.text, problem].filter(Boolean).join("\n\n") }, messages.filter((id) => remaining.has(id)));
   }
 }
 
