@@ -80,6 +80,8 @@ function M.open(opts)
 	show(text)
 	vim.bo[buf].filetype = opts.filetype or "yaml"
 	vim.wo.winbar = " " .. opts.title:gsub("%%", "%%%%") .. "  " .. (opts.hint or ":w save") .. "  :q close"
+	-- The tab inherits the overview's jumplist; <C-o> would show a dead second copy here.
+	vim.wo[0][0].winfixbuf = true
 	if opts.schema then attach(buf, opts.schema) end
 	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function(event)
 		if event.file ~= name then
