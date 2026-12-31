@@ -583,9 +583,11 @@ local function list_entries(attachments)
 			if not row.continuedBy and not row.parentThreadId and row.role ~= "coordinator" and not row.archived and (row.live or row.pinned) then
 				local id = vim.json.encode({ identity, row.id })
 				local live, focused = host.connected and row.live or {}
+				local chosen = { model = live.model, thinking_level = live.thinkingLevel }
 				for _, pane in ipairs(attachments) do
 					if pane.host_id == identity and pane.thread_id == row.id then
 						focused = math.max(focused or 0, pane.last_focused_at or 0)
+						chosen = pane.pending_model or chosen
 					end
 				end
 				local members = M.team_members(identity, row.id)
@@ -598,6 +600,7 @@ local function list_entries(attachments)
 					subagent_runs = members,
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
 					access_mode = live.accessMode, integration_mode = live.integrationMode,
+					model = chosen.model, thinking_level = chosen.thinking_level,
 					notification_status = M.notification_status(identity, row.id),
 					service_epoch = host.hello and host.hello.serviceEpoch,
 					runtime_revision = row.live and row.live.runtimeRevision })
@@ -614,6 +617,7 @@ local function list_entries(attachments)
 			entry.host_name = host and host.alias or "Unconnected frontend"
 			entry.location = host and host.alias or pane.location
 			entry.is_new_thread = true
+			if pane.pending_model then entry.model, entry.thinking_level = pane.pending_model.model, pane.pending_model.thinking_level end
 			table.insert(entries, entry)
 		end
 	end
@@ -641,7 +645,7 @@ end
 function M.target(host)
 	return { service_root = host.root, service_remote = host.remote, expected_host = host.host_id }
 end
-local function launch_thread(host, thread_id, cwd, project_id)
+local function launch_thread(host, thread_id, cwd, project_id, source)
 	local config = require("ubipi.service-frontend").config
 	local function add_sidebar(pane)
 		mux.ensure_sidebar(config.launcher, pane, function(ok, err)
@@ -649,7 +653,8 @@ local function launch_thread(host, thread_id, cwd, project_id)
 		end)
 	end
 	return mux.launch_service(config.launcher, M.target(host), thread_id, cwd, project_id,
-		{ on_open = config.role == "sidebar" and add_sidebar or nil })
+		{ on_open = config.role == "sidebar" and add_sidebar or nil,
+			model = source and source.model, thinking_level = source and source.thinking_level })
 end
 function M.open(entry)
 	navigations = navigations + 1
@@ -1142,14 +1147,15 @@ function M.new_thread(project_id)
 		if project then pick_directory(host, project, connection, browse, launch) else browse() end
 	end, nil, project_id)
 end
-function M.new_in_directory(entry)
+-- A new thread with the host, directory, project, model and thinking level of another.
+function M.new_like(entry)
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected" end
 	local cwd = entry.cwd
 	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
 	local project_id, problem = M.startable_project(entry.project_id)
 	if problem then tell(problem .. "; the thread starts without a project.") end
-	return launch_thread(host, nil, cwd, project_id)
+	return launch_thread(host, nil, cwd, project_id, entry)
 end
 
 local function save_management(host_id, envelope, receipt)

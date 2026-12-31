@@ -10,8 +10,16 @@ return function(launch_window, launcher, target, thread_id, cwd, project_id, opt
 		env.UBIPI_INITIAL_DRAFT_FILE = draft
 		-- Clean up even if the launcher exits before Neovim consumes the file.
 		args = { "bash", "-c", [[trap 'rm -f -- "$UBIPI_INITIAL_DRAFT_FILE"' EXIT; bash "$@"]], "bash", launcher }
-	elseif not thread_id and project_id then
+	elseif not thread_id then
 		env.UBIPI_INITIAL_PROJECT = project_id
+		-- Copied from another thread; pending in the new window until its first message.
+		local model = options and options.model
+		if model then
+			env.UBIPI_INITIAL_SETTINGS = json.encode({
+				["model.set"] = { provider = model.provider, modelId = model.id },
+				["thinking.set"] = options.thinking_level and { level = options.thinking_level } or nil,
+			})
+		end
 	end
 	if thread_id then vim.list_extend(args, { "--resume", thread_id })
 	else

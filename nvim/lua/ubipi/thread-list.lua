@@ -9,6 +9,10 @@ function M.text(value)
 	return type(value) == "string" and value:gsub("[%c]", " ") or ""
 end
 
+function M.model_name(model)
+	return model and M.text(model.id) or nil
+end
+
 function M.active(entry)
 	return entry.is_new_thread or entry.live
 end
@@ -307,6 +311,12 @@ function M.new()
 		local function new_project_thread() hosts.new_thread(section()) end
 		map("n", new_project_thread, "New thread in selected project")
 		map("<leader>un", new_project_thread, "New thread in selected project on chosen host")
+		local function new_like_selected()
+			local entry = thread()
+			if entry then report(hosts.new_like(entry)) else report(nil, "Select a thread first") end
+		end
+		map("N", new_like_selected, "New thread like the selected one (host, directory, project, model)")
+		map("<leader>uN", new_like_selected, "New thread like the selected one (host, directory, project, model)")
 		map("<leader>pA", function() projects.manage(thread(), true) end, "Assign to coordinator")
 		map("<leader>pt", function() projects.manage(thread(), false) end, "Take over from coordinator")
 		map("<leader>ub", function() projects.thread_board(thread()) end, "Thread board")

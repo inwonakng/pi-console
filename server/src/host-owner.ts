@@ -111,6 +111,7 @@ export type OwnedThreadSummary = Pick<OwnedThreadState, "phase" | "runtimeRevisi
   piState?: Pick<RpcSessionState, "isStreaming" | "isCompacting" | "pendingMessageCount">;
   pendingInteractions: number;
   accessMode?: string; integrationMode?: string; cwd: string; project?: string;
+  model?: { provider: string; id: string }; thinkingLevel?: string;
 };
 export type HostSummaries = {
   /** `branches`: what a project's thread published. */
@@ -1923,11 +1924,13 @@ export class OwnedThread {
   summary(): OwnedThreadSummary {
     const state = this.conversation.threadState;
     const pendingInteractions = this.threadProcess?.pendingInteractionCount ?? 0;
+    const model = this.conversation.status("ubipi-model-readiness") === "unavailable" ? undefined : state?.model;
     return { ...this.activity(pendingInteractions > 0), sequence: this.sequence, phase: this.phase, runtimeRevision: this.runtimeRevision, controller: this.control.snapshot(), pendingInteractions,
       accessMode: this.conversation.status("ubipi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
       integrationMode: this.conversation.status("ubipi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
       cwd: this.workspace?.cwd ?? this.record.cwd,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,
+      ...(model ? { model: { provider: model.provider, id: model.id }, thinkingLevel: state?.thinkingLevel } : {}),
       ...(state ? { piState: { isStreaming: state.isStreaming, isCompacting: state.isCompacting, pendingMessageCount: state.pendingMessageCount } } : {}) };
   }
 

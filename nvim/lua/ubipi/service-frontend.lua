@@ -146,7 +146,10 @@ local function publish_attachment(heartbeat_only)
 	if status == "Stopped" then name, slug = "Stopped thread", "Stopped thread" end
 	require("ubipi.terminal-title").set(slug)
 	if not muxed then return end
-	mux.publish({ role = "thread", restore = restore, frontend_attachment = true, host_id = identity, thread_id = thread_id,
+	-- The host knows a model chosen here only once the first message is sent.
+	local pending_model = (pending_settings["model.set"] or pending_settings["thinking.set"]) and state.model_id
+		and { model = { provider = state.provider, id = state.model_id }, thinking_level = state.thinking_level } or nil
+	mux.publish({ role = "thread", restore = restore, pending_model = pending_model, frontend_attachment = true, host_id = identity, thread_id = thread_id,
 		server = vim.v.servername ~= "" and vim.v.servername or vim.fn.serverstart(),
 		cwd = not thread_id and selected_cwd or state.thread_cwd or selected_cwd,
 		title = name, slug = slug, intended_project = not thread_id and state.new_thread_project or nil,
@@ -2592,7 +2595,8 @@ end
 function M.new_thread_window()
 	if ctx.ui.new_coordinator_thread() then return end
 	with_new_thread_cwd(function(cwd, project_id)
-		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id))
+		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id), {
+			model = state.model_id and { provider = state.provider, id = state.model_id }, thinking_level = state.thinking_level })
 		if not opened then notify(err) end
 	end)
 end
@@ -3413,7 +3417,8 @@ function M.open(restore)
 	if restore then state.new_thread_project = restore.new_thread_project
 	else state.new_thread_project = vim.env.UBIPI_INITIAL_PROJECT end
 	local initial_draft_file = vim.env.UBIPI_INITIAL_DRAFT_FILE
-	vim.env.UBIPI_INITIAL_PROJECT, vim.env.UBIPI_INITIAL_DRAFT_FILE = nil, nil
+	local initial_settings = vim.env.UBIPI_INITIAL_SETTINGS
+	vim.env.UBIPI_INITIAL_PROJECT, vim.env.UBIPI_INITIAL_DRAFT_FILE, vim.env.UBIPI_INITIAL_SETTINGS = nil, nil, nil
 	selected_cwd = not M.config.service_remote and vim.fn.getcwd() or nil
 	if restore then assert(restore.role == M.config.role, "Restart cannot change frontend role") end
 	vim.api.nvim_create_user_command("UbipiUpdate", require("ubipi.service-hosts").update_all,
@@ -3448,6 +3453,7 @@ function M.open(restore)
 	else
 		thread_id = vim.env.UBIPI_SERVICE_THREAD
 		selection_intent = thread_id and "resume" or nil
+		if initial_settings then pending_settings = vim.json.decode(initial_settings) end
 	end
 	ctx.thread.setup_keymaps = function()
 		local actions = setmetatable({ open_transcript_item = M.open_transcript_item }, { __index = M })

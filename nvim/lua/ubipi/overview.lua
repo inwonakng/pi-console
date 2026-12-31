@@ -90,18 +90,16 @@ local function metadata(entry)
 		workspace = workspace_label(entry),
 		host = host .. (entry.connected == false and " (unreachable)" or ""),
 		controller = controller_label(entry),
+		model = thread_list.model_name(entry.model),
 		branches = entry.branches and #entry.branches > 0 and "branch: " .. table.concat(thread_list.branch_labels(entry), ", ") or nil,
 	}
 end
 
 local function metadata_line(values)
-	return table.concat({
-		values.status,
-		values.directory .. "@" .. values.workspace,
-		"host: " .. values.host,
-		"controller: " .. values.controller,
-		values.branches,
-	}, " · ")
+	local parts = { values.status, values.directory .. "@" .. values.workspace }
+	if values.model then table.insert(parts, values.model) end
+	vim.list_extend(parts, { "host: " .. values.host, "controller: " .. values.controller, values.branches })
+	return table.concat(parts, " · ")
 end
 
 local function set_lines(buf, lines)
@@ -245,7 +243,7 @@ function M.open(config)
 			elseif node.kind == "subagent" then
 				local subagent_rows = thread_list.subagent_rows(node, { access = access_indicator, details = {
 					function(run) return vim.fn.fnamemodify(node.entry.cwd, ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
-					function(run) return run.selectedModel and text(run.selectedModel.id) or nil end,
+					function(run) return thread_list.model_name(run.selectedModel) end,
 				} })
 				for offset, subagent_row in ipairs(subagent_rows) do
 					table.insert(lines, subagent_row[1])
@@ -430,10 +428,6 @@ function M.open(config)
 		local node = selected()
 		hosts.new_thread(node and node.section)
 	end, {})
-	map("<leader>uN", function()
-		local entry = require_selected()
-		if entry then report(hosts.new_in_directory(entry)) end
-	end, "New thread in selected directory")
 	map("<leader>?", function()
 		local lines = { "# 󰕮 Help", "", "## Keys", "" }
 		for _, spec in ipairs(mapping_specs) do

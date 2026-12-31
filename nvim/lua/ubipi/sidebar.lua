@@ -149,6 +149,7 @@ function M.open(config)
 				table.insert(stripes, { row = row - 1, color = node.color })
 			elseif node.kind == "subagent" then
 				local subagent_rows = thread_list.subagent_rows(node, { width = width, truncate = truncate,
+					details = { function(run) return thread_list.model_name(run.selectedModel) end },
 					access = function(mode) return require("ubipi.statusline").status_indicators({ access_mode = mode })[1] end })
 				for offset, subagent_row in ipairs(subagent_rows) do
 					table.insert(lines, subagent_row[1])
@@ -168,6 +169,8 @@ function M.open(config)
 				highlight(row, 1 + #thread_list.thread_prefix(node), #prefix - 1, icons.highlight(entry.status))
 				table.insert(lines, prefix .. truncate(entry.title, width - vim.fn.strdisplaywidth(prefix)))
 				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. vim.fn.fnamemodify(text(entry.cwd), ":t")
+				local model = thread_list.model_name(entry.model)
+				if model then detail = detail .. " · " .. model end
 				if text(entry.activity) ~= "" then detail = detail .. " · " .. text(entry.activity) end
 				local suffix = thread_list.thread_suffix(node)
 				-- Reserve space for the running count even when activity is long.

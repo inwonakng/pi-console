@@ -160,6 +160,7 @@ Threads are listed by [project](#projects), with threads of every host together 
 threads without a project last, under `No project`. A project's row shows the status of
 its coordinator. The rows below it show problems, and threads that wait for a host or
 failed to start. In the overview, a thread's second row also shows the branches it published.
+Both lists show the model of running threads and subagents.
 
 The overview and sidebar share a local display order. Pins (``) stay within
 their projects. Press `p` in the list or `<leader>up` in the thread view to pin a
@@ -177,7 +178,7 @@ Both lists use the same controls:
 | `Enter` | Open a project's coordinator, focus/reopen a thread, or show a problem or waiting start in full |
 | `J` / `K` | Move a thread within its project, or reorder a selected project |
 | `n` or `<leader>un` | Start a thread yourself in the selected project |
-| `<leader>uN` | Overview only: new thread with the selected thread's host, directory and project |
+| `N` or `<leader>uN` | New thread with the selected thread's host, directory, project, model and thinking level |
 | `<leader>ps` | Overview only: search the project's threads, including stopped ones |
 | `<leader>pd` | Overview only: measure the project's storage on each host |
 | `<leader>pa` | Move a thread to a project or to none |
@@ -402,7 +403,9 @@ that needs network access or another permission waits for you, with `auto` too.
 
 Press `n` on a project, or `<leader>un` in its coordinator. Choose a host, then one of the
 project's repositories or another directory. In a thread, `<leader>uN` opens a new one
-with the same host, directory and project.
+with the same host, directory, project, model and thinking level. `N` does this for the
+thread selected in the overview or sidebar. Access and integration modes are not copied. A
+stopped thread's model is unknown, so its copy starts with the host's default.
 
 `<leader>pa` moves an existing thread to a project or to none. Wait until the thread is
 idle and has answered any coordinator work already accepted on its host. Ordinary messages
@@ -525,7 +528,8 @@ same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
 `ubipi` there. `<leader>uN` opens a new thread tab
-in that same tmux session, inheriting the current host, workspace directory and project.
+in that same tmux session, inheriting the current host, directory, project, model and
+thinking level, but not the access or integration mode.
 Its process starts immediately; closing it before any work is accepted removes the unused thread. `<prefix>G` always
 creates in the central `ubipi` session and opens its popup when invoked
 from another session; `<prefix>g` toggles access to that popup.
