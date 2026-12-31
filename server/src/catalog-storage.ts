@@ -211,7 +211,8 @@ export async function readReportPosition(root: string, thread: CatalogThread): P
 type HistoryReply = { text: string; finished: boolean };
 
 /** Find held IDs and the latest reply since joining. For restart recovery, also recover the reply to the last
- * specified delivery. A user message ends that reply: nothing tells a steered turn from a new one. */
+ * specified delivery. Stop at user messages and independent wakes. Without live attribution we cannot
+ * tell whether a subagent notice was part of the coordinator's work. */
 export async function readProjectMessages(root: string, thread: CatalogThread, recover: readonly string[] = []): Promise<{ held: Set<string>; reply?: HistoryReply; latest?: string }> {
   const { file } = await openManagedFile(root, thread);
   try {
@@ -236,7 +237,8 @@ export async function readProjectMessages(root: string, thread: CatalogThread, r
           recovering.set(entry.id, undefined);
           reply = undefined;
         }
-      } else if (typeof entry.id === "string" && typeof entry.parentId === "string" && recovering.has(entry.parentId) && message?.role !== "user") {
+      } else if (typeof entry.id === "string" && typeof entry.parentId === "string" && recovering.has(entry.parentId) && message?.role !== "user"
+        && !(entry.type === "custom_message" && (entry.customType === "spawn_event" || entry.customType === "schedule_wake"))) {
         // Follow descendants of a known delivery only; a sibling branch or another project message may have its own reply.
         const previous = recovering.get(entry.parentId);
         const next = message?.role === "assistant" ? { text: assistantText(message.content) || previous?.text || "", finished: message.stopReason === "stop" }

@@ -29,7 +29,8 @@ import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState }
 import { PiCommandError, PiProcess, type PiExit, type PiProcessOptions } from "./pi-process.js";
 import type { InteractionSnapshot } from "./pi-interactions.js";
 import { dialogRequest, object, type PiEvent } from "./pi-records.js";
-import { PiConversation, messageKey, type ConversationChange, type ConversationSnapshot, type ConversationRevisions, type ConversationSections, type FrontendEffect, type FrontendHistory } from "./pi-conversation.js";
+import { PiConversation, assistantText, messageKey, type ConversationChange, type ConversationSnapshot, type ConversationRevisions, type ConversationSections, type FrontendEffect, type FrontendHistory } from "./pi-conversation.js";
+import { appendReportText, reportText } from "./project-thread-store.js";
 import { ThreadSubscription } from "./thread-subscription.js";
 import { CommandError, ThreadControl, commandFingerprint, threadCommand, type CommandReceipt, type Controller,
   type ControlGrant, type ThreadCommand, validPromptText } from "./thread-commands.js";
@@ -1372,9 +1373,10 @@ export class OwnedThread {
   private announcedProjectMessage?: string;
   /** Pi may already be starting a run for a project message that the host cannot see yet. */
   private projectMessageStarting = false;
-  /** How the last run for the coordinator ended. A user's own later runs leave it alone. */
+  /** The coordinator's settled reply, retained through the quiet window and storage retries. */
   private projectReply?: ProjectReply;
-  private projectRun: { byUser?: boolean; work: number; stopped?: true } = { work: 0 };
+  private readonly projectSpawnAttempts = new Set<string>();
+  private projectRun: { source?: "request" | "followUp" | "user" | "other"; text?: string; error?: string; stop?: boolean; stopped?: true } = {};
   private settledAt = 0;
   private quietSince = 0;
   // Delivery provenance is ephemeral, separate from durable accepted work. A
@@ -1621,32 +1623,59 @@ export class OwnedThread {
     return { reply: this.projectReply, runningCommands: this.activity().runningCommands, quietMs: Date.now() - this.settledAt };
   }
 
-  /** Tell runs for the coordinator, including follow-ups of its subagents and commands, from the user's own. */
+  projectReported(reply: ProjectReply): void {
+    if (this.projectReply !== reply) return;
+    this.projectReply = undefined;
+    this.projectSpawnAttempts.clear();
+  }
+
+  /** Attribute live replies without reading past this run into the user's conversation. */
   private trackProjectRun(event: PiEvent): void {
-    const work = () => this.activeSubagents + this.activity().runningCommands;
     if (event.type === "agent_start") {
       this.projectMessageStarting = false;
-      if (!this.conversation.awaitingSettlement) this.projectRun = { work: work() };
-    } else if (event.type === "message_end" && (event.message.role === "user" || event.message.role === "custom")) {
-      const forCoordinator = event.message.role === "custom" && event.message.customType === PROJECT_MESSAGE
-        && object(event.message.details) && !this.stoppedProjectMessages.has(String(event.message.details.id));
-      if (forCoordinator) this.projectRun.byUser = false;
-      else if (this.projectRun.byUser === undefined) {
-        this.projectRun.byUser = event.message.role === "user";
-        // The coordinator's work is over; do not wait for the user's.
-        if (this.projectRun.byUser && !this.projectRun.work) this.host?.projectThreads.answered(this.id, this.projectReply);
-      } else return;
-      if (!this.projectRun.byUser) this.projectReply = undefined;
+      if (!this.conversation.awaitingSettlement && !this.conversation.continuationPending) this.projectRun = {};
+      return;
+    }
+    const run = this.projectRun;
+    if (event.type === "tool_execution_end" && (run.source === "request" || run.source === "followUp")
+      && (event.toolName === "spawn" || event.toolName === "spawn_control")
+      && object(event.result) && object(event.result.details) && typeof event.result.details.noticeAttemptId === "string") {
+      this.projectSpawnAttempts.add(event.result.details.noticeAttemptId);
+    }
+    if (event.type !== "message_end") return;
+    const { message } = event;
+    if (message.role === "user") {
+      if (run.source === "request" && !this.projectReply) {
+        this.projectReply = run.stop && run.text ? { outcome: "completed", text: reportText(run.text) }
+          : { outcome: "aborted", text: "The coordinator's turn was interrupted by a user message." };
+      }
+      run.source = "user";
+      // The coordinator's settled reply need not wait for the user's run.
+      if (!this.activeSubagents && !this.activity().runningCommands) this.host?.projectThreads.answered(this.id, this.projectReply);
+    } else if (message.role === "custom" && object(message.details)) {
+      const { details } = message;
+      if (message.customType === PROJECT_MESSAGE && typeof details.id === "string" && !this.stoppedProjectMessages.has(details.id)) {
+        if (run.source === "user") this.projectReply ??= { outcome: "aborted", text: "The coordinator's message arrived during a user turn." };
+        else this.projectRun = { source: "request", stopped: run.stopped };
+      } else if (message.customType === "spawn_event" && !run.source) {
+        const attributable = this.projectReply && typeof details.noticeAttemptId === "string" && this.projectSpawnAttempts.has(details.noticeAttemptId);
+        run.source = attributable ? "followUp" : "other";
+      }
+    } else if (message.role === "assistant" && (run.source === "request" || run.source === "followUp")) {
+      const text = assistantText(message.content);
+      if (text) { run.text = text; run.error = undefined; }
+      run.stop = message.stopReason === "stop";
+      run.error ??= message.errorMessage;
     }
   }
 
   private finishProjectRun(): void {
-    const { byUser, work, stopped } = this.projectRun, outcome = this.conversation.turnOutcome;
-    // A user's run counts only if it took in results the coordinator is waiting for.
-    if (!outcome || byUser && (!this.projectReply || this.activeSubagents + this.activity().runningCommands >= work)) return;
-    const { text, error } = this.conversation.projectReply();
+    const { source, text, error, stopped } = this.projectRun, outcome = this.conversation.turnOutcome;
+    if (!outcome || (source !== "request" && source !== "followUp")) return;
     const ending = outcome === "aborted" && stopped ? `The user stopped the thread before it ${text ? "finished" : "answered"}.` : error && `Error: ${error}`;
-    this.projectReply = { outcome, text: [text, ending].filter(Boolean).join("\n\n") };
+    const result = [text, ending].filter(Boolean).join("\n\n");
+    if (this.projectReply) this.projectReply = { ...this.projectReply, text: appendReportText(this.projectReply.text, result) };
+    else if (source === "request") this.projectReply = { outcome, text: reportText(result) };
   }
 
   /** Aborts at the user's next Stop. */
