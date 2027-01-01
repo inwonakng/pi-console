@@ -2384,6 +2384,9 @@ function createThreadView(host, row) {
   }
   function scheduleRefresh() {
     dirty = true;
+    // A hidden thread skips the stream of a running turn. It reads the result when the turn ends or
+    // the thread stops, after which it may be too late, and setScreen catches up once it is shown.
+    if (element.hidden && owner?.phase === "ready" && executionActive()) return;
     if (refreshTimer || refreshing || !host.connected || !attachable() || !connected || !selectedId) return;
     refreshTimer = setTimeout(refresh, 100);
   }
@@ -3115,6 +3118,7 @@ function createThreadView(host, row) {
       const assistant = ["assistant", "toolResult", "bashExecution"].includes(message.role);
       const resultSkill = message.role === "toolResult" && skills.get(key);
       if (resultSkill?.hasCall) return [];
+      const source = tool || message;
       // Split mixed assistant messages so text stays outside consecutive activity.
       const parts = message.role === "assistant" && Array.isArray(message.content)
         ? message.content.flatMap((block, index) => [{
@@ -3126,7 +3130,8 @@ function createThreadView(host, row) {
           host: remoteBashHost(tool?.toolName || message.toolName, execution?.args?.host ?? message.details?.remoteHost) }];
       return parts.filter(part => part.message.role !== "assistant" || part.message.content?.[0]?.type !== "text" || part.message.content[0].text).map(({ key, message, activity, skill, startedAt, host }) => ({
         key, assistant, activity, host, isError: Boolean(skill?.isError || tool?.isError || message.isError),
-        value: [tool || message, skill, startedAt, host], render() {
+        value: [tool || message, skill, startedAt, host],
+        inputs: [source, startedAt, host, skill?.name, skill?.path, skill?.result, skill?.state, skill?.isError], render() {
           const article = text(assistant ? "div" : "article", "", assistant ? "assistant-part" : "message");
           article.dataset.role = message.role;
           if (skill) {
@@ -3194,14 +3199,18 @@ function createThreadView(host, row) {
     const roots = [], groups = new Map(), activities = new Map();
     let group, activity;
     entries.forEach(entry => {
-      const signature = JSON.stringify(entry.value);
       let cached = transcriptEntries.get(entry.key);
-      if (!cached) {
-        cached = { node: entry.render(), signature };
-        transcriptEntries.set(entry.key, cached);
-      } else if (cached.signature !== signature) {
-        cached.node = updateContent(cached.node, entry.render());
-        cached.signature = signature;
+      // Snapshots reuse the objects of unchanged messages, so serialize only entries with new ones.
+      if (!cached || !entry.inputs || entry.inputs.some((input, index) => input !== cached.inputs[index])) {
+        const signature = JSON.stringify(entry.value);
+        if (!cached) {
+          cached = { node: entry.render(), signature };
+          transcriptEntries.set(entry.key, cached);
+        } else if (cached.signature !== signature) {
+          cached.node = updateContent(cached.node, entry.render());
+          cached.signature = signature;
+        }
+        cached.inputs = entry.inputs;
       }
       if (!entry.assistant) {
         group = activity = undefined;
@@ -3556,8 +3565,10 @@ function createThreadView(host, row) {
       }
     });
   });
+  // Only for browsers that can't size the prompt with CSS; measuring forces a layout on every key.
+  const promptSizesItself = CSS.supports("field-sizing", "content");
   function resizePrompt() {
-    if (element.hidden || $("chat-screen").hidden) return;
+    if (promptSizesItself || element.hidden || $("chat-screen").hidden) return;
     const prompt = $("prompt");
     prompt.style.height = "auto";
     prompt.style.height = `${prompt.scrollHeight + 2}px`;
@@ -3824,6 +3835,7 @@ function createThreadView(host, row) {
       $("options-screen").hidden = screen !== "options";
       if (visible && screen === "options") void notifications.refresh();
       $("history-screen").hidden = screen !== "history";
+      if (visible && dirty) scheduleRefresh();
       if (!wasChat && showChat) {
         $("transcript").scrollTop = savedScrollTop;
         resizePrompt();

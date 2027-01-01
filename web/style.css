@@ -257,6 +257,9 @@ details.project-note { display: block; padding-block: 0; }
 .composer-row { display: flex; align-items: flex-end; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .composer-row:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .composer textarea { flex: 1; resize: none; height: 44px; max-height: min(160px, calc(var(--viewport-height, 100dvh) * .28)); line-height: 1.4; border-color: transparent; background: transparent; padding-right: 4px; }
+@supports (field-sizing: content) {
+  .composer textarea { field-sizing: content; height: auto; }
+}
 .composer textarea:focus-visible { outline: none; }
 /* 44px hit target with a 36x25 pill face. */
 .composer-send.button { flex-shrink: 0; width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin-right: 2px; padding: 0; border-radius: 13px; }

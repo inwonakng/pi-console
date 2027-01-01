@@ -148,7 +148,8 @@ Tabs and drafts are not restored after page reload. The UI has no fixed tab limi
 service connection budgets still apply.
 
 Each open thread subscribes to updates and coalesces snapshot reads rather
-than implementing a second thread reducer. After stream gaps and disconnects,
+than implementing a second thread reducer. Threads that aren't on screen skip
+snapshot reads while working and catch up when the turn ends or they are shown. After stream gaps and disconnects,
 the page reconnects on its own while visible and online, with capped retry delays.
 Mutations are never replayed, stopped threads are not resumed, and control is
 reacquired only if nobody else has claimed it. Workspace and history changes
