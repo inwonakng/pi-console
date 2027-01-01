@@ -1,11 +1,12 @@
 const page = document.documentElement;
 const button = document.getElementById("pair-start");
+const title = document.getElementById("pair-title");
 const status = document.getElementById("pair-status");
 const instructions = document.getElementById("pair-instructions");
 const code = document.getElementById("pair-code");
 const command = document.getElementById("pair-command");
 const copyStatus = document.getElementById("pair-copy-status");
-let unlocked = false, reloading = false, checking;
+let unlocked = false, reloading = false, checking, connectingTimer;
 
 command.textContent = "ubipi server pair-browser";
 document.getElementById("pair-copy").addEventListener("click", async () => {
@@ -20,12 +21,26 @@ document.getElementById("pair-copy").addEventListener("click", async () => {
 });
 
 function lock() { page.setAttribute("data-browser-locked", ""); }
-function unlock() { page.removeAttribute("data-browser-locked"); }
+function unlock() {
+  clearTimeout(connectingTimer);
+  page.removeAttribute("data-browser-locked");
+}
+function show(heading, message) {
+  clearTimeout(connectingTimer);
+  title.textContent = heading;
+  status.textContent = message;
+}
+// Most checks finish quickly, so only mention connecting when one takes a while.
+function connecting() {
+  show("ubipi", "");
+  button.hidden = true;
+  connectingTimer = setTimeout(() => { status.textContent = "Connecting..."; }, 500);
+}
 function requirePairing() {
   if (!unlocked || reloading) return;
   reloading = true;
   lock();
-  status.textContent = "Browser access ended. Checking pairing...";
+  connecting();
   location.reload();
 }
 
@@ -45,20 +60,19 @@ export function checkBrowserAccess() {
   return checking;
 }
 
-function ready(message, action, label) {
-  status.textContent = message;
+function ready(heading, message, action, label) {
+  show(heading, message);
   button.hidden = false;
   button.disabled = false;
   button.textContent = label;
   button.onclick = action;
 }
 async function initialize() {
-  button.disabled = true;
-  status.textContent = "Checking browser access...";
+  connecting();
   try {
     const response = await pairRequest("status");
     if (response.status === 401) {
-      ready("Pair this browser or Home Screen app to open ubipi.", start, "Get pairing code");
+      ready("Pair this browser", "Get a code here, then approve it from a machine running ubipi. Safari and the Home Screen app may each need pairing.", start, "Get pairing code");
       return;
     }
     if (!response.ok) throw new Error();
@@ -67,7 +81,7 @@ async function initialize() {
     if (!document.hidden && !reloading) unlock();
   } catch {
     unlocked = false;
-    ready("Could not open the WebUI. Check the HTTPS address and make sure the server is running.", initialize, "Try again");
+    ready("Can't open ubipi", "Check the HTTPS address and make sure the server is running.", initialize, "Try again");
   }
 }
 async function start() {
@@ -76,7 +90,7 @@ async function start() {
     const response = await pairRequest("start");
     if (response.status === 409) { await initialize(); return; }
     if (response.status === 429) {
-      ready("Pairing is at capacity. Wait a few minutes or revoke an unused browser on the serving machine.", start, "Get a new code");
+      ready("Pair this browser", "Pairing is at capacity. Wait a few minutes or revoke an unused browser on the serving machine.", start, "Get a new code");
       return;
     }
     if (!response.ok) throw new Error();
@@ -85,10 +99,10 @@ async function start() {
     copyStatus.textContent = "";
     instructions.hidden = false;
     button.hidden = true;
-    status.textContent = "Waiting for approval. This code expires in five minutes.";
+    show("Pair this browser", "Waiting for approval. This code expires in five minutes.");
     await poll(attempt);
   } catch {
-    ready("Could not get a code. Check the server connection and try again.", start, "Get a new code");
+    ready("Pair this browser", "Could not get a code. Check the server connection and try again.", start, "Get a new code");
   }
 }
 async function poll(attempt) {
@@ -102,25 +116,24 @@ async function poll(attempt) {
     code.textContent = "";
     if (response.ok || response.status === 409) { await initialize(); return; }
     if (response.status !== 410) {
-      ready("Could not finish pairing. Get a new code and approve it in :UbipiHosts.", start, "Get a new code");
+      ready("Pair this browser", "Could not finish pairing. Get a new code and approve it in :UbipiHosts.", start, "Get a new code");
       return;
     }
     break;
   }
   instructions.hidden = true;
   code.textContent = "";
-  ready("This pairing code is no longer active. Get a new code to try again.", start, "Get a new code");
+  ready("Pair this browser", "This pairing code is no longer active. Get a new code to try again.", start, "Get a new code");
 }
 
 // A restored page may contain an open transcript in memory. Recheck before showing it.
 function resume() {
   if (!unlocked || reloading || document.hidden || !page.hasAttribute("data-browser-locked")) return;
-  status.textContent = "Checking browser access...";
-  button.hidden = true;
+  connecting();
   void checkBrowserAccess()?.then(ok => {
     if (reloading || document.hidden) return;
     if (ok) unlock();
-    else ready("Reconnect to this server to open ubipi.", resume, "Try again");
+    else ready("Can't reconnect to ubipi", "Make sure the server is running, then try again.", resume, "Try again");
   });
 }
 window.addEventListener("pagehide", lock);

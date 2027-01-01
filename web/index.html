@@ -16,7 +16,7 @@
 </head>
 <body>
   <section id="browser-pairing" aria-labelledby="pair-title">
-    <div class="pair-heading"><img src="./logo.svg" alt="" width="40" height="40"><h1 id="pair-title">Pair with ubipi</h1></div>
+    <div class="pair-heading"><img src="./logo.svg" alt="" width="40" height="40"><h1 id="pair-title">ubipi</h1></div>
     <div id="pair-instructions" hidden>
       <p>In Neovim on any host in this network, open <kbd>:UbipiHosts</kbd> and choose <strong>+ Pair browser</strong>. Enter these four digits and confirm access.</p>
       <output id="pair-code" aria-label="Pairing code"></output>
@@ -25,7 +25,7 @@
       <button id="pair-copy" class="button" type="button">Copy command</button>
       <span id="pair-copy-status" class="muted" role="status"></span>
     </div>
-    <p id="pair-status" class="muted" role="status">Checking browser access...</p>
+    <p id="pair-status" class="muted" role="status"></p>
     <button id="pair-start" class="button primary" type="button" hidden>Get pairing code</button>
   </section>
   <div id="notice" class="notice" role="alert" hidden></div>
