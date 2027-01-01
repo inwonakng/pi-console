@@ -197,9 +197,9 @@ export class ProjectStore {
         if (digest(content) !== expected) throw new Error("A memory changed while it was read");
         contents.push({ name, content });
       }
-      // Only the hub uses this policy. A member with an older version refuses unknown settings, so the default is left out.
-      const { delivery, ...shared } = definition;
-      return { projectId: id, contentRevision, content: { definition: { ...shared, ...(delivery === "ask" ? {} : { delivery }) }, instructions, memories: contents } };
+      // A member with an older version refuses unknown settings, so these are left out at their defaults.
+      const { review, delivery, ...shared } = definition;
+      return { projectId: id, contentRevision, content: { definition: { ...shared, ...(review === "auto" ? {} : { review }), ...(delivery === "ask" ? {} : { delivery }) }, instructions, memories: contents } };
     });
   }
 
@@ -426,9 +426,9 @@ export class ProjectStore {
     if (remote !== null && !repos.includes(remote)) throw unavailable("The repository is not part of this project");
   }
 
-  async directory(id: string, remote: string | null, task?: string, check = false): Promise<string> {
+  async directory(id: string, remote: string | null, task?: string, check = false, name?: string): Promise<string> {
     await this.requireRepo(id, remote);
-    return remote === null ? this.home(id) : this.repositories.checkout(id, remote, task, check);
+    return remote === null ? this.home(id) : this.repositories.checkout(id, remote, task, check, name);
   }
 
   memoryDirectory(id: string): string { return join(this.root, id, "memory"); }
@@ -458,7 +458,7 @@ export class ProjectStore {
     await this.requireFreeName(name);
     const id = randomUUID();
     const colors = this.summaries().flatMap((project) => "color" in project ? [project.color] : []);
-    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", delivery: "ask", tools: [], repos: [], ...settings });
+    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", review: "auto", delivery: "ask", tools: [], repos: [], ...settings });
     // Publish a complete directory in one rename.
     const temporary = join(this.root, `.create-${randomUUID()}`);
     try {

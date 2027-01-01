@@ -5,7 +5,7 @@ import { object } from "./pi-records.js";
 import { validNative, type NativeOperation } from "./thread-operations.js";
 import { validBundled, type BranchCheckout, type BundledOperation } from "./thread-bundled.js";
 
-export const STARTUP_OPERATIONS = ["access.set", "integration.set", "notifications.set", "model.set", "thinking.set"] as const;
+export const STARTUP_OPERATIONS = ["access.set", "integration.set", "notifications.set", "model.set", "thinking.set", "review.set"] as const;
 export type StartupSetting = Extract<NativeOperation | BundledOperation, { operation: typeof STARTUP_OPERATIONS[number] }>;
 export type StartupSettings = { [K in StartupSetting["operation"]]?: Extract<StartupSetting, { operation: K }>["payload"] }
   & { "notifications.set"?: { enabled: boolean } };

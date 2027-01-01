@@ -599,7 +599,7 @@ local function list_entries(attachments)
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
 					subagent_runs = members,
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
-					access_mode = live.accessMode, integration_mode = live.integrationMode,
+					access_mode = live.accessMode, integration_mode = live.integrationMode, review_mode = live.reviewMode,
 					model = chosen.model, thinking_level = chosen.thinking_level,
 					notification_status = M.notification_status(identity, row.id),
 					service_epoch = host.hello and host.hello.serviceEpoch,
@@ -1197,12 +1197,18 @@ function M.manage(entry, action, argument)
 	if not host or not host.connected then return nil, "Host disconnected; mutations disabled" end
 	if not vim.tbl_contains(host.hello.capabilities or {}, "thread.manage") then return nil, "Server does not support thread management" end
 	local preset = action == "set_mode_preset" and argument
-	if preset then action, argument = "set_access_mode", preset.access end
+	if preset then
+		-- The owner accepts only one mode change at a time.
+		action, argument = "set_" .. (preset.step or "access") .. "_mode", preset[preset.step or "access"]
+	end
 	local operations = { cycle_access_mode = "access.cycle", set_access_mode = "access.set",
 		cycle_integration_mode = "integration.cycle", set_integration_mode = "integration.set",
+		cycle_review_mode = "review.cycle", set_review_mode = "review.set",
 		kill = "thread.kill", interrupt = "turn.abort" }
 	local operation = operations[action]
 	if not operation then return nil, "Unsupported management action" end
+	local function reviews() return vim.tbl_contains(host.hello.capabilities or {}, "review.set") end
+	if operation:match("^review%.") and not reviews() then return nil, "Update ubipi on this host to set its review mode" end
 	local frontend = require("ubipi.service-frontend")
 	local connection = host.connection
 	local function send()
@@ -1212,7 +1218,8 @@ function M.manage(entry, action, argument)
 		local payload
 		if action == "cycle_access_mode" then payload = { modes = frontend.config.access_modes }
 		elseif action == "cycle_integration_mode" then payload = { modes = frontend.config.integration_modes }
-		elseif action == "set_access_mode" or action == "set_integration_mode" then payload = { mode = argument }
+		elseif action == "cycle_review_mode" then payload = { modes = frontend.config.review_modes }
+		elseif action == "set_access_mode" or action == "set_integration_mode" or action == "set_review_mode" then payload = { mode = argument }
 		elseif action == "interrupt" then payload = {}
 		else payload = { confirmed = true } end
 		local envelope = { version = 1, id = uid(), threadId = entry.thread_id, serviceEpoch = entry.service_epoch,
@@ -1225,8 +1232,10 @@ function M.manage(entry, action, argument)
 			if not stored then notify(failure) end
 			local function finish(outcome)
 				if preset and outcome.status == "completed" then
-					if outcome.result.mode ~= preset.access then notify("Access mode unavailable; integration unchanged."); return end
-					local sent, problem = M.manage(entry, "set_integration_mode", preset.integration)
+					if not preset.step and outcome.result.mode ~= preset.access then notify("Access mode unavailable; integration and review unchanged."); return end
+					local step = not preset.step and "integration" or preset.step == "integration" and reviews() and "review" or nil
+					if not step then notify("Thread mode preset: completed"); return end
+					local sent, problem = M.manage(entry, "set_mode_preset", vim.tbl_extend("force", preset, { step = step }))
 					if not sent then notify(problem) end
 				elseif outcome.error and outcome.error.code == "delivery_uncertain" then
 					local message = entry.title .. ": " .. outcome.error.message

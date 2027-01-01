@@ -158,24 +158,40 @@ local function mode_statusline_label(mode)
 	return tostring(mode or "--")
 end
 
+local WORKSPACE_WIDTH = 32
+
+local function shorten(text, width)
+	if vim.fn.strdisplaywidth(text) <= width then return text end
+	return truncate_plain_to_width(text, width - 1):gsub("[-_/.]+$", "") .. "…"
+end
+
+local function managed_branch_label(branch)
+	local name = branch:gsub("^task/", "")
+	-- Older checkouts are named only by their thread's UUID.
+	if name:match("^%x+%-%x+%-%x+%-%x+%-%x+$") and #name == 36 then return name:sub(-8) end
+	return (name:gsub("%-%x%x%x%x%x%x%x%x$", ""))
+end
+
 local function workspace_statusline_label(state)
 	local workspace = state.workspace or {}
 	if workspace.localCheckout ~= false then
 		return "local"
 	end
 
+	local managed = type(workspace.managedBranch) == "string" and managed_branch_label(workspace.managedBranch) or nil
 	local id = type(workspace.id) == "string" and workspace.id or ""
 	local hash = id:match("([%x]+)$")
 	if hash then
-		if type(workspace.externalProject) == "string" then
-			return workspace.externalProject .. ":" .. hash
-		end
-		return hash
+		local owner = managed or type(workspace.externalProject) == "string" and workspace.externalProject
+		return owner and (shorten(owner, WORKSPACE_WIDTH - #hash - 1) .. ":" .. hash) or hash
 	end
+	if managed then return shorten(managed, WORKSPACE_WIDTH) end
 
 	local name = type(workspace.name) == "string" and workspace.name ~= "" and workspace.name or "workspace"
 	local branch = type(workspace.branch) == "string" and workspace.branch ~= "" and workspace.branch or nil
-	return branch and (name .. "@" .. branch) or name
+	-- Worktree directories are often named after their branch.
+	if branch and (branch == name or vim.endswith(branch, "/" .. name) or branch:gsub("/", "-") == name) then return shorten(branch, WORKSPACE_WIDTH) end
+	return shorten(branch and (name .. "@" .. branch) or name, WORKSPACE_WIDTH)
 end
 
 local function workspace_statusline_highlight(state)
@@ -306,6 +322,28 @@ local function integration_statusline_highlight(mode)
 	return "%#" .. integration_highlight_group(mode) .. "#"
 end
 
+local function review_statusline_label(mode)
+	if mode == "off" then
+		return "󰈞-"
+	elseif mode == "auto" then
+		return "󰈞 "
+	elseif mode == "required" then
+		return "󰈞!"
+	end
+	return ""
+end
+
+local function review_highlight_group(mode)
+	if mode == "off" then
+		return "UbipiReviewModeOff"
+	elseif mode == "auto" then
+		return "UbipiReviewModeAuto"
+	elseif mode == "required" then
+		return "UbipiReviewModeRequired"
+	end
+	return "UbipiModeUnknown"
+end
+
 local function notification_statusline_label(status)
 	if status == "notify on" then
 		return "󰂞 "
@@ -346,6 +384,10 @@ function M.status_indicators(state)
 			highlight = integration_highlight_group(integration_mode),
 		},
 		{
+			text = icon_only(review_statusline_label(state.review_mode)),
+			highlight = review_highlight_group(state.review_mode),
+		},
+		{
 			text = notification_status and icon_only(notification_statusline_label(notification_status)) or "",
 			highlight = notification_highlight_group(notification_status),
 		},
@@ -363,6 +405,8 @@ function M.render(ctx)
 	local integration_mode = state.integration_mode
 	local integration_label = integration_statusline_label(integration_mode)
 	local integration_segment_label = status_delimiter .. integration_label
+	local review_label = review_statusline_label(state.review_mode)
+	local review_segment_label = review_label ~= "" and (status_delimiter .. review_label) or ""
 	local notification_label = state.notification_status and notification_statusline_label(state.notification_status) or ""
 	local notification_segment_label = notification_label ~= "" and (status_delimiter .. notification_label) or ""
 	local workspace_text = workspace_statusline_label(state)
@@ -374,11 +418,12 @@ function M.render(ctx)
 	local width = vim.api.nvim_win_get_width(state.status_win)
 	local mode_width = vim.fn.strdisplaywidth(mode_label)
 	local integration_width = vim.fn.strdisplaywidth(integration_segment_label)
+	local review_width = vim.fn.strdisplaywidth(review_segment_label)
 	local notification_width = vim.fn.strdisplaywidth(notification_segment_label)
 	local workspace_width = vim.fn.strdisplaywidth(workspace_label)
 	local model_width = vim.fn.strdisplaywidth(model_label)
 	local thinking_width = vim.fn.strdisplaywidth(thinking_label)
-	local left_width = mode_width + integration_width + notification_width + workspace_width + model_width + thinking_width
+	local left_width = mode_width + integration_width + review_width + notification_width + workspace_width + model_width + thinking_width
 	local available_right_width = width - left_width - 3
 	local stats_plain = " " .. stats_text .. " "
 	local right_label = ""
@@ -408,7 +453,7 @@ function M.render(ctx)
 
 	if width <= left_width then
 		return left_label
-			.. statusline_text(truncate_plain_to_width(integration_segment_label .. notification_segment_label .. workspace_label .. model_label .. thinking_label, width - mode_width), "UbipiUsageStats")
+			.. statusline_text(truncate_plain_to_width(integration_segment_label .. review_segment_label .. notification_segment_label .. workspace_label .. model_label .. thinking_label, width - mode_width), "UbipiUsageStats")
 			.. "%*"
 	end
 
@@ -417,6 +462,13 @@ function M.render(ctx)
 		.. integration_statusline_highlight(integration_mode)
 		.. statusline_escape(integration_label)
 		.. "%#UbipiUsageStats#"
+	if review_label ~= "" then
+		left_label = left_label
+			.. "%#UbipiStatusSeparator#" .. status_delimiter
+			.. "%#" .. review_highlight_group(state.review_mode) .. "#"
+			.. statusline_escape(review_label)
+			.. "%#UbipiUsageStats#"
+	end
 	if notification_label ~= "" then
 		left_label = left_label
 			.. "%#UbipiStatusSeparator#" .. status_delimiter

@@ -90,7 +90,7 @@
           </button>
           <div class="thread-heading">
             <div class="thread-title-row"><h2 data-id="thread-title"></h2><button data-id="thread-project" class="thread-project-label" type="button"></button></div>
-            <div data-id="thread-meta" class="thread-meta"><span data-id="thread-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Thread controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
+            <div data-id="thread-meta" class="thread-meta"><span data-id="thread-status" class="status" role="status"></span><button data-id="quick-badge" class="quick-badge" type="button" title="Thread controls" aria-expanded="false" hidden><span data-setting="access"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="integration"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="review"></span><span class="quick-sep" aria-hidden="true">·</span><span data-setting="model" class="quick-model"></span><span data-setting="thinking"></span></button></div>
           </div>
           <dialog data-id="quick-panel" class="quick-panel" aria-label="Thread controls" autofocus>
             <div data-id="quick-fields"></div>
@@ -339,6 +339,8 @@
           <div id="project-colors" class="project-colors" role="group" aria-label="Project color"></div>
           <label for="project-merge">Integration for coordinator threads</label>
           <select id="project-merge"><option value="ask">Ask before integrating</option><option value="allowed">Integrate automatically</option><option value="allowed-push">Integrate and push</option></select>
+          <label for="project-review">Independent review in coordinator threads</label>
+          <select id="project-review"><option value="off">Only on request</option><option value="auto">When a change warrants it</option><option value="required">Every change</option></select>
           <label for="project-delivery">Landing on the default branch</label>
           <select id="project-delivery"><option value="manual">Publish only</option><option value="ask">Ask with the diff and check results</option><option value="auto">Land when its check passes</option></select>
           <label for="project-tools">Tools</label>

@@ -1,5 +1,6 @@
 import { INSTRUCTIONS_BYTES, projectDefinition, validDisplayName, validInstructions, validMemoryName, validProjectId, type ProjectDefinition } from "./project-definition.js";
 import type { ThreadSettings } from "../../pi/extensions/shared/team.mjs";
+import { isThreadBranchRef as validThreadBranch } from "../../pi/extensions/shared/thread-branch-name.mjs";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import { validNative } from "./thread-operations.js";
@@ -52,16 +53,13 @@ export type CheckRequest = { id: string; projectId: string; threadId: string; ti
 export type MirrorMemory = { name: string; content: string };
 /** Without content it only asks whether the copy is current. */
 export type ProjectMirror = { projectId: string; contentRevision: string;
-  content?: { definition: Omit<ProjectDefinition, "delivery"> & Partial<Pick<ProjectDefinition, "delivery">>; instructions: string; memories: MirrorMemory[] } };
+  content?: { definition: Omit<ProjectDefinition, "review" | "delivery"> & Partial<Pick<ProjectDefinition, "review" | "delivery">>; instructions: string; memories: MirrorMemory[] } };
 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const text = (value: unknown, limit: number): value is string => typeof value === "string" && !!value.trim()
   && Buffer.byteLength(value) <= limit && !value.includes("\0");
 const validOutcome = (value: unknown): value is ProjectThreadReport["outcome"] => ["completed", "error", "aborted"].includes(String(value));
-/** The form of `threadBranchRef`. A branch keeps its name when its thread moves, so it can name another project; the host that
- * uses it checks that the remote belongs to this one. */
-export const validThreadBranch = (ref: unknown): ref is string => typeof ref === "string" && ref.length <= 256
-  && /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref);
+export { validThreadBranch };
 const branchCommit = (ref: unknown, commit: unknown): boolean => validThreadBranch(ref)
   && typeof commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit);
 function fail(message: string): never { throw new CommandError("invalid_command", message); }

@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
+import { remoteRepository as repository } from "./github.mjs";
+import { hasBranchTrailer, isLegacyThreadBranch, isNamedThreadBranch, isThreadBranchRef, threadBranchName } from "./thread-branch-name.mjs";
 import { backgroundGit, git, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
 /** Pushes ignore replacement refs, so nothing here may see history through them. */
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
 
 /** The calling thread, and the current name and remotes of its project. */
-export type ProjectThread = { threadId: string; name: string; projectName: string; repos: string[] };
+export type ProjectThread = { threadId: string; name: string; projectName?: string; repos?: string[]; managed?: boolean };
 
 type Published = { commit: string; tree: string };
 /** A thread's branch in one repository, kept on the record of the workspace that published last. */
@@ -18,6 +19,7 @@ export type ThreadBranch = {
   at: string;
   /** The last push known to have arrived. */
   published?: Published;
+  pr?: { number: number; url: string; target: string; base: string; sourceTree: string; mergeCommit?: string };
   /** Saved before each push. More than one if earlier outcomes stayed unknown: a slow push can still arrive later. */
   attempts?: Published[];
   updatedAt: string;
@@ -32,33 +34,20 @@ export type ThreadBranch = {
 };
 export type UnpushedCommit = { oid: string; subject: string };
 
-/** Names can contain anything, so only ASCII letters and digits are kept. */
-const slug = (name: string): string => name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
-
-/** `refs/heads/ubipi/<project-name>/<thread-name>-<short-id>`, for a first push. Both names can change afterwards, the ref does not. */
-export function threadBranchRef({ projectName, name, threadId }: Pick<ProjectThread, "projectName" | "name" | "threadId">): string {
-  // The end of an ID is random in every UUID version; the start can be a timestamp.
-  const ref = `refs/heads/ubipi/${slug(projectName) || "project"}/${slug(name) || "thread"}-${threadId.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(-8)}`;
-  if (spawnSync("git", ["check-ref-format", ref]).status !== 0) throw new Error(`Not a valid branch name: ${ref}`);
-  return ref;
-}
-
-/** Whether a ref has the form that threadBranchRef gives it. Nothing else is ever deleted or checked out. The project in it can
- * be an earlier one of its thread, or have another name by now. */
-export function isThreadBranchRef(ref: string): boolean {
-  return /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a-z0-9]{8}$/.test(ref);
-}
-
-/** Host and path of a remote, however it is written, so that SSH and HTTPS forms of one repository match. Only a URL with a
- * scheme has a port or a query. A password can contain "@", so everything up to the last one before the path is left out. */
-function repository(url: string): { host: string; path: string } | undefined {
-  const [, host, path] = (url.includes("://") ? /^[a-z+]+:\/\/(?:[^/]*@)?([^/:@]+)(?::\d+)?\/+([^?#]+)/i : /^(?:[^/]*@)?([^/:@]+):\/*(.+)$/).exec(url) ?? [];
-  return host && path ? { host: host.toLowerCase(), path: path.replace(/\/+$/, "").replace(/\.git$/, "") } : undefined;
+/** `refs/heads/<thread-name>-<short-id>`, for a first push. The thread can be renamed afterwards, the ref does not change. */
+export function threadBranchRef({ name, threadId }: Pick<ProjectThread, "name" | "threadId">): string {
+  return `refs/heads/${threadBranchName(name, threadId)}`;
 }
 
 /** The Git remote of one of the project's repositories, and that repository as the project lists it. A branch goes nowhere
  * else, so the remote of an existing branch is checked again. */
 export function threadRemote(root: string, repos: ProjectThread["repos"], current?: string): { remote: string; repo: string; at: string } {
+  if (!repos) {
+    const remote = current ?? upstream(root)?.remote ?? "origin";
+    const at = repositoryAt(remoteUrl(root, remote));
+    if (!at) throw new Error("A GitHub upstream or origin remote is required.");
+    return { remote, at, repo: `https://${at}` };
+  }
   const accepted = new Map<string, { remote: string; repo: string; at: string }>();
   for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
     const at = repositoryAt(remoteUrl(root, remote));
@@ -88,11 +77,13 @@ export function sameRepository(left: string, right: string): boolean {
   return !!at && at === repositoryAt(right);
 }
 
-/** Whether a commit is on a remote and still in effect, from what the last push or fetch left here. A thread branch does not
- * count as the remote, because it can start from a commit that was never pushed anywhere else. */
-export function commitMerged(root: string, oid: string): boolean {
-  const refs = text(root, ["for-each-ref", `--contains=${oid}`, "--format=%(refname)", "refs/remotes/"]).split("\n")
-    .filter((ref) => ref && !ref.includes("/ubipi/"));
+/** Whether a commit landed on a remote and is still in effect, from what the last push or fetch left here. Only the remote's default
+ * branch and the upstream of `branch`, where the work was integrated, count: a thread's own tracking ref always contains its work. */
+export function commitMerged(root: string, oid: string, remote: string | undefined, branch: string | undefined, threadRefs: ReadonlySet<string>): boolean {
+  const target = branch ? upstream(root, branch) : undefined;
+  const landing = [...(remote ? [text(root, ["for-each-ref", "--format=%(symref)", `refs/remotes/${remote}/HEAD`])] : []),
+    ...(target && !isLegacyThreadBranch(target.ref) && !threadRefs.has(target.ref) ? [target.tracking] : [])].filter(Boolean);
+  const refs = landing.length ? text(root, ["for-each-ref", `--contains=${oid}`, "--format=%(refname)", ...landing]).split("\n").filter((ref) => landing.includes(ref)) : [];
   // A revert can name an abbreviated commit, so its message is compared here.
   const reverted = (commit: string): boolean => text(root, ["log", "--no-show-signature", "--format=%H%n%B%x00", "--extended-regexp",
     `--grep=^(Ubipi-Reverts: |This reverts commit )${commit.slice(0, 7)}`, "HEAD", ...refs, `^${commit}`, "--"]).split("\0").some((entry) => {
@@ -130,15 +121,16 @@ export function plainMerge(root: string): { args: string[]; env: NodeJS.ProcessE
   return { args, env };
 }
 
-/** What the remote's branches point to now. */
-export async function remoteHeads(root: string, remote: string, signal?: AbortSignal, run = remoteGit): Promise<Map<string, string>> {
+/** What the remote's branches point to now, and the full ref of its default branch if the remote says. */
+export async function remoteHeads(root: string, remote: string, signal?: AbortSignal, run = remoteGit): Promise<{ heads: Map<string, string>; target?: string }> {
   const url = text(root, ["remote", "get-url", "--", remote]);
   if (!url || text(root, ["remote", "get-url", "--push", "--all", "--", remote]) !== url
     || text(root, ["config", "--bool", "--default", "false", "--get", `remote.${remote}.mirror`]) !== "false") {
     throw new Error(`Thread branches need a single, non-mirrored URL for ${remote}.`);
   }
-  const lines = (await run(root, ["ls-remote", "--heads", "--", remote], signal)).split("\n").filter(Boolean);
-  return new Map(lines.map((line) => line.split("\t").reverse() as [string, string]));
+  const lines = (await run(root, ["ls-remote", "--symref", "--", remote, "HEAD", "refs/heads/*"], signal)).split("\n").map((line) => line.split("\t"));
+  const target = lines.find(([value, ref]) => ref === "HEAD" && value!.startsWith("ref: "))?.[0]!.slice("ref: ".length);
+  return { heads: new Map(lines.flatMap(([oid, ref]) => ref?.startsWith("refs/heads/") ? [[ref, oid!] as const] : [])), ...(target ? { target } : {}) };
 }
 
 /** Commits up to `base` that no branch of the remote contains, newest first. */
@@ -172,11 +164,19 @@ export function threadCommitHasMessage(root: string, commit: string, message: st
   return text(root, ["show", "--no-patch", "--no-show-signature", "--encoding=none", "--format=%B", commit]) === message.trimEnd();
 }
 
-/** Commit the thread's work with the user's Git identity, on the published commit and on `base` where that is newer.
- * An earlier attempt with the same content and message is used again. */
-export function commitThreadBranch(root: string, { published, attempts = [] }: ThreadBranch, base: string, tree: string, message: string): Published {
+/** Whether ubipi made this commit for this branch. */
+export function madeForBranch(root: string, commit: string, ref: string): boolean {
+  return hasBranchTrailer(text(root, ["show", "--no-patch", "--no-show-signature", "--format=%(trailers:only,unfold)", commit]), ref);
+}
+
+/** The parents of a commit that is made beside the user's branch: the published commit, and `base` where that is newer. */
+export function separateParents(root: string, published: Published | undefined, base: string): string[] {
   const contained = published && !text(root, ["rev-list", "--max-count=1", base, `^${published.commit}`]);
-  const parents = [...(published ? [published.commit] : []), ...(contained ? [] : [base])];
+  return [...(published ? [published.commit] : []), ...(contained ? [] : [base])];
+}
+
+/** Commit the thread's work with the user's Git identity. An earlier attempt with the same content and message is used again. */
+export function commitThreadBranch(root: string, { attempts = [] }: ThreadBranch, parents: string[], tree: string, message: string): Published {
   const repeated = attempts.find((attempt) => attempt.tree === tree
     && text(root, ["rev-list", "--parents", "--max-count=1", attempt.commit]) === [attempt.commit, ...parents].join(" ")
     && threadCommitHasMessage(root, attempt.commit, message));
@@ -200,17 +200,22 @@ export type BranchDeletion = NonNullable<ThreadBranch["closed"]> | "elsewhere" |
 /** Delete a branch in the background if it is still where the thread left it. */
 export async function deleteThreadBranch(root: string, branch: ThreadBranch): Promise<BranchDeletion> {
   const { remote, ref, at, published, attempts = [], updatedAt } = branch;
-  // The record is only a file, and its commit would satisfy the lease of any branch.
+  // The record is only a file, and its commit would satisfy the lease of any branch. Other branches can have this form too.
   if (!isThreadBranchRef(ref)) throw new Error(`Not a thread branch: ${ref}`);
   const url = remoteUrl(root, remote);
   if (!url) return "no-remote";
   if (repositoryAt(url) !== at) return "elsewhere";
-  const live = (await remoteHeads(root, remote, undefined, backgroundGit)).get(ref);
+  const { heads, target } = await remoteHeads(root, remote, undefined, backgroundGit), live = heads.get(ref);
   if (live === undefined) {
     if (attempts.length && Date.now() - Date.parse(updatedAt) < 10 * 60_000) throw new Error("An unanswered push can still arrive.");
     return "deleted";
   }
   if (![published, ...attempts].some((push) => push?.commit === live)) return "moved";
+  if (!target || ref === target) throw new Error(`Not deleting ${ref}: it is, or could be, the default branch.`);
+  if (branch.pr?.mergeCommit && (target !== branch.pr.target || text(root, ["merge-base", live, heads.get(target)!]) !== live)) {
+    throw new Error("The default branch no longer confirms this PR. Keeping the branch.");
+  }
+  if (isNamedThreadBranch(ref) && !madeForBranch(root, live, ref)) throw new Error(`Not deleting ${ref}: its commit was not made for this branch.`);
   // No code is sent, so the user's pre-push hook has nothing to check.
   await backgroundGit(root, ["push", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${ref}:${live}`, "--", remote, `:${ref}`]);
   return "deleted";

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { HostOrganization, HostReceipt } from "./host-commands.js";
-import { lstat, open, realpath, rm, statfs, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, open, readFile, realpath, rm, statfs, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -16,7 +16,7 @@ import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThr
 import { Schedules, type ScheduleRow } from "./schedules.js";
 export type { CatalogThread } from "./catalog-storage.js";
 
-export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "managed" | "check" | "previousSession" | "continuedBy">;
+export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "managed" | "check" | "reviewMode" | "previousSession" | "continuedBy">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -121,8 +121,8 @@ export class ThreadCatalog {
   list(): CatalogThread[] { return this.listThreads(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, managed, check, previousSession, continuedBy }) =>
-      ({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check,
+    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, managed, check, reviewMode, previousSession, continuedBy }) =>
+      ({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check, reviewMode,
         managed: managed ?? origin === "coordinator", previousSession, continuedBy }));
   }
 
@@ -376,6 +376,11 @@ export class ThreadCatalog {
       const path = join(this.root, "sessions", `${id}.jsonl`);
       // A thread start is retried with its ID, and an interrupted attempt can leave its header behind.
       if (fields?.origin === "coordinator") await rm(path, { force: true });
+      // So is the first thread of a user's checkout. Only a header is replaced, never a history.
+      else if (fields?.origin === "user" && fields.id) {
+        const left = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+        if (left !== undefined && /^[^\n]*\n?$/.test(left)) await rm(path);
+      }
       const file = await open(path, "wx", 0o600);
       try {
         await file.writeFile(JSON.stringify({ type: "session", version: 3, id, timestamp: thread.createdAt, cwd: directory }) + "\n");
@@ -386,7 +391,7 @@ export class ThreadCatalog {
         await file.sync();
       } finally { await file.close(); }
       await syncDirectory(join(this.root, "sessions"));
-      // Failed registration can leave an unregistered empty file; never adopt/delete it.
+      // Failed registration can leave an unregistered empty file; only a retry with the same ID replaces it.
       return this.transaction(() => {
         admission?.();
         insertThread(this.db, thread);
@@ -494,6 +499,17 @@ export class ThreadCatalog {
       if (thread.parentThreadId || thread.name === name || thread.deleted) return;
       this.transaction(() => {
         thread.name = name;
+        this.updateThread(thread);
+      });
+    });
+  }
+
+  async updateReviewMode(id: string, mode: NonNullable<CatalogThread["reviewMode"]>): Promise<void> {
+    await this.serial(() => {
+      const thread = this.getMetadata(id);
+      if (thread.deleted || thread.reviewMode === mode) return;
+      this.transaction(() => {
+        thread.reviewMode = mode;
         this.updateThread(thread);
       });
     });
@@ -614,7 +630,7 @@ export class ThreadCatalog {
         // Configuration, startup dialogs and process lifecycle actions are not thread work.
         // Once any work is accepted, even removed/failed queue items must never
         // make a thread eligible for automatic deletion again.
-        if (!copy.receipt.operation.startsWith("control.") && !["access.set", "integration.set", "notifications.set",
+        if (!copy.receipt.operation.startsWith("control.") && !["access.set", "integration.set", "review.set", "notifications.set",
           "model.set", "thinking.set", "interaction.respond", "interaction.cancel", "thread.kill", "thread.restart", "turn.abort"].includes(copy.receipt.operation)) {
           const thread = this.get(copy.receipt.threadId);
           if (thread.provisional) { delete thread.provisional; this.updateThread(thread); }
@@ -712,6 +728,7 @@ export class ThreadCatalog {
         successor.previousSession = source.id;
         successor.previousBytes = statSync(join(this.root, "sessions", source.id + ".jsonl"), { throwIfNoEntry: false })?.size;
         successor.threadBoard = source.threadBoard;
+        successor.reviewMode = source.reviewMode;
         successor.pinned = source.pinned;
         if (source.projectId && source.projectId === successor.projectId) {
           successor.origin = source.origin;

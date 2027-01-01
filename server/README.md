@@ -843,25 +843,35 @@ eligibility check again. The extension enforces publish permissions and pushes f
   Finished publication requires a non-WIP title and an explanatory body in `commitMessage`. Manual `checkpoint=true` and
   automatic check snapshots use WIP messages for new snapshots. A finished publication can append a commit with the same
   tree as a checkpoint to record its message without rewriting history.
+- **Private checkouts:** `ProjectRepositories` names the directory and its local branch `<thread-name>-<short-id>`. `<directory>.json` beside it holds
+  `{id,user}`: the full thread ID, and whether `project.checkout` made it for a thread that does not exist yet. The first `host.create` there
+  takes that ID. Checkouts named by a UUID, on `task/<id>`, stay as they are and publish like a user's checkout.
+  A publish merges onto the local `HEAD`, fast-forwards the checkout to the new commit and pushes it. It refuses while another branch is checked out there.
+  Overlapping uncommitted files there make it refuse. `publications` in the workspace record keeps the commit and the workspace state
+  it contains; the newest one on the branch replaces the baseline in later merges. It is saved before the branch moves, so an interrupted publish
+  is finished by the next publish or integration. That needs every affected file to match the old or the new commit; otherwise both fail and name the files. A failed push sends the same commit again. `baselineCommit` never changes.
 - **Unpushed commits** below that commit are compared with the remote's current branches and need the user's confirmation, which covers
-  only the commits shown.
+  only the commits shown. In a private checkout, the publications and integrations in its workspace records need none. An amended or cherry-picked one has another ID, so it does.
 - **Push:** with a lease on the last published commit. A branch that someone else moved is refused, and so is a
   second checkout of the same repository in one thread, such as a linked worktree; one deleted on the remote is created again.
 - **Record:** `threadBranch` in the workspace record holds `{remote,ref,repo,at,published?:{commit,tree},attempts?,updatedAt}`. `at` is
   the host and path of the Git remote at the last publish, never its URL, which can contain a password. A push is added to
   `attempts` first, so the next publish recognizes one whose reply was lost. A later workspace of the thread in the same checkout continues the
   branch of the newest record published where the Git remote still points. Records with another `at` are left as they are, so a publish
-  after a re-point starts a separate branch, with the recorded name. New names use the current names of the project and the
+  after a re-point starts a separate branch, with the recorded name. New names use the current name of the
   thread; later renames do not change a recorded one. It is refused from a workspace whose own branch is still open elsewhere, because a record
   holds one branch. `refs/ubipi/workspaces/<id>/thread-branch` keeps the commit.
 - **Deletion:** `deleteFinishedBranches` runs in the background after every integration and when a workspace is entered, for all
   branches published from that checkout. A branch goes, with a lease on the recorded commit, when every workspace that published to it
   is merged. That includes workspaces that a handoff moved to another thread, and records with another URL of the repository.
-  Merged means: its recorded integration commit is in a remote-tracking ref outside `ubipi/`, was not undone, and no later
-  commit reverts it (`Ubipi-Reverts:` or `This reverts commit` with at least 7 characters of the ID, unless that one is reverted too). Without a recorded commit the branch stays.
+  Merged means: its recorded integration commit, or without one its published commit, is in `refs/remotes/<remote>/HEAD` or, for an integration in
+  a user's checkout, in the upstream of that branch unless that is a thread branch. It was not undone, and no later
+  commit reverts it (`Ubipi-Reverts:` or `This reverts commit` with at least 7 characters of the ID, unless that one is reverted too). Without either commit the branch stays.
   Two known limits: reverting a merge commit that brought the work in (`git revert -m`) is not noticed. And only the local remote-tracking
   refs are looked at, so after re-pointing the Git remote and pointing it back without a fetch, a merge pushed to the other address can count.
-  Only refs of the exact form `refs/heads/ubipi/<project>/<thread-name>-<short-id>` are ever deleted, whatever the record says. The user's
+  Only refs of the form `refs/heads/<thread-name>-<short-id>`, or the older `refs/heads/ubipi/<project>/<thread-name>-<short-id>`, are ever deleted, and never
+  the remote's default branch. The first form also fits ordinary branches, so there the tip must be a recorded push whose message has the trailer
+  `Ubipi-Branch: <ref>`. The user's
   pre-push hook does not run. The network is used without the destination lock, and the Git processes end with the thread's process;
   returning to the checkout after an integration does not stop them. The record gets `merged`, and then `closed: "deleted"`, `closed: "moved"` if
   someone else changed the branch, or `deletionFailedAt`, which the next run tries again. Workspace cleanup keeps
@@ -872,7 +882,7 @@ eligibility check again. The extension enforces publish permissions and pushes f
 - **Discard:** the confirmation offers to delete a branch whose work is not merged. That sets `abandoned` on every workspace that published
   to it, so a failed deletion is also tried again. Pre-authorized and unattended discards keep the branch.
 - **Starting from a branch:** `createBranchWorkspace` creates a task workspace at exactly the tip of a
-  `refs/heads/ubipi/<project>/…` ref, for a remote that the project lists and an expected commit. It fetches only that ref and does not
+  thread branch, for a remote that the project lists and an expected commit. It fetches only that ref and does not
   change the user's checkout, index, branches or `FETCH_HEAD`. Ignored files, such as a local `AGENTS.md`, are not carried over. The record has
   `startedFrom: {repo,ref,commit}`. Because the files can come from another host, Git commands that ubipi runs in such a
   worktree, or in a child workspace of it, run no hooks, fsmonitor command or external diff, and integrating a child workspace into it
@@ -943,8 +953,7 @@ with a marker.
 
 `project_merge` sends `prepare`, `review`, `land`, `cancel` or `status`. `review` returns the diff, the check's report and an `approval` value, a
 hash of everything the user is shown; `land` needs that value unless the policy is `auto`. Deliveries are rows of `hub_deliveries` in
-`projects.sqlite`, one open per project and repository, and the last 500 landed ones per project. A row is `landing` from just before the push until the
-remote confirms or rejects it, and stays so while the outcome is unknown. See [Delivery](../docs/PROJECTS.md#delivery).
+`projects.sqlite`, one open per project and repository, and the last 500 landed ones per project. The row records the GitHub PR opened during review. It enters `landing` before the pinned merge request and remains recoverable until the merge is verified or the delivery is cancelled. See [Delivery](../docs/PROJECTS.md#delivery).
 
 ##### Hub link
 

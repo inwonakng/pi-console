@@ -23,6 +23,9 @@ export const configSchema = section("Local ubipi settings", {
 	"integration-mode": section("Workspace integration permissions", {
 		default: { enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Ask before integration, allow local integration, or also commit and push upstream." },
 	}),
+	"review-mode": section("Independent review of changes", {
+		default: { enum: ["off", "auto", "required"], default: "auto", description: "Review only on request, when a change warrants it, or for every change." },
+	}),
 	workspace: section("Task workspaces", {
 		"auto-pull": toggle("Fetch and fast-forward before creating a task workspace.", true),
 		"auto-commit": toggle("Commit each top-level integration. Allowed-push always commits.", false),

@@ -13,6 +13,7 @@ export type HostOptions = {
   defaults: {
     accessMode?: "readonly" | "ask" | "edit" | "auto" | "full";
     integrationMode?: "ask" | "allowed" | "allowed-push";
+    reviewMode?: "off" | "auto" | "required";
     notificationsEnabled?: boolean;
     model?: ModelIdentity;
     thinkingLevel?: ThinkingLevel;
@@ -59,9 +60,10 @@ export async function readHostOptions(resources: HostResources, environment: Nod
   }
   if (!object(value) || Object.keys(value).length !== 3 || !object(value.defaults)
     || !Array.isArray(value.commands) || value.commands.length > 10_000 || !value.commands.every(commandInfo)
-    || Object.keys(value.defaults).some(key => !["accessMode", "integrationMode", "notificationsEnabled", "model", "thinkingLevel", "contextWindow", "modelStatus"].includes(key))
+    || Object.keys(value.defaults).some(key => !["accessMode", "integrationMode", "reviewMode", "notificationsEnabled", "model", "thinkingLevel", "contextWindow", "modelStatus"].includes(key))
     || (value.defaults.accessMode !== undefined && (typeof value.defaults.accessMode !== "string" || !["readonly", "ask", "edit", "auto", "full"].includes(value.defaults.accessMode)))
     || (value.defaults.integrationMode !== undefined && (typeof value.defaults.integrationMode !== "string" || !["ask", "allowed", "allowed-push"].includes(value.defaults.integrationMode)))
+    || (value.defaults.reviewMode !== undefined && (typeof value.defaults.reviewMode !== "string" || !["off", "auto", "required"].includes(value.defaults.reviewMode)))
     || (value.defaults.notificationsEnabled !== undefined && typeof value.defaults.notificationsEnabled !== "boolean")
     || (value.defaults.model !== undefined && (!modelIdentity(value.defaults.model) || Object.keys(value.defaults.model).length !== 2))
     || (value.defaults.thinkingLevel !== undefined && (!value.defaults.model || !THINKING_LEVELS.includes(value.defaults.thinkingLevel as ThinkingLevel)))
@@ -85,6 +87,7 @@ export async function readHostOptions(resources: HostResources, environment: Nod
     defaults: {
       ...(defaults.accessMode !== undefined && { accessMode: defaults.accessMode }),
       ...(defaults.integrationMode !== undefined && { integrationMode: defaults.integrationMode }),
+      ...(defaults.reviewMode !== undefined && { reviewMode: defaults.reviewMode }),
       ...(defaults.notificationsEnabled !== undefined && { notificationsEnabled: defaults.notificationsEnabled }),
       ...(defaults.model && { model: { provider: defaults.model.provider, id: defaults.model.id } }),
       ...(defaults.thinkingLevel !== undefined && { thinkingLevel: defaults.thinkingLevel }),

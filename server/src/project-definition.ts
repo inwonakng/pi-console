@@ -8,6 +8,8 @@ export type ProjectSettings = {
   name: string;
   color: string;
   merge: "ask" | "allowed" | "allowed-push";
+  /** Independent review in threads that the coordinator starts. */
+  review: "off" | "auto" | "required";
   delivery: DeliveryPolicy;
   tools: string[];
   /** Git remote URLs. */
@@ -21,7 +23,7 @@ export type ProjectEdit =
   | { action: "archive"; projectId: string; expectedRevision: string; archived: boolean };
 
 export const INSTRUCTIONS_BYTES = 64 * 1024;
-const settingKeys = ["name", "color", "merge", "delivery", "tools", "repos"];
+const settingKeys = ["name", "color", "merge", "review", "delivery", "tools", "repos"];
 
 const slug = (value: unknown): value is string => typeof value === "string" && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 /** The service generates UUIDs. Projects made by older versions have a slug that the user chose. */
@@ -51,10 +53,11 @@ export function validRemote(value: unknown): value is string {
 }
 
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
-  const { name, color, merge, delivery, tools, repos } = value;
+  const { name, color, merge, review, delivery, tools, repos } = value;
   if (name !== undefined && !validDisplayName(name)) fail("name must be trimmed text of at most 128 bytes");
   if (color !== undefined && !validColor(color)) fail("color must be a quoted lowercase \"#rrggbb\"");
   if (merge !== undefined && merge !== "ask" && merge !== "allowed" && merge !== "allowed-push") fail("merge must be ask, allowed or allowed-push");
+  if (review !== undefined && review !== "off" && review !== "auto" && review !== "required") fail("review must be off, auto or required");
   if (delivery !== undefined && delivery !== "manual" && delivery !== "ask" && delivery !== "auto") fail("delivery must be manual, ask or auto");
   if (tools !== undefined && (!Array.isArray(tools) || tools.length > 64
     || !tools.every((tool) => typeof tool === "string" && tool.length <= 128 && /^[+-]?[\w*][\w.*-]*$/.test(tool)))) {
@@ -68,7 +71,7 @@ function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
   const invalid = (repos as unknown[] | undefined)?.findIndex((remote) => !validRemote(remote)) ?? -1;
   if (invalid >= 0) fail(`repos[${invalid}] must be an SSH, HTTP or git remote URL without credentials`);
   if (repos && new Set(repos as string[]).size !== (repos as string[]).length) fail("repos must not repeat a remote");
-  return Object.fromEntries(Object.entries({ name, color, merge, delivery, tools, repos }).filter(([, item]) => item !== undefined));
+  return Object.fromEntries(Object.entries({ name, color, merge, review, delivery, tools, repos }).filter(([, item]) => item !== undefined));
 }
 
 export function projectDefinition(value: unknown): ProjectDefinition {
@@ -77,7 +80,7 @@ export function projectDefinition(value: unknown): ProjectDefinition {
   if (value.version !== undefined && value.version !== 1) fail("unsupported legacy project version");
   if (value.name === undefined || value.color === undefined) fail("name and color are required");
   if (value.archived !== undefined && typeof value.archived !== "boolean") fail("archived must be true or false");
-  return { merge: "ask", delivery: "ask", tools: [], repos: [], ...settings(value) as Pick<ProjectSettings, "name" | "color">,
+  return { merge: "ask", review: "auto", delivery: "ask", tools: [], repos: [], ...settings(value) as Pick<ProjectSettings, "name" | "color">,
     ...(value.archived ? { archived: true } : {}) };
 }
 

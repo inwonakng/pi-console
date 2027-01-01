@@ -39,6 +39,8 @@ export type CatalogThread = {
   origin?: "user" | "coordinator";
   /** Absent on older records: use origin until the first change of management. */
   managed?: boolean;
+  /** Last mode announced by Pi, including for a stopped source thread. */
+  reviewMode?: "off" | "auto" | "required";
   threadBoard?: { revision: number; text: string; projectId?: string };
   previousSession?: string;
   previousBytes?: number;

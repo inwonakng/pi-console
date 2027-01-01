@@ -3,7 +3,7 @@ import type { PiDialogRequest } from "./pi-records.js";
 import type { HostSummaries, OwnedThread } from "./host-owner.js";
 import { HostLinks, type KnownHost, type Peer } from "./host-links.js";
 import { HubStore, type HubRequest, type HubPendingRequest, type HubReport, type WaitingStart } from "./hub-store.js";
-import { validProjectId } from "./project-definition.js";
+import { validProjectId, type ProjectDefinition } from "./project-definition.js";
 import { ProjectDelivery } from "./project-delivery.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
@@ -34,7 +34,7 @@ type Host = {
   /** False while another host may have become the hub. */
   confirmed: () => boolean;
 };
-type ProjectThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; managed?: boolean; origin?: "user" | "coordinator"; check?: true; archived?: true; pinned?: true; scheduled?: boolean; branches?: ThreadBranch[] };
+type ProjectThreadRow = { threadId: string; projectId: string; membershipId?: string; name?: string; status: string; managed?: boolean; origin?: "user" | "coordinator"; check?: true; archived?: true; pinned?: true; scheduled?: boolean; reviewMode?: ProjectDefinition["review"]; branches?: ThreadBranch[] };
 export type ProjectThread = {
   threadId: string; name: string; hostId: string; hostAlias: string;
   /** The thread's activity status, or `Waiting for host`, `Starting` or `Failed to start`. */
@@ -49,6 +49,8 @@ export type ProjectThread = {
   pinned?: true;
   /** Whether a schedule will wake it. Missing if its host does not say. */
   scheduled?: boolean;
+  /** The source thread's own review setting, as reported by its host. */
+  reviewMode?: ProjectDefinition["review"];
   /** What it published, as its host last recorded it. A commit that `project_merge` landed is `merged`. */
   branches?: ThreadBranch[];
   /** Its host is not connected; the status is the last one seen. */
@@ -270,8 +272,8 @@ export class ProjectHub {
   }
 
   /** For `project_merge`. Closing the hub waits for it. */
-  merge(projectId: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
-    const work = this.delivery.request(projectId, params, signal);
+  merge(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
+    const work = this.delivery.request(projectId, params, signal, coordinatorRequiresReview);
     const done = work.then(() => undefined, () => undefined).finally(() => { this.running.delete(done); });
     this.running.add(done);
     return work;
@@ -319,11 +321,11 @@ export class ProjectHub {
     return [...this.store.deliveries.mark(projectId, listed), ...pending(this.store.starting(), "Starting"), ...pending(this.store.starts(), "Waiting for host")];
   }
 
-  private listed(hosts: KnownHost[], hostId: string, { threadId, membershipId, name, status, origin, managed, check, archived, pinned, scheduled, branches }: ProjectThreadRow): ListedThread {
+  private listed(hosts: KnownHost[], hostId: string, { threadId, membershipId, name, status, origin, managed, check, archived, pinned, scheduled, reviewMode, branches }: ProjectThreadRow): ListedThread {
     const host = hosts.find((host) => host.hostId === hostId);
     // A host removed from Hosts keeps the name it had when the thread was started.
     return { threadId, membershipId: membershipId ?? threadId, name: name ?? "Unnamed thread", hostId, hostAlias: host?.alias ?? this.store.start(threadId)?.hostAlias ?? hostId, status,
-      managed: managed ?? origin === "coordinator", ...(origin ? { origin } : {}), ...(check ? { check } : {}), ...(archived ? { archived } : {}), ...(pinned ? { pinned } : {}), ...(scheduled === undefined ? {} : { scheduled }), ...(branches ? { branches } : {}), ...(host?.connected ? {} : { offline: true }) };
+      managed: managed ?? origin === "coordinator", ...(origin ? { origin } : {}), ...(check ? { check } : {}), ...(archived ? { archived } : {}), ...(pinned ? { pinned } : {}), ...(scheduled === undefined ? {} : { scheduled }), ...(reviewMode ? { reviewMode } : {}), ...(branches ? { branches } : {}), ...(host?.connected ? {} : { offline: true }) };
   }
 
   async read(projectId: string, threadId: string): Promise<ProjectThreadDetails> {
@@ -702,9 +704,11 @@ export class ProjectHub {
       if (!object(thread) || typeof thread.id !== "string" || !validProjectId(thread.projectId) || thread.role || thread.parentThreadId || thread.continuedBy) return [];
       const branches = threadBranches(thread.branches);
       const status = object(thread.live) && typeof thread.live.status === "string" ? thread.live.status : "Stopped";
+      const reviewMode = (object(thread.live) && thread.live.reviewMode) || thread.reviewMode;
       return [{ threadId: thread.id, projectId: thread.projectId, status: status.slice(0, 64), ...(typeof thread.name === "string" ? { name: thread.name.slice(0, 256) } : {}),
         ...(typeof thread.membershipId === "string" ? { membershipId: thread.membershipId } : {}),
-        managed: typeof thread.managed === "boolean" ? thread.managed : thread.origin === "coordinator", ...(thread.origin === "user" || thread.origin === "coordinator" ? { origin: thread.origin } : {}), ...(thread.check === true ? { check: true } : {}), ...(thread.archived === true ? { archived: true } : {}), ...(thread.pinned === true ? { pinned: true } : {}), ...(typeof thread.scheduled === "boolean" ? { scheduled: thread.scheduled } : {}), ...(branches.length ? { branches } : {}) }];
+        managed: typeof thread.managed === "boolean" ? thread.managed : thread.origin === "coordinator", ...(thread.origin === "user" || thread.origin === "coordinator" ? { origin: thread.origin } : {}), ...(thread.check === true ? { check: true } : {}), ...(thread.archived === true ? { archived: true } : {}), ...(thread.pinned === true ? { pinned: true } : {}), ...(typeof thread.scheduled === "boolean" ? { scheduled: thread.scheduled } : {}),
+        ...(reviewMode === "off" || reviewMode === "auto" || reviewMode === "required" ? { reviewMode } : {}), ...(branches.length ? { branches } : {}) }];
     }).slice(0, MAX_THREADS);
     const changed = JSON.stringify(rows) !== JSON.stringify(this.rows.get(hostId));
     this.rows.set(hostId, rows);

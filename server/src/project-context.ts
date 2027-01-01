@@ -52,10 +52,10 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
 
 /** What an eligible thread needs to name and place its branch. */
 export async function publishingThread(projects: ProjectStore, thread: Thread, liveName?: string): Promise<{
-  threadId: string; name: string; projectId: string; projectName: string; repos: Project["repos"];
+  threadId: string; name: string; projectId: string; projectName: string; repos: Project["repos"]; managed: boolean;
 }> {
   if (!canPublishBranch(thread)) throw new CommandError("thread_unavailable", "Only a project's threads can publish a branch");
   const { id, name, projectId } = thread;
   const { repos, name: projectName } = await projects.read(projectId);
-  return { threadId: id, name: liveName || name || "", projectId, projectName, repos };
+  return { threadId: id, name: liveName || name || "", projectId, projectName, repos, managed: thread.managed ?? thread.origin === "coordinator" };
 }

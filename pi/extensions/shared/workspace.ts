@@ -24,14 +24,17 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathInside as lexicalPathInside } from "./paths";
 import { getAccessMode } from "./access-state";
+import { getReviewMode, type ReviewVerdict } from "./review-state";
 import { HOOKS_OFF, addWorktree, discardWorktree, gitAsync as runGitAsync, gitDirectories, gitSync, removeWorktree, removeWorktreeAsync, removedPath, type GitOptions, type GitOutput, type GitPolicy } from "./git-sandbox.mjs";
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 import { assertRepositoryIdle, historyCleanupWorktrees as historyCleanup } from "./subagent-state";
 import { commitDestination, copyIndex, prepareWorkspaceCommit, publishWorkspaceCommit, previewCommitUndo, prepareCommitUndo,
-  fastForwardUpstream, pushIntegration, validateCommitMessage, type PushPlan, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
-import { commitFilter, commitMerged, commitThreadBranch, deleteThreadBranch, fetchBranches, isThreadBranchRef, plainMerge, pushThreadBranch,
-  remoteHeads, sameRepository, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
+  fastForward, fastForwardUpstream, pushIntegration, reclaimIndexLock, validateCommitMessage, type IndexLock, type PushPlan, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
+import { githubRepository, mergePullRequest, openPullRequest, viewPullRequest } from "./github.mjs";
+import { commitFilter, commitMerged, commitThreadBranch, deleteThreadBranch, fetchBranches, plainMerge, pushThreadBranch,
+  remoteHeads, sameRepository, separateParents, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
   type BranchDeletion, type ProjectThread, type ThreadBranch, type UnpushedCommit } from "./thread-branch";
+import { isNamedThreadBranch, isThreadBranchRef } from "./thread-branch-name.mjs";
 
 export type WorkspaceKind = "task" | "child";
 export type WorkspaceLifecycle =
@@ -82,8 +85,13 @@ export type WorkspaceRecord = {
   integrationReview?: WorkspaceIntegrationReview;
   integrationCommit?: WorkspaceCommit;
   integrationIgnoredChanges?: { path: string; hash: string }[];
+  independentReview?: { fingerprint: string; verdict: ReviewVerdict; runId: string; assignmentId: string };
   /** Set once this workspace published its thread's branch. The newest one in a repository is current. */
   threadBranch?: ThreadBranch;
+  /** Commits that publishing put on the private checkout's own branch, each with the workspace state it contains. Saved before the
+   * branch moves. The newest one on that branch is the base for later merges, so only newer edits are added. `unfinished` until the
+   * branch has moved, with the index lock that was held meanwhile. */
+  publications?: { commit: string; sourceTree: string; sourceRef: string; unfinished?: { lock?: IndexLock } }[];
   /** The published commit this workspace started from. Its baseline is that commit, not a snapshot of the checkout. */
   startedFrom?: { repo: string; ref: string; commit: string };
   reverts?: { workspaceId: string; commit: string; reason: string; prepared: boolean };
@@ -100,12 +108,16 @@ export type WorkspaceRecord = {
   updatedAt: string;
 };
 
+type Publication = NonNullable<WorkspaceRecord["publications"]>[number];
+
 export type WorkspaceDisplayState = {
   id?: string;
   kind?: WorkspaceKind;
   baselineTree?: string;
   name: string;
   branch?: string;
+  /** The branch of the project checkout that ubipi made for this thread, also from a task workspace on top of it. */
+  managedBranch?: string;
   path: string;
   cwd: string;
   directory: string;
@@ -140,6 +152,8 @@ const WORKSPACE_ROOT = resolve(
   process.env.UBIPI_WORKSPACE_ROOT
   ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "ubipi", "workspaces"),
 );
+// Private project checkouts, from server/src/project-repositories.ts. The service always puts both below its root.
+const REPOSITORIES_DIR = join(dirname(WORKSPACE_ROOT), "repositories");
 const RECORDS_DIR = join(WORKSPACE_ROOT, "records");
 const TREES_DIR = join(WORKSPACE_ROOT, "trees");
 const ARTIFACTS_DIR = join(WORKSPACE_ROOT, "artifacts");
@@ -718,7 +732,7 @@ function addPublishedWorktree(root: string, path: string, { commit, ref }: Pick<
 /** Start a task workspace exactly at a commit of a thread's branch, which another host may have published. The user's checkout,
  * index, branches and uncommitted edits are neither used nor changed. */
 export async function createBranchWorkspace(input: {
-  checkout: string; repos: ProjectThread["repos"];
+  checkout: string; repos: string[];
   /** One of the project's remotes, a full ref and the commit expected there. */
   repo: string; ref: string; commit: string; sourceSessionFile?: string; label?: string;
   /** The branch may have moved on, as long as it still contains the commit. Otherwise the commit must be its tip. */
@@ -734,7 +748,7 @@ export async function createBranchWorkspace(input: {
   rejectSparseCheckout(root);
   return withDestinationLock(root, signal, async () => {
     const { remote } = threadRemote(root, [listed]);
-    const live = (await remoteHeads(root, remote, signal)).get(ref);
+    const live = (await remoteHeads(root, remote, signal)).heads.get(ref);
     const outdated = `${ref} no longer contains commit ${commit}: it was merged, deleted or restarted. Publish again if this is still needed.`;
     if (live !== commit && !(live && input.ancestor)) {
       throw new Error(input.ancestor ? outdated : live ? `${ref} is at ${live}, not at the expected commit ${commit}.` : `${ref} does not exist on ${remote}.`);
@@ -1104,12 +1118,17 @@ function mergedTreeId(stdout: string): string {
   return tree;
 }
 
+const isAncestor = (root: string, commit: string, tip: string): boolean =>
+  gitResult(root, ["--no-replace-objects", "merge-base", "--is-ancestor", commit, tip]).status === 0;
+/** The newest publication that is on the destination's branch. An interrupted one is not. */
+const currentPublication = ({ destinationRoot, publications = [] }: WorkspaceRecord) => publications.findLast(({ commit }) => isAncestor(destinationRoot, commit, "HEAD"));
+
 function mergeTree(record: WorkspaceRecord, destination: Pick<Snapshot, "tree">, resultTree = record.resultTree,
   options?: Parameters<typeof runMergeTree>[5]): { mergedTree?: string; diagnostics?: string } {
   if (!resultTree) {
     throw new Error("Workspace result snapshot is missing.");
   }
-  const result = runMergeTree(record.destinationRoot, record.baselineTree, destination.tree, destination.tree, resultTree, options);
+  const result = runMergeTree(record.destinationRoot, currentPublication(record)?.sourceTree ?? record.baselineTree, destination.tree, destination.tree, resultTree, options);
   const stdout = result.stdout.toString("utf8");
   const stderr = result.stderr.toString("utf8");
   if (result.status === 1) {
@@ -1126,10 +1145,10 @@ function realIndexFingerprint(gitRoot: string): string {
   return fingerprint(indexPath);
 }
 
-function changedIgnoredFiles(record: WorkspaceRecord): { path: string; hash: string }[] {
+function changedIgnoredFiles(record: WorkspaceRecord, tree = record.resultTree): { path: string; hash: string }[] {
   const changed: { path: string; hash: string }[] = [];
   for (const file of record.includedIgnoredFiles ?? []) {
-    if (record.resultTree && gitBuffer(record.worktreePath, ["ls-tree", "-r", "-z", record.resultTree, "--", file.path]).length > 0) {
+    if (tree && gitBuffer(record.worktreePath, ["ls-tree", "-r", "-z", tree, "--", file.path]).length > 0) {
       throw new Error(`Included ignored file became tracked in the workspace: ${file.path}`);
     }
     const hash = optionalFileHash(record.worktreePath, file.path);
@@ -1151,6 +1170,61 @@ function changedIgnoredFiles(record: WorkspaceRecord): { path: string; hash: str
     changed.push({ path: file.path, hash });
   }
   return changed;
+}
+
+function reviewFingerprint(record: WorkspaceRecord, tree: string, ignored: ReturnType<typeof changedIgnoredFiles>): string {
+  return createHash("sha256").update(JSON.stringify([record.baselineCommit, record.baselineTree, tree, ignored])).digest("hex");
+}
+
+/** Pin the contents before the parent dispatches a readonly review assignment. */
+export async function captureWorkspaceReview(id: string, assignmentId: string, signal?: AbortSignal) {
+  return withWorkspaceLock(id, async (record) => {
+    assertWorkspaceAvailable(record);
+    const { commit, tree, ref } = captureWorktreeSnapshot(record, `review-${assignmentId}`);
+    const ignoredRoot = join(workspaceArtifactDir(id), `review-${assignmentId}`);
+    try {
+      const ignored = changedIgnoredFiles(record, tree);
+      for (const { path, hash } of ignored) {
+        const copy = join(ignoredRoot, path);
+        mkdirSync(dirname(copy), { recursive: true, mode: 0o700 });
+        copyFileSync(join(record.worktreePath, path), copy);
+        if (regularFileHash(ignoredRoot, path) !== hash) throw new Error(`Ignored file changed while capturing review: ${path}`);
+      }
+      return { id, root: record.worktreePath, baseline: record.baselineCommit, commit, ignoredRoot, ignored, fingerprint: reviewFingerprint(record, tree, ignored) };
+    } catch (error) {
+      rmSync(ignoredRoot, { recursive: true, force: true });
+      deleteRef(record.worktreePath, ref);
+      throw error;
+    }
+  }, signal);
+}
+
+export class WorkspaceReviewRequired extends Error {
+  constructor() { super("Review mode is required. Spawn a readonly reviewer in this task workspace and obtain a pass for its current contents before trying again."); }
+}
+
+function assertReviewPass(record: WorkspaceRecord, tree: string, ignored: ReturnType<typeof changedIgnoredFiles>): void {
+  if (record.independentReview?.verdict !== "pass" || record.independentReview.fingerprint !== reviewFingerprint(record, tree, ignored)) {
+    throw new WorkspaceReviewRequired();
+  }
+}
+
+/** Check required review before asking for confirmation. A caller landing a Git commit
+ * can also require its tree to match the reviewed worktree; it must pin the subsequent merge to that commit. */
+export async function requireWorkspaceReview(id: string, signal?: AbortSignal, expectedTree?: string): Promise<void> {
+  if (getReviewMode() !== "required") return;
+  await withWorkspaceLock(id, async (record) => {
+    // Integrating it again applies nothing and only finishes the return. A commit to land still needs its review.
+    if (expectedTree === undefined && isWorkspaceFinalized(record)) return;
+    assertWorkspaceAvailable(record);
+    if (record.kind !== "task") throw new Error("Required review needs a task workspace.");
+    if (record.independentReview?.verdict !== "pass") throw new WorkspaceReviewRequired();
+    const source = captureWorktreeSnapshot(record, "review-current");
+    try {
+      if (expectedTree !== undefined && source.tree !== expectedTree) throw new Error("The proposed commit does not match the task workspace being reviewed.");
+      assertReviewPass(record, source.tree, changedIgnoredFiles(record, source.tree));
+    } finally { deleteRef(record.worktreePath, source.ref); }
+  }, signal);
 }
 
 function copyIgnoredFile(record: WorkspaceRecord, file: { path: string; hash: string }): boolean {
@@ -1288,6 +1362,8 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
       record.integration = "pending";
       delete record.integrationReason;
       saveWorkspace(record);
+      const ownRef = namedBranch(record.destinationRoot);
+      if (ownRef) finishPublications(record, ownRef);
       const { destination, merge } = prepareIntegration(record);
       destinationRef = destination.ref;
       if (!merge.mergedTree) {
@@ -1335,6 +1411,13 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
             throw new Error("Destination changed while integration was being prepared; retry integration.");
           }
           const ignoredChanges = changedIgnoredFiles(record);
+          if (record.kind === "task" && getReviewMode() === "required") {
+            const source = captureWorktreeSnapshot(record, "review-current");
+            try {
+              assertSnapshotTree(record.worktreePath, record.resultTree!, source.tree, "Workspace changed while integration was being prepared; retry integration.");
+              assertReviewPass(record, source.tree, ignoredChanges);
+            } finally { deleteRef(record.worktreePath, source.ref); }
+          }
           checkCancellation(signal);
           const review = integrationReview(record, destination, merge.mergedTree!);
           record.integrationReview = review;
@@ -1388,7 +1471,7 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
       saveWorkspace(record);
       return finish();
     } catch (error) {
-      if (signal?.aborted && !applicationStarted) throw error;
+      if (error instanceof WorkspaceReviewRequired || signal?.aborted && !applicationStarted) throw error;
       const record = loadWorkspace(id);
       if (!record || isWorkspaceFinalized(record)) throw error;
       // Do not resurrect a deleted record or turn removal into a merge failure.
@@ -1410,11 +1493,11 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
 }
 
 export type PublishOutcome = { status: "published" | "unchanged"; remote: string; ref: string; commit: string }
-  | { status: "conflict"; diagnostics: string }
+  | { status: "conflict"; diagnostics: string; privateCheckout: boolean }
   /** These commits of the user would be published too. Ask, then call again with their IDs. */
   | { status: "unpushed"; remote: string; ref: string; commits: UnpushedCommit[] };
 
-export type PublishOptions = { checkpoint?: boolean; commitMessage?: string };
+export type PublishOptions = { openPr?: boolean; checkpoint?: boolean; commitMessage?: string };
 
 function publishCommitMessage(thread: ProjectThread, { checkpoint, commitMessage }: PublishOptions): string {
   if (checkpoint === true) {
@@ -1431,9 +1514,110 @@ function publishCommitMessage(thread: ProjectThread, { checkpoint, commitMessage
   return message;
 }
 
-/** Push the workspace's current state to its thread's branch. Neither the user's checkout, index and branches nor the
- * workspace change. The result commit is never pushed: it descends from a snapshot of the user's uncommitted edits. */
+/** The branch that ubipi made with a private project checkout and named like it, also while another one is checked out. */
+function namedBranch(root: string): string | undefined {
+  const ref = `refs/heads/${basename(root)}`;
+  return isManagedCheckout(root) && isNamedThreadBranch(ref) ? ref : undefined;
+}
+/** The same, if it is checked out. Its thread publishes under that name. */
+export function privateBranch(root: string): string | undefined {
+  return managedBranch(root) === basename(root) ? namedBranch(root) : undefined;
+}
+
+/** The commits that ubipi made in a private checkout. Only the records tell: an amended or cherry-picked commit keeps its trailers. */
+const recordedCommits = (root: string): Set<string> => new Set(listWorkspaces().filter((item) => item.destinationRoot === root)
+  .flatMap(({ publications = [], threadBranch, integrationCommit }) => [...publications, threadBranch?.published, ...threadBranch?.attempts ?? []]
+    .flatMap((push) => push ? [push.commit] : []).concat(integrationCommit ? [integrationCommit.oid] : [])));
+
+/** How the files that a publication changes look in the checkout now: as in HEAD, as in the publication, or like neither. A staged
+ * version that is in neither counts as the last. `entries` are the index entries that match the files. */
+function publicationFiles(root: string, commit: string): { written: string[]; missing: string[]; other: string[]; entries: string } {
+  ensureDirectories();
+  const directory = realpathSync(mkdtempSync(join(TEMP_DIR, "publication-"))), index = join(directory, "index");
+  const call: GitCall = { may: ["store"], writes: [directory], env: { ...process.env, GIT_INDEX_FILE: index } };
+  const fields = gitBuffer(root, ["--no-replace-objects", "diff", "--raw", "--no-abbrev", "--no-renames", "-z", `${commit}^`, commit]).toString("utf8").split("\0");
+  const changes: { path: string; before: string; after: string }[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [oldMode, mode, oldOid, oid] = fields[i]!.slice(1).split(" "), path = fields[i + 1]!;
+    changes.push({ path, before: `${oldMode} ${oldOid}\t${path}\0`, after: `${mode} ${oid}\t${path}\0` });
+  }
+  const differing = (env?: NodeJS.ProcessEnv) => ["HEAD", commit].map((tree) =>
+    new Set(splitNul(gitBuffer(root, ["--no-replace-objects", "diff", "--cached", "--no-renames", "--name-only", "-z", tree], { env }))));
+  try {
+    const realIndex = join(gitDirectories(root).own, "index");
+    if (existsSync(realIndex)) copyIndex(realIndex, index);
+    const present = ({ path }: { path: string }): boolean => {
+      const absolute = join(root, path), parent = dirname(absolute);
+      const stat = existsSync(parent) && realpathSync(parent) === parent ? lstatSync(absolute, { throwIfNoEntry: false }) : undefined;
+      return !!stat && !stat.isDirectory();
+    };
+    const paths = (items: typeof changes) => Buffer.from(items.map(({ path }) => `${path}\0`).join(""));
+    const update = ["-c", "core.splitIndex=false", "update-index", "-z"];
+    gitBuffer(root, [...update, "--force-remove", "--stdin"], { ...call, input: paths(changes.filter((item) => !present(item))) });
+    gitBuffer(root, [...update, "--add", "--stdin"], { ...call, input: paths(changes.filter(present)) });
+    const [notHead, notPublished] = differing(call.env), [stagedHead, stagedPublished] = differing();
+    const result = { written: [] as string[], missing: [] as string[], other: [] as string[], entries: "" };
+    for (const { path, before, after } of changes) {
+      if (stagedHead!.has(path) && stagedPublished!.has(path)) result.other.push(path);
+      else if (!notHead!.has(path)) { result.missing.push(path); result.entries += before; }
+      else if (!notPublished!.has(path)) { result.written.push(path); result.entries += after; }
+      else result.other.push(path);
+    }
+    return result;
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+/** Move a private checkout to a publication. The record says until the end that it is unfinished. */
+function moveToPublication(record: WorkspaceRecord, publication: Publication, ref: string, head: string, resume?: { entries: string; complete: boolean }): void {
+  publication.unfinished = {};
+  saveWorkspace(record);
+  try {
+    fastForward(record.destinationRoot, ref, head, publication.commit, { resume, locked: (lock) => {
+      publication.unfinished = { lock };
+      saveWorkspace(record);
+    } });
+  } catch (error) {
+    // This process released its lock, and another file can get the same identity.
+    publication.unfinished = {};
+    saveWorkspace(record);
+    throw error;
+  }
+  delete publication.unfinished;
+  saveWorkspace(record);
+}
+
+/** Git writes the files before the index and the branch move. Finish publications that were interrupted in between, which would
+ * otherwise look like the user's edits. Those of other workspaces too: their files are in the same checkout. */
+function finishPublications(current: WorkspaceRecord, ref: string): void {
+  const root = current.destinationRoot;
+  for (const record of listWorkspaces().map((item) => item.id === current.id ? current : item)) {
+    const pending = record.destinationRoot === root ? record.publications?.find(({ unfinished }) => unfinished) : undefined;
+    if (!pending) continue;
+    if (pending.unfinished!.lock) reclaimIndexLock(root, pending.unfinished!.lock);
+    if (!isAncestor(root, pending.commit, "HEAD")) {
+      const { written, other, missing, entries } = publicationFiles(root, pending.commit);
+      if (written.length || other.length) {
+        const stuck = `An earlier publish to ${root} was interrupted while it wrote files, and cannot be finished:`;
+        if (other.length) throw new Error(`${stuck} these files match neither the last commit nor the interrupted one ${pending.commit}. They can be incomplete, or edited since. They were left as they are. Save any edits elsewhere, restore the files with \`git restore --staged --worktree\` there or delete new ones, then try again:\n${other.join("\n")}`);
+        const head = gitText(root, ["rev-parse", "HEAD"]);
+        if (privateBranch(root) !== ref || gitText(root, ["--no-replace-objects", "rev-parse", `${pending.commit}^`]) !== head) {
+          throw new Error(`${stuck} the checkout moved to another commit or branch since. Commit or restore these files there, then try again. Their content is in ${pending.commit}:\n${written.join("\n")}`);
+        }
+        moveToPublication(record, pending, ref, head, { entries, complete: !missing.length });
+        continue;
+      }
+    }
+    // It arrived, or nothing of it is left in the files.
+    delete pending.unfinished;
+    saveWorkspace(record);
+  }
+}
+
+/** Push the workspace's current state to its thread's branch. In a private project checkout, that commit is first put on the
+ * checkout's own branch. Any other checkout, its index and its branches stay as they are. The result commit is never pushed: it
+ * descends from a snapshot of the user's uncommitted edits. */
 export async function publishWorkspaceBranch(id: string, thread: ProjectThread, options: PublishOptions, approved: ReadonlySet<string>, signal?: AbortSignal): Promise<PublishOutcome> {
+  if (options.openPr && (thread.managed || options.checkpoint)) throw new Error("Only ordinary threads can open PRs for finished work.");
   const description = publishCommitMessage(thread, options);
   return withWorkspaceLock(id, async (record) => {
     assertManagedCleanup(record);
@@ -1442,7 +1626,11 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     const root = record.destinationRoot;
     const publishers = listWorkspaces().filter((item) => item.kind === "task" && item.threadBranch && sameSessionFile(item.sourceSessionFile, record.sourceSessionFile))
       .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt));
-    const here = publishers.filter((item) => item.destinationRoot === root);
+    const ownRef = namedBranch(root);
+    if (ownRef && privateBranch(root) !== ownRef) throw new Error(`The private checkout ${root} is not on its own branch. Return to it with \`git switch ${basename(root)}\` there, then publish again. Nothing was pushed.`);
+    // A private checkout keeps its branch when a handoff gives it to another thread.
+    const here = ownRef ? listWorkspaces().filter((item) => item.kind === "task" && item.destinationRoot === root && item.threadBranch?.ref === ownRef)
+      .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt)) : publishers.filter((item) => item.destinationRoot === root);
     const accepted = threadRemote(root, thread.repos, here[0]?.threadBranch!.remote);
     // The same Git remote can point to another repository now. Its branch is a different one, also where only the host differs.
     const sameNow = ({ at }: ThreadBranch): boolean => at === accepted.at;
@@ -1454,8 +1642,9 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     // The thread or its project can have another name by now. The recorded one also finds a branch that was published from
     // another checkout, or before the Git remote was changed, so that it is refused below instead of doubled.
     const recorded = last ?? publishers.find(({ threadBranch }) => sameNow(threadBranch!))?.threadBranch ?? here[0]?.threadBranch;
+    if (ownRef && recorded && recorded.ref !== ownRef) throw new Error(`This thread already publishes ${recorded.ref} from another checkout of this repository. Continue there. Nothing was pushed.`);
     // Only the position on the remote carries over. What became of the work is each workspace's own.
-    const branch: ThreadBranch = { ...accepted, ref: recorded?.ref ?? threadBranchRef(thread), updatedAt: last?.updatedAt ?? "",
+    const branch: ThreadBranch = { ...accepted, ref: recorded?.ref ?? ownRef ?? threadBranchRef(thread), updatedAt: last?.updatedAt ?? "",
       ...(last?.published ? { published: last.published } : {}), ...(last?.attempts ? { attempts: last.attempts } : {}) };
     const { remote, ref } = branch;
     const save = () => {
@@ -1473,7 +1662,21 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
       return !!arrived;
     };
 
-    const heads = await remoteHeads(root, remote, signal);
+    const { heads, target } = await remoteHeads(root, remote, signal);
+    if (ref === target) throw new Error(`${ref} is the default branch of ${remote}. Nothing was pushed.`);
+    const github = options.openPr ? await githubRepository(gitText(root, ["remote", "get-url", "--", remote]), signal) : undefined;
+    if (github && (github !== await githubRepository(`https://${accepted.at}`, signal) || !target || !heads.has(target))) {
+      throw new Error("Cannot verify the GitHub remote and default branch. Nothing was pushed.");
+    }
+    const finish = async (status: "published" | "unchanged", commit: string): Promise<PublishOutcome> => {
+      if (github && target) {
+        const pr = await openPullRequest(github, { head: ref.slice(11), base: target.slice(11), commit }, description, signal);
+        if (pr.state !== "OPEN") throw new Error("GitHub did not return an open pull request.");
+        branch.pr = { number: pr.number, url: pr.url, target, base: pr.baseCommit, sourceTree: snapshot.tree };
+        save();
+      }
+      return { status, remote, ref, commit };
+    };
     const live = heads.get(ref);
     if (!settle(live) && live !== undefined && live !== branch.published?.commit) {
       const other = publishers.find(({ threadBranch }) => [threadBranch!.published, ...threadBranch!.attempts ?? []].some((push) => push?.commit === live));
@@ -1495,36 +1698,63 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
       if (rename || gone) saveWorkspace(other);
     }
 
-    const base = gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${record.baselineCommit}${record.startedFrom ? "" : "^"}`]);
+    if (ownRef) {
+      if (commitDestination(root).branch !== ref) throw new Error(`${root} is no longer on ${ref}. Nothing was pushed.`);
+      finishPublications(record, ref);
+    }
+    const base = gitText(root, ["--no-replace-objects", "rev-parse", "--verify", ownRef ? "HEAD" : `${record.baselineCommit}${record.startedFrom ? "" : "^"}`]);
+    if (ownRef && live !== undefined && !isAncestor(root, live, base)) throw new Error(`The local branch in ${root} no longer contains ${live}, which is published on ${ref}. Nothing was pushed.`);
     const snapshot = captureWorktreeSnapshot(record, `publish-${randomUUID()}`);
-    let tree: string;
+    let tree: string, next: { commit: string; tree: string }, keepSnapshot = false;
     try {
       const { mergedTree, diagnostics } = mergeTree(record, { tree: gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${base}^{tree}`]) }, snapshot.tree, plainMerge(root));
-      if (!mergedTree) return { status: "conflict", diagnostics: diagnostics ?? "Git reported a merge conflict." };
+      if (!mergedTree) return { status: "conflict", diagnostics: diagnostics ?? "Git reported a merge conflict.", privateCheckout: !!ownRef };
       tree = mergedTree;
-    } finally { deleteRef(root, snapshot.ref); }
-    for (const { path } of record.includedIgnoredFiles ?? []) {
-      if (gitBuffer(root, ["--no-replace-objects", "ls-tree", "-r", "-z", tree, "--", path]).length > 0) throw new Error(`Included ignored file became tracked in the workspace: ${path}. Nothing was pushed.`);
-    }
-    const message = `${description}\n\nUbipi-Workspace: ${id}\n`
-      + (record.sourceSessionFile ? `Ubipi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : "");
-    // A checkpoint can reuse the current tree. Finished publication must record its message, even after a same-tree checkpoint.
-    if (branch.published?.tree === tree && (options.checkpoint === true || threadCommitHasMessage(root, branch.published.commit, message))) {
-      save();
-      return { status: "unchanged", remote, ref, commit: branch.published.commit };
-    }
+      for (const { path } of record.includedIgnoredFiles ?? []) {
+        if (gitBuffer(root, ["--no-replace-objects", "ls-tree", "-r", "-z", tree, "--", path]).length > 0) throw new Error(`Included ignored file became tracked in the workspace: ${path}. Nothing was pushed.`);
+      }
+      const message = `${description}\n\nUbipi-Workspace: ${id}\n`
+        + (record.sourceSessionFile ? `Ubipi-Thread: ${basename(record.sourceSessionFile, ".jsonl")}\n` : "")
+        + (ownRef && record.reverts ? `Ubipi-Reverts: ${record.reverts.commit}\n` : "")
+        + (isNamedThreadBranch(ref) ? `Ubipi-Branch: ${ref}\n` : "");
+      // A checkpoint can reuse the current tree. Finished publication must record its message, even after a same-tree checkpoint.
+      const made = ownRef ? recordedCommits(root) : undefined;
+      const reusable = (commit: string) => (!made || made.has(commit)) && (options.checkpoint === true || threadCommitHasMessage(root, commit, message));
+      const sameTree = (commit: string) => gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${commit}^{tree}`]) === tree;
+      if (branch.published?.tree === tree && (!ownRef || branch.published.commit === base) && reusable(branch.published.commit)) {
+        if (own?.pr && own.published?.commit === branch.published.commit) branch.pr = own.pr;
+        save();
+        return finish("unchanged", branch.published.commit);
+      }
 
-    const commits = await unpushedCommits(root, remote, base, heads, signal);
-    if (commits.some(({ oid }) => !approved.has(oid))) return { status: "unpushed", remote, ref, commits };
-    const next = commitThreadBranch(root, branch, base, tree, message);
-    checkCancellation(signal);
-    // Saved first, so that a push whose reply is lost is recognized by the next call.
-    updateRef(root, snapshotRef(id, "thread-branch"), next.commit);
-    branch.attempts = [...(branch.attempts ?? []).filter(({ commit }) => commit !== next.commit), next];
-    save();
+      const commits = (await unpushedCommits(root, remote, base, heads, signal)).filter(({ oid }) => !made?.has(oid));
+      if (commits.some(({ oid }) => !approved.has(oid))) return { status: "unpushed", remote, ref, commits };
+      checkCancellation(signal);
+      // An earlier push failed after this commit was put on the private branch.
+      const repeated = ownRef && sameTree(base) && reusable(base);
+      next = repeated ? { commit: base, tree } : commitThreadBranch(root, branch, ownRef ? [base] : separateParents(root, branch.published, base), tree, message);
+      if (ownRef && !repeated) {
+        const { written, other } = publicationFiles(root, next.commit), edited = [...written, ...other];
+        if (edited.length) throw new Error(`Nothing was pushed: the private checkout ${root} has uncommitted edits to files that this publish changes. They are never overwritten. Commit them or move them away first:\n${edited.join("\n")}`);
+      }
+      // Saved first, so that a push whose reply is lost is recognized by the next call.
+      updateRef(root, snapshotRef(id, "thread-branch"), next.commit);
+      branch.attempts = [...(branch.attempts ?? []).filter(({ commit }) => commit !== next.commit), next];
+      if (ownRef && !repeated) {
+        const all = record.publications ?? [], kept = all.filter(({ commit }) => isAncestor(root, commit, base)), dropped = all.filter((item) => !kept.includes(item));
+        record.publications = [...kept, { commit: next.commit, sourceTree: snapshot.tree, sourceRef: snapshot.ref }];
+        keepSnapshot = true;
+        save();
+        for (const { sourceRef } of dropped) deleteRef(root, sourceRef);
+        try { moveToPublication(record, record.publications.at(-1)!, ref, base); }
+        catch (error) {
+          throw new Error(`Nothing was pushed: the private checkout ${root} could not move to the new commit. Uncommitted edits there to the same files are never overwritten. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        }
+      } else save();
+    } finally { if (!keepSnapshot) deleteRef(root, snapshot.ref); }
     try { await pushThreadBranch(root, branch, next.commit, live, signal); }
     catch (error) {
-      const now = (await remoteHeads(root, remote, signal)).get(ref);
+      const now = (await remoteHeads(root, remote, signal)).heads.get(ref);
       if (!settle(now)) {
         if (live !== undefined && now === undefined) throw new Error(`${ref} was deleted from ${remote} meanwhile, so nothing was pushed. Publish again.`);
         throw error;
@@ -1533,10 +1763,93 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
       if (branch.published?.commit !== next.commit) {
         throw new Error(`This state was not published: an earlier push arrived first, and ${ref} is at ${branch.published?.commit}. Publish again to continue from there.`);
       }
-      return { status: "published", remote, ref, commit: next.commit };
     }
     settle(next.commit);
-    return { status: "published", remote, ref, commit: next.commit };
+    return finish("published", next.commit);
+  }, signal, true);
+}
+
+/** The publication excludes any personal edits in the baseline. Keep the exact source tree as well as the published commit. */
+export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal: AbortSignal,
+  approve: (title: string, diff: string) => Promise<void>, authorize: () => Promise<void>): Promise<{ record: WorkspaceRecord; text: string }> {
+  if (thread.managed) throw new Error("Only the coordinator may merge managed work.");
+  return withWorkspaceLock(id, async record => {
+    assertManagedCleanup(record);
+    assertWorkspaceAvailable(record);
+    const { destinationRoot: root, threadBranch: branch } = record;
+    const pr = branch?.pr;
+    if (record.kind !== "task" || record.integrationCommit || isWorkspaceFinalized(record) && !pr?.mergeCommit || !branch?.published || !pr || branch.attempts?.length) {
+      throw new Error("Use open_pr on the finished task workspace first.");
+    }
+    const { remote, ref, published: { commit } } = branch;
+    const { target, base, number } = pr;
+    const repo = await githubRepository(`https://${branch.at}`, signal);
+    const expected = { number, head: ref.slice(11), base: target.slice(11), commit };
+    const current = () => {
+      const snapshot = captureWorktreeSnapshot(record, "pr-current");
+      try {
+        if (snapshot.tree !== pr.sourceTree) throw new Error("Workspace changed since open_pr. Publish the correction with open_pr first.");
+        const ignored = changedIgnoredFiles(record, snapshot.tree);
+        if (ignored.length) throw new Error("GitHub cannot include ignored file edits. Use local integration instead.");
+        if (getReviewMode() === "required") assertReviewPass(record, snapshot.tree, ignored);
+      } finally { deleteRef(root, snapshot.ref); }
+    };
+    const refs = async () => {
+      if (threadRemote(root, thread.repos, remote).at !== branch.at
+        || await githubRepository(gitText(root, ["remote", "get-url", "--", remote]), signal) !== repo) throw new Error("The published repository changed.");
+      const live = await remoteHeads(root, remote, signal);
+      if (live.target !== target || target === ref || !live.heads.has(target)) throw new Error("The default branch changed.");
+      return live.heads;
+    };
+    const checkOpen = async () => {
+      const live = await refs();
+      if (live.get(ref) !== commit || live.get(target) !== base) throw new Error("The PR head or base changed. Recheck the changes and use open_pr again.");
+    };
+    const inspect = async () => {
+      const result = await viewPullRequest(repo, expected, signal);
+      if (result.url !== pr.url || result.state === "CLOSED" || result.draft) throw new Error("The expected PR changed, was closed or is a draft.");
+      if (result.state === "OPEN" && result.baseCommit !== base) throw new Error("The PR base changed. Recheck and use open_pr again.");
+      return result;
+    };
+    let result = await inspect();
+    const git = (...args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
+    if (result.state === "OPEN") {
+      current();
+      await checkOpen();
+      await fetchBranches(root, remote, [target], signal);
+      const diff = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...${commit}`, "--");
+      await approve(`Merge ${pr.url} at ${commit} into ${target} at ${base}?`, diff);
+      result = await inspect();
+      if (result.state === "OPEN") {
+        await checkOpen();
+        await authorize();
+        current();
+        signal.throwIfAborted();
+        result = await mergePullRequest(repo, expected);
+      }
+    }
+    if (result.state !== "MERGED") throw new Error("GitHub has not confirmed the merge.");
+    const merge = result.mergeCommit;
+    await refs();
+    await fetchBranches(root, remote, [target], signal);
+    const tip = (await refs()).get(target)!;
+    if (!isAncestor(root, merge, tip) || git("show", "--no-patch", "--no-show-signature", "--format=%P", merge) !== `${base} ${commit}`) {
+      throw new Error(`GitHub reports ${pr.url} merged but the default branch or merge parents differ. Reconcile before continuing. Workspace retained.`);
+    }
+    current();
+    pr.mergeCommit = merge;
+    record.integration = "applied";
+    record.lifecycle = "integration_pending";
+    saveWorkspace(record);
+    let local = "Local checkout left unchanged.";
+    try {
+      const destination = commitDestination(root);
+      if (destination.branch === target && isAncestor(root, destination.head, merge) && !git("status", "--porcelain", "--untracked-files=normal")) {
+        fastForward(root, target, destination.head, merge);
+        local = "Local checkout fast-forwarded.";
+      }
+    } catch { local = "Could not fast-forward. Check local Git status."; }
+    return { record, text: `GitHub confirmed ${pr.url} merged as ${merge}. ${local}` };
   }, signal, true);
 }
 
@@ -1544,12 +1857,17 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
  * `repo` is for people: the project's name for the repository, and where the branch really is if the host differs. */
 export type PublishedBranch = { repo: string; ref: string; commit: string; merged: boolean; records: WorkspaceRecord[] };
 
-/** Integration makes a new commit, so ancestry cannot show a merge. Publishing ends when integration starts, so the
- * integrated state is never older than the published one. Undone, reverted, uncommitted or unpushed work is not merged. */
-function publishedWorkMerged({ destinationRoot, integrationCommit }: WorkspaceRecord): boolean {
-  try { return integrationCommit?.status === "published" && !integrationCommit.undo && commitMerged(destinationRoot, integrationCommit.oid); }
-  catch { return false; }
+/** Integration makes a new commit, so it decides where there is one: publishing ends when integration starts, so the integrated
+ * state is never older than the published one. Otherwise the published commit itself must have landed, with no push left that may
+ * still arrive. Undone, reverted, uncommitted or unpushed work is not merged. */
+function publishedWorkMerged({ destinationRoot: root, integrationCommit, threadBranch }: WorkspaceRecord, threadRefs = threadBranchRefs(root)): boolean {
+  const merged = (commit: string, branch?: string) => commitMerged(root, commit, threadBranch?.remote, branch, threadRefs);
+  try {
+    if (integrationCommit) return integrationCommit.status === "published" && !integrationCommit.undo && merged(integrationCommit.oid, privateBranch(root) ? undefined : integrationCommit.branch);
+    return !!threadBranch?.published && !threadBranch.attempts?.length && (!!threadBranch.pr?.mergeCommit || merged(threadBranch.published.commit));
+  } catch { return false; }
 }
+const threadBranchRefs = (root: string): Set<string> => new Set(listWorkspaces().flatMap((item) => item.destinationRoot === root && item.threadBranch ? [item.threadBranch.ref] : []));
 
 const openBranch = ({ threadBranch }: WorkspaceRecord): ThreadBranch | undefined => threadBranch?.closed ? undefined : threadBranch;
 /** Whether two branches of one checkout are the same one. The project can list a repository by another URL meanwhile. */
@@ -1566,7 +1884,7 @@ export function publishedBranches(records: WorkspaceRecord[]): PublishedBranch[]
   return branches.map((group) => {
     group.sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt));
     const { repo, at, ref, published, attempts } = group[0]!.threadBranch!;
-    return { repo: sameRepository(repo, `https://${at}`) ? repo : `${repo}, at ${at}`, ref, commit: (published ?? attempts!.at(-1)!).commit, merged: group.every(publishedWorkMerged), records: group };
+    return { repo: sameRepository(repo, `https://${at}`) ? repo : `${repo}, at ${at}`, ref, commit: (published ?? attempts!.at(-1)!).commit, merged: group.every((record) => publishedWorkMerged(record)), records: group };
   });
 }
 
@@ -1589,7 +1907,7 @@ export async function deleteFinishedBranches(root: string): Promise<Map<string, 
   const outcomes = new Map<string, BranchDeletion>();
   const open = listWorkspaces().filter((record) => record.destinationRoot === root && openBranch(record));
   for (const { records } of publishedBranches(open)) {
-    const merged = records.map(publishedWorkMerged);
+    const merged = records.map((record) => publishedWorkMerged(record));
     if (records.some(({ threadBranch }, index) => !!threadBranch!.merged !== merged[index])) {
       await updateBranches(records, (branch, index) => { branch.merged = merged[index]!; });
     }
@@ -1654,6 +1972,7 @@ async function resumeWorkspaceCommit(record: WorkspaceRecord, signal?: AbortSign
       if (ignoredChanges.length !== plannedIgnored.size || ignoredChanges.some(file => plannedIgnored.get(file.path) !== file.hash)) {
         throw new Error("Included ignored files changed after commit preparation; preserve those newer edits before recovering this integration.");
       }
+      if (record.kind === "task" && getReviewMode() === "required") assertReviewPass(record, plan.sourceTree, ignoredChanges);
       publishWorkspaceCommit(record.destinationRoot, plan, () => saveWorkspace(record), () => {
         if (snapshot.tree === plan.beforeTree) {
           gitBuffer(record.destinationRoot, ["apply", "--check", "--binary", "--whitespace=nowarn", record.applicationPatchPath], { may: ["store"] });
@@ -1892,6 +2211,11 @@ async function removeWorkspaceLocked(record: WorkspaceRecord, finalLifecycle: "i
     saveWorkspace(record);
     deleteRef(gitDir, record.baselineRef);
     deleteRef(gitDir, record.resultRef);
+    for (const { sourceRef } of record.publications ?? []) deleteRef(gitDir, sourceRef);
+    const reviewPrefix = snapshotRef(record.id, "review") + "-";
+    for (const ref of gitText(gitDir, ["for-each-ref", "--format=%(refname)", dirname(reviewPrefix)]).split("\n")) {
+      if (ref.startsWith(reviewPrefix)) deleteRef(gitDir, ref);
+    }
     delete record.integrationReason;
   } catch (error) {
     record.lifecycle = "cleanup_failed";
@@ -2016,6 +2340,12 @@ function branchAt(cwd: string): string | undefined {
   return commit ? `detached@${commit}` : undefined;
 }
 
+/** Check threads start from the shared clone itself, which has no branch of their own. */
+const isManagedCheckout = (root: string): boolean => basename(root) !== "clone" && pathInside(canonicalPath(REPOSITORIES_DIR), canonicalPath(root));
+function managedBranch(root: string): string | undefined {
+  return isManagedCheckout(root) ? branchAt(root) : undefined;
+}
+
 export function workspaceDisplayState(cwd: string, sessionFile?: string): WorkspaceDisplayState {
   const gitRoot = displayedGitRoot(cwd);
   // Git lists the main checkout first, even from nested Pi or external worktrees.
@@ -2031,6 +2361,7 @@ export function workspaceDisplayState(cwd: string, sessionFile?: string): Worksp
       name: basename(record.worktreePath),
       externalProject: record.externalProject ? basename(record.destinationRoot) : undefined,
       branch: branchAt(record.worktreePath),
+      managedBranch: managedBranch(record.destinationRoot),
       path: record.worktreePath,
       cwd: canonicalPath(cwd),
       directory: record.destinationCwd,
@@ -2058,6 +2389,7 @@ export function workspaceDisplayState(cwd: string, sessionFile?: string): Worksp
   return {
     name: externalWorktree ? basename(gitRoot) : "Local checkout",
     branch: branchAt(gitRoot),
+    managedBranch: managedBranch(gitRoot),
     path: gitRoot,
     cwd: canonicalPath(cwd),
     directory: canonicalPath(cwd),
@@ -2086,7 +2418,8 @@ export function formatWorkspaceRecord(record: WorkspaceRecord): string {
     `- application patch: ${record.applicationPatchPath}`,
   ];
   if (record.threadBranch) {
-    const { remote, ref, published, attempts, closed, deletionFailedAt } = record.threadBranch;
+    const { remote, ref, published, attempts, closed, deletionFailedAt, pr } = record.threadBranch;
+    if (pr) lines.push(`- GitHub PR: ${pr.url} into ${pr.target}${pr.mergeCommit ? ` (merged as ${pr.mergeCommit})` : ""}`);
     const state = closed === "deleted" ? "deleted" : closed === "moved" ? "changed by someone else and left alone"
       : publishedWorkMerged(record) ? "this workspace's work is merged" : "not merged";
     lines.push(`- thread branch: ${ref} on ${remote} at ${(published ?? attempts?.at(-1))?.commit} (${state}${deletionFailedAt && !closed ? `; deleting it failed at ${deletionFailedAt} and is tried again` : ""})`);

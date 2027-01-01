@@ -326,11 +326,12 @@ end
 
 local function settings_text(project)
 	return editor.encode({ name = project.name, color = project.color,
-		merge = project.merge, delivery = project.delivery or "ask", tools = project.tools, repos = project.repos }, "project")
+		merge = project.merge, review = project.review or "auto", delivery = project.delivery or "ask", tools = project.tools, repos = project.repos }, "project")
 end
 
 local function parse_settings(value)
 	value.tools, value.repos, value.merge = value.tools or {}, value.repos or {}, value.merge or "ask"
+	value.review = value.review or "auto"
 	value.delivery = value.delivery or "ask"
 	return value
 end

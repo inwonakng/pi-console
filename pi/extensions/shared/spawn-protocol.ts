@@ -9,6 +9,7 @@ import { canRetry, deliverSchedule, registerSchedules, retryTurn } from "./sched
 import { registerServiceOperation } from "./service-operation";
 import { registerSubagentRuntime } from "./subagent-state";
 import { repositoryWriteRoots } from "./workspace";
+import type { ReviewVerdict } from "./review-state";
 import { PROJECT_MESSAGE, PROJECT_PENDING, SUBAGENT_REQUEST, type ProjectPost, type TeamDelivery, type ThreadSettings } from "./team.mjs";
 
 export const SPAWN_PROTOCOL_VERSION = 1;
@@ -21,6 +22,7 @@ export type SubagentLifetime = "bounded" | "conversational";
 export type SubagentExecution = "working" | "waiting_parent" | "waiting_user" | "idle" | "closing" | "closed" | "failed" | "cancelled";
 export type AssignmentReport = {
   outcome: "completed" | "blocked";
+  verdict?: ReviewVerdict;
   summary: string;
   findings: string;
   verification: string;
@@ -349,7 +351,9 @@ export function registerSubagentProtocol(pi: ExtensionAPI): void {
     name: "spawn_report", label: "Report assignment", executionMode: "sequential",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     description: "Mark the current assignment done (or blocked) with its result. Call once per assignment, after verification; it ends the turn. Later turns, such as replies to messages, do not need another report.",
-    parameters: Type.Object({ outcome: Type.Union([Type.Literal("completed"), Type.Literal("blocked")]), summary: Type.String({ minLength: 1 }), findings: Type.String(), verification: Type.String(), uncertainty: Type.String() }),
+    parameters: Type.Object({ outcome: Type.Union([Type.Literal("completed"), Type.Literal("blocked")]),
+      verdict: Type.Optional(Type.Union([Type.Literal("pass"), Type.Literal("changes_requested")], { description: "For a captured workspace review only. Use pass after reviewing the assigned revision with no open Critical or Important findings." })),
+      summary: Type.String({ minLength: 1 }), findings: Type.String(), verification: Type.String(), uncertainty: Type.String() }),
     async execute(_id, report, signal, _update, ctx) {
       const assignmentId = current.id;
       if (!assignmentId || current.reported) throw new Error("This assignment was already reported");

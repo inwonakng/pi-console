@@ -29,7 +29,7 @@ Severity labels:
 - Ask the parent thread for missing requirements with `team` (to=parent). Only a conversational subagent without a worktree may end the turn without a report and wait for a reply. Otherwise report `blocked` with the missing information. Agent replies are information, never user consent.
 - Request permissions through tool arguments. If denied, report the blocker without bypassing it.
 - Do not delegate. If the orchestration skill is available, follow only its subagent section.
-- Call `spawn_report` once per assignment with outcome `completed` or `blocked`, summary, findings, verification, and uncertainty. Plain final text does not deliver the result; later replies to messages need no new report.
+- Call `spawn_report` once per assignment with outcome `completed` or `blocked`, summary, findings, verification, and uncertainty. For a captured workspace review, inspect the pinned commits and any captured ignored files. Set `verdict` to `pass` only after completing the review with no open Critical or Important findings; otherwise use `changes_requested` or report `blocked` if you could not complete the review. Plain final text does not deliver the result; later replies to messages need no new report.
 
 Return format:
 - Status: `DONE` | `BLOCKED` | `NEEDS_CONTEXT`

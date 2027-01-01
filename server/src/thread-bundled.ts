@@ -13,8 +13,10 @@ export type BranchCheckout = { repo: string; ref: string; commit: string };
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }
   | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
+  | { operation: "review.set"; payload: { mode: "off" | "auto" | "required" } }
   | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "auto" | "full")[] } }
   | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
+  | { operation: "review.cycle"; payload: { modes: ("off" | "auto" | "required")[] } }
   | { operation: "thread.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }
   | { operation: "history.clone"; payload: { entryId: string } }
@@ -41,6 +43,7 @@ export type BundledOperation =
 export const BUNDLED_SOURCES = {
   "access.set": "access-mode.ts", "access.cycle": "access-mode.ts",
   "integration.set": "workspace.ts", "integration.cycle": "workspace.ts",
+  "review.set": "review.ts", "review.cycle": "review.ts",
   "thread.handoff": "service.ts",
   "history.navigate": "tree.ts", "history.clone": "tree.ts", "history.fork": "tree.ts", "history.delete": "tree.ts", "history.prune": "tree.ts",
   "workspace.checkout": "workspace.ts", "workspace.enter": "workspace.ts", "workspace.integrate": "workspace.ts", "workspace.discard": "workspace.ts", "workspace.revert": "workspace.ts", "workspace.undo": "workspace.ts",

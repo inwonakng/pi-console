@@ -21,6 +21,9 @@ export interface ExtensionSettings {
 	"integration-mode"?: {
 		default?: "ask" | "allowed" | "allowed-push";
 	};
+	"review-mode"?: {
+		default?: "off" | "auto" | "required";
+	};
 	"access-mode"?: {
 		default?: "readonly" | "ask" | "edit" | "auto" | "full";
 		"read-paths"?: string[];

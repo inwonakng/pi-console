@@ -167,7 +167,7 @@ function workspaceManagesApproval(input: Record<string, unknown>, ctx: Extension
     const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
     return findGitRoot(resolveToolPath(input.projectDir, home)) !== findGitRoot(home);
   }
-  return input.action === "integrate" || input.action === "discard" || input.action === "revert";
+  return input.action === "merge_pr" || input.action === "integrate" || input.action === "discard" || input.action === "revert";
 }
 
 function readonlyToolBlockReason(toolName: string, input: Record<string, unknown>): string | undefined {

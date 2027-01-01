@@ -1,7 +1,7 @@
 import { executionCwd, executionContext } from "./shared/execution-cwd";
 import { getAccessMode } from "./shared/access-state";
 import { resolveToolPath } from "./shared/paths";
-import { serviceUi } from "./shared/service-ui";
+import { serviceManaged, serviceUi } from "./shared/service-ui";
 import { assertBashTransitionAllowed, withBashTransition } from "./shared/bash-jobs";
 import { registerServiceOperation } from "./shared/service-operation";
 import {
@@ -55,8 +55,12 @@ import {
   getExpectedWorkspaceMissing,
   getPendingWorkspaceId,
   integrateWorkspace,
+  requireWorkspaceReview,
+  WorkspaceReviewRequired,
+  mergeWorkspacePr,
   publishWorkspaceBranch,
   publishedBranches,
+  privateBranch,
   deleteFinishedBranches,
   abandonBranch,
   includeNewIgnoredFiles,
@@ -83,10 +87,10 @@ import {
   type WorkspaceRecord,
 } from "./shared/workspace";
 
-const WORKSPACE_ACTIONS = ["enter", "status", "list", "integrate", "discard", "revert", "undo", "publish"] as const;
+const WORKSPACE_ACTIONS = ["enter", "status", "list", "integrate", "discard", "revert", "undo", "publish", "open_pr", "merge_pr"] as const;
 type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 /** Publishing switches nothing, but its snapshot also needs commands and subagents to have ended. */
-const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo", "publish"]);
+const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo", "publish", "open_pr", "merge_pr"]);
 
 // Subagents move into a worktree the parent thread owns and integrates.
 const subagent = !!process.env.UBIPI_SPAWN_SUBAGENT_ID;
@@ -374,7 +378,8 @@ async function publishBranch(record: WorkspaceRecord, thread: ProjectThread, opt
     assertBashTransitionAllowed();
     const result = await publishWorkspaceBranch(record.id, thread, options, approved, signal);
     if (result.status === "conflict") {
-      return { text: `Nothing was pushed: this workspace's changes conflict with uncommitted edits that were in the original checkout when the workspace was created. Those edits are never published, so the changes must also apply without them. Ask the user how to separate them.\n\n${result.diagnostics}` };
+      return { text: result.privateCheckout ? `Nothing was pushed: this workspace's changes conflict with the current commit of the thread's private checkout, or with uncommitted edits that were there when the workspace was created. Those edits are never published. Resolve the conflict in the workspace, or ask the user how to separate them.\n\n${result.diagnostics}`
+        : `Nothing was pushed: this workspace's changes conflict with uncommitted edits that were in the original checkout when the workspace was created. Those edits are never published, so the changes must also apply without them. Ask the user how to separate them.\n\n${result.diagnostics}` };
     }
     const target = `- remote: ${result.remote}\n- ref: ${result.ref}`;
     if (result.status !== "unpushed") {
@@ -759,6 +764,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     label: "Workspace",
     exposure: available ? "direct" : "hidden",
     description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/thread IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup."
+      + " For ordinary threads open_pr publishes the active task and opens or reuses its GitHub PR. merge_pr merges that exact publication on approval and returns without reapplying it."
       + (publishes ? " Publish pushes the active workspace to this thread's own branch. Supply commitMessage for finished work or checkpoint=true for an intermediate WIP snapshot." : ""),
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
     promptGuidelines: subagent ? SUBAGENT_GUIDANCE : [
@@ -784,9 +790,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       ignoredFiles: Type.Optional(Type.Array(Type.String(), { description: "Paths relative to the original cwd. Enter: copy existing ignored files or reserve absent paths. Integrate: select newly created ignored files absent from the origin. Selected files are copied separately, never committed." })),
       approved: Type.Optional(Type.Boolean({ description: "User approval when no interactive UI is available: required for undo in every mode, and for integration/discard in ask mode. Does not bypass interactive confirmation." })),
       commitMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, description: publishes
-        ? "For finished publish: a descriptive title, blank line, and body explaining what changed and why. For integrate: required when automatic commits are enabled; reverts get a default message."
-        : "Integration commit message: describe the changes and why. Required when automatic commits are enabled; reverts get a default message." })),
-      ...(publishes ? { checkpoint: Type.Optional(Type.Boolean({ description: "Publish only: set true for an intermediate WIP snapshot instead of supplying commitMessage." })) } : {}),
+        ? "For open_pr or finished publish: a descriptive title, blank line, and body explaining what changed and why. For integrate: required when automatic commits are enabled; reverts get a default message."
+        : "For open_pr: title, blank line and body. Integration commit message: describe the changes and why. Required when automatic commits are enabled; reverts get a default message." })),
+      checkpoint: Type.Optional(Type.Boolean({ description: "Project publish only: set true for an intermediate WIP snapshot instead of supplying commitMessage." })),
       reason: Type.Optional(Type.String({ minLength: 1, maxLength: 8192, description: "Undo/revert only: why the recorded integration should be undone. id identifies that integration's workspace." })),
     }),
     executionMode: "sequential",
@@ -819,7 +825,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         queueCommand(pi, `/ubipi-workspace-enter ${record.id}`);
         return { content: [{ type: "text", text: `Workspace ${record.label} is ready. Cwd switch to ${record.workspaceCwd} is queued; wait before using repository tools.` }], details: record, terminate: true };
       }
-      if (params.commitMessage !== undefined && action !== "integrate" && action !== "publish") throw new Error("commitMessage only applies to action=integrate or action=publish.");
+      if (params.commitMessage !== undefined && action !== "integrate" && action !== "publish" && action !== "open_pr") throw new Error("commitMessage only applies to action=integrate, action=open_pr or action=publish.");
       if (params.checkpoint !== undefined && action !== "publish") throw new Error("checkpoint only applies to action=publish.");
       if (params.reason !== undefined && action !== "revert" && action !== "undo") throw new Error("reason only applies to action=undo or action=revert.");
       if (params.ignoredFiles !== undefined && action !== "enter" && action !== "integrate") {
@@ -827,6 +833,40 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       }
       if (action === "enter" || action === "integrate" || action === "discard") assertBashTransitionAllowed();
       else if (TRANSITION_ACTIONS.has(action)) assertTransitionAllowed();
+      if (action === "open_pr" || action === "merge_pr") {
+        if (Object.keys(params).some(key => key !== "action" && !(action === "open_pr" && key === "commitMessage"))) {
+          throw new Error("open_pr requires only commitMessage. merge_pr takes no additional parameters.");
+        }
+        const active = taskForCurrentContext(ctx);
+        if (!active) throw new Error("Enter the active task workspace first.");
+        const operation = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
+        const mode = getIntegrationMode();
+        const authorize = async (): Promise<ProjectThread> => {
+          const thread = serviceManaged(ctx) ? await projectRequest<ProjectThread>(ctx, "pr_thread", {}, undefined, operation)
+            : { threadId: ctx.sessionManager.getSessionId(), name: pi.getSessionName() ?? "", managed: false };
+          if (thread.managed) throw new Error("Managed threads publish their branch. Only the coordinator may deliver it with project_merge.");
+          if (getAccessMode() === "readonly" || getIntegrationMode() !== mode) throw new Error("Readonly access or changed integration permissions. Check the current mode.");
+          return thread;
+        };
+        const thread = await authorize();
+        if (action === "open_pr") {
+          const result = await publishBranch(active, thread, { commitMessage: params.commitMessage, openPr: true }, ctx, operation);
+          const record = loadWorkspace(active.id);
+          const url = result.published && record?.threadBranch?.pr?.url;
+          return { content: [{ type: "text", text: url ? `${result.text}\n- pull request: ${url}` : result.text }], details: record };
+        }
+        const { record, text } = await mergeWorkspacePr(active.id, thread, operation, async (question, diff) => {
+          if (mode === "allowed-push") return;
+          const approval = await requestPermission({ ...ctx, signal: operation }, { kind: "tool", scope: "merge_pr" }, "merge_pr",
+            { text: diff, filetype: "diff" }, () => {}, false, { question });
+          await approval.validate();
+        }, async () => { await authorize(); });
+        void deleteFinishedBranches(record.destinationRoot).catch(() => {});
+        publishWorkspaceContinuation(ctx, record.id);
+        if (move) await move("return", record.id);
+        else queueCommand(pi, `/ubipi-workspace-return ${record.id}`);
+        return { content: [{ type: "text", text: `${text} Return queued; wait before using more tools.` }], details: record, terminate: true };
+      }
       if (action === "publish") {
         if (Object.keys(params).some((key) => key !== "action" && key !== "commitMessage" && key !== "checkpoint")) {
           throw new Error("action=publish takes only commitMessage or checkpoint=true and publishes the active task workspace to the thread's own branch.");
@@ -970,6 +1010,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           throw new Error(`Enter task workspace ${selected.id} before integrating it.`);
         }
         if (params.ignoredFiles?.length) selected = await includeNewIgnoredFiles(selected.id, params.ignoredFiles);
+        await requireWorkspaceReview(selected.id, signal);
         const integrationMode = getIntegrationMode();
         const shouldCommit = integrationMode === "allowed-push" || selected.integrationCommit !== undefined || selected.reverts !== undefined
           || readExtensionSettings().workspace?.["auto-commit"] === true;
@@ -1089,12 +1130,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const branch = prepared.threadBranch && !prepared.threadBranch.closed
         ? publishedBranches(listWorkspaces()).find(({ records }) => records.some(({ id }) => id === prepared.id)) : undefined;
       const unmerged = branch && !branch.merged ? branch : undefined;
+      const localNote = unmerged && privateBranch(prepared.destinationRoot)
+        ? `\n\nIts commits also stay on the local branch in ${prepared.destinationRoot}, so a later publish includes them again.` : "";
       let confirmed: boolean, deleteBranch = false;
       if (unmerged && getIntegrationMode() === "ask" && getInteractionMode(ctx) === "interactive") {
         const others = unmerged.records.length - 1;
         const decision = await serviceUi(ctx).select(JSON.stringify({ kind: "ubipi_compact_select", notify: false, resumable: true,
           preview: contents,
-          prompt: `${question}\n\nThis thread published work that is not merged:\n- repository: ${unmerged.repo}\n- ref: ${unmerged.ref}\n- commit: ${unmerged.commit}${others ? `\nThe branch also has work from ${others} other workspace${others === 1 ? "" : "s"} of this thread.` : ""}` }),
+          prompt: `${question}\n\nThis thread published work that is not merged:\n- repository: ${unmerged.repo}\n- ref: ${unmerged.ref}\n- commit: ${unmerged.commit}${others ? `\nThe branch also has work from ${others} other workspace${others === 1 ? "" : "s"} of this thread.` : ""}${localNote}` }),
         [DISCARD_KEEP_ACTION, DISCARD_DELETE_ACTION, RETURN_ACTION], { signal: ctx.signal });
         deleteBranch = decision === DISCARD_DELETE_ACTION;
         confirmed = deleteBranch || decision === DISCARD_KEEP_ACTION;
@@ -1103,8 +1146,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: "Workspace discard was not approved." }], details: prepared };
       }
       assertBashTransitionAllowed();
-      const branchNote = !unmerged ? "" : !deleteBranch ? `\n\nThe remote branch ${unmerged.ref} was kept; its work is not merged.`
-        : `\n\n${await deleteUnmergedBranch(unmerged, prepared.id)}`;
+      const branchNote = !unmerged ? "" : !deleteBranch ? `\n\nThe remote branch ${unmerged.ref} was kept; its work is not merged.${localNote}`
+        : `\n\n${await deleteUnmergedBranch(unmerged, prepared.id)}${localNote}`;
       const active = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (prepared.kind === "task" && active?.id === prepared.id) {
         await withBashTransition(async () => {
@@ -1183,12 +1226,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     const checks = available && publishes && pi.getActiveTools().includes("workspace");
     if (checks !== checksOffered) registerCheckTool(checksOffered = checks);
     const guidance = [
-      "After completing and verifying changes in an active task workspace, call workspace with action=integrate. Direct edits outside a task workspace need no integration.",
+      "For GitHub PR delivery in ordinary threads, use open_pr with commitMessage (title, blank line, body), review and correct via open_pr, then merge_pr alone and wait for the return. Never bypass a failed PR merge. For direct local delivery instead, use integrate after verification. Managed workers publish for their coordinator and must not merge. Direct edits outside a task workspace need no integration.",
       autoCommit || getIntegrationMode() === "allowed-push" || active?.reverts || active?.integrationCommit
         ? "Workspace integration commits are enabled. Supply a descriptive commitMessage. Revert integrations always create a commit."
         : "Automatic integration commits are disabled by user configuration; normal integration applies changes uncommitted.",
       "The workspace tool enforces the current integration mode for task integration and discard. Follow the latest mode notice.",
-      ...(publishes ? ["When sharing finished work for review, call workspace action=publish with commitMessage: a short, specific title followed by a blank line and a body explaining what changed and why. Use workspace action=publish with checkpoint=true only to share an intermediate snapshot, and omit commitMessage. Publishing creates or updates the thread's own remote branch, returns the remote, ref and commit, and does not integrate anything. The branch is deleted once its work is integrated, committed and pushed. Never push that branch, or any other, yourself."] : []),
+      ...(publishes ? ["When sharing finished work for review, call workspace action=publish with commitMessage: a short, specific title followed by a blank line and a body explaining what changed and why. Use workspace action=publish with checkpoint=true only to share an intermediate snapshot, and omit commitMessage. Publishing creates or updates the thread's own remote branch, returns the remote, ref and commit, and never changes the user's own checkout. In a project checkout that ubipi made, the same commit also goes on its local branch, and integration then adds only later edits. The branch is deleted once its work is on the remote's default branch, or integrated and pushed. Never push that branch, or any other, yourself."] : []),
     ];
     const nextContext = JSON.stringify([available, guidance]);
     if (nextContext === toolContext) return;
@@ -1227,7 +1270,11 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (transition === "enter") await enterWorkspace(id, ctx);
         else await returnWorkspace(id, ctx);
         moved = true;
+      }).catch((error: unknown) => {
+        if (!(error instanceof WorkspaceReviewRequired)) throw error;
+        ctx.ui.notify(error.message, "warning");
       });
+      if (!result) return;
       const record = result.details as WorkspaceRecord;
       const current = record?.id ? loadWorkspace(record.id) : undefined;
       if (action === "undo") return current?.integrationCommit?.status === "undone"

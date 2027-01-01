@@ -40,6 +40,7 @@ function M.new()
 		activity_spinner_tick = 1,
 		access_mode = "auto",
 		integration_mode = "ask",
+		review_mode = "auto",
 		workspace = {},
 		thread_name = nil,
 		thread_id = nil,

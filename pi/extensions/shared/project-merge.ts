@@ -4,7 +4,7 @@ import { requestPermission } from "./permissions";
 import { projectRequest as request } from "./project-request";
 
 type Review = {
-  status: "ready"; policy: "ask" | "auto"; repo: string; target: string; base: string; candidate: string; candidateBranch: string; message: string;
+  pr: { url: string }; status: "ready"; policy: "ask" | "auto"; repo: string; target: string; base: string; candidate: string; candidateBranch: string; message: string;
   sources: { name: string; ref: string; commit: string }[];
   stat: string; diff: string; diffBytes: number;
   verification: { host: string; run: string; text: string; trimmed: boolean };
@@ -14,10 +14,10 @@ type Review = {
 
 const commented = (text: string): string => text.split("\n").map((line) => `# ${line}`).join("\n");
 
-function preview({ repo, target, base, candidate, candidateBranch, message, sources, stat, diff, diffBytes, verification }: Extract<Review, { status: "ready" }>): { full: string; short: string } {
+function preview({ pr, repo, target, base, candidate, candidateBranch, message, sources, stat, diff, diffBytes, verification }: Extract<Review, { status: "ready" }>): { full: string; short: string } {
   const shown = Buffer.byteLength(diff), partial = shown < diffBytes;
   const where = `git fetch origin ${candidateBranch} && git diff ${base} ${candidate}`;
-  const short = [`Repository: ${repo}`, `Branch: ${target}`, `From: ${base}`, `To: ${candidate}`, "", message, "", "Published commits:",
+  const short = [`Pull request: ${pr.url}`, `Repository: ${repo}`, `Branch: ${target}`, `From: ${base}`, `To: ${candidate}`, "", message, "", "Published commits:",
     ...sources.map(({ name, ref, commit }) => `${commit} ${ref.replace("refs/heads/", "")} (${name})`)].join("\n");
   const checks = [`Checked at this commit on ${verification.host}:`, verification.run, "", "Result:", verification.text, ...(verification.trimmed ? ["[Trimmed: the check's thread has the rest]"] : [])].join("\n");
   const notice = `ONLY THE FIRST ${Math.round(shown / 1024)} OF ${Math.round(diffBytes / 1024)} KiB OF THE DIFF ARE SHOWN. See all of it with:\n${where}`;
@@ -30,8 +30,8 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
     name: "project_merge", label: "Merge project work", executionMode: "sequential",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     description: "Land published commits of this project's threads on a repository's default branch, following the project's delivery policy. "
-      + "prepare combines the exact commits with the current default branch in a temporary checkout, returns conflicts without pushing, publishes the combined commit on a ubipi/ branch and starts a thread that checks it; the result arrives as a message, so end your turn. "
-      + "land works only after that check passed. With policy ask it shows the user the diff and the check results and waits for approval; do not ask separately. It confirms the remote before reporting success, then cleans up; landing a landed delivery again repeats the cleanup. "
+      + "prepare combines the exact commits with the current default branch in a temporary checkout, returns conflicts without pushing, publishes the combined commit on a delivery-<short-id> branch and starts a thread that checks it; the result arrives as a message, so end your turn. "
+      + "land opens and merges a GitHub PR only after that check passed. If the project, coordinator or any source thread requires review, the service also asks the check thread for independent review of the combined commit. With policy ask, land shows the user the diff and the check results and waits for approval; do not ask separately. It confirms the remote before reporting success, then cleans up; landing a landed delivery again repeats the cleanup. "
       + "If the default branch, a source branch or the policy changes, the delivery closes and must be prepared again. cancel gives up an open delivery. status lists open and recent deliveries.",
     parameters: Type.Object({
       action: Type.Union((["prepare", "land", "cancel", "status"] as const).map((action) => Type.Literal(action))),
@@ -59,7 +59,7 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
       if (review.policy !== "auto") {
         const { full, short } = preview(review);
         const approval = await requestPermission({ ...ctx, signal }, { kind: "tool", scope: "project_merge" }, "project_merge", { text: full, filetype: "diff" }, () => {}, false,
-          { modelPreview: { text: short, filetype: "text" }, question: `Push this combined change to ${review.target.replace("refs/heads/", "")} of ${review.repo}?` });
+          { modelPreview: { text: short, filetype: "text" }, question: `Merge ${review.pr.url} into ${review.target.replace("refs/heads/", "")} of ${review.repo}?` });
         await approval.validate();
       }
       return result(await call({ action: "land", deliveryId, approval: review.approval }));

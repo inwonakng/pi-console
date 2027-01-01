@@ -4,11 +4,11 @@ import { object } from "./pi-records.js";
 import { validBundled, type BundledOperation } from "./thread-bundled.js";
 import { CommandError, commandFingerprint } from "./thread-commands.js";
 
-export type ManagementOperation = Extract<BundledOperation, { operation: "access.set" | "access.cycle" | "integration.set" | "integration.cycle" }>
+export type ManagementOperation = Extract<BundledOperation, { operation: "access.set" | "access.cycle" | "integration.set" | "integration.cycle" | "review.set" | "review.cycle" }>
   | { operation: "thread.kill"; payload: { confirmed: true } }
   | { operation: "turn.abort"; payload: Record<string, never> };
 export type ManagementCommand = { version: 1; id: string; threadId: string; serviceEpoch: string; runtimeRevision: number } & ManagementOperation;
-const settings = new Set(["access.set", "access.cycle", "integration.set", "integration.cycle"]);
+const settings = new Set(["access.set", "access.cycle", "integration.set", "integration.cycle", "review.set", "review.cycle"]);
 
 /** Authenticated thread management, settings and interruption without control transfer. */
 export function managementCommand(value: unknown): ManagementCommand {

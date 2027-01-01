@@ -41,8 +41,8 @@ local function workspace_label(entry)
 	return hash or "local"
 end
 
--- Access and integration modes; notifications sit under the bookmark instead.
-local indicator_widths = { 1, 2 }
+-- Access, integration and review modes; notifications sit under the bookmark instead.
+local indicator_widths = { 1, 2, 2 }
 
 local function indicator_columns(entry)
 	local cells = {}
@@ -403,6 +403,12 @@ function M.open(config)
 	map("<leader>I", function()
 		pick_mode(config.integration_modes or {}, "ubipi integration mode", "set_integration_mode")
 	end, "Pick selected thread integration mode")
+	map("<leader>v", function()
+		control_selected("cycle_review_mode")
+	end, "Cycle selected thread review mode")
+	map("<leader>V", function()
+		pick_mode(config.review_modes or {}, "ubipi review mode", "set_review_mode")
+	end, "Pick selected thread review mode")
 	map("<leader>n", function()
 		control_selected("toggle_notifications")
 	end, "Toggle selected thread notifications")

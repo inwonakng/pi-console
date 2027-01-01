@@ -8,6 +8,8 @@ import { getAccessMode } from "./access-state";
 import { assertNotMadeByBash } from "./bash-exposure";
 import { assertOwnSettings, gitDirectories, gitSync, stateDirectory, type GitPolicy } from "./git-sandbox.mjs";
 
+/** The process that made an index lock, and the file's identity. */
+export type IndexLock = { pid: number; device: number; inode: number };
 type BranchIndexUpdate = {
   oid: string;
   parent: string;
@@ -15,7 +17,7 @@ type BranchIndexUpdate = {
   indexBefore: string;
   indexAfter: string;
   preparedIndex: string;
-  publicationLock?: { pid: number; device: number; inode: number };
+  publicationLock?: IndexLock;
 };
 
 export type WorkspaceUndo = BranchIndexUpdate & {
@@ -70,6 +72,26 @@ export function copyIndex(from: string, to: string): void {
 }
 const indexPath = (root: string) => text(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
 
+const lockIdentity = (fd: number): IndexLock => { const stat = fstatSync(fd); return { pid: process.pid, device: stat.dev, inode: stat.ino }; };
+function ownsLock(lock: string, owner: IndexLock | undefined): boolean {
+  try {
+    const stat = lstatSync(lock);
+    return !!owner && !stat.isSymbolicLink() && stat.dev === owner.device && stat.ino === owner.inode;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+/** Only reclaim a lock whose exact file identity was recorded and whose owning process demonstrably exited. Unknown Git locks stay put. */
+function reclaimLock(lock: string, owner: IndexLock | undefined): void {
+  if (!ownsLock(lock, owner)) return;
+  let exited = false;
+  try { process.kill(owner!.pid, 0); }
+  catch (error) { exited = (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  if (exited && ownsLock(lock, owner)) rmSync(lock);
+}
+export const reclaimIndexLock = (root: string, owner: IndexLock): void => reclaimLock(indexPath(root) + ".lock", owner);
+
 export function commitDestination(root: string): { head: string; branch: string } {
   const head = text(root, ["rev-parse", "HEAD"]);
   const branch = text(root, ["symbolic-ref", "HEAD"]);
@@ -82,10 +104,8 @@ export function commitDestination(root: string): { head: string; branch: string 
   return { head, branch };
 }
 
-export function upstream(root: string) {
-  const name = text(root, ["branch", "--show-current"]);
-  if (!name) return;
-  const branch = `refs/heads/${name}`;
+export function upstream(root: string, branch = `refs/heads/${text(root, ["branch", "--show-current"])}`) {
+  if (branch === "refs/heads/" || !branch.startsWith("refs/heads/")) return;
   const [tracking, remote, ref] = text(root, ["for-each-ref", "--count=1",
     "--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)", branch]).split("\0");
   if (!remote || remote === "." || !tracking?.startsWith("refs/remotes/") || !ref?.startsWith("refs/heads/")) return;
@@ -161,15 +181,20 @@ export async function fastForwardUpstream(root: string, signal?: AbortSignal): P
 }
 
 /** `git merge --ff-only` in two parts. Its filters and hooks work on a Git directory made for this merge, as in a linked worktree,
- * so that the real one, with its HEAD, index and redirects, is never writable while they run. */
-function fastForward(root: string, branch: string, head: string, tip: string): void {
+ * so that the real one, with its HEAD, index and redirects, is never writable while they run.
+ * `locked` can record the lock before any file changes. To finish an interrupted one, `resume.entries` has the index entries that
+ * match the affected files, for `update-index --index-info`, and `resume.complete` says that no file is left to write. */
+export function fastForward(root: string, branch: string, head: string, tip: string,
+  { locked: record, resume }: { locked?: (lock: IndexLock) => void; resume?: { entries: string; complete: boolean } } = {}): void {
   const { own, common } = gitDirectories(root), index = join(own, "index"), lock = index + ".lock";
   let fd: number;
   try { fd = openSync(lock, "wx", 0o600); }
   catch (error) { throw new Error(`Could not lock the Git index at ${lock}. Another Git process may be running in this repository.`, { cause: error }); }
   let directory: string | undefined, locked = true;
   try {
-    if (commitDestination(root).head !== head) throw new Error("Checkout changed during fetch.");
+    const current = commitDestination(root);
+    if (current.head !== head || current.branch !== branch) throw new Error("Checkout branch or HEAD changed before the fast-forward.");
+    record?.(lockIdentity(fd));
     git(root, ["update-ref", "ORIG_HEAD", head], { may: ["refs"] });
     directory = mkdtempSync(join(stateDirectory(), "fast-forward-"));
     writeFileSync(join(directory, "HEAD"), `${head}\n`);
@@ -181,10 +206,13 @@ function fastForward(root: string, branch: string, head: string, tip: string): v
     for (const name of ["config.worktree", "info/sparse-checkout", ...readdirSync(own).filter((name) => name.startsWith("sharedindex."))]) {
       if (existsSync(join(own, name))) copyFileSync(join(own, name), join(directory, name));
     }
+    const env = { ...process.env, GIT_DIR: directory, GIT_COMMON_DIR: common, GIT_WORK_TREE: root };
+    if (resume) git(root, ["-c", "core.splitIndex=false", "update-index", "-z", "--index-info"], { input: Buffer.from(resume.entries), may: ["store"], writes: [directory], env });
     // Git looks these up by branch, and HEAD names none here.
     const options = git(root, ["config", "--default", "", "--get", `branch.${branch.slice("refs/heads/".length)}.mergeOptions`]).toString("utf8").replace(/\n$/, "");
-    git(root, ["-c", "core.splitIndex=false", ...(options ? ["-c", `branch.HEAD.mergeOptions=${options}`] : []), "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", tip],
-      { may: ["files", "store"], writes: [directory], env: { ...process.env, GIT_DIR: directory, GIT_COMMON_DIR: common, GIT_WORK_TREE: root } });
+    // With every file in place only a hook was still running. Running it again could end the same way.
+    if (!resume?.complete) git(root, ["--no-replace-objects", "-c", "core.splitIndex=false", ...(options ? ["-c", `branch.HEAD.mergeOptions=${options}`] : []), "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", tip],
+      { may: ["files", "store"], writes: [directory], env });
     // A filter could have put something else there: a link, or a pipe that nobody writes to.
     const result = openSync(merged, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -385,29 +413,13 @@ export function publishWorkspaceCommit(root: string, plan: BranchIndexUpdate, pe
     return { head, hash };
   };
   validate();
-  // Only reclaim a lock whose exact file identity was persisted by this plan
-  // and whose owning process demonstrably exited. Unknown Git locks stay put.
-  const ownedLock = () => {
-    try {
-      const stat = lstatSync(lock), owner = plan.publicationLock;
-      return !!owner && !stat.isSymbolicLink() && stat.dev === owner.device && stat.ino === owner.inode;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw error;
-    }
-  };
-  if (ownedLock()) {
-    let exited = false;
-    try { process.kill(plan.publicationLock!.pid, 0); }
-    catch (error) { exited = (error as NodeJS.ErrnoException).code === "ESRCH"; }
-    if (exited && ownedLock()) rmSync(lock);
-  }
+  const ownedLock = () => ownsLock(lock, plan.publicationLock);
+  reclaimLock(lock, plan.publicationLock);
   let fd: number;
   try { fd = openSync(lock, "wx", 0o600); }
   catch (error) { throw new Error(`Destination Git index is locked at ${lock}. An unknown or live lock is never removed automatically; identify the process holding it before removing it and retrying.`, { cause: error }); }
   try {
-    const stat = fstatSync(fd);
-    plan.publicationLock = { pid: process.pid, device: stat.dev, inode: stat.ino };
+    plan.publicationLock = lockIdentity(fd);
     persist();
     validate();
     apply();

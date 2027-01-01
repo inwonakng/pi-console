@@ -1,6 +1,6 @@
 -- Attachments own UI/drafts only. Typed lifecycle requests execute on the owner.
 local M = { config = { access_modes = { "readonly", "ask", "edit", "auto", "full" },
-	integration_modes = { "ask", "allowed", "allowed-push" } } }
+	integration_modes = { "ask", "allowed", "allowed-push" }, review_modes = { "off", "auto", "required" } } }
 local tree = require("ubipi.tree")
 local layout = require("ubipi.layout")
 local transcript = require("ubipi.transcript")
@@ -808,6 +808,7 @@ local function update_status_state()
 	require("ubipi.keymaps").update_kill({ state = state, actions = M, buffer = ctx.buffer })
 	state.access_mode = (statuses["ubipi-access-mode"] or ""):match("^Mode: (%w+)$") or defaults.accessMode
 	state.integration_mode = (statuses["ubipi-integration-mode"] or ""):match("^Integration: ([%w-]+)$") or defaults.integrationMode
+	state.review_mode = (statuses["ubipi-review-mode"] or ""):match("^Review: (%w+)$") or defaults.reviewMode
 	state.notification_status = notification_status()
 	state.workspace = owner and owner.workspace or (not thread_id and { localCheckout = true, cwd = selected_cwd } or nil)
 	local stats_key = state.workspace and state.workspace.id and table.concat({ tostring(thread_id), tostring(current_revision()), state.workspace.id }, "/")
@@ -824,6 +825,7 @@ local function update_status_state()
 	local context_window = defaults.contextWindow
 	if pending_settings["access.set"] then state.access_mode = pending_settings["access.set"].mode end
 	if pending_settings["integration.set"] then state.integration_mode = pending_settings["integration.set"].mode end
+	if pending_settings["review.set"] then state.review_mode = pending_settings["review.set"].mode end
 	if pending_settings["model.set"] then
 		local pending = pending_settings["model.set"]
 		if pending.provider ~= state.provider or pending.modelId ~= state.model_id then state.thinking_level = nil end
@@ -849,6 +851,7 @@ local function update_status_state()
 	if initial then
 		if statuses["ubipi-access-mode"] then initial.accessMode = nil end
 		if statuses["ubipi-integration-mode"] then initial.integrationMode = nil end
+		if statuses["ubipi-review-mode"] then initial.reviewMode = nil end
 		if pi_state.model then initial.model, initial.modelStatus = nil, nil end
 		if statuses["ubipi-model-readiness"] == "unavailable" then initial.model, initial.modelStatus = nil, nil end
 		if pi_state.thinkingLevel then initial.thinkingLevel = nil end
@@ -1888,7 +1891,7 @@ advance_start = function()
 	if start.busy or snapshot.phase ~= "ready" then return end
 	start.context = stamp()
 	-- Model first: auto access checks a classifier for the model's provider.
-	for _, operation in ipairs({ "model.set", "thinking.set", "access.set", "integration.set" }) do
+	for _, operation in ipairs({ "model.set", "thinking.set", "access.set", "integration.set", "review.set" }) do
 		local payload = pending_settings[operation]
 		if payload then
 			start.busy = true
@@ -2050,7 +2053,7 @@ ctx.ui.submit_message = function(original)
 	else submit_input(original); return end
 	if not thread_id then
 		-- Preserve the displayed selection across allocation and partial snapshots.
-		startup_status = { accessMode = state.access_mode, integrationMode = state.integration_mode,
+		startup_status = { accessMode = state.access_mode, integrationMode = state.integration_mode, reviewMode = state.review_mode,
 			model = state.model_id and { provider = state.provider, id = state.model_id },
 			modelStatus = state.model_status, thinkingLevel = state.thinking_level, threadStats = state.thread_stats }
 	end
@@ -2619,29 +2622,38 @@ local function owner_read(kind, callback, captured)
 		if ok and same_context(captured) then callback(result.data, captured) end
 	end)
 end
-local function setting(operation, payload, captured, integration)
+local function setting(operation, payload, captured, preset)
+	-- An older host would refuse the first message together with an unknown setting.
+	if operation == "review.set" and hello and not vim.tbl_contains(hello.capabilities or {}, operation) then unavailable("Review mode"); return end
 	if starting then notify("Wait for thread startup before changing settings."); return end
 	if ctx.ui.window_submission then notify("Wait for first message acceptance before changing settings."); return end
 	if ctx.ui.window_id or not thread_id or next(pending_settings) then
 		if captured and not same_selection(captured) then return end
 		pending_settings[operation] = payload
-		if integration then pending_settings["integration.set"] = { mode = integration } end
+		if preset then
+			pending_settings["integration.set"] = { mode = preset.integration }
+			if preset.review then pending_settings["review.set"] = { mode = preset.review } end
+		end
 		if operation == "model.set" then pending_settings["thinking.set"] = nil end
 		render()
 		vim.cmd("redraw")
 		backup()
-	elseif integration then
+	elseif preset then
 		-- The owner accepts only one mode change at a time.
 		local target = stamp()
 		command(operation, payload, nil, nil, function(receipt)
 			if receipt.status ~= "completed" then return end
-			if receipt.result.mode ~= payload.mode then notify("Access mode unavailable; integration unchanged."); return end
-			command("integration.set", { mode = integration }, nil, target)
+			if receipt.result.mode ~= payload.mode then notify("Access mode unavailable; integration and review unchanged."); return end
+			command("integration.set", { mode = preset.integration }, nil, target, function(applied)
+				if applied.status == "completed" and preset.review then command("review.set", { mode = preset.review }, nil, target) end
+			end)
 		end)
 	else command(operation, payload, nil, captured) end
 end
-function M.set_mode_preset(access, integration)
-	setting("access.set", { mode = access }, nil, integration)
+function M.set_mode_preset(preset)
+	-- A host with an older version has no review mode.
+	local review = hello and vim.tbl_contains(hello.capabilities or {}, "review.set") and preset.review or nil
+	setting("access.set", { mode = preset.access }, nil, { integration = preset.integration, review = review })
 end
 local function pick_setting(operation, values, label)
 	local captured = stamp()
@@ -2663,6 +2675,9 @@ function M.cycle_access_mode() cycle_setting("access.set", M.config.access_modes
 function M.set_integration_mode(mode) setting("integration.set", { mode = mode }) end
 function M.pick_integration_mode() pick_setting("integration.set", M.config.integration_modes or { "ask", "allowed", "allowed-push" }, "Integration mode") end
 function M.cycle_integration_mode() cycle_setting("integration.set", M.config.integration_modes, state.integration_mode) end
+function M.set_review_mode(mode) setting("review.set", { mode = mode }) end
+function M.pick_review_mode() pick_setting("review.set", M.config.review_modes, "Review mode") end
+function M.cycle_review_mode() cycle_setting("review.set", M.config.review_modes, state.review_mode) end
 local function host_options_current(context)
 	return context and hello and job and same_selection(context.captured)
 		and context.epoch == hello.serviceEpoch and context.cwd == selected_cwd
@@ -3625,11 +3640,13 @@ for _, name in ipairs({ "submit_prompt", "take_control", "change_cwd", "restart"
 	"pick_model", "pick_thinking", "follow_up", "handoff", "side_prompt", "new_side", "pick_side", "abort_side",
 	"show_team", "pick_spawn", "pick_jobs", "retitle", "pick_workspace", "show_workspace_diff", "pick_workspace_reviews",
 	"show_tree", "pick_command", "refresh_messages", "show_owner_transcript", "set_access_mode", "pick_access_mode",
-	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode", "set_mode_preset" }) do
+	"cycle_access_mode", "set_integration_mode", "pick_integration_mode", "cycle_integration_mode",
+	"set_review_mode", "pick_review_mode", "cycle_review_mode", "set_mode_preset" }) do
 	local fn = M[name]
 	M[name] = function(...)
 		if M.config.role ~= "thread" then return fn(...) end
-		if (not thread_id or ctx.ui.window_id) and (name == "set_mode_preset" or name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)) then
+		if (not thread_id or ctx.ui.window_id) and (name == "set_mode_preset" or name:find("access_mode", 1, true) or name:find("integration_mode", 1, true)
+			or name:find("review_mode", 1, true)) then
 			return fn(...)
 		end
 		local args = { ... }

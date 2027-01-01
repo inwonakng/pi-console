@@ -54,6 +54,7 @@ a name, which breaks nothing.
 name: app
 color: "#81c8be"
 merge: ask                   # ask | allowed | allowed-push, for coordinator-started threads
+review: auto                 # off | auto | required, for coordinator-started threads
 delivery: ask                # manual | ask | auto, for landing published work
 tools: []                    # optional tools for threads, see below
 repos:
@@ -155,8 +156,8 @@ returns `canPublish` for each run, based on the calling thread's stored project 
 role, parent and check flag. Memory availability does not affect this flag. Publish and check
 requests still have to pass admission and permission checks.
 
-**Coordinator-started threads** run in edit mode with the project's `merge` setting as their
-integration mode. They may decide on subagents without asking; user-started threads still ask.
+**Coordinator-started threads** run in edit mode with the project's `merge` and `review`
+settings as their integration and review modes. They may decide on subagents without asking; user-started threads still ask.
 The opening task is marked as coming from the coordinator, and the auto-mode classifier does
 not count coordinator text as user intent.
 
@@ -325,11 +326,16 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 ## Branches
 
 ```text
-ubipi/<project-name>/<thread-name>-<short-id>
+<thread-name>-<short-id>
 ```
 
-- One branch per thread per repo. The name is fixed at first push, also when the thread or the
-  project is renamed, or the thread moves to another project.
+- One branch per thread per repo. `<short-id>` is the last 8 characters of the thread's ID. The name is
+  fixed when ubipi makes the checkout, or else at first push. Renaming or moving the thread does not change it.
+- In a project checkout that ubipi makes, the directory, the local branch and the published branch have this
+  name. A thread that the user starts there has no name yet, so it gets `thread-<short-id>`.
+- Publishing from such a checkout puts one commit on its local branch and pushes that same commit. Later
+  publishes, checkpoints and the integration add only newer edits. Any other checkout keeps its branch, index and files.
+- Older checkouts on `task/<id>` and branches named `ubipi/<project-name>/<thread-name>-<short-id>` keep working as they are.
 - Pushed through the workspace tool's `publish` action, which builds the refspec itself.
   For finished work, `commitMessage` must give a descriptive title and a body explaining
   what changed and why, separated by a blank line. `checkpoint=true` selects a WIP snapshot.
@@ -345,14 +351,15 @@ ubipi/<project-name>/<thread-name>-<short-id>
   conflict. Integration still honours them.
 - Every publish checks that the remote belongs to one of the project's repositories. The agent
   cannot choose the remote or the ref.
-- Integration creates a new commit, so ancestry cannot show that a branch was merged. Work
-  counts as **merged** when its recorded integration was committed, that commit is contained
-  in a remote-tracking ref outside `ubipi/`, and it was not undone or reverted.
+- Work counts as **merged** when its integration commit, or without one its published commit, is contained in
+  the last fetched state of the remote's default branch and was not undone or reverted. For work integrated in the user's own
+  checkout, the upstream of that branch counts too. A thread's branch never counts as the place where work landed.
 - The remote branch is deleted in the background, after an integration or when a workspace is
   entered, once all work published on it is merged. The deletion has a lease on the recorded
-  commit. When in doubt the branch is kept.
+  commit. A name proves nothing, so the commit must also carry the `Ubipi-Branch` trailer with this very ref, and the
+  default branch is never deleted. When in doubt the branch is kept.
 - Discarding asks whether to delete an unmerged branch. The default, and the result when nobody
-  can answer, is to keep it. Archiving or deleting a thread keeps its branch and names it.
+  can answer, is to keep it. In a checkout that ubipi made, published commits stay on the local branch either way. Archiving or deleting a thread keeps its branch and names it.
 - A branch belongs to the address it was published to. If the Git remote later points somewhere
   else, that branch is not continued, renamed or deleted until it points back.
 - **Starting from a branch** creates a task workspace at exactly a published commit. It
@@ -370,29 +377,34 @@ through `project_merge` on the hub:
    branch into one merge commit, the candidate. It has every published commit as a parent, a message from the
    coordinator and the user's Git identity. A conflict, or a commit that changes nothing, is returned and
    nothing is pushed.
-2. **Verify.** The candidate is published on `ubipi/<project-name>/delivery-<short-id>`, and a check thread
+2. **Verify.** The candidate is published on `delivery-<short-id>`, and a check thread
    runs what the coordinator asked for at that commit. It passes only if that thread's report completes, its last
    line is exactly `VERDICT: PASS` with the candidate's full ID, it has no other verdict and it was not cut. The coordinator
    cannot message this thread, and if it denies one of its permission prompts, the thread gets a fixed reason.
-3. **Land.** `manual` stops before step 1. `ask` shows the user the diff and the check results in every access
-   mode. `auto` continues. A failed or unfinished check never lands, whatever the policy.
+   If the project, coordinator or any source thread has review set to `required`, the check thread also
+   reviews the entire combined diff. Its report must include `REVIEW: PASS` with the candidate's full ID
+   immediately before the verification verdict (blank lines between are fine) and no other review result. If review becomes required after preparation and the
+   check did not include it, prepare a new delivery.
+3. **Land.** `manual` stops before step 1. Otherwise the hub opens a GitHub PR for the verified candidate.
+   Install and authenticate `gh` on the hub. With `ask`, the user approves the PR, diff and verification results.
+   With `auto`, the coordinator can merge after verification without another prompt. GitHub protections apply.
+   Merge conflicts and failed checks go back to the responsible worker for correction.
 4. **Clean up,** after the remote's default branch was read again and contains the candidate.
 
-The hub itself only runs fixed Git commands, in a temporary repository under `projects/.deliveries/`, which agents cannot write. Nothing of the project is checked out, and no hook, filter, merge
+The hub runs fixed Git and GitHub CLI commands, in a temporary repository under `projects/.deliveries/`, which agents cannot write. Nothing of the project is checked out, and no hook, filter, merge
 driver or project command runs with its credentials. That includes the user's own `pre-push` hook.
 Whatever the check runs has the sandbox and permissions of an ordinary check thread.
 
 **What an approval covers.** Approval and verification count for one delivery: repository, default branch, its
 commit, the candidate, the published commits with their branches, the policy and the check's report. All of it is read
-again right before the push. Any difference refuses the landing, closes the delivery and needs a new one.
+again before the merge. If the base or a source changed, prepare and verify again.
 
-**Races.** The push is a fast-forward with a lease on the default branch's reviewed commit, so if that branch moves, the
-remote refuses. It never rewrites history. Git cannot lock branches that a push does not update. If a source
-branch moves between the last look and the push, the reviewed commit still lands and the newer one does not: it is
-not marked as merged, its branch is not deleted and its thread is not stopped. A landing
-is reported as refused only if the remote said so. If a push gets no clear answer, for example after a timeout, the outcome is
-reported as unknown and the delivery stays open, because the commit can still arrive. Landing again looks for the candidate on
-the default branch first. Such a delivery can be cancelled once the default branch has moved elsewhere, or ten minutes after the push.
+**Races.** GitHub pins the PR head but cannot atomically pin the base. A source that changes after the
+final check keeps its newer commits. Enabling GitHub's requirement for up-to-date branches helps close
+the race with other merges. Ubipi checks that GitHub reports the PR merged, the merge parents are the
+verified base and candidate, and the tree is exactly the candidate's. A mismatch stops cleanup and needs
+reconciliation. An unanswered merge stays open for recovery. Land again to check the same PR. Ubipi never
+overrides protections, enables auto-merge or pushes directly to the default branch to get around a refusal.
 
 **What counts as merged.** The candidate is a merge commit, never a squash, so every landed commit is an ancestor of the
 default branch. Besides the hub's record of the landing, that is checked on the remote again before a branch is deleted.

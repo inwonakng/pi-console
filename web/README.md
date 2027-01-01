@@ -121,7 +121,7 @@ the project. Its **...** menu starts a thread by hand, edits instructions and se
 moves the project in the list, and archives it. Archived projects are at the end of the
 list, and also in place while one of their threads runs. If the instructions changed on
 the hub meanwhile, your text stays and the current version is shown below it. Unsaved
-text survives closing the dialog, but not a page reload. In **Project settings**, edit the name, color, integration, tools and repositories or
+text survives closing the dialog, but not a page reload. In **Project settings**, edit the name, color, integration, review, tools and repositories or
 choose **Edit as YAML**. Enter a remote URL or read the Git origin from a checkout
 on a connected host. Edit memories in Neovim or in the project's files.
 

@@ -22,6 +22,10 @@ integration-mode:
   # ask | allowed (local) | allowed-push (commit and push to upstream)
   default: ask
 
+review-mode:
+  # Independent review: off (only on request) | auto (when a change warrants it) | required (every change)
+  default: auto
+
 workspace:
   # Fetch and fast-forward before creating a new task workspace.
   auto-pull: true

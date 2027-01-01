@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { HOOKS_OFF } from "../../pi/extensions/shared/git-sandbox.mjs";
+import { hasBranchTrailer, isNamedThreadBranch } from "../../pi/extensions/shared/thread-branch-name.mjs";
 import { object } from "./pi-records.js";
 import { validThreadBranch } from "./project-thread-requests.js";
 import { CommandError } from "./thread-commands.js";
@@ -34,6 +35,8 @@ export function cut(text: string, limit: number): string {
  * user's credentials, and settings that someone adds to a repository can name commands. Nothing of the project is ever checked out or run in it: no hooks,
  * filters, merge drivers or repository settings. Only the network commands and the final commit use the user's Git settings. */
 export class DeliveryRepository {
+  /** The default branch, once the remote was read. It is never created or deleted here. */
+  private target?: string;
   private constructor(private readonly root: string, private readonly signal: AbortSignal | undefined) {}
 
   static async use<T>(parent: string, repo: string, signal: AbortSignal | undefined, run: (repository: DeliveryRepository) => Promise<T>): Promise<T> {
@@ -87,6 +90,7 @@ export class DeliveryRepository {
     }
     const base = heads.get("HEAD");
     if (!base || !target?.startsWith("refs/heads/") || target.startsWith("refs/heads/ubipi/")) throw refused("The remote does not name a default branch with commits.");
+    this.target = target;
     return { target, base, heads };
   }
 
@@ -153,29 +157,25 @@ export class DeliveryRepository {
     }
   }
 
-  /** Move the default branch. The remote refuses unless it is still at `expected`. The lease also permits rewriting, so the caller
-   * has shown that `commit` descends from `expected`. Anything but a clear answer is `unknown`: the push can still take effect. */
-  async land(ref: string, commit: string, expected: string, signal: AbortSignal): Promise<"accepted" | "rejected" | "unknown"> {
-    try {
-      await this.run(["push", "--porcelain", ...PUSH, `--force-with-lease=${ref}:${expected}`, "--", "origin", `${commit}:${ref}`], this.networkEnv(), signal);
-      return "accepted";
-    } catch (error) {
-      // Git exits with 1 after the remote answered, and lists what it refused. "[remote failure]" means that it did not answer.
-      return object(error) && error.code === 1 && typeof error.stdout === "string" && error.stdout.split("\n").some((line) => {
-        const [flag, refs, result] = line.split("\t");
-        return flag === "!" && refs?.endsWith(`:${ref}`) && /^\[(?:remote )?rejected\]/.test(result ?? "");
-      }) ? "rejected" : "unknown";
-    }
+  /** GitHub adds a merge commit above the verified candidate. Its tree must be identical. */
+  async confirmedMerge(merge: string, base: string, candidate: string): Promise<boolean> {
+    const show = async (oid: string, format: string) => (await this.git(["show", "--no-patch", "--no-show-signature", `--format=${format}`, oid])).stdout.trim();
+    return await show(merge, "%P %T") === `${base} ${candidate} ${await show(candidate, "%T")}`;
   }
 
-  /** Create a branch under `ubipi/`. */
+  /** Whether this fetched commit was made for this thread branch. The form of a name without `ubipi/` proves nothing. */
+  async madeFor(commit: string, ref: string): Promise<boolean> {
+    return !isNamedThreadBranch(ref) || hasBranchTrailer((await this.git(["show", "--no-patch", "--no-show-signature", "--format=%(trailers:only,unfold)", commit])).stdout, ref);
+  }
+
+  /** Create a thread or delivery branch. */
   publish(ref: string, commit: string): Promise<void> { return this.changeBranch(ref, commit, ""); }
 
-  /** Delete a branch under `ubipi/`, if it is still at `expected`. */
+  /** Delete a thread or delivery branch, if it is still at `expected`. */
   delete(ref: string, expected: string): Promise<void> { return this.changeBranch(ref, "", expected); }
 
   private async changeBranch(ref: string, commit: string, expected: string): Promise<void> {
-    if (!validThreadBranch(ref)) throw refused("Only branches under ubipi/ are created or deleted here.");
+    if (!validThreadBranch(ref) || !this.target || ref === this.target) throw refused("Only thread and delivery branches are created or deleted here, never the default branch.");
     await this.network(["push", "--quiet", ...PUSH, `--force-with-lease=${ref}:${expected}`, "--", "origin", `${commit}:${ref}`]);
   }
 }

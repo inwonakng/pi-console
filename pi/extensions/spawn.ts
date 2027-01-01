@@ -1,4 +1,5 @@
 import { executionCwd } from "./shared/execution-cwd";
+import { getReviewMode } from "./shared/review-state";
 import { exposeToBash } from "./shared/bash-exposure";
 import { serviceUi } from "./shared/service-ui";
 import { compactOrchestration } from "./shared/spawn-compaction";
@@ -30,6 +31,7 @@ import { agentContext, newAssignment, registerTeamProtocol, registerSubagentProt
 import { SUBAGENT_REQUEST, teamBoardPath, recordTeamPost } from "./shared/team.mjs";
 import {
   getPendingWorkspaceId,
+  captureWorkspaceReview,
   createWorkspace,
   findGitRoot,
   integrateWorkspace,
@@ -126,6 +128,8 @@ type SpawnRun = {
   /** The next turn end only precedes the subagent's switch into its worktree. */
   entering?: boolean;
   configuring?: Promise<void>;
+  /** Never restored, and permanently cleared if the run is given writing access. */
+  readonlyReviewer?: boolean;
   armTimeout?: () => void;
   closing?: boolean;
   mode: SpawnMode;
@@ -739,7 +743,7 @@ function coversRequest(source: SubagentPermissionRequest, next: SubagentPermissi
 
 /** Plain report text for result.md and the result payload; the caller wraps it in one envelope. */
 function formatReport(report: AssignmentReport): string {
-  const parts = [`Outcome: ${report.outcome}`, report.summary];
+  const parts = [`Outcome: ${report.outcome}${report.verdict ? `\nReview verdict: ${report.verdict}` : ""}`, report.summary];
   for (const [label, value] of [["Findings", report.findings], ["Verification", report.verification], ["Uncertainty", report.uncertainty]]) {
     if (value.trim()) parts.push(`${label}\n${value}`);
   }
@@ -1701,6 +1705,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       modelSelection: input.modelSelection,
       accessMode: input.accessMode,
       isolation: input.isolation,
+      readonlyReviewer: input.profile?.name === "reviewer" && input.accessMode === "readonly" && input.isolation === "none",
       status: "running",
       startedAt: new Date().toISOString(),
       briefPath,
@@ -1957,6 +1962,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     return true;
   };
 
+  const reviewCaptures = new WeakMap<Assignment, Awaited<ReturnType<typeof captureWorkspaceReview>>>();
   const handleSubagentDialog = (run: SpawnRun, event: RpcEvent): boolean => {
     if (event.method !== "input" || typeof event.title !== "string" || !event.title.startsWith(SPAWN_PROTOCOL_TITLE) || typeof event.id !== "string") return false;
     const reject = () => { run.child?.respond(event.id as string); return true; };
@@ -1989,6 +1995,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
       const report = operation.report;
       if (!report || (report.outcome !== "completed" && report.outcome !== "blocked")
         || ![report.summary, report.findings, report.verification, report.uncertainty].every((field) => typeof field === "string") || !report.summary.trim()) return reject();
+      if (report.verdict !== undefined && (!run.readonlyReviewer || !reviewCaptures.has(assignment)
+        || !["pass", "changes_requested"].includes(report.verdict))) return reject();
       recordAssignmentPost(run.id, "parent", report.summary);
       assignment.report = report;
       assignment.outcome = report.outcome;
@@ -2127,9 +2135,22 @@ export default function spawnExtension(pi: ExtensionAPI) {
             publishSpawnStatus();
             // A message-started turn may be running; its settlement then
             // also covers this assignment, which joins it between tool calls.
+            let task = assignment.prompt;
+            const workspace = !retry && getReviewMode() === "required" && run.readonlyReviewer
+              ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
+            if (workspace?.kind === "task" && sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) {
+              const capture = await captureWorkspaceReview(workspace.id, assignment.id, run.abortSignal);
+              if (run.closing) break;
+              if (run.readonlyReviewer) {
+                reviewCaptures.set(assignment, capture);
+                task += `\n\n## Captured workspace review\nReview the complete change in ${JSON.stringify(capture.root)} between Git commits ${capture.baseline} and ${capture.commit}. Use the pinned commits, not the live worktree.\n`
+                  + (capture.ignored.length ? `Also review these selected ignored files (new bytes in ${JSON.stringify(capture.ignoredRoot)}): ${JSON.stringify(capture.ignored.map(({ path }) => path))}.\n` : "")
+                  + "After reviewing, set spawn_report verdict to pass only if there are no open Critical or Important findings; otherwise use changes_requested. Report blocked if you could not complete the review.";
+              }
+            }
             const delivery = retry ? { retry: true } : {
-              task: assignment.prompt,
-              prompt: spawnPrompt({ prompt: assignment.prompt, role: run.role, agent: run.profile, accessMode: run.accessMode,
+              task,
+              prompt: spawnPrompt({ prompt: task, role: run.role, agent: run.profile, accessMode: run.accessMode,
                 isolation: run.isolation, lifetime: run.lifetime, briefPath: run.briefPath, agentPromptPath: run.agentPromptPath }),
             };
             retry = false;
@@ -2165,6 +2186,18 @@ export default function spawnExtension(pi: ExtensionAPI) {
               run.resultText = `Subagent is idle and has not reported this assignment yet. Its last reply:\n${text}`;
             }
             writeFileSync(run.resultPath, run.resultText, "utf8");
+          }
+          const capture = reviewCaptures.get(assignment);
+          if (capture && assignment.report) {
+            reviewCaptures.delete(assignment);
+            const { outcome, verdict } = assignment.report;
+            if (outcome === "completed" && verdict) {
+              await updateWorkspace(capture.id, (record) => {
+                if (run.readonlyReviewer && !run.closing && !run.stopReason) {
+                  record.independentReview = { fingerprint: capture.fingerprint, verdict, runId: run.id, assignmentId: assignment.id };
+                }
+              });
+            }
           }
           run.progress = assignment.outcome === "pending" ? "Idle" : `Assignment ${assignment.outcome}`;
           if (finalRun) {
@@ -2411,6 +2444,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (accessMode && accessMode !== "readonly") {
       if (run.lifetime === "conversational" && accessMode !== "edit") throw new Error("Conversational subagents support readonly or edit access.");
       assertCanWrite(accessMode, ctx, run);
+      run.readonlyReviewer = false;
     }
     if (accessMode && accessMode !== run.accessMode) {
       const previous = { accessMode: run.accessMode, protectedRoots: run.protectedRoots };

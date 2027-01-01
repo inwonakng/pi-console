@@ -2081,11 +2081,12 @@ function createThreadView(host, row) {
   for (const [id, label, shortLabel, operation, kind, choices] of [
     ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["auto", "Auto"], ["full", "Full access"]]],
     ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allow"], ["allowed-push", "Allow + push"]]],
+    ["review", "Independent review", "Review", "review.set", "steps", [["off", "Off"], ["auto", "Auto"], ["required", "Required"]]],
     ["model", "Model", "Model", "model.set", "select", []],
     ["thinking", "Thinking level", "Think", "thinking.set", "steps", []],
   ]) {
     const field = { kind, operation, choices, views: [] };
-    const section = $(id === "access" || id === "integration" ? "permission-fields" : "settings-fields");
+    const section = $(["access", "integration", "review"].includes(id) ? "permission-fields" : "settings-fields");
     for (const compact of [false, true]) {
       const fieldId = `${panelId}-${id}${compact ? "-quick" : ""}`;
       const view = { compact };
@@ -2749,6 +2750,7 @@ function createThreadView(host, row) {
       model: modelValue, thinking: state?.thinkingLevel,
       access: statuses["ubipi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
       integration: statuses["ubipi-integration-mode"]?.match(/^Integration: ([\w-]+)$/)?.[1],
+      review: statuses["ubipi-review-mode"]?.match(/^Review: (\w+)$/)?.[1],
     };
     // Not disabled while busy: dimming every control for each command round trip flickers.
     const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready";
@@ -2793,8 +2795,9 @@ function createThreadView(host, row) {
       }
       const part = $("quick-badge").querySelector(`[data-setting="${id}"]`);
       part.dataset.value = value;
-      part.dataset.long = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : value || "--";
+      part.dataset.long = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : id === "review" ? `⌕ ${value || "--"}` : value || "--";
       part.dataset.short = id === "integration" ? { ask: "⇄?", allowed: "⇄✓", "allowed-push": "⇄↑" }[value] ?? part.dataset.long
+        : id === "review" ? { off: "⌕-", auto: "⌕", required: "⌕!" }[value] ?? part.dataset.long
         : { readonly: "read", minimal: "min", medium: "med" }[value] ?? part.dataset.long;
     }
     $("quick-badge").hidden = Boolean(parentId) || !snapshot;

@@ -325,6 +325,7 @@ later. Then press `<leader>pe` to edit its settings as YAML:
 name: app
 color: "#81c8be"
 merge: ask
+review: auto
 delivery: ask
 tools: []
 repos:
@@ -338,6 +339,7 @@ repos:
   thread starts from the remote's default branch in a private checkout.
 - `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
   or `allowed-push` to also commit and push. It does not affect `delivery`.
+- `review` is the review mode of threads that the coordinator starts: `off`, `auto` or `required`.
 - `delivery` says how [published work lands](#land-published-work) on a repository's default
   branch: `manual`, `ask` or `auto`.
 - An empty `tools` list keeps your defaults. A plain list selects tools by name or `*`
@@ -377,7 +379,7 @@ A coordinator can't be cloned, forked, handed off or moved, and has no side chat
 
 ### Land published work
 
-Threads publish their work on `ubipi/` branches. The coordinator arranges reviews, combines the
+Threads publish their work on branches of their own. The coordinator arranges reviews, combines the
 published commits on the current default branch, and has a separate thread check the result.
 What happens then depends on the project's `delivery` setting:
 
@@ -458,16 +460,33 @@ projects, using the last known project list. Starting in a project's home direct
 that host's local copy of the project. Opening coordinators and changing project definitions
 or instructions require the hub.
 
+### GitHub pull requests
+
+Ask an ordinary thread to open, review and merge a PR. Install GitHub CLI (`gh`) and sign in on the
+thread's host. The repository must allow merge commits. Outside a project, the checkout's upstream
+remote (or `origin`) selects the repository. In projects, only a listed repository can be used.
+
+- `workspace action=open_pr` publishes the active task and opens a PR against the remote default branch.
+  The commit message supplies its title and body. Repeat after corrections to update the same branch.
+- `workspace action=merge_pr` checks the publication and any required review. Both `ask` and `allowed`
+  show the diff for approval. `allowed-push` can merge without prompting. Readonly access blocks both actions.
+  If the base moves, recheck the changes and use `open_pr` again. Retry `merge_pr` after an interrupted response.
+- A confirmed merge finishes the workspace. A clean checkout on the default branch can fast-forward;
+  other checkouts keep their files and index. Use `integrate` instead for local delivery or ignored file edits.
+
+For coordinator-managed work, workers publish and the coordinator handles [delivery](PROJECTS.md#delivery).
+
 ### Publish a branch
 
-A thread can push its active workspace to a branch of its own,
-`ubipi/<project>/<thread-name>-<short-id>`, with `workspace action=publish`. To share finished
+A project thread can push its active workspace to a branch of its own,
+`<thread-name>-<short-id>`, with `workspace action=publish`. To share finished
 work for review, supply `commitMessage` with a descriptive title, a blank line, and a body
 explaining what changed and why. For an intermediate snapshot, supply `checkpoint=true`
-instead; this uses a "Work in progress" title. Publishing integrates nothing and leaves
-your checkout alone. The remote must belong to one of the project's repositories, and a
+instead; this uses a "Work in progress" title. Publishing leaves
+your own checkout alone. In a checkout that ubipi made for the thread, it also puts the same
+commit on the local branch, which has the same name. The remote must belong to one of the project's repositories, and a
 branch that someone else changed is not overwritten. The branch keeps its name if you rename
-the project or the thread later.
+the project or the thread later. Branches under `ubipi/` from earlier versions keep working.
 
 - **Your uncommitted edits** are not published. Where the thread changed the same lines,
   nothing is pushed and the conflict is reported. One case can't be told apart: if the thread
@@ -477,12 +496,13 @@ the project or the thread later.
 - **Access modes:** otherwise `edit`, `auto` and `full` publish without asking, `ask` asks,
   and `readonly` refuses.
 
-The remote branch is deleted once all its work is integrated, committed and pushed. If you
-push later, it goes the next time a thread enters or integrates a workspace in that
+The remote branch is deleted once all its work is on the remote's default branch, or is
+integrated in your checkout, committed and pushed to that branch's upstream. If you push or fetch later, it goes the next time a thread enters or integrates a workspace in that
 checkout. It stays when its work is not merged, was undone or reverted, or when someone else
-changed it. An integration that you committed yourself is not recognized; delete that branch
+changed it. Work that you committed yourself, squashed or rebased is not recognized; delete that branch
 yourself. Archiving or deleting the thread keeps the branch. Discarding a workspace asks
-about it, and keeps it when no question is shown, as in integration mode `allowed`.
+about it, and keeps it when no question is shown, as in integration mode `allowed`. In a checkout
+that ubipi made, commits that were already published stay on the local branch.
 
 Undo and revert do not bring back a deleted branch. Its last commit stays in your checkout
 for at least 7 days, in `refs/ubipi/workspaces/<id>/thread-branch`.
@@ -667,6 +687,8 @@ notifications:
   default: enabled
 integration-mode:
   default: ask
+review-mode:
+  default: auto
 access-mode:
   default: auto
   read-paths: ["/"]
@@ -680,6 +702,11 @@ access-mode:
   WebUI device and thread opt-ins are separate.
 - Integration mode `ask` requests confirmation before integrating or discarding
   workspaces. `allowed` skips that confirmation. Choose with `<leader>I`.
+- Review mode is `off` for review on request, `auto` when a change warrants it, or
+  `required` to block task workspace integration until a readonly reviewer passes the
+  current changes, including selected ignored-file updates. User confirmation does not
+  replace that pass. Choose with `<leader>V` or cycle with `<leader>v`. The agent verifies
+  its work in every mode. Edits made outside a task workspace do not pass through this check.
 - Access mode controls file and shell permissions, as described below.
 
 Saved choices in a thread take precedence over the execution defaults. Changing a

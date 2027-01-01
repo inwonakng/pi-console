@@ -3,6 +3,8 @@ import { executionCwd } from "./execution-cwd";
 import { closeSync, existsSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { REVIEW_SETTING, getReviewMode } from "./review-state";
+import { seedSessionSetting } from "./session-settings";
 import { assertBashTransitionAllowed } from "./bash-jobs";
 import { modelReady } from "./model-readiness";
 import { handoffContribution, subagentHistoryBlockReason, type HandoffContribution } from "./subagent-state";
@@ -129,6 +131,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   if (title) detached.appendSessionInfo(title);
   detached.appendModelChange(model.provider, model.id);
   if (thinkingLevel) detached.appendThinkingLevelChange(thinkingLevel);
+  seedSessionSetting(detached, REVIEW_SETTING, getReviewMode());
   if (workspace) appendWorkspaceLocation(detached, workspace.workspaceCwd, workspace.id, workspace.label);
   let contribution: KeptContribution | undefined;
   if (writer) {

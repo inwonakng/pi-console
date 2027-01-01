@@ -195,6 +195,7 @@ function registerProposalTools(pi: ExtensionAPI): void {
         name: Type.Optional(Type.String()),
         color: Type.Optional(Type.String({ description: "Lowercase #rrggbb" })),
         merge: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("allowed"), Type.Literal("allowed-push")])),
+        review: Type.Optional(Type.Union([Type.Literal("off"), Type.Literal("auto"), Type.Literal("required")], { description: "Independent review of changes in coordinator-started threads" })),
         delivery: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("ask"), Type.Literal("auto")], { description: "Landing published work on the default branch" })),
         tools: Type.Optional(Type.Array(Type.String())),
         repos: Type.Optional(Type.Array(Type.String(), { description: "Complete repository remote list after additions or removals; use [] to remove all" })),

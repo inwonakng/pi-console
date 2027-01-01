@@ -111,7 +111,7 @@ export type OwnedThreadSummary = Pick<OwnedThreadState, "phase" | "runtimeRevisi
   sequence: number;
   piState?: Pick<RpcSessionState, "isStreaming" | "isCompacting" | "pendingMessageCount">;
   pendingInteractions: number;
-  accessMode?: string; integrationMode?: string; cwd: string; project?: string;
+  accessMode?: string; integrationMode?: string; reviewMode?: string; cwd: string; project?: string;
   model?: { provider: string; id: string }; thinkingLevel?: string;
 };
 export type HostSummaries = {
@@ -510,6 +510,14 @@ export class HostOwner {
       }
       return context;
     }
+    if (call === "pr_thread") {
+      const thread = this.catalog.getMetadata(caller.id);
+      if (thread.projectId) return this.projectThread(caller);
+      if (thread.role || thread.parentThreadId || thread.check || thread.deleted || thread.managed || thread.origin === "coordinator") {
+        throw new Error("Only ordinary threads can manage pull requests.");
+      }
+      return { threadId: thread.id, name: caller.name || thread.name || "" };
+    }
     if (call === "thread") return this.projectThread(caller);
     if (call === "check_target") {
       checkTexts(params);
@@ -575,7 +583,7 @@ export class HostOwner {
       case "thread_stop": return this.requireHub().stop(projectId, params);
       case "thread_configure": return this.requireHub().configure(projectId, params);
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
-      case "project_merge": return this.requireHub().merge(projectId, params, caller.stopSignal);
+      case "project_merge": return this.requireHub().merge(projectId, params, caller.stopSignal, () => caller.summary().reviewMode === "required");
       case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
       default: throw new Error("Unknown project request");
@@ -1243,8 +1251,10 @@ export class HostOwner {
         this.catalog.assertLaunchAllowed();
         const { cwd, provisional, projectId } = command.payload;
         await this.checkProject(projectId);
+        // The checkout's branch ends with this ID. Only its first thread gets it.
+        const taskId = projectId ? await this.projects.repositories.userTaskId(projectId, cwd) : undefined;
         const record = await this.catalog.create(cwd, { fingerprint, receipt, provisional }, provisional ? undefined : admission,
-          projectId === undefined ? undefined : { projectId, origin: "user" });
+          projectId === undefined ? undefined : { projectId, origin: "user", ...(taskId && !this.catalog.find(taskId) ? { id: taskId } : {}) });
         threadId = record.id;
         // Subscribe in this turn, before startup or a close can run. The caller
         // immediately closes the subscription if allocation outlived its window.
@@ -1929,6 +1939,7 @@ export class OwnedThread {
     return { ...this.activity(pendingInteractions > 0), sequence: this.sequence, phase: this.phase, runtimeRevision: this.runtimeRevision, controller: this.control.snapshot(), pendingInteractions,
       accessMode: this.conversation.status("ubipi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
       integrationMode: this.conversation.status("ubipi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
+      reviewMode: this.conversation.status("ubipi-review-mode")?.match(/^Review: (\w+)$/)?.[1],
       cwd: this.workspace?.cwd ?? this.record.cwd,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,
       ...(model ? { model: { provider: model.provider, id: model.id }, thinkingLevel: state?.thinkingLevel } : {}),
@@ -2488,7 +2499,7 @@ export class OwnedThread {
   private async applyStartup(sourceId: string, settings: ProjectThreadStartup): Promise<void> {
     // Model first: auto access checks a classifier for the model's provider.
     // STARTUP_OPERATIONS keeps its order for fingerprints; notifications.set is no longer a thread setting.
-    for (const operation of ["model.set", "thinking.set", "access.set", "integration.set", "workspace.checkout"] as const) {
+    for (const operation of ["model.set", "thinking.set", "access.set", "integration.set", "review.set", "workspace.checkout"] as const) {
       const payload = settings[operation];
       if (!payload) continue;
       const setting = { operation, payload } as StartupSetting | Extract<BundledOperation, { operation: "workspace.checkout" }>;
@@ -3889,6 +3900,10 @@ export class OwnedThread {
       this.trackCommand(this.catalog.updateActivity(this.id));
     }
     if (event.type === "session_info_changed") this.trackCommand(this.catalog.updateTitle(this.id, event.name));
+    if (!this.parentThreadId && event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-review-mode") {
+      const mode = event.statusText?.match(/^Review: (off|auto|required)$/)?.[1];
+      if (mode === "off" || mode === "auto" || mode === "required") this.trackCommand(this.catalog.updateReviewMode(this.id, mode));
+    }
     const change = this.conversation.event(event);
     if (event.type === "agent_settled" || previousRevision !== this.runtimeRevision) this.projectInteractionIds.clear();
     if (dialogRequest(event)) {
@@ -3937,7 +3952,7 @@ export class OwnedThread {
       || ["agent_start", "agent_settled", "compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end",
         "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(event.type)
       || (event.type === "extension_ui_request" && event.method === "setStatus"
-        && ["ubipi-runtime", "ubipi-dialog", "ubipi-project-trust", "ubipi-workspace", "ubipi-workspace-continuation", "ubipi-bash-jobs"].includes(event.statusKey))) this.changed();
+        && ["ubipi-runtime", "ubipi-dialog", "ubipi-project-trust", "ubipi-workspace", "ubipi-workspace-continuation", "ubipi-bash-jobs", "ubipi-review-mode"].includes(event.statusKey))) this.changed();
     if (this.teamRunStates.size && ((event.type === "tool_execution_start" || event.type === "tool_execution_end") && event.toolName === "workspace"
       || event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === "ubipi-history-changed")) {
       this.scheduleTeamAvailability();
@@ -4419,7 +4434,7 @@ export class OwnedThread {
 }
 
 function modeOperation(operation: string): boolean {
-  return operation === "access.set" || operation === "access.cycle" || operation === "integration.set" || operation === "integration.cycle";
+  return ["access.set", "access.cycle", "integration.set", "integration.cycle", "review.set", "review.cycle"].includes(operation);
 }
 
 // Thread operations that report Busy while in flight, with their footer label.

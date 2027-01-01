@@ -434,7 +434,7 @@ export class ProjectThreadHost {
     const { threadId } = delivery;
     if (!this.catalog.find(threadId) && delivery.kind === "start") {
       const { projectId, repo, name, check } = delivery.request;
-      const directory = await this.projects.directory(projectId, repo, threadId, !!check).catch((error: unknown) => {
+      const directory = await this.projects.directory(projectId, repo, threadId, !!check, name).catch((error: unknown) => {
         throw error instanceof CommandError ? new Undeliverable(error.message) : error;
       });
       await this.host.admit(async () => {
@@ -466,11 +466,11 @@ export class ProjectThreadHost {
 
   private async startup({ request }: Delivery & { kind: "start" }): Promise<ProjectThreadStartup> {
     const { projectId, repo, check } = request;
-    const { merge } = await this.projects.read(projectId).catch((error: unknown) => {
+    const { merge, review } = await this.projects.read(projectId).catch((error: unknown) => {
       throw error instanceof CommandError ? new Undeliverable(error.message) : error;
     });
     // A check's edits are never integrated, whatever the project allows.
-    return { "access.set": { mode: "edit" }, "integration.set": { mode: check ? "ask" : merge },
+    return { "access.set": { mode: "edit" }, "integration.set": { mode: check ? "ask" : merge }, "review.set": { mode: check ? "off" : review },
       ...(check && repo ? { "workspace.checkout": { repo, ...check } } : {}),
       ...(request.model ? { "model.set": request.model } : {}),
       ...(request.thinking ? { "thinking.set": { level: request.thinking } } : {}) } as ProjectThreadStartup;

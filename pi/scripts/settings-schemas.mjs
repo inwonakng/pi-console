@@ -22,6 +22,8 @@ export const schemas = {
       errorMessage: 'Enter a quoted lowercase hex color, e.g. "#89b4fa".' },
     merge: { type: "string", enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Integration permission for coordinator threads. Defaults to ask.",
       errorMessage: "Enter ask, allowed or allowed-push." },
+    review: { type: "string", enum: ["off", "auto", "required"], default: "auto", description: "Independent review in coordinator threads: off (on request), auto (when a change warrants it) or required (every change). Defaults to auto.",
+      errorMessage: "Enter off, auto or required." },
     delivery: { type: "string", enum: ["manual", "ask", "auto"], default: "ask",
       description: "Landing published work on the default branch: manual (publish only), ask (you approve the diff and check results) or auto (after its check passes). Defaults to ask.",
       errorMessage: "Enter manual, ask or auto." },
