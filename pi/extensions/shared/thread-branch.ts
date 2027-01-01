@@ -1,6 +1,6 @@
 import { remoteRepository as repository } from "./github.mjs";
 import { hasBranchTrailer, isLegacyThreadBranch, isNamedThreadBranch, isThreadBranchRef, threadBranchName } from "./thread-branch-name.mjs";
-import { backgroundGit, git, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
+import { backgroundGit, git, listRemoteHeads, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
 /** Pushes ignore replacement refs, so nothing here may see history through them. */
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
@@ -128,9 +128,7 @@ export async function remoteHeads(root: string, remote: string, signal?: AbortSi
     || text(root, ["config", "--bool", "--default", "false", "--get", `remote.${remote}.mirror`]) !== "false") {
     throw new Error(`Thread branches need a single, non-mirrored URL for ${remote}.`);
   }
-  const lines = (await run(root, ["ls-remote", "--symref", "--", remote, "HEAD", "refs/heads/*"], signal)).split("\n").map((line) => line.split("\t"));
-  const target = lines.find(([value, ref]) => ref === "HEAD" && value!.startsWith("ref: "))?.[0]!.slice("ref: ".length);
-  return { heads: new Map(lines.flatMap(([oid, ref]) => ref?.startsWith("refs/heads/") ? [[ref, oid!] as const] : [])), ...(target ? { target } : {}) };
+  return listRemoteHeads(root, remote, "refs/heads/*", signal, run);
 }
 
 /** Commits up to `base` that no branch of the remote contains, newest first. */

@@ -19,7 +19,7 @@ notifications:
   default: enabled
 
 integration-mode:
-  # ask | allowed (local) | allowed-push (commit and push to upstream)
+  # ask | allowed (local) | allowed-push (allow PR merges and permitted pushes)
   default: ask
 
 review-mode:
@@ -27,6 +27,8 @@ review-mode:
   default: auto
 
 workspace:
+  # pr | direct. Only direct permits pushing to a GitHub default branch without a PR.
+  github-delivery: pr
   # Fetch and fast-forward before creating a new task workspace.
   auto-pull: true
   # Create one descriptive commit per top-level integration.

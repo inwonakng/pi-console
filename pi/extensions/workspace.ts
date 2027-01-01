@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspaceToolBlock } from "./shared/workspace-policy";
-import { previewPush, type PushPlan } from "./shared/workspace-commits";
+import { directGitHubDelivery, directPushBlock, previewDirectPush, previewPush, type PushPlan } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { requestSubagentWorkspace } from "./shared/spawn-protocol";
@@ -221,8 +221,8 @@ const MODE_NOTICE = "ubipi-workspace-integration-mode";
 function integrationNotice() {
   const content = {
     ask: "Integration mode: ask. Task integration and workspace discard require confirmation.",
-    allowed: "Integration mode: allowed. Task integration and workspace discard are pre-authorized. Integration stays local.",
-    "allowed-push": "Integration mode: allowed-push. Task integration and discard are pre-authorized. Supply commitMessage; the workspace tool handles pushing to upstream.",
+    allowed: "Integration mode: allowed. Local integration and discard are pre-authorized. PR merges require confirmation.",
+    "allowed-push": "Integration mode: allowed-push. Task integration, discard and PR merges are pre-authorized. Follow the workspace delivery policy.",
   }[getIntegrationMode()];
   return { customType: MODE_NOTICE, content, display: false };
 }
@@ -775,7 +775,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     },
   });
 
-  type WorkspaceParams = { action: WorkspaceAction; id?: string; repo?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
+  type WorkspaceParams = { action: WorkspaceAction; id?: string; repo?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; localOnly?: boolean; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
   type Move = (action: "enter" | "return", id: string) => Promise<void>;
   let executeWorkspace: (callId: string, params: WorkspaceParams, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext, move?: Move) => Promise<{ content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean; cleanupAttempted?: boolean }>;
   const registerWorkspaceTool = (available: boolean, guidance: string[], publishes = false, hasRepos = false) => pi.registerTool({
@@ -784,7 +784,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     label: "Workspace",
     exposure: available ? "direct" : "hidden",
     description: "Create/reuse a task worktree, inspect, integrate or discard. Undo removes a confirmed local integration at its branch tip, preserving working files and unrelated staging. Revert prepares a reversal commit when retaining history is explicitly requested. List returns workspace/thread IDs, newest first (default 20, max 50); status shows commit metadata and host-side Git status for the worktree and origin after sandbox cleanup."
-      + " For ordinary threads open_pr publishes the active task and opens or reuses its GitHub PR. merge_pr merges that exact publication on approval and returns without reapplying it."
+      + " Ordinary threads deliver to GitHub default branches through open_pr unless direct push is explicitly configured. open_pr publishes the task and opens or reuses its PR. merge_pr merges that exact publication on approval and returns without reapplying it."
       + (publishes ? " Publish pushes the active workspace to this thread's own branch. Supply commitMessage for finished work or checkpoint=true for an intermediate WIP snapshot." : ""),
     promptSnippet: "Manage the current task's isolated Git worktree and integration lifecycle.",
     promptGuidelines: subagent ? SUBAGENT_GUIDANCE : [
@@ -797,7 +797,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "When workspace integration commits are enabled, supply commitMessage describing what changed and why. Leave pushing to the workspace tool; never push separately on your own.",
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before integration, even when integration is pre-authorized. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
       "To remove an accidental local integration commit, use action=undo with its workspace id and a reason from the origin checkout. Undo requires explicit user confirmation even in allowed mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
-      "Use action=revert only when the user explicitly wants a reversal commit retaining the original history. Review and verify the prepared reversal, then integrate it. Undo and revert do not restore included ignored-file updates; undo does not purge reflogs, saved refs or artifacts. Fix requests normally use a new corrective workspace and commit.",
+      "Use action=revert only when the user explicitly wants a reversal commit retaining the original history. Review and verify the prepared reversal, then follow the workspace delivery policy. Undo and revert do not restore included ignored-file updates; undo does not purge reflogs, saved refs or artifacts. Fix requests normally use a new corrective workspace and commit.",
       ...(hasRepos ? ["To read or change one of the project's repositories, call workspace action=enter repo=<its URL or name> as the only tool call in that response, unless the thread already works in that repository. ubipi prepares this thread's own checkout; do not clone project repositories yourself. Use the same call to switch between repositories. Undo and revert of an integration into one of them work from any directory, but not while a task in that repository is open."] : []),
       ...guidance,
       "Call workspace with action=integrate, action=discard, or action=revert as the only tool call in that assistant response when the action changes the active workspace. Wait for the cwd switch before using more tools.",
@@ -810,6 +810,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List only: zero-based offset (default 0). Use nextOffset from the previous page." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
       ignoredFiles: Type.Optional(Type.Array(Type.String(), { description: "Paths relative to the original cwd. Enter: copy existing ignored files or reserve absent paths. Integrate: select newly created ignored files absent from the origin. Selected files are copied separately, never committed." })),
+      localOnly: Type.Optional(Type.Boolean({ description: "Integrate only: keep changes local without offering or attempting a push, even in allowed-push mode." })),
       approved: Type.Optional(Type.Boolean({ description: "User approval when no interactive UI is available: required for undo in every mode, and for integration/discard in ask mode. Does not bypass interactive confirmation." })),
       commitMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, description: publishes
         ? "For open_pr or finished publish: a descriptive title, blank line, and body explaining what changed and why. For integrate: required when automatic commits are enabled; reverts get a default message."
@@ -851,6 +852,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return { content: [{ type: "text", text: `Workspace ${record.label} is ready. Cwd switch to ${record.workspaceCwd} is queued; wait before using repository tools.` }], details: record, terminate: true };
       }
       if (params.commitMessage !== undefined && action !== "integrate" && action !== "publish" && action !== "open_pr") throw new Error("commitMessage only applies to action=integrate, action=open_pr or action=publish.");
+      if (params.localOnly !== undefined && action !== "integrate") throw new Error("localOnly only applies to action=integrate.");
       if (params.checkpoint !== undefined && action !== "publish") throw new Error("checkpoint only applies to action=publish.");
       if (params.reason !== undefined && action !== "revert" && action !== "undo") throw new Error("reason only applies to action=undo or action=revert.");
       if (params.ignoredFiles !== undefined && action !== "enter" && action !== "integrate") {
@@ -1072,8 +1074,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           let firstPrompt = true;
           while (true) {
             const preview = await previewWorkspaceIntegration(selected.id, operationSignal);
-            const plan = previewPush(selected.destinationRoot, selected.integrationCommit);
-            const canPush = !("skip" in plan);
+            const plan = params.localOnly ? undefined : previewPush(selected.destinationRoot, selected.integrationCommit);
+            const canPush = plan && !("skip" in plan) && await previewDirectPush(selected.destinationRoot, plan, operationSignal);
             const pushNote = canPush ? `Push destination: ${plan.target.label}.` + (plan.ahead
               ? ` Pushing also publishes ${plan.ahead} existing unpushed commit${plan.ahead === 1 ? "" : "s"}.` : "") : "";
             if (firstPrompt) {
@@ -1118,9 +1120,15 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             terminate: true,
           };
         }
-        if (integrationMode === "allowed-push") {
-          push = previewPush(selected.destinationRoot, selected.integrationCommit);
-          if (!("skip" in push) && push.ahead > 0 && !await confirmDestructive(ctx, "Push existing commits too?",
+        if (integrationMode === "allowed-push" && !params.localOnly) push = previewPush(selected.destinationRoot, selected.integrationCommit);
+        if (push) {
+          const block = await directPushBlock(selected.destinationRoot, push, operationSignal);
+          if (block) {
+            // The manual Integrate command can still finish locally. Keep an agent's task open for PR delivery.
+            if (!move && !selected.integrationCommit) throw new Error(`${block} For local work only, use integrate with localOnly=true.`);
+            push = { skip: block };
+          }
+          if (integrationMode === "allowed-push" && !("skip" in push) && push.ahead > 0 && !await confirmDestructive(ctx, "Push existing commits too?",
             `Pushing to ${push.target.label} would publish ${push.ahead} existing unpushed commit${push.ahead === 1 ? "" : "s"} along with this integration. Decline to keep the integration local.`, undefined, true)) {
             push = { skip: "Publishing existing commits was not approved." };
           }
@@ -1267,7 +1275,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     const checks = available && publishes && pi.getActiveTools().includes("workspace");
     if (checks !== checksOffered) registerCheckTool(checksOffered = checks);
     const guidance = [
-      "For GitHub PR delivery in ordinary threads, use open_pr with commitMessage (title, blank line, body), review and correct via open_pr, then merge_pr alone and wait for the return. Never bypass a failed PR merge. For direct local delivery instead, use integrate after verification. Managed workers publish for their coordinator and must not merge. Direct edits outside a task workspace need no integration.",
+      directGitHubDelivery()
+        ? "Ordinary threads can use workspace integrate for direct GitHub delivery unless the user requests a PR."
+        : "For changes intended for a GitHub default branch, use a PR even in allowed-push mode. Use workspace integrate for non-GitHub remotes or to stay on the current feature branch. Do not retarget feature work to the default branch without a user request. For local work only, use integrate with localOnly=true.",
+      "For a PR, use workspace open_pr with commitMessage (title, blank line, body), review and correct via open_pr, then merge_pr alone and wait for the return. Never bypass a failed PR merge. Managed workers publish for their coordinator and must not merge. Direct edits outside a task workspace need no integration.",
       autoCommit || getIntegrationMode() === "allowed-push" || active?.reverts || active?.integrationCommit
         ? "Workspace integration commits are enabled. Supply a descriptive commitMessage. Revert integrations always create a commit."
         : "Automatic integration commits are disabled by user configuration; normal integration applies changes uncommitted.",

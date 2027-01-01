@@ -45,19 +45,29 @@ function gh(args, { input, signal } = {}) {
   });
 }
 
-/** The GitHub repository that a remote's URL names. Other hosts than GitHub's own count if gh has a login for them. */
+/** Recognize GitHub's own hosts without gh or a login, even if the repository path is invalid. */
+async function githubHost(named, signal) {
+  named = named?.replace(/\.$/, "");
+  const host = named === "ssh.github.com" ? "github.com" : named;
+  if (!host || !/^[a-z0-9][a-z0-9.-]*$/.test(host)) return;
+  if (host === "github.com" || host.endsWith(".ghe.com") || host === process.env.GH_HOST?.toLowerCase()) return host;
+  try {
+    if ((await gh(["config", "get", "user", "--host", host], { signal })).trim()) return host;
+  } catch {
+    signal?.throwIfAborted();
+  }
+}
+
+export async function isGitHubRemote(url, signal) {
+  return !!await githubHost(remoteRepository(url)?.host, signal);
+}
+
 export async function githubRepository(url, signal) {
-  const { host: named, path } = remoteRepository(url) ?? {}, host = named === "ssh.github.com" ? "github.com" : named;
+  const { host: named, path } = remoteRepository(url) ?? {};
   const [, owner, name] = /^([\w.-]+)\/([\w.-]+)$/.exec(path ?? "") ?? [];
-  const other = () => new GitHubUnavailable("Unsupported GitHub remote. Check the remote and gh login.");
-  if (!owner || !/^[a-z0-9][a-z0-9.-]*$/.test(host) || [owner, name].some(part => /^\.+$/.test(part))) throw other();
-  if (host !== "github.com" && !host.endsWith(".ghe.com") && host !== process.env.GH_HOST?.toLowerCase()) {
-    const user = await gh(["config", "get", "user", "--host", host], { signal }).catch((error) => {
-      signal?.throwIfAborted();
-      if (error instanceof GitHubUnavailable) throw error;
-      return "";
-    });
-    if (!user.trim()) throw other();
+  const host = owner && await githubHost(named, signal);
+  if (!host || [owner, name].some(part => /^\.+$/.test(part))) {
+    throw new GitHubUnavailable("Unsupported GitHub remote. Check the remote and gh login.");
   }
   return `${host}/${owner}/${name}`;
 }

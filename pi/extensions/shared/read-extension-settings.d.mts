@@ -15,6 +15,7 @@ export interface ExtensionSettings {
 		default?: "enabled" | "disabled";
 	};
 	workspace?: {
+		"github-delivery"?: "pr" | "direct";
 		"auto-commit"?: boolean;
 		"auto-pull"?: boolean;
 	};
