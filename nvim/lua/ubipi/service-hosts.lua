@@ -731,11 +731,11 @@ local function saved_request(host, envelope, callback)
 				if data[key] then data[key].receipt = receipt end
 				return true
 			end)
-			if not saved then notify("Could not save outcome; inspect :UbipiSavedOperations: " .. tostring(failure)) end
+			if not saved then notify("Couldn't save the result. Check :UbipiSavedOperations for details: " .. tostring(failure)) end
 			notify(envelope.operation .. ": " .. receipt.status .. (receipt.error and ("\n" .. receipt.error.message) or ""))
 			if callback then callback(receipt) end
 		else
-			notify("Saved-thread request outcome unknown. " .. tostring(receipt.message or "Disconnected") .. " Inspect :UbipiSavedOperations.")
+			notify("Couldn't confirm whether the request succeeded. " .. tostring(receipt.message or "Lost connection.") .. " Check :UbipiSavedOperations.")
 			if callback then callback({ status = "unknown", error = { message = receipt.message or "Disconnected; inspect :UbipiSavedOperations" } }) end
 		end
 	end)
@@ -751,7 +751,7 @@ function M.saved_operations()
 	end }, function(item)
 		if not item then return end
 		local host = M.find(item.host_id)
-		if not host or not host.connected then notify("Connect to that host before looking up its outcome"); return end
+		if not host or not host.connected then notify("Connect to that host to check the result."); return end
 		host.connection.request("host.status", { serviceEpoch = item.envelope.serviceEpoch, commandId = item.envelope.id }, function(ok, receipt)
 			if ok then
 				store.update("saved-requests", vim.empty_dict(), function(records)
@@ -802,7 +802,7 @@ local function saved_actions(host, rows, operation, archived, done)
 	local function finish()
 		require("ubipi.logs").notify(verb .. ": " .. succeeded .. " completed, " .. #failures .. " skipped/failed"
 			.. (#failures > 0 and ("\n" .. table.concat(failures, "\n")) or "")
-			.. (background and #failures > 0 and "\nReopen the picker to refresh failed/skipped threads; inspect :UbipiSavedOperations for uncertain outcomes." or ""),
+			.. (background and #failures > 0 and "\nReopen the list to refresh failed or skipped threads. Check :UbipiSavedOperations for requests without a confirmed result." or ""),
 			#failures > 0 and vim.log.levels.WARN or vim.log.levels.INFO, { title = "ubipi threads" })
 		if not background and done then done() end
 	end
@@ -1172,7 +1172,7 @@ function M.management_operations()
 	end }, function(item)
 		if not item then return end
 		local host = M.find(item.host_id)
-		if not host or not host.connected then notify("Connect to that host before looking up its outcome"); return end
+		if not host or not host.connected then notify("Connect to that host to check the result."); return end
 		host.connection.request("thread.manage.status", { serviceEpoch = item.envelope.serviceEpoch,
 			threadId = item.envelope.threadId, commandId = item.envelope.id }, function(ok, receipt)
 			if not ok then notify(receipt.message); return end
@@ -1238,7 +1238,7 @@ function M.manage(entry, action, argument)
 				if not host.connected or host.connection ~= connection then return end
 				connection.request("thread.manage.status", { serviceEpoch = envelope.serviceEpoch,
 					threadId = envelope.threadId, commandId = envelope.id }, function(found, outcome)
-					if not found then notify("Inspect :UbipiManagement for the request outcome"); return end
+					if not found then notify("Check :UbipiManagement to see whether the request succeeded."); return end
 					local persisted, problem = save_management(entry.host_id, envelope, outcome)
 					if not persisted then notify(problem) end
 					attempts = attempts + 1
@@ -1401,7 +1401,7 @@ local function restart_supported(host)
 	return host.connected and vim.tbl_contains(host.hello.capabilities or {}, "service.restart")
 end
 local function restart_message(host, receipt)
-	if not receipt or receipt == vim.NIL then return host.alias .. ": no saved restart outcome" end
+	if not receipt or receipt == vim.NIL then return host.alias .. ": no record of the last restart" end
 	local message = host.alias .. ": server restart " .. receipt.status .. " (" .. receipt.id .. ")"
 	if receipt.error then message = message .. "\n" .. receipt.error.message end
 	if receipt.result then message = message .. "\nBuild: " .. receipt.result.buildId end
@@ -1413,7 +1413,7 @@ local function poll_restart(host, pending)
 	if hosts[host.key] ~= host or host.target.enabled == false then host.restart = nil; return end
 	if vim.uv.hrtime() / 1e6 > pending.deadline then
 		host.restart = nil
-		notify(host.alias .. ": restart outcome unconfirmed. Use Last server restart or inspect service.log. Request " .. pending.id .. ".")
+		notify(host.alias .. ": couldn't confirm whether the server restarted. Check Last server restart or service.log. Request " .. pending.id .. ".")
 		return
 	end
 	if host.connected and host.connection and pending.connection ~= host.connection then pending.reading = false end
@@ -1433,7 +1433,7 @@ local function poll_restart(host, pending)
 			elseif receipt.status == "completed" then
 				if host.hello.serviceEpoch == receipt.result.serviceEpoch and host.hello.buildId == receipt.result.buildId then
 					host.restart = nil
-					notify(restart_message(host, receipt) .. "\nReconnect saved threads explicitly; frontend restart remains separate.")
+					notify(restart_message(host, receipt) .. "\nReconnect to your saved threads. Restart the frontend separately if needed.")
 				else stop(host); host.retry_at = nil; M.refresh() end
 			end
 		end)

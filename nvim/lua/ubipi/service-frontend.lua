@@ -512,7 +512,7 @@ end
 local function command(operation, payload, callback, captured, terminal, submission)
 	if not snapshot or not attachment then notify("Attach to a live thread first."); return end
 	if not hello or not vim.tbl_contains(hello.capabilities or {}, operation) then unavailable(operation); return end
-	if captured and not current(captured) then notify("Stale editor/dialog; its text remains a local draft.", vim.log.levels.WARN); return end
+	if captured and not current(captured) then notify("This dialog is out of date. Your text is still in the draft.", vim.log.levels.WARN); return end
 	if not operation:match("^control%.") and not control_current() then notify("Viewer: use :UbipiControl first.", vim.log.levels.WARN); return end
 	if operation == "prompt.submit" and ctx.ui.prompt_blocked() then return end
 	local input_buf = submission and submission.input_buf
@@ -675,7 +675,7 @@ end
 ctx.ui.prompt_blocked = function()
 	local owner = authority and authority.owner_view and authority.owner_view.data or snapshot
 	if owner and #owner.interactions.pending > 0 then
-		notify("Resolve the pending action in the input pane first; message remains in input.", vim.log.levels.WARN)
+		notify("Respond to the request in the input pane before sending your message.", vim.log.levels.WARN)
 		return true
 	end
 	return false
@@ -937,7 +937,8 @@ render = function(metadata_only)
 	if body_changed then
 		local visible, unplaced = feedback_ui.timeline_messages(previewing and {} or feedback, thread_id, display_snapshot)
 		if #unplaced > 0 and state.unplaced_submissions ~= #unplaced then
-			notify(tostring(#unplaced) .. " unpositioned submissions (:UbipiLogs)", vim.log.levels.WARN)
+			local count = #unplaced == 1 and "1 message" or #unplaced .. " messages"
+			notify("Couldn't place " .. count .. " in the conversation. See :UbipiLogs for details.", vim.log.levels.WARN)
 		end
 		state.unplaced_submissions = #unplaced
 		if inputs.handoff then
@@ -1217,7 +1218,7 @@ attach = function(id, initial)
 	local function attached(ok, value)
 		if gen ~= generation or selected ~= selection then return end
 		if not ok then
-			fail_start("Startup attachment failed; submitted text remains in :UbipiDrafts.")
+			fail_start("Couldn't connect to the thread. Find your message in :UbipiDrafts.")
 			thread_status, thread_error = "unavailable", value.message .. " Use :UbipiReconnect to retry or :UbipiThreads to explicitly reopen."
 			render()
 			return
@@ -1306,16 +1307,17 @@ local function settle_host(envelope, receipt, captured, recovery)
 			attach(thread_id, receipt.attachmentId and receipt or nil)
 		end
 	else
-		fail_start("Startup failed; submitted text remains in :UbipiDrafts.")
+		fail_start("Couldn't start the thread. Find your message in :UbipiDrafts.")
 		local message = receipt.error and receipt.error.message or "Host request failed."
 		thread_status, thread_error = "unavailable", message .. " Use :UbipiReconnect to retry or :UbipiThreads to explicitly reopen."
 		render()
 	end
 	return true
 end
+local unconfirmed_request = "Couldn't confirm whether the request succeeded. Check :UbipiHostRequest before trying again."
 local function host_operation(operation, payload)
 	if not hello or not job then notify("Connect to the service first; no host request was sent."); return end
-	if pending_host then notify("Host request is unresolved. Inspect :UbipiHostRequest."); return end
+	if pending_host then notify("Check the previous request with :UbipiHostRequest first."); return end
 	local captured = stamp()
 	local envelope = { id = uid(), serviceEpoch = hello.serviceEpoch, operation = operation, payload = payload }
 	pending_host, pending_host_select = envelope, true
@@ -1325,7 +1327,7 @@ local function host_operation(operation, payload)
 	vim.cmd("redraw")
 	if not backup() then
 		pending_host, pending_host_select = nil, nil
-		thread_status, thread_error = "unavailable", "Startup was not sent because local recovery could not be saved."
+		thread_status, thread_error = "unavailable", "Couldn't save recovery information. No request was sent."
 		fail_start(thread_error)
 		render()
 		return
@@ -1352,8 +1354,8 @@ local function host_operation(operation, payload)
 		end
 		if settle_host(envelope, outcome, captured) then return end
 		if pending_host == envelope and same_selection(captured) then
-			fail_start("Startup did not complete; submitted text remains in :UbipiDrafts. Inspect :UbipiHostRequest before retrying.")
-			thread_status, thread_error = "unavailable", "Host request outcome unresolved. Inspect :UbipiHostRequest."
+			thread_status, thread_error = "unavailable", unconfirmed_request
+			fail_start(thread_error .. " Find your message in :UbipiDrafts.")
 			render()
 		end
 	end)
@@ -1402,7 +1404,7 @@ check_selection = function(intent)
 					return
 				end
 				if pending_host then
-					thread_status, thread_error = "unavailable", "Host request outcome unresolved. Inspect :UbipiHostRequest."
+					thread_status, thread_error = "unavailable", unconfirmed_request
 					render()
 					return
 				else
@@ -1439,13 +1441,13 @@ local function recover_host(intent)
 		end
 		if not same_selection(captured) then return end
 		if not ok or receipt.status ~= "accepted" then
-			fail_start("Thread creation could not be confirmed; submitted text remains in :UbipiDrafts. Inspect :UbipiHostRequest before retrying.")
-			notify("Host request outcome unresolved. Inspect :UbipiHostRequest before creating or resuming.", vim.log.levels.WARN)
+			if starting then fail_start(unconfirmed_request .. " Find your message in :UbipiDrafts.")
+			else notify(unconfirmed_request, vim.log.levels.WARN) end
 		end
 		if not pending_host_select and thread_id then
 			check_selection() -- An unresolved host request only blocks mutations.
 		else
-			thread_status, thread_error = "unavailable", "Host request outcome unresolved. Inspect :UbipiHostRequest."
+			thread_status, thread_error = "unavailable", unconfirmed_request
 			render()
 		end
 	end)
@@ -1496,7 +1498,7 @@ connect = function(automatic)
 	if automatic then
 		-- Reconnect can acquire unclaimed control but never replays prompts or restores threads.
 		selection_intent = nil
-		fail_start("Connection lost during startup; submitted text remains in :UbipiDrafts. Submit it explicitly after reconnecting.")
+		fail_start("Lost connection while starting the thread. Reconnect, then send your message from :UbipiDrafts.")
 	end
 	generation = generation + 1
 	local gen = generation
@@ -1670,7 +1672,7 @@ end
 function M.detach(reason)
 	cancel_new_thread()
 	action_connection.cancel()
-	fail_start("Startup cancelled; submitted text remains in :UbipiDrafts.")
+	fail_start("Cancelled thread startup. Find your message in :UbipiDrafts.")
 	close_bridge(type(reason) == "string" and reason or nil, true)
 end
 function M.reconnect()
@@ -1690,7 +1692,7 @@ local function detach_selection()
 	-- Keep delivery callbacks alive; only their original selection may act.
 	cancel_new_thread()
 	action_connection.cancel()
-	fail_start("Startup cancelled; submitted text remains in :UbipiDrafts.")
+	fail_start("Cancelled thread startup. Find your message in :UbipiDrafts.")
 	request("detach", {})
 	close_approval()
 	tree.close(tree_ctx)
@@ -1778,7 +1780,7 @@ function M.resume_selected(expected_pid, expected_host, expected_thread)
 	return nil, "Could not connect to the thread; try again"
 end
 function M.show_host_request()
-	if not pending_host then notify("No unresolved host request."); return end
+	if not pending_host then notify("No pending host request."); return end
 	local envelope, captured = pending_host, stamp()
 	request("host.status", { serviceEpoch = envelope.serviceEpoch, commandId = envelope.id }, function(ok, receipt)
 		if pending_host ~= envelope then return end
@@ -1787,7 +1789,7 @@ function M.show_host_request()
 			record_command(receipt, envelope)
 			if settle_host(envelope, receipt, captured, "attach") then return end
 		end
-		require("ubipi.ui").confirm("Existing request may already have created/resumed a thread; review its outcome first.", "Allow a new host request", function()
+		require("ubipi.ui").confirm("The previous request may have started or resumed a thread. Check the result before trying again.", "Allow a new host request", function()
 			if captured.generation == generation then settle_host(envelope) end
 		end, "Keep protected")
 	end)
@@ -1814,7 +1816,7 @@ acquire_control = function(takeover, captured)
 	end
 	local function failed(message)
 		settle()
-		if starting then fail_start(message .. " Submitted text remains in :UbipiDrafts.")
+		if starting then fail_start(message .. " Find your message in :UbipiDrafts.")
 		else notify(message, vim.log.levels.WARN) end
 		render()
 	end
@@ -1857,13 +1859,13 @@ M.take_control = ctx.ui.take_control
 local function submit_input(original, entry)
 	local statuses = snapshot and snapshot.conversation and snapshot.conversation.statuses or {}
 	if statuses["ubipi-model-readiness"] == "unavailable" and not original:match("^%s*/") then
-		notify("Model unavailable. Select the intended model before submitting; text was not sent.")
+		notify("This model is unavailable. Choose another model before sending your message.")
 		return
 	end
 	local id = command("prompt.submit", { text = original }, nil, nil, nil,
 		{ entry = entry, input_buf = not entry and text(state.input_buf) == original and state.input_buf or nil })
 	if entry and not id then
-		entry.status, entry.error = "Not sent", "Submission could not proceed; text remains in :UbipiDrafts."
+		entry.status, entry.error = "Not sent", "Couldn't send your message. Open :UbipiDrafts to recover it."
 		render()
 	end
 end
@@ -1871,15 +1873,15 @@ advance_start = function()
 	local start = starting
 	if not start or not snapshot then return end
 	if snapshot.error or snapshot.phase == "failed" or snapshot.phase == "stopped" then
-		fail_start("Startup failed; submitted text and unapplied settings remain local in :UbipiDrafts."); return
+		fail_start("Couldn't start the thread. Find your message and settings in :UbipiDrafts."); return
 	end
 	if start.context and not current(start.context) then
-		fail_start("Startup context changed; submitted text remains in :UbipiDrafts. Review the thread before resending."); return
+		fail_start("The thread changed. Review it before sending your message from :UbipiDrafts."); return
 	end
 	if not control_current() then
 		local controller = current_controller()
 		if controller and controller.attachmentId ~= attachment then
-			fail_start("Startup lost control; submitted text remains in :UbipiDrafts. Use :UbipiControl before resending.")
+			fail_start("Another window controls this thread. Run :UbipiControl, then send your message from :UbipiDrafts.")
 		end
 		return
 	end
@@ -1891,7 +1893,7 @@ advance_start = function()
 		if payload then
 			start.busy = true
 			local function failed()
-				if starting == start then fail_start("Startup settings did not complete; submitted text remains in :UbipiDrafts. Inspect :UbipiLogs before retrying.") end
+				if starting == start then fail_start("Couldn't apply the thread settings. Check :UbipiLogs before retrying. Find your message in :UbipiDrafts.") end
 			end
 			local id = command(operation, payload, function(ok) if not ok then failed() end end, start.context, function(receipt)
 				if starting ~= start then return end
@@ -1906,14 +1908,14 @@ advance_start = function()
 	end
 	local statuses = snapshot.conversation and snapshot.conversation.statuses or {}
 	if statuses["ubipi-model-readiness"] == "unavailable" then
-		fail_start("Model unavailable; submitted text remains in :UbipiDrafts. Select the intended model before resending."); return
+		fail_start("This model is unavailable. Choose another model, then send your message from :UbipiDrafts."); return
 	end
 	starting = nil
 	submit_input(start.input, start.entry)
 	render()
 end
 ctx.ui.submit_window = function(original)
-	if ctx.ui.window_submission then notify("First message delivery is pending; input remains local. Inspect :UbipiLogs before resubmitting."); return end
+	if ctx.ui.window_submission then notify("Couldn't confirm whether your first message was sent. Check :UbipiLogs before sending it again."); return end
 	local id, create_id = uid(), ctx.ui.window_id
 	local envelope = { id = id, operation = "prompt.submit", payload = { text = original }, threadId = thread_id,
 		serviceEpoch = hello.serviceEpoch, runtimeRevision = current_revision() }
@@ -1980,7 +1982,7 @@ function M.submit_prompt(original)
 	-- A subagent's prompt reaches only that subagent, as an ordinary user message.
 	if state.parent_thread_id then
 		if vim.trim(original) == "" then return end
-		if not ctx.ui.subagent_messageable() then return notify("This subagent cannot receive messages right now; draft kept in the input.") end
+		if not ctx.ui.subagent_messageable() then return notify("This subagent can't receive messages right now. Your message is still in the input pane.") end
 		if not control_current() then return notify("Use :UbipiControl before messaging this subagent.") end
 		local buf, captured = state.input_buf, stamp()
 		local tick = valid(buf) and vim.api.nvim_buf_get_changedtick(buf)
@@ -1996,17 +1998,17 @@ function M.submit_prompt(original)
 	local name = vim.trim(original):match("^/([^ ]+)")
 	if not name or vim.startswith(name, "skill:") then ctx.ui.submit_message(original); return end
 	M.get_commands(function(commands, err, captured)
-		if not err and not captured then notify("Thread context changed; message remains in input."); return end
+		if not err and not captured then notify("The thread changed. Check it before sending your message."); return end
 		for _, item in ipairs(commands) do
 			if item.source == "extension" and item.name == name then
 				-- The insert mode indicator would cover the notice, and leaving insert mode clears the message line.
 				-- Repeated warnings are not redisplayed, so use info.
 				vim.cmd.stopinsert()
-				vim.defer_fn(function() notify("/" .. name .. " is a command. Run it with <leader>uC; text remains in input.") end, 50)
+				vim.defer_fn(function() notify("/" .. name .. " is a command. Run it with <leader>uC.") end, 50)
 				return
 			end
 		end
-		if text(state.input_buf) ~= original then notify("Input changed before it was sent; submit again."); return end
+		if text(state.input_buf) ~= original then notify("Your message changed before it could be sent. Send it again."); return end
 		-- An unavailable command list must not block a message.
 		ctx.ui.submit_message(original)
 	end)
@@ -2024,25 +2026,24 @@ ctx.ui.submit_message = function(original)
 	end
 	for _, pending in pairs(callbacks) do
 		if pending.method == "window.submit" or pending.method == "command" and pending.operation == "prompt.submit" then
-			notify("Message submission is pending; input remains local."); return
+			notify("Still sending your previous message. Try again in a moment."); return
 		end
 	end
 	if ctx.ui.window_id and hello and job then ctx.ui.submit_window(original); return end
-	-- A runtime change defers history reload until the turn settles; the service
-	-- still queues prompts during the running turn, so only idle sends need history.
-	local conversation = snapshot and snapshot.conversation
-	if thread_id and (not snapshot or snapshot.phase ~= "ready"
-		or not (conversation.hydrated or conversation.execution and conversation.execution.running)
-		or snapshot.runtimeRevision ~= current_revision()) then
-		notify("Thread is not ready; input remains local."); return
+	-- A ready thread can queue prompts even while its history reloads after an interrupt.
+	if thread_id and snapshot and (snapshot.phase == "stopped" or snapshot.phase == "stopping" or snapshot.phase == "failed") then
+		notify("Couldn't send your message. Restart the thread first."); return
 	end
-	if starting then notify("Thread startup is already pending; input remains local."); return end
+	if thread_id and (not snapshot or snapshot.phase ~= "ready" or snapshot.runtimeRevision ~= current_revision()) then
+		notify("Couldn't send your message. The thread is still loading."); return
+	end
+	if starting then notify("The thread is still starting. Try again in a moment."); return end
 	if not thread_id then
 		if not hello or not job then notify("Connect to a host before submitting."); return end
 		if not selected_cwd then notify("Choose a directory with :UbipiCd before submitting."); return end
-		if pending_host then notify("Host request unresolved; inspect :UbipiHostRequest before submitting."); return end
+		if pending_host then notify("Check the previous request with :UbipiHostRequest before sending your message."); return end
 		if startup_options and startup_options.defaults.modelStatus == "unavailable" and not pending_settings["model.set"] then
-			notify("Model unavailable. Select the intended model before submitting; text remains local."); return
+			notify("This model is unavailable. Choose another model before sending your message."); return
 		end
 	elseif next(pending_settings) then
 		if not control_current() then notify("Use :UbipiControl before applying pending settings and submitting."); return end
@@ -2063,7 +2064,7 @@ ctx.ui.submit_message = function(original)
 	render()
 	transcript.scroll_to_bottom_unless_focused(ctx)
 	vim.cmd("redraw")
-	if not backup() then fail_start("Startup was not sent because local recovery could not be saved."); return end
+	if not backup() then fail_start("Couldn't save your draft. No message was sent."); return end
 	if not thread_id then host_operation("host.create", ctx.ui.create_payload()) else advance_start() end
 end
 function M.abort() command("turn.abort", {}) end
@@ -2371,7 +2372,7 @@ end
 function M.restart()
 	if not thread_id then notify("Connection ready; no thread process exists yet."); return end
 	local captured, label = stamp(), "Restart thread process"
-	require("ubipi.ui").confirm(label .. " using the running server build? Active work is interrupted; history/workspaces and recovery text remain.", label, function()
+	require("ubipi.ui").confirm(label .. " using the running server build? This stops any work in progress. You keep your history, workspaces and drafts.", label, function()
 		command("thread.restart", { confirmed = true }, function(ok, result)
 			if not ok or (result.status ~= "accepted" and result.status ~= "completed") then return end
 			captured.restart_revision = captured.revision
@@ -2397,7 +2398,7 @@ function M.close_unstarted(expected_pid)
 	return true
 end
 local function kill_thread(confirmed, on_stopped)
-	if kill_pending then notify("Stop already pending; no duplicate request sent."); return end
+	if kill_pending then notify("Already stopping the thread."); return end
 	if not can_kill_thread() then notify("Stop requires control of a started, live thread (:UbipiControl). Use Detach for a new frontend."); return end
 	if not on_stopped and not can_close_frontend() then return end
 	local captured = stamp()
@@ -2861,7 +2862,7 @@ ctx.thread.open_side = function()
 		local captured, input = side_context, side_input_buf
 		local function submit()
 			if not current(captured) then
-				notify("Stale editor/dialog; its text remains a local draft.", vim.log.levels.WARN); return
+				notify("This dialog is out of date. Your text is still in the draft.", vim.log.levels.WARN); return
 			end
 			local side = status_data("ubipi-side")
 			if side and side.running then notify("The side chat is working. Wait or use :UbipiSideAbort."); return end

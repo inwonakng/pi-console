@@ -265,7 +265,7 @@ function M.open(api, host_id, file_text)
 					vim.api.nvim_buf_set_lines(buf, 0, 1, false, { header })
 				end
 				vim.bo[buf].modified = not unchanged
-				if not unchanged then warn("Submitted version saved. Newer edits remain unsaved.") end
+				if not unchanged then warn("Saved the previous version. You have newer unsaved changes.") end
 			end)
 			return pending
 		end
@@ -300,7 +300,7 @@ function M.actions(api)
 			api.request(method, payload, function(ok, reply)
 				if not ok then return warn(reply.message) end
 				if reply.problem then return warn(reply.problem.message) end
-				if reply.informed == false then warn("Left. Remove this machine from its old hub if it remains listed there.") end
+				if reply.informed == false then warn("Left the hub. If it still lists this machine, remove it there.") end
 				api.refresh()
 			end)
 		end)

@@ -173,7 +173,7 @@ function M.open(options, workspace_id, pinned)
 			if action.pending then vim.b[buf].ubipi_review_command_id, vim.b[buf].ubipi_review_command_epoch = action.pending, captured.epoch end
 		end
 		if operation == "restore" then
-			ui.confirm("Restore " .. path .. " in the workspace? Restores baseline bytes/index, or removes an added file while keeping its index entry. Original bytes remain in the receipt; local drafts stay unchanged.", "Restore baseline", send)
+			ui.confirm("Restore " .. path .. " in the workspace? This restores the original file and its Git index entry. For a new file, it removes the file but keeps the index entry. The receipt includes a backup. This won't change your drafts.", "Restore baseline", send)
 		else send() end
 	end
 	local function show_file(review, path)
