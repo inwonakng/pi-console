@@ -3930,7 +3930,10 @@ export class OwnedThread {
         if (!(error instanceof CommandError && ["stale_runtime", "thread_unavailable"].includes(error.code))) throw error;
       }));
     }
-    if (dialogRequest(event) || event.type === "extension_error"
+    // After an abort, a nested tool can finish after agent_settled. Only then
+    // can we dispatch queued prompts and reload the invalidated history.
+    const lastToolFinished = event.type === "tool_execution_end" && this.conversation.executionSettled;
+    if (lastToolFinished || dialogRequest(event) || event.type === "extension_error"
       || ["agent_start", "agent_settled", "compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end",
         "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished"].includes(event.type)
       || (event.type === "extension_ui_request" && event.method === "setStatus"
@@ -3944,7 +3947,7 @@ export class OwnedThread {
         && (event.statusKey === "ubipi-history-changed" || event.statusKey === "ubipi-workspace" && workspaceChanged))) {
       this.retain({ type: "invalidate_history" });
       this.scheduleRefresh();
-    } else if (event.type === "message_end" || event.type === "entry_appended") {
+    } else if (lastToolFinished || event.type === "message_end" || event.type === "entry_appended") {
       this.scheduleRefresh();
     }
     if (event.type === "agent_settled" || event.type === "compaction_end" || event.type === "auto_retry_end"
