@@ -454,6 +454,7 @@ dialog p { font-size: 12px; margin-top: 10px; }
 .action-dialog .command-list { margin-top: 12px; }
 #thread-actions-directory { margin-top: 2px; }
 #thread-actions-status:empty, #project-actions-status:empty, .dialog-status:empty { display: none; }
+#project-actions-status { white-space: pre-line; }
 .dialog-status, #create-place-path { overflow-wrap: anywhere; }
 #project-settings { min-width: 0; border: 0; padding: 0; margin: 8px 0 0; }
 #project-settings .dialog-heading { margin: 0; }

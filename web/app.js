@@ -1390,7 +1390,7 @@ function showProjectActions(id) {
   $("project-actions-name").textContent = name;
   $("project-actions-status").textContent = !project ? "" : !online ? `The hub ${hub.host.alias} is not connected; projects can't be opened or changed.`
     : project.error ? `Invalid on the hub; repair its files there: ${project.error}`
-    : [project.archived ? "archived" : "", ...(project.repos || [])].filter(Boolean).join(" · ");
+    : [project.archived ? "archived" : "", ...(project.repos || [])].filter(Boolean).join("\n");
   $("project-actions-buttons").replaceChildren(...choices);
   dialog.showModal();
 }
