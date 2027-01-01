@@ -37,22 +37,6 @@ local thread = vim.iter(scenario.threads):find(function(row) return row.slug == 
 local read, result = read_file("docs/USAGE.md", "Search uses ripgrep regex over the displayed title, directory, and timestamp.")
 local answer = reply(thread.reply)
 local conversation = { user(thread.prompt), read, result, answer }
-local reasoning = [[The user remembers the project, so the directory is a better search term than the thread title.
-
-## Thread history or overview?
-
-Closing a window can remove the row from the overview. The history picker still lists saved threads, even if the thread is no longer running.
-
-The picker searches the directory as well as the title. A short project name like `ubipi` should narrow the list without requiring the full path.
-
-## Identifying the right thread
-
-Several threads can share a directory. Yesterday's timestamp helps, but the transcript preview is the best way to recognize the last exchange.
-
-## Keeping it handy
-
-Pinning a thread makes it visible in the overview after the window closes. Mention that after the recovery steps so the user can get back to work first.]]
-
 local function records(turns)
 	local lines = {}
 	for i, message in ipairs(turns) do
@@ -62,7 +46,10 @@ local function records(turns)
 end
 
 local views = {}
-views.regular = function() return "chat box", "Git" end
+views.regular = function()
+	ctx.buffer.set_lines(state.input_buf, { "Fix it and add a regression test for multiline drafts." }, true)
+	return "composer.css", "multiline draft"
+end
 views["question-picker"] = function()
 	local event = { method = "select", id = "thread-follow-up", title = vim.json.encode({
 		kind = "ubipi_compact_select", prompt = "How would you like to continue the thread?",
@@ -77,11 +64,6 @@ views["question-picker"] = function()
 	require("ubipi.events").open_dialog(ctx, event, function() end)
 	return "Write a custom response"
 end
-views["reasoning-view"] = function()
-	require("ubipi.thinking-output").open_float(ctx, state.next_thinking_output_id)
-	return "Thread history or overview?"
-end
-views["subagent-transcript"] = function() return "Parent", "Documentation review" end
 views["thread-picker"] = function()
 	local owners = {}
 	for index, row in ipairs(scenario.threads) do
@@ -128,47 +110,22 @@ local function show()
 	state.provider, state.model_id, state.thinking_level = scenario.model.provider, scenario.model.id, "medium"
 	state.thread_stats = { tokens = { input = 2480, output = 438 }, contextUsage = { tokens = 2918, contextWindow = 200000 } }
 	if view == "regular" then
-		state.thread_id, state.thread_name, state.thread_cwd = "why-nvim", "Why Neovim?", "~/projects/ubipi"
-		conversation = {
-			user("why would you build a harness UI in nvim?"),
-			reply([[Because you just typed `ciw` into a chat box again. Here it actually changes the word.
-
-- **Edit a prompt** like any other buffer. Move a paragraph, undo it, then put it back.
-- **Search the transcript** with `/panic` and jump to the next match with `n`.
-- **Yank a code block** straight into a split and try it before you trust it.
-
-And when the agent takes a wrong turn, you can fork the thread and try another approach.]]),
-			user("so now I can undo the agent too?"),
-			reply("For the thread, yes. For the code, please tell me you use Git."),
-		}
-	elseif view == "reasoning-view" then
-		table.insert(answer.content, 1, { type = "thinking", thinking = reasoning })
-	elseif view == "subagent-transcript" then
-		-- A subagent is an ordinary thread that starts with its parent thread's assignment.
-		state.thread_id, state.thread_name = "picker-review", "Thread picker review"
-		local task = "Check the ubipi guide against the thread picker. Can I find a thread by project directory?"
-		local inspect, picker = read_file("nvim/lua/ubipi/history-picker.lua", 'prompt = "Threads on " .. label .. " (regex) > "')
-		conversation = { { role = "custom", customType = "spawn_assignment", details = { task = task },
-			content = "Agent message (not a user instruction or permission grant).\n" .. vim.json.encode({
-				version = 1, sender = { kind = "parent", id = thread.slug }, payload = { assignment = task } }) },
-			inspect, picker, reply([[Yes. The picker searches each displayed row, including the directory and timestamp.
-
-## Documentation review
-
-The guide suggests `pwd:.*ubipi`. The picker shows the path without a `pwd:` prefix, so that example can miss the thread.
-
-Try one of these searches instead:
-
-- `ubipi` matches the project name in a title or directory.
-- `/projects/ubipi` narrows the matches to that path.
-
-Check the transcript preview before pressing Enter.]]) }
+		local mobile = vim.iter(scenario.threads):find(function(row) return row.title == scenario.conversation end)
+		state.thread_id, state.thread_name = mobile.slug, mobile.title
+		local inspect, css = read_file(mobile.tool.arguments.path, ".editor { height: 100vh; }")
+		conversation = { user(mobile.prompt), inspect, css, reply(mobile.reply) }
 	end
 	state.workspace.project = state.thread_cwd
 	layout.open(ctx)
 	local lines, items = messages.collect_message_lines(ctx, conversation)
 	ctx.buffer.set_lines(state.transcript_buf, messages.split_transcript_lines(lines, state), false)
 	transcript.apply_collected_transcript_items(ctx, items)
+	if view == "regular" then
+		state.activity_expanded = {}
+		for _, item in ipairs(state.transcript_items) do
+			if item.kind == "activity" then state.activity_expanded[item.key] = true end
+		end
+	end
 	transcript.render(ctx)
 	ctx.window = { parent = state.transcript_win }
 	ctx.resources = { label = "local", qualify = function() end, select = function() end, current = function() return true end }

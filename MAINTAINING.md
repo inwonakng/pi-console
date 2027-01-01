@@ -54,19 +54,24 @@ credentials and workspaces remain.
 | Path       | Purpose                                          |
 | ---------- | ------------------------------------------------ |
 | `bin/`     | Launcher and build identity                      |
-| `nvim/`    | Dedicated Neovim configuration and Pi RPC client |
+| `nvim/`    | Dedicated Neovim configuration and service client |
 | `pi/`      | Bundled extensions and subagent profiles         |
-| `tmux/`    | Popup, overview, and sidebar integration         |
+| `server/`  | Thread service, projects and host connections   |
+| `web/`     | Browser frontend and notifications              |
+| `tmux/`    | Popup, overview and sidebar integration         |
+| `rex/`     | Rex shortcuts and session restore rules        |
 | `scripts/` | Installation and release scripts                 |
 
 ## Update screenshots
 
-`scripts/screenshots/screenshots.sh` regenerates `assets/overview.png`,
-`assets/regular.png`, `assets/webui-overview.png` and `assets/webui-thread.png`.
-It runs real frontends against a private service under a throwaway `HOME`
-(`/tmp/ubipi-demo`), with a scripted model endpoint instead of a provider, and
-leaves your own service, threads, settings and tmux alone. Requirements are
-the usual full-client tools plus a Nerd Font. Install the renderer once:
+Run `scripts/screenshots/screenshots.sh` without arguments to refresh the README
+and user guide images in `assets/`. It captures the sidebar, overview and
+coordinator with a private service and a scripted model under a temporary
+`HOME` (`/tmp/ubipi-demo`). It also renders Neovim fixtures and captures the web
+app in a paired Chromium browser at phone size.
+
+Use the [full client requirements](docs/USAGE.md#requirements) with tmux and a
+Nerd Font. Install the renderer once:
 
 ```sh
 npm ci --prefix scripts/screenshots
@@ -87,10 +92,21 @@ against a built checkout (the default):
 UBIPI_APP=~/.local/share/ubipi/current scripts/screenshots/screenshots.sh
 ```
 
-Projects, threads, titles and replies come from `scripts/screenshots/scenario.json`.
-The private service is a hub, so the build must support projects. One
-coordinator is asked for a thread on a host that is never online, which shows as
-`Waiting for laptop`.
+For a built checkout, run `npm ci --prefix pi` and follow the [server build
+instructions](server/README.md#build). Launch the full client once to install
+its Neovim plugins. To render only the Neovim fixtures without a service, pass
+`all` or the view names you need:
+
+```sh
+scripts/screenshots/screenshots.sh regular question-picker thread-picker tree-view
+```
+
+Edit `scripts/screenshots/scenario.json` to change the example conversations.
+The Neovim and mobile thread views share the conversation named in `conversation`.
+If you change the CSS example or rename a project or thread, update the matching
+file paths, titles and screen text in `fixture.lua`, `render.mjs` and
+`screenshots.sh`. The coordinator schedules a Safari check on an offline host
+so the overview shows `Waiting for laptop`.
 A thread's `turn` is `reply`, `working` (stays busy) or `approval` (waits on a
 file write). Useful variables: `SCREENSHOT_OUT` (output directory),
 `SCREENSHOT_FONT` (font family, default `BlexMono Nerd Font`),

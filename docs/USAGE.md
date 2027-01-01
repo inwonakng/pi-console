@@ -3,10 +3,13 @@
 For installation, start with the [README](../README.md). For development and
 releases, see [Maintaining ubipi](../MAINTAINING.md).
 
+- [Requirements](#requirements)
+- [Launch and service controls](#launch-and-service-controls)
+- [Web setup and browser pairing](../web/README.md#enable-and-connect)
 - [Thread controls](#thread-controls)
 - [Threads and dialogs](#threads-and-dialogs)
 - [Projects](#projects)
-- [tmux integration](#tmux-integration)
+- [tmux integration](#tmux-integration) and [Rex integration](#rex-integration)
 - [Configuration](#configuration)
 - [Access modes](#access-modes)
 - [Project trust](#project-trust)
@@ -15,37 +18,111 @@ releases, see [Maintaining ubipi](../MAINTAINING.md).
 - [Zotero references](#zotero-references)
 - [LaTeX graphics](#optional-latex-graphics-in-tmux)
 
+## Requirements
+
+The installer checks these dependencies:
+
+- Node.js >=22.19.0, Git >=2.45.0, Bash, curl, tar, npm, `openssl`, `realpath`, and `ripgrep`.
+  Git must support `merge-tree --write-tree --merge-base` with raw tree operands.
+- For a full client: Neovim >=0.12.0 with `vim.pack.add` and Tree-sitter runtime ABI >=13,
+  tmux >=3.4 or Rex, `fzf`, `unzip`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
+  (`tree-sitter generate` and `tree-sitter build`; install through a package manager, not npm).
+- On Linux, `bubblewrap` and `socat` for command sandboxing.
+
+Pi >=1.3.0 is required only to start a local server.
+Both install modes include the server components without requiring Pi. Install Pi
+later without reinstalling ubipi. Pairing requires a local server on both
+machines. Server startup discovers `pi` on PATH and fails if it is missing or too old.
+
+Initial setup downloads packages, plugins, and parsers, so it needs network
+access. A Nerd Font and true-color terminal are recommended.
+
+Neovim HTML previews require a terminal with Kitty graphics and Unicode image
+placeholders (such as Kitty or Ghostty). In tmux, enable passthrough with
+[`tmux/graphics.conf`](../tmux/graphics.conf). Full installs try to download Chrome
+Headless Shell on supported platforms. A compatible Chrome or Chromium on `PATH`
+works if the bundle is absent. On Linux the browser needs its system libraries
+(including NSS, NSPR and ALSA) and a working Chromium sandbox. Otherwise HTML
+stays visible as code.
+
 ## Launch and service controls
 
-`ubipi` ensures the local service and selects the invocation directory.
-The first prompt creates a thread; an unused frontend creates none.
-`--overview` and `--sidebar` show discovery without creating a thread.
-`--resume ID` attaches to a live service thread or restarts a stopped one.
-It does not start a replacement owner when the target is unavailable.
+Run `ubipi` in the directory where you want to work. It starts the local service
+if needed and opens a thread while you compose your first prompt. Closing the
+window before the service accepts any work removes the empty thread.
+Use `ubipi --overview` or `ubipi --sidebar` to list threads without starting one.
+`ubipi --resume ID` attaches to a live thread or restarts a stopped one.
 
-Closing Neovim detaches; work, accepted prompts and pending approvals remain owned
-by the service. `:UbipiHosts` / `<leader>uh` manages the local service's network.
+Your regular `pi` command shares settings, credentials and history with ubipi.
+Avoid editing the same thread in a separate Pi process.
+
+Closing Neovim leaves work running. The service keeps queued prompts and pending
+approvals. Open `:UbipiHosts` with `<leader>uh` to manage the network.
 Select a host, then "Attach current frontend" to switch this thread frontend to it.
 `:UbipiCd` / `<leader>uD` chooses a directory on that host. These selections leave existing
 threads running. After [pairing](#pair-hosts), explicit remote launches accept
 `--remote https://HOST:8443`; remote creation selects a directory on that host, never
 this machine's cwd. The service listens on all IPv4 interfaces, port `8443` by default.
-`server status` reports candidate URLs.
+`ubipi server status` reports candidate URLs.
 
-`server status` reports running/selected builds and restart needs. `server
-stop|restart|disable` saves/stops idle threads but refuses active work,
-accepted queues, approvals and transitions. `--force` intentionally interrupts
-owned work while retaining data. Installation never enables startup; use `server
-enable` explicitly. Local startup discovers `pi` on PATH and requires Pi >=1.3.0;
-installation itself does not require Pi. Startup PATH is captured without
-shell rc files; login/logout and sleep constrain execution. See
-[environment and startup](../server/README.md#service-environment-and-startup).
+To change the port, pass `--port PORT` to `ubipi server start`, `restart` or `enable`.
+Use [browser pairing](../web/README.md#pair-a-browser-or-home-screen-app) to
+connect a phone. You can approve the browser in `:UbipiHosts` on any connected host.
+
+### Headless execution host
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/inwonakng/ubipi/main/scripts/install.sh | bash -s -- --server-only
+ubipi server start
+```
+
+Server-only mode needs no Neovim, tmux, fzf, Cargo or Tree-sitter tooling. It includes
+the service, bridge and bundled extensions.
+Updates without a mode flag preserve the selected mode; use `--full` to switch back.
+A full client can open a service thread with `ubipi --resume ID`. See
+[service usage](../server/README.md) for private profiles and remote setup.
+
+### Service management
+
+`ubipi update` checks all enabled hosts and skips those it can't reach. Review
+the list before confirming: ubipi installs updates and restarts the services
+on the listed hosts. It saves and stops idle threads without interrupting active work.
+
+To update only this machine, rerun the [installer](../README.md#getting-started).
+New frontends use the new build. The service keeps its previous build until you
+run `ubipi server restart`. Compare the builds with `ubipi server status`.
+
+Installation does not enable automatic startup. Use `enable` for macOS launchd
+or Linux user-systemd:
+
+```sh
+ubipi server enable
+ubipi server status
+ubipi server restart
+ubipi server disable
+```
+
+Stop, restart and disable refuse to interrupt active work, queued prompts or
+pending approvals. Use `--force` only if you want to interrupt that work. The
+service saves and stops idle threads. Disabling startup preserves histories,
+workspaces and credentials.
+Startup captures PATH and the discovered Pi path, and finds Node through that saved
+PATH without shell initialization.
+LaunchAgents require login; Linux execution after logout requires user lingering.
+Sleep suspends execution. See [service environment and startup](../server/README.md#service-environment-and-startup).
 
 ## Thread controls
 
 The prompt and transcript are Neovim buffers. Use normal editing and search
 commands, and press Ctrl+Enter to send a prompt. `<leader>` means Space in
 normal mode; `<leader>?` opens context-sensitive help.
+
+| Key | Action |
+| --- | --- |
+| `<leader>s` | Resume a saved thread |
+| `<leader>h` | Open the thread tree |
+| `<leader>m` / `<leader>t` | Choose the model / thinking level |
+| `<leader>uq` | Review queued prompts |
 
 ### Prompts and tool output
 
@@ -174,8 +251,8 @@ Both lists use the same controls:
 | Binding | Action |
 |---|---|
 | `j` / `k`, arrows | Select a project, a thread or a row below a project |
-| `Tab` | Expand/collapse a project or a thread's running subagents |
-| `Enter` | Open a project's coordinator, focus/reopen a thread, or show a problem or waiting start in full |
+| `Tab` | Expand or collapse a project or a thread's subagents |
+| `Enter` | Open the coordinator, thread or subagent, or read details of a problem or waiting start |
 | `J` / `K` | Move a thread within its project, or reorder a selected project |
 | `n` or `<leader>un` | Start a thread yourself in the selected project |
 | `N` or `<leader>uN` | New thread with the selected thread's host, project, model and thinking level, and outside a project its directory |
@@ -196,8 +273,8 @@ its row but preserves its project and position for reopening. The project's colo
 on its row, as a side bar on thread rows, and after the directory in the thread header.
 
 Collapsed projects show thread-status icon counts. Collapsed threads show their
-running-subagent count; expanded threads show one display-only row per running
-subagent. Collapse state is independent in each viewer. These are highlight-only
+running-subagent count; expand a thread to inspect its subagents. Select one and press Enter
+to open its thread. Collapse state is independent in each viewer. These are highlight-only
 lists, with the normal cursor restored in inputs and dialogs. Ordinary Neovim
 scrolling is unchanged; there are no Shift-Enter or Ctrl-x list bindings.
 The overview also provides `/` to filter and `c` to clear the filter. Filtering
@@ -268,6 +345,8 @@ temporary file is unavailable, the view labels the truncated recorded fallback.
 
 <details>
 <summary>Question picker</summary>
+
+![Inline choices to resume, fork or clone a thread](../assets/question-picker.png)
 
 When the agent asks a multiple-choice question, you can pick an answer or type
 your own. Questions and approvals temporarily replace the input pane, preserving
@@ -552,6 +631,11 @@ server. If no server is running, they take effect next startup. A custom
 | `<prefix>o` | Open or focus the overview; close the popup if already focused |
 | `<prefix> C-o` | Toggle the sidebar in the current window |
 
+On tmux 3.8+, destroying the session currently viewed in a popup closes that
+popup. Intentional session switches keep it open, and normal clients retain
+your `detach-on-destroy` policy. Older servers still support launching popups,
+but do not automatically close their attachments after session destruction.
+
 The popup uses a modal pane on servers that support it. Closing it leaves the
 threads running. The overview lists threads from any session on the
 same tmux server.
@@ -573,7 +657,7 @@ The client bridge is installed automatically when either list opens and preserve
 any existing root Enter binding outside an active overview/sidebar list.
 
 Focus the sidebar with normal tmux pane navigation, then use the
-[overview controls](#session-overview). Press `o` for the full overview or `q`
+[overview controls](#thread-overview). Press `o` for the full overview or `q`
 to close the sidebar. It needs at least 20 columns of available space and stays
 in the window where you opened it.
 
@@ -608,6 +692,43 @@ Rerun setup after updates to pick up changed bindings, and close and relaunch
 frontends to use the new release. When enabling focus reporting for the first
 time, detach and reattach existing tmux clients. Graphics need the
 [separate setup below](#optional-latex-graphics-in-tmux).
+
+## Rex integration
+
+With a local Rex server running, enable Remote Control in Rex.app and define a
+`leader` key mode in your Rex config. Then run:
+
+```sh
+ubipi rex setup
+```
+
+This adds a block to `~/.config/rex/init.lua` (or under `$XDG_CONFIG_HOME`) that
+loads the bindings and restore rules from this machine's install, and reloads the
+running server. The install path is kept in `~/.local/state/ubipi/rex.lua`,
+so the same `init.lua` can be shared with machines that use another install or
+none. The same install works with both multiplexers; ubipi uses tmux when
+nested inside it.
+
+| Key | Action |
+| --- | --- |
+| `leader g` | Switch to the `ubipi` session, or go back from it |
+| `leader G` | Start a thread in the `ubipi` session at the current terminal's directory |
+| `leader o` | Open or focus the overview, or go back if already on it |
+| `leader Ctrl+O` | Toggle a companion sidebar in the current window |
+
+Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and ubipi resizes it after it appears.
+
+In a window on another Rex host, `leader g` and `leader o` use this machine's
+`ubipi` session. `leader G` starts the thread on the ubipi service that
+runs as the same user beside that host's Rex server, in the terminal's directory.
+That service must be one of your [hosts](#configuration), and both
+machines need a ubipi version that matches services to Rex servers. The
+sidebar needs a window on this machine.
+
+Rex has no ubipi popups. A sidebar opened while the window is zoomed stays
+hidden until you unzoom. Visibility is approximate because Rex does not report
+which session the app is showing. In Rex 1.0.1, restore keeps the original launch's
+host and cwd flags; only the reported `--resume` UUID updates.
 
 ## Configuration
 
@@ -922,10 +1043,8 @@ project's decision. Trust setup errors leave agent work blocked.
 ## Bundled Pi extensions
 
 ubipi includes access controls, thread history and branching, automatic
-titles, and notifications. It also includes subagent and workspace tools, which
-are disabled by default.
-
-To enable them, merge this into `~/.pi/agent/settings.json` and restart:
+titles, and notifications. To enable subagents and workspaces outside projects,
+merge this into `~/.pi/agent/settings.json` and restart:
 
 ```json
 {
@@ -935,6 +1054,8 @@ To enable them, merge this into `~/.pi/agent/settings.json` and restart:
 
 Preserve any existing tool choices. A trusted project's `.pi/settings.json` can
 disable these tools with `-spawn`, `-spawn_control`, and `-workspace`.
+[Project settings](#create-a-project) can also select tools. Project threads
+normally include `workspace` so the agent can open the project's repositories.
 Tool selection is separate from permissions.
 
 Subagents are listed under their parent thread, not as separate rows or pins.
@@ -980,7 +1101,7 @@ override user profiles, which override bundled profiles with the same name.
 The package also includes the `orchestration` skill for single delegations and
 approved tasks. Discover role/model defaults with `spawn_control action=models`.
 See [orchestration and role models](ORCHESTRATION.md) for the YAML schema,
-selection precedence, sequential writing/review, and personal-skill migration.
+selection precedence and how to review a contribution before accepting it.
 
 The matching bundle loads through `ubipi`, not plain `pi`. Do not register another copy globally: duplicate
 tool registrations can conflict.

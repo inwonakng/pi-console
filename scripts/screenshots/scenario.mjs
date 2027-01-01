@@ -45,6 +45,7 @@ async function askCoordinator(client, serviceEpoch, projectIds) {
 		return projects.find((project) => project.id === projectId).starts?.length
 			&& ["Done", "Idle"].includes(threads.find((row) => row.id === threadId).live?.status);
 	});
+	return threadId;
 }
 
 if (mode === "prompts") {
@@ -57,7 +58,7 @@ if (mode === "prompts") {
 	const root = (await load("service-paths.js")).defaultRoot(), network = requireNetwork(root), { registry } = network;
 	// Nothing listens on the laptop's port.
 	saveNetwork(root, revisionOf(registry), { ...network, registry: { ...registry, generation: registry.generation + 1, members: [
-		{ ...registry.members[0], remote: `https://127.0.0.1:${port}` },
+		{ ...registry.members[0], alias: "desktop", remote: `https://127.0.0.1:${port}` },
 		{ hostId: randomUUID(), fingerprint: "0".repeat(64), alias: "laptop", remote: "https://127.0.0.1:9" }] } });
 } else if (mode === "projects") {
 	const state = status(), { serviceEpoch } = state;
@@ -71,7 +72,7 @@ if (mode === "prompts") {
 		for (const [index, { project }] of scenario.threads.entries()) {
 			if (project) await client.request("host.organize", { serviceEpoch, action: "project", threadId: rows[index].id, projectId: projectIds.get(project) });
 		}
-		await askCoordinator(client, serviceEpoch, projectIds);
+		console.log(await askCoordinator(client, serviceEpoch, projectIds));
 	} finally {
 		client.close();
 	}

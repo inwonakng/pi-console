@@ -129,16 +129,26 @@ async function web(browser, [url, outDir, count, title, app, demo]) {
     Number(count),
     { timeout: 30_000 },
   );
-  await page.waitForTimeout(500);
+  // Host rows arrive before the hub identifies their projects.
+  await page.locator("#thread-list").getByText("Web UI", { exact: true }).first().waitFor();
   await page.screenshot({ path: join(outDir, "webui-overview.png") });
-  await page.locator(".thread-row", { hasText: title }).click();
   const conversation = page.locator(".thread-view:not([hidden])");
-  await conversation
-    .locator("[data-id=messages] > *")
-    .first()
-    .waitFor({ timeout: 30_000 });
-  await page.waitForTimeout(1000);
+  async function openThread(name) {
+    await page.locator(".thread-row", { hasText: name }).click();
+    await conversation.locator("[data-id=messages] > *").first().waitFor();
+    await page.waitForTimeout(1000);
+  }
+  await openThread(title);
   await page.screenshot({ path: join(outDir, "webui-thread.png") });
+  await conversation.locator("[data-id=back]").click();
+  await openThread("Draft preview");
+  await page.screenshot({ path: join(outDir, "webui-preview.png") });
+  await conversation.locator("[data-id=back]").click();
+  await openThread("Mobile thread guide");
+  page.once("dialog", dialog => dialog.accept());
+  await conversation.locator("[data-id=take-control]").click();
+  await conversation.locator("[data-id=interactions] button:enabled").first().waitFor();
+  await page.screenshot({ path: join(outDir, "webui-approval.png") });
   await page.close();
 }
 

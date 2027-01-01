@@ -25,7 +25,7 @@ marker=.ubipi-screenshots
     exit 1
 }
 if [ "$#" -gt 0 ]; then
-    views=(regular question-picker subagent-transcript thread-picker tree-view reasoning-view)
+    views=(regular question-picker thread-picker tree-view)
     if [ "$#" -eq 1 ] && [ "$1" = all ]; then set -- "${views[@]}"; fi
     for view in "$@"; do
         valid=no
@@ -48,10 +48,11 @@ if [ "$#" -gt 0 ]; then
     trap cleanup_fixtures EXIT
     unset TMUX TMUX_PANE NVIM
     while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(UBI)?PI_')
+    mkdir -p "$work/.config/ubipi"
+    echo 'notifications: { default: disabled }' > "$work/.config/ubipi/config.yaml"
     source "$app/bin/env.sh"
     export XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
     export NVIM_APPNAME=$UBIPI_NVIM_APPNAME COLORTERM=truecolor
-    cols=${SCREENSHOT_COLS:-136} rows=${SCREENSHOT_ROWS:-42}
     # Wait for the requested content (including asynchronous fzf previews)
     # and a settled frame, not just a running Neovim process.
     frame_ready() {
@@ -66,10 +67,12 @@ if [ "$#" -gt 0 ]; then
         fixture_tmux capture-pane -t "$view" -p -e -N | cmp -s - "$work/$view.ansi"
     }
     for view in "$@"; do
+        cols=${SCREENSHOT_COLS:-120} rows=${SCREENSHOT_ROWS:-38}
+        if [ "$view" = regular ]; then cols=${SCREENSHOT_COLS:-100} rows=${SCREENSHOT_ROWS:-32}; fi
         printf '==> Capturing %s\n' "$view" >&2
         fixture_tmux start-server \; set-option -g status off \; set-option -g default-terminal tmux-256color \; \
             new-session -d -s "$view" -x "$cols" -y "$rows" -c "$work" \
-            env HOME="$work" XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
+            env HOME="$work" XDG_CONFIG_HOME="$work/.config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
             TZ=UTC SCREENSHOT_VIEW="$view" nvim -i NONE -u "$here/fixture.lua"
         deadline=$((SECONDS + 20))
         until frame_ready; do
@@ -200,12 +203,14 @@ console.log(JSON.stringify({ defaultProvider: model.provider, defaultModel: mode
 # No default /tmp write grant: the demo lives in /tmp, and file writes should
 # ask for approval so a thread shows as Waiting.
 cat > "$XDG_CONFIG_HOME/ubipi/config.yaml" <<'EOF'
+notifications: { default: disabled }
 server:
   webui:
     enabled: true
 access-mode:
   write-paths: []
 EOF
+echo '.editor { height: 100vh; }' > "$demo/projects/ubipi/composer.css"
 cp "$repo/nvim/lua/ubipi/history-picker.lua" "$demo/projects/ubipi/history-picker.lua"
 
 log "Starting scripted model and service"
@@ -253,7 +258,7 @@ wait_for "thread titles" 120 titled_threads "$count" || {
 }
 
 log "Creating projects and asking a coordinator"
-"${launcher[@]}" server status --json | scenario projects "$app"
+coordinator=$("${launcher[@]}" server status --json | scenario projects "$app")
 
 # A detached outer tmux hosts the demo client, so capturing its pane records
 # exactly what that client displays, including popups and the status line.
@@ -265,15 +270,29 @@ client=$(demo_tmux list-clients -F '#{client_name}' | head -n 1)
 work=$demo/captures
 mkdir -p "$work" "$out"
 
+log "Capturing the project coordinator"
+pane=$(demo_tmux new-window -P -F '#{pane_id}' -t main -c "$demo/projects/ubipi" "${launcher[@]}" --resume "$coordinator")
+wait_for "the coordinator" 30 pane_has "$pane" "Safari on the laptop" || { show_pane "$pane"; exit 1; }
+sleep 1
+capture coordinator
+demo_tmux select-window -t "$main_pane"
+
+log "Capturing the sidebar"
+demo_tmux run-shell "bash '$app/tmux/scripts/toggle-sidebar.sh' '$main_pane'"
+wait_for "the sidebar" 30 screen_has "Web UI"
+sleep 1
+capture sidebar
+demo_tmux run-shell "bash '$app/tmux/scripts/toggle-sidebar.sh' '$main_pane'"
+
 log "Capturing the overview"
 demo_tmux run-shell -b "bash '$app/tmux/scripts/open-agents-overview.sh' '$main_pane' '$client'"
 wait_for "the overview" 30 screen_has "ubipi threads"
 sleep 2
 capture overview
 
-HOME=$real_home UBIPI_APP="$app" bash "$here/screenshots.sh" regular
+HOME=$real_home UBIPI_APP="$app" bash "$here/screenshots.sh" all
 
 log "Pairing the demo browser and capturing the WebUI"
 IFS=$'\t' read -r _ title < <(scenario thread)
 render web "https://127.0.0.1:$service_port/" "$out" "$count" "$title" "$app" "$demo"
-log "Wrote overview.png, regular.png, webui-overview.png and webui-thread.png to $out"
+log "Wrote screenshots to $out"

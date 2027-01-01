@@ -1,311 +1,121 @@
 <p align="center">
-  <img src="web/logo.svg" alt="ubipi logo" width="240" height="240">
+  <img src="web/logo.svg" alt="ubipi logo" width="128" height="128">
 </p>
 
 # ubipi
 
-ubipi is a self-hosted environment for running and coordinating agents
-powered by [Pi](https://pi.dev) across your machines. Start a task in Neovim,
-close the editor while the agent works, and pick up the same thread in a
-browser on your phone.
+ubipi runs [Pi](https://pi.dev) coding agents on your own machines. Start a
+thread in Neovim and close the editor while the agent works. If it needs your
+approval, you can pick up the same thread on your phone.
 
-ubipi uses your existing Pi credentials, settings, and history. Its Neovim
-configuration stays separate from your regular editor.
+Group related threads into a [project](docs/USAGE.md#projects) to share
+instructions and memory. You can work directly with each thread or ask the
+project's coordinator to split up a task across machines and report back.
 
-This is a work in progress that I use daily and share as inspiration for similar
-setups. Future maintenance and support are not guaranteed.
+ubipi uses your existing Pi credentials, settings and history. It runs Neovim
+with a separate configuration, leaving your regular editor alone.
 
-![Pi explains why you might build an agent UI in Neovim, with the transcript above the prompt buffer](assets/regular.png)
+I use ubipi daily and share it as inspiration for similar setups. It's a work
+in progress. I can't guarantee future maintenance or support.
 
-## Features
-
-- Edit Markdown prompts and search transcripts with Neovim controls.
-- Resume threads from a history picker, or branch from an earlier message.
-- Track multiple threads in a tmux popup, overview, or sidebar.
-- Group threads by project. Each project's coordinator can start threads on
-  paired machines, read their reports, and remember decisions across threads.
-- Delegate tasks to subagents in isolated Git worktrees and review their
-  changes before integrating them.
-- Open tool output, reasoning traces, and subagent transcripts when needed.
-- View static diagrams and UI mockups in assistant responses, with HTML source on demand.
-- Run commands in a sandbox and review requests for broader access.
-- Install the web app on your phone to monitor threads and get push notifications.
+[Get started](#getting-started) · [User guide](docs/USAGE.md) · [Web setup](web/README.md#enable-and-connect)
 
 ## Screenshots
 
-The Neovim overview shows which threads need an answer and which are
-still working. Expand a section below to see the corresponding view.
+Edit a Markdown prompt in one Neovim buffer and search the conversation in
+another. Expand a tool call to see which file the agent read.
 
-![Thread overview showing working, waiting, and completed threads](assets/overview.png)
+![Neovim thread about an iOS keyboard bug, with a follow-up prompt ready to edit](assets/regular.png)
+
+The overview groups threads by project across hosts. Here the mobile guide
+needs approval and a Safari check is waiting for the laptop to come online.
+
+![Neovim overview showing projects, thread status, models and hosts](assets/overview.png)
 
 <details>
-<summary>Thread picker and transcript preview</summary>
+<summary>Project coordinator</summary>
 
-Press `Space s` and type a directory name. Read the preview to find the right
-thread, even if you forgot its title.
+Ask the coordinator to run a check on another machine. The thread starts when
+that machine reconnects, and the coordinator receives its report.
 
-![Thread picker showing ubipi threads and a preview of the selected transcript](assets/thread-picker.png)
+![The Web UI coordinator schedules a Safari check on the laptop](assets/coordinator.png)
 
 </details>
 
 <details>
-<summary>Thread tree</summary>
+<summary>Sidebar</summary>
 
-Press `Space h` to explore branches. Fork an earlier prompt to rewrite it, or
-clone through a reply to try a different follow-up.
+Keep the thread list beside your code. Press Enter on a thread to open it.
 
-![Thread tree with branches for finding, pinning, and forking a thread](assets/tree-view.png)
-
-</details>
-
-<details>
-<summary>Tool output and reasoning trace</summary>
-
-Open a reasoning trace or tool result in a floating buffer. Press `q` to
-return to the transcript.
-
-![Reasoning trace comparing the thread picker with the overview](assets/reasoning-view.png)
+![Thread status in a tmux sidebar next to a Lua file](assets/sidebar.png)
 
 </details>
 
 <details>
-<summary>Subagent transcript</summary>
+<summary>Find a thread or try a different approach</summary>
 
-Open a subagent to read its assignment and review in its own thread.
+Press `Space s` to search by directory or title and preview the conversation.
 
-![Subagent checking a directory search example against the thread picker](assets/subagent-transcript.png)
+![Thread picker with a preview of the selected conversation](assets/thread-picker.png)
 
-</details>
+Press `Space h` to explore branches. Fork to rewrite a prompt, or clone through
+an answer to try a different follow-up.
 
-<details>
-<summary>Question picker</summary>
-
-Choose an answer or type your own directly in the input pane. Your draft returns
-when the dialog closes.
-
-![Inline picker asking whether to resume, fork, or clone a thread](assets/question-picker.png)
+![Thread tree with a preview of the selected turn](assets/tree-view.png)
 
 </details>
 
-### Web UI
+### On your phone
+
+Open a thread in the [web app](web/README.md) and tap **Take control** to reply.
 
 <p align="center">
-  <img src="assets/webui-overview.png" alt="Mobile web UI thread overview with filters and thread statuses" width="300">
-  <img src="assets/webui-thread.png" alt="Mobile web UI thread with a prompt, response, and collapsed activity" width="300">
+  <img src="assets/webui-overview.png" alt="Mobile overview of the same projects and threads" width="300">
+  <img src="assets/webui-thread.png" alt="The iOS keyboard thread with a Take control button" width="300">
 </p>
 
-**Web overview (left):** Filter threads by title, directory, project, or host and see
-each thread's status.
+<details>
+<summary>Review a file request or inspect an HTML mockup</summary>
 
-**Web thread (right):** Read prompts and responses, expand activity, and
-compose a new prompt.
+<p align="center">
+  <img src="assets/webui-approval.png" alt="Proposed file contents with options to allow or deny the write" width="300">
+  <img src="assets/webui-preview.png" alt="A mockup of a saved drafts list rendered inside a reply" width="300">
+</p>
 
-## Requirements
+</details>
 
-Developed with **Neovim 0.12, Pi 1.3.0, and tmux 3.7**. The optional tmux
-integration supports **tmux 3.4+**.
+## Getting started
 
-Install these before starting (both installers check versions and required capabilities):
+For local use, you'll need Pi 1.3.0+, Neovim 0.12+, Node.js 22.19+, Git 2.45+
+and either tmux 3.4+ or Rex. Check the [full requirements](docs/USAGE.md#requirements)
+for build tools and Linux sandbox dependencies.
 
-- Node.js >=22.19.0, Git >=2.45.0, Bash, curl, tar, npm, `openssl`, `realpath`, and `ripgrep`.
-  Git must support `merge-tree --write-tree --merge-base` with raw tree operands.
-- For a full client: Neovim >=0.12.0 with `vim.pack.add` and Tree-sitter runtime ABI >=13,
-  tmux or Rex, `fzf`, `unzip`, Rust/Cargo, a C compiler, and Tree-sitter CLI >=0.26.1
-  (`tree-sitter generate` and `tree-sitter build`; install through a package manager, not npm).
-- On Linux, `bubblewrap` and `socat` for command sandboxing.
-
-Pi >=1.3.0 is required only to start a local server.
-Both install modes include the server components without requiring Pi. Install Pi
-later without reinstalling ubipi. Pairing requires a local server on both
-machines. Server startup discovers `pi` on PATH and fails if it is missing or too old.
-
-Initial setup downloads packages, plugins, and parsers, so it needs network
-access. A Nerd Font and true-color terminal are recommended.
-
-Neovim HTML previews require a terminal with Kitty graphics and Unicode image
-placeholders (such as Kitty or Ghostty). In tmux, enable passthrough with
-[`tmux/graphics.conf`](tmux/graphics.conf). Full installs try to download Chrome
-Headless Shell on supported platforms. A compatible Chrome or Chromium on `PATH`
-works if the bundle is absent. On Linux the browser needs its system libraries
-(including NSS, NSPR and ALSA) and a working Chromium sandbox. Otherwise HTML
-stays visible as code.
-
-## Install and launch
-
-Install the latest published release:
+Install the latest release and make sure `~/.local/bin` is on your `PATH`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/inwonakng/ubipi/main/scripts/install.sh | bash
 ```
 
-Make sure `~/.local/bin` is on your `PATH`, then run from your project directory:
+**By default, agents can read any file you can, including credentials, and
+write to the workspace.** In [auto mode](docs/USAGE.md#auto-mode), a classifier
+reviews requests for wider access. Without a classifier, ubipi asks you instead.
+[Project trust](docs/USAGE.md#project-trust) controls which resources Pi loads,
+not which files it can read.
 
-```sh
-ubipi
-```
+Run `ubipi` in your project directory. Answer the trust prompt if it appears,
+then type a prompt and press **Ctrl+Enter**. In normal mode, press `Space ?`
+for help. Run `ubipi --overview` to see your threads.
 
-A local launch ensures the independent service and starts a thread process in
-the invocation directory while you compose. The server accepts the first message
-even during startup. Closing an unused window stops and deletes its empty thread;
-after work is accepted, closing Neovim leaves the thread running.
-Every service also listens on all IPv4 interfaces, port `8443` by default.
-Each service starts as the hub of its own network. Use `:UbipiHosts` to [pair and merge networks](docs/USAGE.md#pair-hosts).
-Connect with `ubipi --remote https://HOST:8443`; `ubipi server status`
-reports candidate URLs. Use `server start/restart/enable --port PORT` for another port.
-Only pair networks whose members you trust to run commands as your user.
+The service listens on all IPv4 interfaces on port `8443` by default. The web
+app is off until you enable it. Only pair machines and browsers you trust to
+run commands as your user.
 
-The optional [web UI](web/README.md#enable-and-connect) works over HTTPS. On the
-serving machine, use `:UbipiHosts` to [pair a browser or Home Screen app](web/README.md#pair-a-browser-or-home-screen-app).
+## Documentation
 
-`ubipi --overview` and `--sidebar` create no thread. Use `--resume ID`
-to attach to a live thread or restart a stopped one.
-
-Your regular `pi` command is unchanged.
-
-Run the install command again to update. New frontends use the selected runtime. A running service, including threads created after the update,
-keeps its pinned runtime until an explicit guarded restart. The installer builds
-the service/bridge using locked dependencies and never starts or restarts a service.
-For a specific release or a development checkout, see
-[Maintaining ubipi](MAINTAINING.md).
-
-### Headless execution host
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/inwonakng/ubipi/main/scripts/install.sh | bash -s -- --server-only
-ubipi server start
-```
-
-Server-only mode needs no Neovim, tmux, fzf, Cargo or Tree-sitter tooling. It includes
-the service, bridge and bundled extensions.
-Updates without a mode flag preserve the selected mode; use `--full` to switch back.
-A full client can open a service thread with `ubipi --resume ID`. See
-[service usage](server/README.md) for private profiles and remote setup.
-
-### Service management
-
-Installation never enables startup. Enable it explicitly with macOS launchd or
-Linux user-systemd:
-
-```sh
-ubipi server enable
-ubipi server status
-ubipi server restart
-ubipi server disable
-```
-
-Normal stop/restart/disable refuses active work, queued prompts and approvals;
-`--force` intentionally interrupts owned work. Idle threads are stopped and
-saved. Disable preserves histories, workspaces and credentials. Updates leave the
-running release pinned; status reports running/selected builds and restart needs.
-Startup captures PATH and the discovered Pi path, and finds Node through that saved
-PATH without shell initialization.
-LaunchAgents require login; Linux execution after logout requires user lingering.
-Sleep suspends execution. See [service environment and startup](server/README.md#service-environment-and-startup).
-
-## Your first thread
-
-Answer the project-trust prompt if one appears. Type in the prompt buffer and
-press **Ctrl+Enter** to send. Prompts submitted while Pi is working are queued.
-
-`<leader>` means Space; for example, `<leader>s` means Space followed by `s`
-in normal mode.
-
-| Key                       | Action                                        |
-| ------------------------- | --------------------------------------------- |
-| `<leader>?`               | Show help and the full key list               |
-| `<leader>s`               | Resume a saved thread                   |
-| `<leader>h`               | Open the searchable thread history tree |
-| `<leader>m` / `<leader>t` | Choose the model / thinking level             |
-| `<leader>uq`              | Review queued prompts                         |
-
-The [user guide](docs/USAGE.md) covers thread controls and optional features. To
-coordinate work across threads and hosts, see [Projects](docs/USAGE.md#projects).
-
-## Use with tmux
-
-Enable shortcuts with:
-
-```sh
-ubipi tmux setup
-```
-
-This saves the bindings to your configuration and applies them to the running
-server. Detach and reattach existing clients when first enabling it.
-
-On tmux 3.8+, destroying the session currently viewed in a popup closes that
-popup. Intentional session switches keep it open, and normal clients retain
-your `detach-on-destroy` policy. Older servers still support launching popups,
-but do not automatically close their attachments after session destruction.
-
-| Key         | Action                                                                         |
-| ----------- | ------------------------------------------------------------------------------ |
-| `<prefix>g` | Toggle the thread popup                                                  |
-| `<prefix>G` | Start a thread in the `ubipi` session, using the current pane's directory |
-| `<prefix>o` | Open or focus the overview                                                     |
-| `<prefix> C-o` | Toggle the sidebar                                                             |
-
-`<prefix>` is your tmux prefix key. In the overview or sidebar, use `j`/`k` and
-Enter to select a thread. See [tmux integration](docs/USAGE.md#tmux-integration)
-for setup details.
-
-## Use with Rex
-
-With a local Rex server running, enable Remote Control in Rex.app and define a
-`leader` key mode in your Rex config. Then run:
-
-```sh
-ubipi rex setup
-```
-
-This adds a block to `~/.config/rex/init.lua` (or under `$XDG_CONFIG_HOME`) that
-loads the bindings and restore rules from this machine's install, and reloads the
-running server. The install path is kept in `~/.local/state/ubipi/rex.lua`,
-so the same `init.lua` can be shared with machines that use another install or
-none. The same install works with both multiplexers; ubipi uses tmux when
-nested inside it.
-
-| Key | Action |
-| --- | --- |
-| `leader g` | Switch to the `ubipi` session, or go back from it |
-| `leader G` | Start a thread in the `ubipi` session at the current terminal's directory |
-| `leader o` | Open or focus the overview, or go back if already on it |
-| `leader Ctrl+O` | Toggle a companion sidebar in the current window |
-
-Turn off **Autobalance splits** in Rex.app under **Settings > Interface > Panes**. Otherwise, Rex evens out the sidebar split and ubipi resizes it after it appears.
-
-In a window on another Rex host, `leader g` and `leader o` use this machine's
-`ubipi` session. `leader G` starts the thread on the ubipi service that
-runs as the same user beside that host's Rex server, in the terminal's directory.
-That service must be one of your [hosts](docs/USAGE.md#configuration), and both
-machines need a ubipi version that matches services to Rex servers. The
-sidebar needs a window on this machine.
-
-Rex has no ubipi popups. A sidebar opened while the window is zoomed stays
-hidden until you unzoom. Visibility is approximate because Rex does not report
-which session the app is showing. In Rex 1.0.1, restore keeps the original launch's
-host and cwd flags; only the reported `--resume` UUID updates.
-
-## Permissions and configuration
-
-**By default, the agent can read all files your user can read, including
-credentials and private files.** In the default `auto` mode, it
-can also write to the workspace, and a classifier model reviews writes outside
-configured paths and shell network access. Without a [configured
-classifier](docs/USAGE.md#auto-mode), threads switch to `edit` and ask you instead.
-
-Project trust controls whether Pi loads a project's configuration and executable
-resources; it does not restrict file access. Credentials, settings, and history
-are shared with your other Pi installations. Avoid opening the same thread
-for editing in multiple processes.
-
-See the user guide to [change defaults](docs/USAGE.md#configuration),
-[choose an access mode](docs/USAGE.md#access-modes), or
-[enable subagents and workspaces](docs/USAGE.md#bundled-pi-extensions).
-
-## Development
-
-See [Maintaining ubipi](MAINTAINING.md) for checkout setup and publishing
-releases.
+- [User guide](docs/USAGE.md): [tmux](docs/USAGE.md#tmux-integration), [Rex](docs/USAGE.md#rex-integration), [headless hosts](docs/USAGE.md#headless-execution-host) and [updates](docs/USAGE.md#service-management)
+- [Projects](docs/USAGE.md#projects) and [subagents](docs/USAGE.md#bundled-pi-extensions)
+- [Web app and notifications](web/README.md) and [host pairing](docs/USAGE.md#pair-hosts)
+- [Service reference](server/README.md) and [development](MAINTAINING.md)
 
 ## License
 

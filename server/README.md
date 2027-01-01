@@ -1,18 +1,12 @@
-# Host-side Pi owner (in development)
+# ubipi service
 
-This package contains the independent service and default Neovim attachment,
-typed single-thread operations, paired HTTPS/WSS hosts, owner resource reads/completion,
-workspace review/guarded saves, saved-thread archival/deletion and live frontend
-effects. Full and server-only packaging includes explicit macOS launchd
-and Linux user-systemd startup management. Symlink/submodule staging/restoration
-remains unsupported. Cross-host/no-shared-storage, Linux and Node 22 verification
-remain open for the current delivery; macOS delivery does not establish full
-server-mode acceptance.
-See [`../docs/SERVER-MODE-C.md`](../docs/SERVER-MODE-C.md) for the mutation inventory,
-protocol/outcome rules, fresh macOS evidence and remaining boundaries. The plans and
-active B3 handoff are unchanged. B1–B3 evidence in the contracts report remains
-historical unless explicitly rerun. Ordinary launches use the local service;
-installed Pi is unchanged.
+The service runs Pi threads independently of Neovim and the web app. Closing a
+client leaves active work and pending questions on the host. The next client
+can attach to the same thread and take control.
+
+- [Run the service](#service-usage), [configure startup](#service-environment-and-startup) or [connect remotely](#remote-attachment).
+- [Install a headless host](../docs/USAGE.md#headless-execution-host) or [enable the web app](../web/README.md#enable-and-connect).
+- For development, see [Build](#build), the [protocol reference](#local-protocol-v2) and [component boundaries](#component-boundary).
 
 ## Build
 
@@ -40,7 +34,7 @@ modify those executables. Both installation modes require Git >=2.45.0 and verif
 `merge-tree --write-tree --merge-base` with raw tree operands, as used by workspace
 integration. Full mode additionally checks Neovim >=0.12.0, `vim.pack.add`,
 Tree-sitter runtime ABI >=13 and Tree-sitter CLI >=0.26.1 (`generate`/`build`),
-plus the compiler/download tools listed in the main README. Server-only mode
+plus the [build and download tools](../docs/USAGE.md#requirements). Server-only mode
 performs no Neovim or Tree-sitter checks. Keep executable resources unchanged
 while work is running.
 
@@ -328,7 +322,7 @@ Neovim displays the endpoint, host identity and control role.
 
 ### Attachment UI
 
-C adds typed model/thinking/mode pickers and cycles,
+Neovim supports model, thinking and mode pickers,
 native steering / `:UbipiFollowUp`, thread handoff (`:UbipiHandoff` / `<leader>uH`),
 history navigation/fork/clone/delete, `:UbipiWorkspace` enter/integrate/discard,
 side/spawn controls, retitle/notifications and confirmed owner-thread restart.
@@ -342,16 +336,14 @@ attachment captured when the stop is accepted. Other attachments remain open.
 Pinned threads without a runtime display `Stopped`; an unreachable host displays
 `(unreachable)` in the Host column and its thread activity is `Unknown`.
 `:UbipiOperations` inspects outcomes/recovered history text; `:UbipiHostRequest` reviews an
-unresolved create/resume ID. These do not replay work. See the C report for exact
-arguments, confirmations and what completion means.
+unresolved create/resume ID. Neither command replays work.
 
 - `:UbipiControl` / `<leader>uc` acquires control, confirming before replacing another
   controller. Attach/reconnect automatically acquires unclaimed control; otherwise
   it stays view-only. `<leader>uh` / `:UbipiHosts` manages hosts;
   choose "Attach current frontend" in a host's Host actions to switch the thread frontend
-  to it. `<leader>uD` / `:UbipiCd` selects a directory on that host. These
-  selections and new frontend windows create no thread until the first prompt
-  submission. Pre-start settings are applied before that submission.
+  to it. `<leader>uD` / `:UbipiCd` selects a directory on that host. A new window starts a provisional
+  thread. Closing it before the service accepts work removes that thread.
 - `<C-CR>` text, templates or skills, `<Esc><Esc>` abort; shared queue via `:UbipiQueue` / `<leader>uq`.
   Queue editors are local drafts until `:write`; their 30-second pause may expire.
   A stale revision or dispatched item refuses saving and retains local text.
@@ -378,7 +370,7 @@ arguments, confirmations and what completion means.
   Skill `f` inspects the current discovered owner file; ordinary inspection shows
   recorded skill content. `@` completion uses the execution cwd on the owner.
   `:UbipiNew` selects an owner, then browses its directories without changing frontend cwd.
-- E1 resource buffers are host/thread/context-qualified, non-writing views.
+- Resource buffers are host/thread/context-qualified, non-writing views.
   Large text uses 64-KiB pages: `n` next, `p` first, `r` reload. Complete rendered
   documents are limited to 4 MiB; larger documents explicitly open as paged text.
   Subagent transcripts load every page of a snapshot taken at open (`r` reload keeps
@@ -416,7 +408,7 @@ arguments, confirmations and what completion means.
   links may open externally. Other received URI schemes refuse. Clipboard/Zotero and
   explicitly local helpers remain frontend-local; owner provider setup is separate.
 
-### E1 resource scopes
+### Resource scopes
 
 The typed transport exposes `resource.read`, `resource.complete` and host-level
 `host.directories`; these are read operations, never commands or tool execution.
@@ -458,9 +450,9 @@ scanning to 256 MiB/128 files, run discovery to 256 runs/16 ancestors, and aggre
 provenance metadata to 16 MiB. Resource filesystem work has four global slots; thread
 preflight also has four slots. Limits refuse explicitly and yield during scans; slow
 resource peers do not hold Pi's reduction lane. Historical nested output not retained
-by Pi remains unavailable; E1 does not fabricate it or alter Pi's JSONL format.
+by Pi remains unavailable; the service does not fabricate it or alter Pi's JSONL format.
 
-### E3 saved threads and live effects
+### Saved threads and live effects
 
 `:UbipiThreads` offers archive/unarchive and deletion on the selected owner. Open
 threads remain protected; use current control to explicitly kill them first.
@@ -490,12 +482,12 @@ notifications retain their initiating recipients; ambiguous overlapping
 sources are dropped. Desktop executables, sounds/timeouts and icons are frontend-local.
 Snapshots and reconnect never deliver these effects. `:UbipiOffers` remains inspect-only.
 
-### E2 review and save boundary
+### Review and save boundary
 
 `resource.read` additionally accepts `workspaceReviews`, `workspaceReview {workspaceId?}`
 and `workspaceReviewFile {reviewId, path, resourceId?}`. These authenticated reads need
 no controller. Review IDs bind the owner/thread/runtime and exact workspace metadata;
-file reads return signed resource references plus the E1 stat version and content hash.
+file reads return signed resource references plus the stat version and content hash.
 Action snapshots are captured before asynchronous file rendering and rechecked after
 the final await; changed bytes cannot receive a reference for an older displayed diff.
 Historical `before`/`after` inputs must match a workspace result in managed Pi history;
@@ -537,8 +529,8 @@ metadata, path components, opened inode/stat version and exact original bytes af
 asynchronous work and immediately before synchronous descriptor writes. A deferred save
 loses authority on takeover, detach, revocation or context replacement, unlike accepted
 prompt work. Conflicts fail without overwriting owner content. Write/I/O uncertainty
-stays uncertain in the original receipt; no automatic new-ID save occurs. These checks,
-like E1, do not isolate the service from hostile same-user filesystem mutation.
+stays uncertain in the original receipt; no automatic new-ID save occurs. These checks
+cannot prevent other processes running as the same user from modifying files.
 
 Index/restoration references additionally bind the task's Git directory to its
 recorded destination repository's common directory. Preparation uses a private
@@ -561,11 +553,11 @@ reserve 40 KiB; restore reserves 2 MiB for its base64 recovery, stored in SQLite
 existing recovery table. SQLite schema, receipt retention, queues and Pi JSONL stay
 unchanged.
 
-### Local protocol v1
+## Local protocol v2
 
 The same-user security boundary is the 0700 profile and 0600 Unix socket. This is not
 remote authentication or isolation from other processes running as that user. Each
-connection must handshake `{id,method:"hello",payload:{version:1}}` before other
+connection must handshake `{id,method:"hello",payload:{version:2}}` before other
 requests. Responses are `{type:"response",id,success,result|error}`; updates are
 `{type:"update",update}` with the owner's epoch/thread/runtime/sequence. The handshake
 reports capabilities, host, service epoch, resolved application path and running
@@ -621,7 +613,7 @@ Use status lookups for lost acknowledgments. New epochs never reauthorize old en
 No client automatically retries a mutation. Administrative stop is separately guarded
 by the current service epoch and an explicit boolean `force`; it is not a Pi RPC call.
 
-#### Projects
+### Projects
 
 [PROJECTS.md](../docs/PROJECTS.md) describes the project model. Each network has one hub.
 The `network` capability exposes `hub.status`. `hub.edit` accepts the full structured list
@@ -777,7 +769,7 @@ text is dropped on delivery, and the newest 10,000 ended rows are kept to recogn
 `reports` holds up to 1,000 uncollected reports; beyond that the oldest are dropped and logged.
 At most 256 requests can be unfinished. `report_positions` and `report_start` say how far threads are summarized.
 
-##### Summaries of the user's own conversation
+#### Summaries of the user's own conversation
 
 What a user does in a thread directly is summed up once the thread has been idle for an hour, or on request:
 
@@ -815,7 +807,7 @@ other report, with `summary: true`, and the coordinator sees it as `Summary of t
   thread; only the client that asked gets it. They keep the position and are retried after 5 minutes, doubling up to 4 hours.
   Shutdown stops a running helper, and the thread is due again after the restart.
 
-##### What threads are told
+#### Thread instructions
 
 Before every run, the bundled `pi/extensions/project.ts` asks its own service for the thread's project and puts the answer in
 the `project` section of the system prompt: name, instructions, repository remotes, and the first line of
@@ -831,7 +823,7 @@ project's directory, that directory is. Project workspaces are outside `projects
 a path that stays read-only is refused without asking the user. Bash without the sandbox, in full mode or after an unsandboxed
 approval, is not restricted.
 
-##### Thread branches
+#### Thread branches
 
 The workspace tool offers `publish` only in ordinary project threads. Each run gets `canPublish` from the service (and `hasRepos`, which offers `repo`), based on the
 calling thread's stored project membership, role, parent and check flag. The memory directory does not affect eligibility.
@@ -900,7 +892,7 @@ eligibility check again. The extension enforces publish permissions and pushes f
   hosts. `merged` is what the last deletion run in that checkout recorded. The `host.saved` preview and the
   `host.delete` result list the `branches` that stay on a remote.
 
-##### Checks on another host
+#### Checks on another host
 
 An ordinary project thread can use `check_on_host` `{host,run,expect}` when it has workspace access and the tool selection
 permits it. A plain `tools` list that names `workspace` includes `check_on_host`. Its permission rules are those of `publish`.
@@ -942,7 +934,7 @@ service restarts.
 Limits: `run` and `expect` 16 KiB each. Git commands in a service thread end after 10 seconds, and those that use the network after 30, so a
 very large checkout can fail; the asking thread is told.
 
-##### Coordinator
+#### Coordinator
 
 A coordinator's Pi process is launched with `--tools` naming exactly `thread_start`, `thread_message`, `thread_configure`, `thread_list`,
 `thread_read`, `thread_request`, `thread_stop`, `thread_cancel`, `project_merge`, `project_memory`, `project_instructions` and `project_config`, plus `--no-mcp`. This follows from the stored
@@ -960,7 +952,7 @@ with a marker.
 hash of everything the user is shown; `land` needs that value unless the policy is `auto`. Deliveries are rows of `hub_deliveries` in
 `projects.sqlite`, one open per project and repository, and the last 500 landed ones per project. The row records the GitHub PR opened during review. It enters `landing` before the pinned merge request and remains recoverable until the merge is verified or the delivery is cancelled. See [Delivery](../docs/PROJECTS.md#delivery).
 
-##### Hub link
+#### Hub link
 
 The hub keeps one outbound connection to each enabled remote host in its hosts file, with the same
 host ID checks as remote notifications and a backoff of up to 30 seconds. Thread hosts never dial the hub. A host without the
@@ -1074,15 +1066,11 @@ complete application protocol or authenticated client endpoint.
 not perform the owner's trust/workspace initialization or authorize prompts.
 
 The adapter callbacks receive records for the host, not remote viewer streams.
-The owner now provides bounded conversation snapshots/subscriptions internally;
-B3 wraps these components with local IPC/independent startup; its bounded protocol
-and platform-scoped verification are described above.
+The service exposes bounded conversation snapshots and subscriptions over local IPC.
 
-### Best-effort execution ownership and effects (B2)
+### Best-effort execution ownership and effects
 
-This section describes the underlying private B2 component API. B3 candidate startup/IPC
-composes it without changing its ownership contract. The revised contract
-intentionally accepts unknown escaped descendants.
+The service cannot track all descendants that escape its process tree.
 
 - `HostOwner.open()` defaults to `HOME/.local/state/ubipi/service`
   on macOS and Linux. Host `environment` is
@@ -1128,7 +1116,7 @@ intentionally accepts unknown escaped descendants.
   Cleanup Git commands are awaited and have a 10s service-only bound. Failed artifact
   publication can leave a conservative marker requiring inspection. No finality is
   promised against escaped writers or external modifications.
-- Desktop notifier launch is disabled in service workers. E3 publishes live intents
+- Desktop notifier launch is disabled in service workers. The service publishes live intents
   for recipient-bound frontend delivery. Sanitized TMUX prevents host-side reviewer UI;
   existing retained-workspace/manual-review data remains. Existing external tmux,
   HTTP MCP, remote jobs and explicitly handed-off services are not descendants to kill.
@@ -1141,25 +1129,23 @@ alone does not block resume. Known unresolved work does. No VM/cgroup/privileged
 or new production package is required. The registry and recovery evidence currently
 have no garbage collection.
 
-B2 introduced inspection-only offers; E3 adds the bounded live frontend handlers
-above. Offers carry owned-stream provenance, recipient attachment/grant and
+Effect offers carry owned-stream provenance, recipient attachment/grant and
 runtime/cwd context. Nonrecipients and stale buffered deliveries receive the sequence
 envelope without an effect. `OwnedThread.inspectEffect(attachmentId, token, update)`
 rechecks current grant/token, epoch, owner runtime revision, cwd/readiness and storage
 before returning copied data. Offers are absent from snapshots, never replayed, limited
 to 128 / 4 MiB (2 MiB each), and may be evicted. There is no promise that an uncorrelated
-effect originated from that attachment. E3 binds recognized execution effects to their
+effect originated from that attachment. The service binds recognized execution effects to their
 initiators and drops ambiguous overlapping sources; local drafts remain separate.
 
-Fresh evidence and remaining platform gaps are in `docs/SERVER-MODE-CONTRACTS.md`.
-
-### SQLite storage (B1)
+### SQLite storage
 
 `catalog.sqlite` is the authoritative service ledger. Its SQLite
-`user_version` is 5; any other version refuses without changes.
+`user_version` is 6. The service refuses to open an existing catalog with a
+different schema version and leaves its data unchanged.
 Indexed tables hold profile identity, thread metadata/ownership, ordered queue items,
-epoch-wide unique command IDs/fingerprints/outcomes and separate recovery payloads. A nullable command thread reference permits future host-scoped receipts;
-B3 host create/resume admission uses that nullable reference without a schema change. Queue-plus-admission and
+epoch-wide unique command IDs/fingerprints/outcomes and separate recovery payloads. Host create/resume
+requests use a nullable thread reference. Queue-plus-admission and
 rename-plus-outcome are single `BEGIN IMMEDIATE` transactions. No transaction
 awaits Pi, filesystem work or a client. Pi JSONL remains Pi's history source.
 
@@ -1222,7 +1208,7 @@ revoking control and initiating the existing stdin/signal shutdown. Diagnostic
 reads remain available where storage can still be read; cleanup failures retain
 open ownership and the claim. These actions require no successful durable write.
 They cannot undo already-dispatched work or establish complete descendant cleanup.
-Explicit reconciliation is implemented as B2 above; operational guarded shutdown remains B3. Low-level `stop()` is not
+Low-level `stop()` is not
 a new reliable service-stop API.
 
 ### Private owner startup
@@ -1264,7 +1250,7 @@ after managed terminal evidence is available. User-stop intent is persisted at
 command acceptance, without releasing that ownership fence.
 A live catalog cannot be closed. Failed exit persistence or known unresolved managed
 jobs retain ownership and refuse replacement. Explicit reconciliation and default
-roots follow the best-effort B2 contract above. A failed/ambiguous SQLite commit,
+roots follow the best-effort ownership rules above. A failed/ambiguous SQLite commit,
 checkpoint or initialization write retains the claim and fences further mutations
 rather than overwriting a possibly committed entry. A failed create may
 also leave an unregistered empty history file; nothing is auto-adopted or deleted.
@@ -1356,9 +1342,8 @@ exposed as `acceptedQueue`; no raw RPC endpoint exists.
 ### Private command/control core
 
 `subscribe(label)` creates an opaque attachment ID without granting control or
-rerunning startup. The original B3 operations below remain supported; C extends
-this allowlist with the explicit families in [`SERVER-MODE-C.md`](../docs/SERVER-MODE-C.md).
-There is still no arbitrary command endpoint.
+rerunning startup. The [local protocol](#local-protocol-v2) accepts named operations
+only. It has no arbitrary command endpoint.
 
 - `control.acquire` (only if unclaimed), `control.takeover` (requires
   `{ confirmed: true }`), and `control.release`.
@@ -1458,8 +1443,8 @@ above replaces the former 1,024-record / 32-MiB historical ceiling. Old-epoch
 envelopes always fail and unknown IDs are never an instruction to resend. On a permitted clean catalog reopen, unresolved
 acceptances become uncertain without replay. Existing crash claims/open entries
 still require ownership recovery; receipts do not authorize reclaiming them or
-establish exactly-once execution across a crash. B3 host create/resume deduplication
-and private local delivery wrap this core; remote delivery remains later work.
+establish exactly-once execution across a crash. For commands sent over a paired connection,
+see [Remote attachment](#remote-attachment).
 
 Abort preserves the existing main-dialog and queue boundaries: idle abort explicitly
 cancels main dialogs but sends no native `clear_queue`/`abort`; side dialogs retain
@@ -1606,7 +1591,7 @@ recovery, not a broadcast editor action or receipt/snapshot/reconnect replay.
   pending/future reads and frees queued data without stopping Pi or another view.
   Snapshot responses are bounded above; history is paged without a total-size cap.
   Snapshot data does not count as queued updates.
-- Stop closes stdin and requests supervisor cleanup under the B2 policy above.
+- Stop closes stdin and requests supervisor cleanup under the ownership rules above.
   Final output is drained; pipes retained after supervisor exit are abandoned after
   a further 5-second grace. `descendantsUnresolved` now means known managed cleanup
   lacks terminal evidence, not a claim about all possible descendants.
@@ -1616,99 +1601,8 @@ stdout EOF fail clearly and retire the child. Native RPC command failure rejects
 only that request. Unresolved outcomes are uncertain; the adapter never retries
 mutations. A flushed interaction response is not a Pi acknowledgment.
 
-This does not establish complete descendant cleanup. Best-effort crash reconciliation
-and awaited side/spawn cleanup are implemented as B2 components above; operational
-independently started service lifecycle remains B3.
+For limits on descendant cleanup, see [execution ownership](#best-effort-execution-ownership-and-effects).
 
 Bundled dialogs have explicit closure tracking. Untagged third-party dialogs are
 identified by their absent lifecycle tag; do not present them as having verified
 retained timeout/signal support.
-
-## Verification
-
-Fresh C local-service and actual two-Neovim evidence and its platform limits are in
-[`SERVER-MODE-C.md`](../docs/SERVER-MODE-C.md). The reports below are historical.
-
-The B1 shared-storage fence repair was separately verified on macOS 27.0.1 arm64 /
-Node **26.12.0**. Actual-child deferred prompts/replies/rename, isolated pipe and
-post-callback barriers, read/full/checkpoint faults, nonfatal pressure and retained
-claims passed. Unchanged Pi 1.3.0 passed startup/trust, rename/dedup, takeover, idle
-abort, missing-credential prompt, cross-thread failure and clean resume/no-replay
-checks. No successful provider turn, Node 22 or Linux run was repeated for this
-repair. See the handoff and contracts document for reproduction steps and limits.
-
-Earlier B1 probes on macOS 27.0.1 arm64 passed with Node **22.19.0 and 26.12.0**,
-unchanged Pi 1.3.0 and isolated offline state. They cover SQLite conversion/reopen,
-interrupted conversion, newer-schema/ownership guards, admission and rename
-atomicity, engine `SQLITE_FULL`, pressure/control headroom, commit/checkpoint faults,
-recovery text and no replay. Quiescent whole-profile backup/restore passed on both
-runtimes with preserved identity/recovery/Pi header and database hash. A 6,166-command
-epoch retained early IDs. Bounded-memory
-probes used 8,000 small commands, 160 one-MiB text receipts and 16-MiB abort recovery;
-recent recovery hydration stayed below 2 MiB. Real bundled startup plus a scratch
-offline provider/dialog exercised 1,807 owner commands, early retry/conflict,
-approval, two queued/edited turns, rename, stop/reopen and explicit resume on both
-Node versions. Strict typecheck/build passed; compiled imports remain Node built-ins
-and local modules. See the **B1 SQLite evidence** section in
-`../docs/SERVER-MODE-CONTRACTS.md` for measurements, commands and remaining limits.
-Those B1 probes did not verify B2/B3. Fresh B2/B3 evidence is recorded above/in the contracts document; Linux, actual full-host disk exhaustion and physical power loss remain unverified.
-
-The following are historical pre-SQLite component reports. Their JSON capacity and
-Node-floor gaps are superseded above; they are not fresh reruns of every behavior.
-
-Temporary macOS probes covered real Pi startup, bundled trust/workspace commands,
-unattended access approval, stale/duplicate reply rejection, runtime replacement,
-editor cleanup, Unicode streaming, command failures and orderly exit. Synthetic
-children exercised framing, fatal decoding/EOF, response ordering, size/queue
-bounds and shutdown escalation. Separate catalog probes checked concurrency,
-persistence, failure/ownership/schema guards, directory-sync error handling and
-real Pi header compatibility. Owner probes additionally covered concurrent resume,
-startup failure/ownership fencing, unattended trust choices, awaited replacement,
-persisted thread trust and real bundled saved-workspace restoration. No
-permanent tests are shipped. Additional materialization probes covered pre-ready
-partial state without viewers, watermark ordering, copy isolation, effect separation,
-slow-view limits, same-batch settlement/runtime replacement and live-budget cleanup.
-An unchanged real Pi with an offline fixture exercised assistant/thinking/tool-call
-streaming, tool partial/final output and direct bash (including completion during
-an active run and reconciliation at settlement). This was not a full side/spawn,
-real-provider retry/compaction or frontend acceptance check. See
-`../docs/SERVER-MODE-CONTRACTS.md` for evidence and remaining platform checks.
-Command/control probes additionally covered concurrent duplicates, takeover and
-reconnect fencing, backpressured writes/runtime replacement, main/side abort
-scoping, clear-before-abort and clearing rejection, recovered queue text, receipt
-reopen/capacity/failure cases and consecutive fanout after slow-controller eviction.
-A real 20-second lease/renewal check passed. Unchanged Pi exercised unattended
-startup dialogs, stale-controller replies, duplicate suppression, idle abort and
-side reply through an isolated scratch extension fixture; no provider calls were
-needed. Active abort ordering was synthetic, not a real-provider run. Physical
-power loss, Linux and frontend/service acceptance remain unverified; those
-pre-SQLite probes did not execute Node 22.19.
-
-Non-slash queue checks additionally passed typed duplicate/revision/state/order,
-readiness and settlement gates, handled hooks/dialogs, takeover/detach, real
-30-second edit-pause expiry, deterministic deferred-write/runtime fences, retained
-native/main/side abort behavior, stop/reopen and copy isolation. Fault probes
-covered atomic capacity refusal, sending-checkpoint failure before dispatch,
-no pause resurrection, schema compatibility and text/metadata headroom. Review
-identified Pi's user-event-before-history-append gap; a synthetic history-loss
-fixture verified recoverable original/edited text in receipts after reopen, and
-near-capacity text receipts completed/reopened without growing their ledger charge.
-An unchanged Pi child with an isolated offline streaming provider exercised two
-actual turns, duplicate suppression, delayed settled handlers with false streaming
-state, handled input hooks, dialog takeover/cancellation and active abort preserving
-accepted text. These are macOS component checks, not full bundled extension,
-real-provider recovery, Linux or frontend/service acceptance, and did not run on
-Node 22.19. Temporary
-probe scripts are not shipped. See the contracts document for commands and limits.
-
-Rename checks additionally passed synthetic duplicate/control-transfer/detach,
-actual deferred-write readiness/history fences, private-result isolation, queue
-exclusion/reopening, native/main/side abort boundaries, uncertain outcomes, atomic
-receipt/name persistence faults and old schema-1 compatibility. Unchanged Pi 1.3.0
-with isolated state and scratch startup/input-hook extensions exercised the real
-bundled title/lifecycle modules: normalization, refusal, name/label persistence,
-handled hooks, immediate successive commands and clean reopen without replay.
-A scratch-only helper fault after the name write verified partial-mutation uncertainty.
-These historical checks used macOS/Node 26.12, not Node 22.19, and were not full
-bundled startup, provider, Linux or frontend/service acceptance. Fresh B1 checks
-above now cover bundled startup and Node 22.19; see the contracts document.

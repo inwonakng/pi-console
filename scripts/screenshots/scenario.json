@@ -1,9 +1,19 @@
 {
-  "model": { "provider": "demo", "id": "demo-model", "name": "Demo model" },
-  "conversation": "Fork vs clone",
+  "model": {
+    "provider": "demo",
+    "id": "demo-model",
+    "name": "Demo model"
+  },
+  "conversation": "iOS keyboard",
   "projects": [
-    { "id": "neovim", "name": "Neovim" },
-    { "id": "web-ui", "name": "Web UI" }
+    {
+      "id": "neovim",
+      "name": "Neovim"
+    },
+    {
+      "id": "web-ui",
+      "name": "Web UI"
+    }
   ],
   "coordinator": {
     "project": "web-ui",
@@ -41,7 +51,6 @@
     },
     {
       "dir": "ubipi",
-      "project": "web-ui",
       "title": "Mobile thread guide",
       "slug": "mobile-threads",
       "prompt": "Draft a short guide to finding a thread on a phone.",
@@ -49,7 +58,7 @@
       "tool": {
         "name": "write",
         "arguments": {
-          "path": "docs/mobile.md",
+          "path": "../mobile.md",
           "content": "# Finding a thread on your phone\n\nFilter the thread list by title or directory. Tap a thread to read the transcript.\n"
         }
       },
@@ -58,20 +67,26 @@
     {
       "dir": "ubipi",
       "project": "web-ui",
-      "title": "Mobile prompt editor",
+      "title": "iOS keyboard",
       "slug": "mobile-editor",
-      "prompt": "What should I check before changing the ubipi prompt editor on mobile?",
+      "prompt": "The send button disappears when the keyboard opens on iOS. Can you find the cause?",
       "turn": "reply",
-      "reply": "Try a multiline draft with the keyboard open. Check that the last line stays visible and the send button stays within reach. Then switch threads and come back to check the draft."
+      "reply": "The editor uses `100vh`. Safari keeps that height when the keyboard opens, so the last line and the send button sit behind it.\n\nUse the **visual viewport** height while the keyboard is open. Keep the prompt pinned to the bottom and let the transcript scroll above it.\n\nCheck with a multiline draft, then rotate the phone with the keyboard still open.",
+      "tool": {
+        "name": "read",
+        "arguments": {
+          "path": "composer.css"
+        }
+      }
     },
     {
       "dir": "ubipi",
-      "title": "Fork vs clone",
-      "slug": "fork-or-clone",
-      "prompt": "I want to try a different approach without losing the original thread. Should I fork or clone it in ubipi?",
+      "project": "web-ui",
+      "title": "Draft preview",
+      "slug": "draft-preview",
+      "prompt": "Show me a compact way to display saved drafts on a phone.",
       "turn": "reply",
-      "reasoning": "The difference is whether the selected turn should be included in the new thread.",
-      "reply": "**Fork** if you want to rewrite a prompt. **Clone** if you want to keep the answer and try a different follow-up.\n\nIn Neovim, press **Space h** to open the tree.\n\n- Select a user turn and press **f** to put that prompt back in the editor.\n- Select a turn and press **c** to copy the thread through that turn.\n\nBoth keep the original thread open. Neither copies your project files."
+      "reply": "Keep the first line of each draft visible so you can recognize it without opening the thread.\n\n```html preview\n<div style=\"background:#192232;color:#f2f5fa;padding:18px;border-radius:14px;font:15px system-ui\"><strong style=\"font-size:20px\">Drafts</strong><div style=\"margin-top:20px;color:#85dcbc;font-size:13px\">Web UI &nbsp; / &nbsp; Just now</div><p>Try again with the keyboard open.</p><hr style=\"border:1px solid #334155\"><div style=\"margin-top:16px;color:#a8bffa;font-size:13px\">Neovim &nbsp; / &nbsp; Yesterday</div><p>Keep the preview open as I type.</p></div>\n```"
     }
   ]
 }

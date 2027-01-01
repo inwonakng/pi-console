@@ -1,8 +1,10 @@
-# Web frontend
+# Web app
 
-Browser assets for the ubipi host. No build step, external fonts, or separate
-production process. A push-only service worker supports notifications; it does not
-cache pages or thread data for offline use.
+Open the same threads you use in Neovim from a browser. Tap **Take control**
+to send a prompt or answer an approval request. The host serves the app over
+HTTPS. You need a connection to read or edit threads.
+
+[Enable the app](#enable-and-connect) · [Pair a device](#pair-a-browser-or-home-screen-app) · [Set up iPhone notifications](#iphone-notifications)
 
 ## Enable and connect
 
@@ -108,7 +110,7 @@ reload. If the server cannot return, inspect its private service.log and
 service-restart.json on that host before retrying.
 
 The permanent Overview tab shows open and pinned threads of the serving host and its
-registered hosts by [project](../docs/PROJECTS.md), with search and host filtering.
+registered hosts by [project](../docs/USAGE.md#projects), with search and host filtering.
 Threads without a project come last, under **No project**. Project names, problems and
 waiting or failed thread starts come from the hub, which need not be the host serving the page. Order and
 collapse state are kept in this browser and survive renaming a project. Stopped threads are available
@@ -125,11 +127,13 @@ text survives closing the dialog, but not a page reload. In **Project settings**
 choose **Edit as YAML**. Enter a remote URL or read the Git origin from a checkout
 on a connected host. Edit memories in Neovim or in the project's files.
 
-If the hub disconnects while the page is open, the overview shows the last known projects. On connected hosts that
-support projects, you can keep working in threads, move threads between projects or start
-threads by hand. Starting in a project's home directory requires a local copy on the host
-running the thread. Opening coordinators and changing project definitions or instructions
-require the hub.
+A thread you start from a project gets its own [workspace](../docs/USAGE.md#start-a-thread-yourself).
+The agent opens the project's repositories as needed. To work with local changes,
+start in your existing checkout and move the thread to the project.
+
+If the hub disconnects, the overview shows the last known projects. You can work
+on connected hosts, move threads between projects and start threads by hand.
+Opening a coordinator or changing a project's settings or instructions requires the hub.
 
 A thread's row shows its published branches and whether a check it asked for is waiting;
 its **...** menu lists them in full.

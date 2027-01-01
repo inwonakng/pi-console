@@ -1,6 +1,7 @@
-# Projects
+# Project design reference
 
-Design reference for projects, threads and coordinators.
+For setup and everyday use, see [Projects in the user guide](USAGE.md#projects).
+This reference covers how the service stores project data and coordinates work across hosts.
 
 ## Model
 
