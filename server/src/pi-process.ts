@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { COORDINATOR_TOOLS, PROJECT_PROPOSALS, PROJECT_ROLE } from "../../pi/extensions/shared/project-tools.mjs";
-import { managedSpawn, managedResult, stopManaged, type ManagedExit } from "../../pi/scripts/managed-process.mjs";
+import { managedJobId, managedSpawn, managedResult, stopManaged, type ManagedExit } from "../../pi/scripts/managed-process.mjs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { realpathSync } from "node:fs";
@@ -97,6 +97,8 @@ export class PiProcess {
   private failure?: Error;
   private stdioTimer?: NodeJS.Timeout;
   private descendantsUnresolved = false;
+
+  get jobId(): string | undefined { return managedJobId(this.process); }
 
   constructor(private readonly options: PiProcessOptions) {
     for (const path of [options.binary, options.appRoot, options.cwd, options.sessionDirectory, options.workspaceRoot]) {

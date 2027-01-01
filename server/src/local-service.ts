@@ -10,6 +10,7 @@ import { HubMerge } from "./hub-merge.js";
 import { hubOf } from "./network.js";
 import { hostOrigin, peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { chmod, lstat, unlink } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedThread, type OwnedThreadUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
 import { CONVERSATION_SECTIONS } from "./pi-conversation.js";
@@ -23,7 +24,7 @@ import { CommandError } from "./thread-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
-import { defaultRoot, endpoint, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { defaultRoot, endpoint, serverCommand, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { HostsConflict } from "./hosts-edit.js";
 import { HubSync } from "./hub-sync.js";
 import { ServiceRestart } from "./service-restart.js";
@@ -599,15 +600,16 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             const restart = await restarts.latest();
             remoteAdmission();
             if (installing || stopping || restart?.status === "accepted") throw new CommandError("thread_busy", "Install or restart pending");
+            const recovery = ` Check for leftover processes on ${hostname()}, then run there: ${serverCommand(options.root, "restart --force")} (this interrupts active work)`;
             if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
               const preview = await planInstall(options.appRoot);
               // Already-current hosts keep working while other hosts catch up.
-              if (!preview.summary.upToDate) owner.checkShutdown();
+              if (!preview.summary.upToDate) owner.checkShutdown(false, recovery);
               plan = preview;
               result = preview.summary;
               break;
             }
-            owner.checkShutdown();
+            owner.checkShutdown(false, recovery);
             // Older clients cannot confirm the local snapshot replacement warning.
             if (plan && p.action === (plan.summary.replacesLocal ? "replace-local" : "install") && p.confirmed === true && !installedBuild) {
               // Consume this connection's preview before awaiting the installer.

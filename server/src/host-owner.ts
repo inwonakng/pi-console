@@ -1352,7 +1352,8 @@ export class HostOwner {
     return this.workspaceCleanup;
   }
 
-  checkShutdown(force = false): void {
+  /** `recovery` is added when only a forced restart can clear the block. */
+  checkShutdown(force = false, recovery = ""): void {
     this.assertOpen();
     if (this.hostAdmitting > (this.workspaceCleanup ? 1 : 0)) throw new CommandError("thread_busy", "Host lifecycle admission is in progress; inspect and retry explicitly");
     if (!force) {
@@ -1366,10 +1367,19 @@ export class HostOwner {
       // The thread-local network keeper and side chat Pi are stopped by normal
       // thread cleanup. A generating side chat blocks via stopBlockReason;
       // unresolved processes and their descendants still block shutdown.
-      if (inspectEpoch(this.catalog.processRegistry, this.serviceEpoch).some((job) => job.parent !== null
+      const jobs = new Map(inspectEpoch(this.catalog.processRegistry, this.serviceEpoch).map((job) => [job.id, job]));
+      const blocking = [...jobs.values()].filter((job) => job.parent !== null
         && !["done", "cancelled", "interrupted"].includes(job.status)
-        && !((job.label === LINUX_SESSION_NETWORK_LABEL || job.label === SIDE_AGENT_LABEL) && job.status === "running"))) {
-        throw new CommandError("thread_busy", "Commands or processes started by Pi sessions are still running or were never confirmed finished; stop refused");
+        && !((job.label === LINUX_SESSION_NETWORK_LABEL || job.label === SIDE_AGENT_LABEL) && job.status === "running"));
+      if (blocking.length) {
+        const roots = new Set(blocking.map((job) => {
+          while (job.parent !== null) job = jobs.get(job.parent)!;
+          return job.id;
+        }));
+        const names = [...this.threads.values()].filter((thread) => thread.processJobId && roots.has(thread.processJobId))
+          .map((thread) => `"${thread.name || thread.id}"`);
+        const source = names.length ? ` from thread${names.length > 1 ? "s" : ""} ${names.join(", ")}` : " started by ubipi";
+        throw new CommandError("thread_busy", `Commands${source} may still be running.${recovery}`);
       }
     }
   }
@@ -1870,6 +1880,7 @@ export class OwnedThread {
   get parentThreadId(): string | undefined { return this.record.parentThreadId; }
   get role(): CatalogThread["role"] { return this.record.role; }
   get name(): string | undefined { return this.conversation.threadState?.sessionName; }
+  get processJobId(): string | undefined { return this.threadProcess?.jobId; }
   get finished(): boolean { return this.done && !this.lifecyclePending; }
   /** A client shows it, or did until a moment ago and may only have lost its connection. */
   get viewed(): boolean { return this.viewers.size > 0 || performance.now() - this.lastViewed < REOPEN_MS; }

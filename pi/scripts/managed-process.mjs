@@ -231,6 +231,10 @@ export function managedStarted(child) {
   return context.started;
 }
 
+export function managedJobId(child) {
+  return contexts.get(child)?.id;
+}
+
 export function managedResult(child) {
   const context = contexts.get(child);
   if (!context) return undefined;
