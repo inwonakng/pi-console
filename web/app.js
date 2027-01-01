@@ -2274,28 +2274,14 @@ function createThreadView(host, row) {
     // Detaching also cancels an automatic acquire already delivered to the service.
     if (acquiring && sameContext(acquiring.context)) acquiring.context.client.close(undefined, "thread_reconnect");
   }
-  function setControlRuntime(revision, nextOwner = owner) {
-    if (runtimeRevision === revision) return;
-    // Updates without an owner don't replace the last observed controller.
-    const controller = nextOwner?.controller;
-    // History changes fence the runtime before any confirmation is asked. Keep
-    // the current grant only for our operation and only if the owner still names it.
-    const keepGrant = historyOperation && grant && historyOperation.token === grant.token
-      && historyOperation.client === client && historyOperation.attachment === attachment
-      && controller?.attachmentId === attachment && controller.grantId === grant.grantId;
-    if (keepGrant || controlIntent?.startup) {
-      if (controlIntent) controlIntent.runtimeRevision = revision;
-    } else clearControlIntent();
-    if (!keepGrant) grant = null;
-    runtimeRevision = revision;
-  }
+  // Workspace and history changes advance the runtime revision without ending
+  // control, so neither the grant nor the intent is tied to a revision.
   function intentMatches() {
     return controlIntent && controlIntent.host === host && registered(host) && row.live
       && !host.recovery.blocked && !host.client?.recoveryBlocked
       && !["stopping", "stopped", "failed"].includes(owner?.phase)
       && controlIntent.hostId === hello?.hostId && controlIntent.hostId === host.hello?.hostId
-      && controlIntent.serviceEpoch === hello?.serviceEpoch && controlIntent.serviceEpoch === host.hello?.serviceEpoch
-      && controlIntent.runtimeRevision === runtimeRevision;
+      && controlIntent.serviceEpoch === hello?.serviceEpoch && controlIntent.serviceEpoch === host.hello?.serviceEpoch;
   }
   function canRenewControl() {
     return !disposed && !pageLeaving && navigator.onLine !== false && !client?.closed && grantCurrent() && intentMatches();
@@ -2309,7 +2295,7 @@ function createThreadView(host, row) {
       if (grantCurrent() && owner.phase === "ready") controlIntent.startup = false;
       return;
     }
-    if (controlAcquiring?.generation === controlGeneration && controller.attachmentId === attachment) {
+    if (controller.attachmentId === attachment) {
       controlIntent.controller = { ...controller };
     } else clearControlIntent();
   }
@@ -2385,7 +2371,7 @@ function createThreadView(host, row) {
       if (update.sequence > authoritySequence) {
         authoritySequence = update.sequence;
         controlsChanged = runtimeRevision !== update.runtimeRevision || Boolean(update.owner);
-        setControlRuntime(update.runtimeRevision, update.owner);
+        runtimeRevision = update.runtimeRevision;
         if (update.owner) owner = { ...update.owner, sequence: update.sequence };
         if (grant && !grantCurrent()) { grant = null; controlsChanged = true; }
         observeControlOwner();
@@ -2430,7 +2416,7 @@ function createThreadView(host, row) {
     snapshot = value;
     if (value.sequence >= authoritySequence) {
       authoritySequence = value.sequence;
-      setControlRuntime(value.runtimeRevision, value);
+      runtimeRevision = value.runtimeRevision;
       owner = value;
     }
     if (grant && !grantCurrent()) grant = null;
@@ -3419,7 +3405,7 @@ function createThreadView(host, row) {
 
   function acquireInitialControl() {
     clearControlIntent();
-    controlIntent = { host, hostId: hello.hostId, serviceEpoch: hello.serviceEpoch, runtimeRevision,
+    controlIntent = { host, hostId: hello.hostId, serviceEpoch: hello.serviceEpoch,
       controller: null, startup: true };
     return restoreControl();
   }
@@ -3432,7 +3418,7 @@ function createThreadView(host, row) {
     const value = await captured.client.request("grant");
     if (sameContext(captured) && generation === controlGeneration && value?.attachmentId === attachment) {
       grant = value;
-      controlIntent = { host, hostId: hello.hostId, serviceEpoch: hello.serviceEpoch, runtimeRevision,
+      controlIntent = { host, hostId: hello.hostId, serviceEpoch: hello.serviceEpoch,
         controller: { attachmentId: value.attachmentId, grantId: value.grantId } };
       scheduleRefresh();
       scheduleViewedResponse();
@@ -3474,16 +3460,12 @@ function createThreadView(host, row) {
         renderControls();
       } catch (error) {
         if (current()) {
-          // Startup can reject control before Pi binds, or replace its runtime
-          // for trust/workspace setup. Fresh snapshots and the heartbeat retry it.
-          if (intent.startup && error.code !== "control_claimed") {
-            if (["stale_runtime", "thread_unavailable"].includes(error.code)) return;
-            clearControlIntent();
-            notice(error.message);
-            return;
-          }
-          if (["stale_epoch", "stale_runtime", "thread_unavailable", "attachment_closed"].includes(error.code)) clearControlIntent();
-          else if (error.code === "control_claimed") scheduleRefresh();
+          // Startup can reject control before Pi binds, and trust or workspace
+          // changes can replace its runtime. Fresh snapshots and the heartbeat retry it.
+          if (["stale_runtime", "thread_unavailable"].includes(error.code)) return;
+          if (error.code === "control_claimed") scheduleRefresh();
+          else if (intent.startup) { clearControlIntent(); notice(error.message); }
+          else if (["stale_epoch", "attachment_closed"].includes(error.code)) clearControlIntent();
         }
       } finally {
         if (controlAcquiring?.generation === generation) controlAcquiring = null;
@@ -3501,9 +3483,9 @@ function createThreadView(host, row) {
   $("control").addEventListener("click", () => run(async () => {
     if (controlsCurrent()) {
       clearControlIntent();
-      const captured = context();
+      const released = grant;
       try { await command("control.release"); }
-      finally { if (sameContext(captured)) grant = null; }
+      finally { if (grant === released) grant = null; }
       return;
     }
     await takeControl();
@@ -3734,7 +3716,7 @@ function createThreadView(host, row) {
         attachment = value.attachmentId;
         streamSequence = value.snapshot.sequence;
         authoritySequence = 0;
-        setControlRuntime(value.snapshot.runtimeRevision);
+        runtimeRevision = value.snapshot.runtimeRevision;
         owner = null;
         transcriptKey = interactionKey = optionsKey = "";
         optionsLoad = null;

@@ -151,7 +151,8 @@ Each open thread subscribes to updates and coalesces snapshot reads rather
 than implementing a second thread reducer. After stream gaps and disconnects,
 the page reconnects on its own while visible and online, with capped retry delays.
 Mutations are never replayed, stopped threads are not resumed, and control is
-reacquired only if nobody else has claimed it. Refresh hosts reloads
+reacquired only if nobody else has claimed it. Workspace and history changes
+keep control. Refresh hosts reloads
 the registry without replacing unchanged tab attachments. Internal empty system
 prompt patches and hidden custom messages are omitted from the transcript.
 
