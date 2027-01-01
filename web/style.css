@@ -251,7 +251,7 @@ details.project-note { display: block; padding-block: 0; }
 .activity-return svg { flex-shrink: 0; }
 .take-control.button { position: absolute; right: 16px; bottom: 12px; --button-fill: var(--user-surface); --button-border: var(--accent); --button-text: var(--accent); white-space: nowrap; }
 .composer { flex-shrink: 0; padding: 10px max(16px, calc((100% - 860px) / 2)) max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--bg); }
-.keyboard-open .composer { padding-bottom: 2px; }
+.keyboard-open .composer { padding-bottom: 6px; }
 .stop-response.button { position: absolute; right: 16px; bottom: 12px; --button-fill: var(--danger-surface); --button-border: var(--danger); white-space: nowrap; }
 /* The bordered row is the visible input; the textarea and send button sit inside it. */
 .composer-row { display: flex; align-items: flex-end; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
@@ -261,8 +261,9 @@ details.project-note { display: block; padding-block: 0; }
 /* 44px hit target with a 36x25 pill face. */
 .composer-send.button { flex-shrink: 0; width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin-right: 2px; padding: 0; border-radius: 13px; }
 .composer-send.button::before { inset: 9.5px 4px; }
-.composer-meta { display: flex; flex-wrap: wrap; column-gap: 12px; color: var(--muted); font-size: 11px; padding-top: 4px; }
-.context-usage { margin-left: auto; font-variant-numeric: tabular-nums; }
+/* Long hints wrap in their own column, so the context usage stays on the first line. */
+.composer-meta { display: flex; column-gap: 12px; color: var(--muted); font-size: 11px; padding-bottom: 4px; }
+.context-usage { flex-shrink: 0; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .composer-meta:has([data-id="composer-hint"]:empty + [hidden]) { display: none; }
 
 /* Transcript */

@@ -1697,7 +1697,9 @@ function detachThreadView(key) {
   renderScreens(); renderOverview();
 }
 
-// Safari keeps the layout viewport tall while the software keyboard is open.
+// The layout viewport stays tall while the software keyboard is open. Do not add
+// interactive-widget=resizes-content to the viewport tag: iOS 27.3 supports it, but
+// leaves a blank gap above the keyboard (WebKit bugs 332686 and 336534).
 // Follow keyboard panning, but keep the shell inside the layout viewport when
 // rotation leaves a stale visual-viewport offset. innerHeight can shrink with the
 // keyboard, so use the root clientHeight for the layout viewport bounds.
@@ -2490,7 +2492,7 @@ function createThreadView(host, row) {
       : revertingHistory() ? "Wait for history to finish undoing work before sending."
       : !controlled ? owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only" : !ready ? "Waiting for thread setup."
       : handoffPending() ? "Wait for the handoff to finish before sending."
-      : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts sent while working are queued." : "";
+      : owner?.status === "Working" || owner?.piState?.isStreaming ? "Prompts will be queued." : "";
     renderHistoryControls();
     renderSettings();
     renderTeam();

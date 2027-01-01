@@ -2,7 +2,7 @@
 <html lang="en" data-browser-locked>
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="color-scheme" content="dark">
@@ -126,13 +126,13 @@
         </div>
         <form data-id="composer" class="composer">
           <label data-id="prompt-label" class="sr-only">Prompt</label>
-          <div class="composer-row">
-            <textarea data-id="prompt" rows="1" placeholder="Write a prompt..." disabled></textarea>
-            <button data-id="send" class="button primary composer-send" type="submit" aria-label="Send prompt" title="Send prompt" disabled><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
-          </div>
           <div class="composer-meta">
             <span data-id="composer-hint" role="status">Viewing only</span>
             <span data-id="context-usage" class="context-usage" hidden></span>
+          </div>
+          <div class="composer-row">
+            <textarea data-id="prompt" rows="1" placeholder="Write a prompt..." disabled></textarea>
+            <button data-id="send" class="button primary composer-send" type="submit" aria-label="Send prompt" title="Send prompt" disabled><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
           </div>
         </form>
       </section>
