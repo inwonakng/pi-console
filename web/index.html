@@ -379,9 +379,21 @@
       <p id="cwd-status" class="muted" role="status" hidden></p>
       <p id="cwd-help" class="muted">Use the execution host's path, not this device's. ~ expands to its home directory.</p>
       </div>
+      <div id="create-model-field" hidden>
+        <span class="field-label" aria-hidden="true">Model</span>
+        <button id="create-model" class="model-field" type="button" aria-describedby="create-model-note"></button>
+        <div class="create-model-footer"><span id="create-model-note" class="muted" role="status"></span><button id="create-model-reset" type="button" class="link-button">Use host default</button></div>
+        <fieldset id="create-thinking" class="setting-steps" data-setting="thinking"><legend><span>Thinking level</span><span class="step-value" aria-hidden="true"></span></legend><div class="steps"></div></fieldset>
+      </div>
       <p id="create-status" class="dialog-status" role="status"></p>
       <div class="dialog-actions"><button id="cancel-create" class="button quiet" type="button">Cancel</button><button class="button primary" id="create-submit" type="submit">Create thread</button></div>
     </form>
+  </dialog>
+  <dialog id="model-dialog" aria-labelledby="model-title">
+    <header class="dialog-heading"><h2 id="model-title" tabindex="-1" autofocus>Model</h2><button id="model-close" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <input id="model-search" type="search" placeholder="Search models" aria-label="Search models" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <div class="model-state"><span id="model-status" class="muted" role="status"></span><button id="model-retry" class="button" type="button" hidden>Try again</button></div>
+    <div id="model-list"></div>
   </dialog>
   <dialog id="history-dialog">
     <header class="dialog-heading"><h2>Thread history</h2><button id="close-history" class="button icon-button" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>

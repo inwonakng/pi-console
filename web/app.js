@@ -6,6 +6,7 @@ import { exportDiagnostics, clearDiagnostics, recordDiagnostic } from "./diagnos
 import { setupNotifications } from "./notifications.js";
 import { setupHosts } from "./hosts.js";
 import { setupProjects, projectMessageLabel, projectName, projectProblems } from "./projects.js";
+import { renderModelButton, sameModel, setupModelPicker, tokenCount } from "./model-picker.js";
 import { buildHistoryTree, historyText, historyTitle, historyView, isTurn } from "./history-tree.js";
 
 const $ = id => document.getElementById(id);
@@ -57,6 +58,7 @@ const button = (label, action, disabled = false, className = "button") => {
   node.addEventListener("click", action);
   return node;
 };
+const modelPicker = setupModelPicker();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const diagnosticHosts = new WeakMap();
 let nextDiagnosticHost = 0;
@@ -565,7 +567,6 @@ function setStatus(node, status, activity) {
   node.dataset.state = status;
 }
 
-const tokenCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 function contextUsageText({ stats, partialAssistant }) {
   const context = stats?.contextUsage;
   if (!context) return "";
@@ -1420,7 +1421,70 @@ function defaultHost(projectId) {
 // `createOpening` tells one opening of the dialog from the next, so a late reply finds only its own.
 let createNote = "", createHub, createOpening = 0, submittedOpening;
 const placeOther = "other", placeHome = "home", placeRepo = "repo:";
-function showCreate({ host = null, directory = "", projectId = noProject } = {}) {
+// The model and thinking level for the new thread; no model means the host's default. `hostKey` is the host
+// it was chosen on, `source` the thread it was copied from.
+let createChoice = {}, createModelNote = "", createOptions;
+const createSettingsSupported = host => Boolean(host) && supports(host, "host.create.settings") && supports(host, "host.options");
+const createModelEntry = () => createOptions?.hostKey === createHost()?.key
+  ? createOptions.models.find(model => sameModel(model, createChoice.model)) : undefined;
+function loadCreateOptions() {
+  const host = createHost();
+  if (!createSettingsSupported(host) || !hostOnline(host)) return;
+  if (createOptions?.client === host.client && !createOptions.error) return createOptions.loaded;
+  const load = createOptions = { client: host.client, hostKey: host.key, models: [], loading: true, error: "" };
+  load.loaded = (async () => {
+    try { load.models = (await host.client.request("host.options", { serviceEpoch: host.hello.serviceEpoch }, 60000)).models; }
+    catch (error) { load.error = error.message; }
+    load.loading = false;
+    if (createOptions !== load) return;
+    const { model, thinking, hostKey } = createChoice, entry = createModelEntry();
+    if (model && !entry && !load.error && hostKey !== host.key) {
+      createChoice = {};
+      createModelNote = `${model.id} is not available on ${host.alias}. The thread will use that host's default.`;
+    } else if (entry && thinking && !entry.thinkingLevels.includes(thinking)) createChoice.thinking = undefined;
+    renderCreateModel();
+  })();
+  renderCreateModel();
+  return load.loaded;
+}
+function renderCreateModel() {
+  const host = createHost(), { model, thinking, source } = createChoice, entry = createModelEntry();
+  $("create-model-field").hidden = !createSettingsSupported(host);
+  renderModelButton($("create-model"), model, entry?.contextWindow, "Host default");
+  $("create-model").disabled = !host || !hostOnline(host);
+  const note = createModelNote || (model && source ? `Copied from "${source}"` : "");
+  if ($("create-model-note").textContent !== note) $("create-model-note").textContent = note;
+  $("create-model-reset").hidden = !model;
+  $("create-thinking").hidden = !model;
+  $("create-thinking").classList.toggle("loading", !entry);
+  renderSteps(createThinking, (entry?.thinkingLevels ?? []).map(level => [level, level]));
+  for (const input of createThinking.track.querySelectorAll("input")) input.checked = input.value === thinking;
+  syncSteps(createThinking, thinking ?? "Model default");
+  createThinking.control.dataset.value = thinking ?? "";
+  modelPicker.update("create");
+}
+const createThinking = { control: $("create-thinking"), name: "create-thinking-level",
+  current: $("create-thinking").querySelector(".step-value"), track: $("create-thinking").querySelector(".steps") };
+createThinking.track.addEventListener("change", event => { createChoice.thinking = event.target.value; renderCreateModel(); });
+$("create-model").addEventListener("click", () => {
+  void loadCreateOptions();
+  modelPicker.open("create", () => {
+    const { models = [], loading = false, error = "" } = createOptions?.hostKey === createHost()?.key ? createOptions : {};
+    return { models, loading, error, value: createChoice.model, retry: loadCreateOptions };
+  }, model => {
+    createChoice = { model, thinking: createChoice.thinking, hostKey: createHost()?.key };
+    createModelNote = "";
+    if (!createModelEntry()?.thinkingLevels.includes(createChoice.thinking)) createChoice.thinking = undefined;
+    renderCreateModel();
+  });
+});
+$("create-model-reset").addEventListener("click", () => {
+  createChoice = {};
+  renderCreateModel();
+  $("create-model").focus();
+});
+// `copy` is the thread this one is started from. Only a live one reports its model.
+function showCreate({ host = null, directory = "", projectId = noProject, copy } = {}) {
   const { id = noProject, problem } = startableProject(projectId);
   // Only a thread started from an existing one goes on without its project.
   if (problem && !host) throw new Error(`${problem}.`);
@@ -1436,8 +1500,13 @@ function showCreate({ host = null, directory = "", projectId = noProject } = {})
   $("create-status").textContent = "";
   $("cwd").value = directory || defaultDirectory(host.threads, id);
   $("cwd").setCustomValidity("");
+  const { model, thinkingLevel } = copy?.live ?? {};
+  createChoice = model ? { model, thinking: thinkingLevel, hostKey: host.key, source: sessionName(copy) } : {};
+  createModelNote = "";
+  createOptions = undefined;
   renderCreateProject(directory);
   $("create-dialog").showModal();
+  if (model) void loadCreateOptions();
   refreshDirectories();
 }
 function projectPlaces(project) {
@@ -1472,6 +1541,7 @@ function renderCreateProject(directory) {
   // A closed select cuts off long URLs.
   $("create-place-path").textContent = select.value.startsWith(placeRepo) ? select.value.slice(placeRepo.length) : "";
   $("cwd-field").hidden = $("cwd").disabled = !other;
+  renderCreateModel();
 }
 function refreshCreateDirectory() {
   if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.threads ?? [], $("create-project").value);
@@ -1761,7 +1831,7 @@ $("thread-actions-create").addEventListener("click", () => {
   const row = host.threads.find(row => row.id === id);
   if (!row || !hostOnline(host)) return;
   $("thread-actions-dialog").close();
-  void perform(() => showCreate({ host, directory: row.live?.project || row.cwd, projectId: row.projectId }));
+  void perform(() => showCreate({ host, directory: row.live?.project || row.cwd, projectId: row.projectId, copy: row }));
 });
 function threadOrganizationIssue(host, row) {
   return !hostOnline(host) ? "Host offline. Reconnect before changing this thread."
@@ -1822,7 +1892,11 @@ $("thread-actions-stop").addEventListener("click", () => {
   void stop();
 });
 $("cancel-create").addEventListener("click", () => $("create-dialog").close());
-$("create-host").addEventListener("change", refreshCreateDirectory);
+$("create-host").addEventListener("change", () => {
+  createModelNote = "";
+  refreshCreateDirectory();
+  if (createChoice.model) void loadCreateOptions();
+});
 $("create-project").addEventListener("change", () => { createHub = projectHubs()[0]?.hostId; refreshCreateDirectory(); });
 $("create-place").addEventListener("change", () => { renderCreateProject(); refreshDirectories(); });
 $("create-dialog").addEventListener("close", clearDirectories);
@@ -1845,12 +1919,20 @@ $("create-form").addEventListener("submit", event => {
       if (!host || !hostOnline(host)) throw new Error("Connect to this host while online first.");
       if (projectId && !supports(host, "projects")) throw new Error(`${host.alias} does not support projects.`);
       const connection = host.client, epoch = host.hello.serviceEpoch;
+      // Another host may not have the model. Loading its list drops the model then, and says so.
+      if (createChoice.model && createChoice.hostKey !== host.key) {
+        await loadCreateOptions();
+        if (!current()) return;
+        if (!createChoice.model) { $("create-status").textContent = ""; return; }
+      }
+      const { model, thinking } = createSettingsSupported(host) ? createChoice : {};
+      const settings = model && { "model.set": { provider: model.provider, modelId: model.id }, ...(thinking && { "thinking.set": { level: thinking } }) };
       const directories = query => connection.request("host.directories", { serviceEpoch: epoch, ...query });
       const path = place === placeHome ? (await directories({ projectId })).path
         : place.startsWith(placeRepo) ? (await connection.request("project.checkout", { projectId, serviceEpoch: epoch, repo: place.slice(placeRepo.length) }, 130000)).path
         : cwd.startsWith("~") ? (await directories({ path: cwd })).path : cwd;
       if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the thread again.");
-      const id = await hostCommand(host, "host.create", { cwd: path, ...(projectId && { projectId }) });
+      const id = await hostCommand(host, "host.create", { cwd: path, ...(projectId && { projectId }), ...(settings && { settings }) });
       setSummaries(host, await host.client.request("threads.subscribe"));
       // The user may have closed the dialog, or opened it again for something else.
       if (!current()) { toast(`The new thread on ${host.alias} was started. It is in Overview.`); return; }
@@ -1945,6 +2027,37 @@ function teamMembers(host, parentId) {
   const byId = new Map(runs.map(run => [run.runId, run]));
   return host.threads.filter(row => row.parentThreadId === parentId)
     .map(row => byId.get(row.id) || { runId: row.id, slug: row.name, status: row.live?.status || "Stopped" });
+}
+
+// Rebuilds the stops of a stepped slider only when the choices change.
+function renderSteps(view, choices) {
+  const signature = JSON.stringify(choices);
+  if (view.signature === signature) return;
+  view.signature = signature;
+  view.track.replaceChildren(...choices.map(([choice, label]) => {
+    const stop = document.createElement("label");
+    stop.title = label;
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = view.name;
+    input.value = choice;
+    input.dataset.label = label;
+    stop.append(input, text("span", label, "sr-only"));
+    return stop;
+  }));
+}
+// Fills the line up to the checked stop, shows its label, and sets data-value for the colour.
+function syncSteps(view, fallback = "") {
+  const inputs = [...view.track.querySelectorAll("input")];
+  const index = inputs.findIndex(input => input.checked);
+  const last = Math.max(inputs.length - 1, 1);
+  view.track.style.setProperty("--last", String(last));
+  view.track.style.setProperty("--progress", String(Math.max(index, 0) / last));
+  view.track.dataset.selected = String(index >= 0);
+  inputs.forEach((input, i) => input.parentElement.style.setProperty("--i", String(i)));
+  const checked = inputs[index];
+  view.control.dataset.value = checked?.value ?? "";
+  view.current.textContent = checked ? view.compact ? checked.value : checked.dataset.label : fallback;
 }
 
 function createThreadView(host, row) {
@@ -2082,7 +2195,7 @@ function createThreadView(host, row) {
     ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["auto", "Auto"], ["full", "Full access"]]],
     ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allow"], ["allowed-push", "Allow + push"]]],
     ["review", "Independent review", "Review", "review.set", "steps", [["off", "Off"], ["auto", "Auto"], ["required", "Required"]]],
-    ["model", "Model", "Model", "model.set", "select", []],
+    ["model", "Model", "Model", "model.set", "model", []],
     ["thinking", "Thinking level", "Think", "thinking.set", "steps", []],
   ]) {
     const field = { kind, operation, choices, views: [] };
@@ -2090,15 +2203,12 @@ function createThreadView(host, row) {
     for (const compact of [false, true]) {
       const fieldId = `${panelId}-${id}${compact ? "-quick" : ""}`;
       const view = { compact };
-      if (kind === "select") {
-        const select = view.control = document.createElement("select");
-        select.id = fieldId;
-        const labelNode = text("label", compact ? shortLabel : label, compact ? "quick-row" : undefined);
-        labelNode.htmlFor = select.id;
-        if (compact) select.setAttribute("aria-label", label);
-        labelNode.append(select);
-        (compact ? $("quick-fields") : section).append(labelNode);
-        select.addEventListener("change", () => apply(select.value));
+      if (kind === "model") {
+        view.control = button("", () => modelPicker.open(key, modelChoices, model => apply(JSON.stringify([model.provider, model.id]))), true, "model-field");
+        const node = text("div", "", compact ? "quick-row" : undefined), name = text("span", compact ? shortLabel : label, compact ? undefined : "field-label");
+        name.setAttribute("aria-hidden", "true");
+        node.append(name, view.control);
+        (compact ? $("quick-fields") : section).append(node);
       } else {
         const group = view.control = document.createElement("fieldset");
         group.className = compact ? "quick-steps" : "setting-steps";
@@ -2144,19 +2254,6 @@ function createThreadView(host, row) {
         } finally { field.pending = undefined; }
       });
     }
-  }
-  // Fills the line up to the checked stop, shows its label, and sets data-value for the colour.
-  function syncSteps(view, fallback = "") {
-    const inputs = [...view.track.querySelectorAll("input")];
-    const index = inputs.findIndex(input => input.checked);
-    const last = Math.max(inputs.length - 1, 1);
-    view.track.style.setProperty("--last", String(last));
-    view.track.style.setProperty("--progress", String(Math.max(index, 0) / last));
-    view.track.dataset.selected = String(index >= 0);
-    inputs.forEach((input, i) => input.parentElement.style.setProperty("--i", String(i)));
-    const checked = inputs[index];
-    view.control.dataset.value = checked?.value ?? "";
-    view.current.textContent = checked ? view.compact ? checked.value : checked.dataset.label : fallback;
   }
   function notice(message = "") {
     renderNotice($("notice"), message);
@@ -2713,6 +2810,10 @@ function createThreadView(host, row) {
     void readTeam(teamView);
   }
 
+  function modelChoices() {
+    const context = snapshot?.conversation.stats?.contextUsage;
+    return { models, value: snapshot?.piState?.model, tokens: context?.tokens ?? 0, loading: Boolean(optionsLoad), error: optionsError, retry: loadSettings };
+  }
   function settingsKey() {
     const model = snapshot?.piState?.model;
     return JSON.stringify([attachment, runtimeRevision, model?.provider, model?.id]);
@@ -2755,39 +2856,18 @@ function createThreadView(host, row) {
     // Not disabled while busy: dimming every control for each command round trip flickers.
     const enabled = Boolean(controlsCurrent()) && owner?.phase === "ready";
     for (const [id, field] of settingFields) {
-      const choices = id === "model" ? models.map(model => [JSON.stringify([model.provider, model.id]), `${model.provider} / ${model.id}`])
-        : id === "thinking" ? thinkingLevels.map(level => [level, level]) : field.choices;
       const value = field.pending ?? values[id] ?? "";
-      const options = choices.map(([value, label]) => [value, label, false]);
-      if (field.kind === "select" && !choices.some(([choice]) => choice === value)) {
-        options.unshift([value, id === "model" && currentModel ? `${currentModel.provider} / ${currentModel.id}` : value || "Unavailable", true]);
-      }
-      const signature = JSON.stringify(options);
-      const rebuild = field.signature !== signature;
-      field.signature = signature;
-      const disabled = !enabled || !choices.length || !hello?.capabilities.includes(field.operation) || Boolean(optionsLoad);
+      const choices = id === "thinking" ? thinkingLevels.map(level => [level, level]) : field.choices;
+      // The picker itself shows that the models are loading, or why they are not.
+      const disabled = !enabled || !hello?.capabilities.includes(field.operation) || id !== "model" && (!choices.length || Boolean(optionsLoad));
+      const [provider, modelId] = id === "model" && value ? JSON.parse(value) : [];
+      const model = modelId && { provider, id: modelId };
       for (const view of field.views) {
-        if (field.kind === "select" && rebuild) {
-          view.control.replaceChildren(...options.map(([value, label, disabled]) => {
-            const option = new Option(label, value);
-            option.disabled = disabled;
-            return option;
-          }));
-        } else if (field.kind === "steps" && rebuild) {
-          view.track.replaceChildren(...options.map(([choice, label]) => {
-            const stop = document.createElement("label");
-            stop.title = label;
-            const input = document.createElement("input");
-            input.type = "radio";
-            input.name = view.name;
-            input.value = choice;
-            input.dataset.label = label;
-            stop.append(input, text("span", label, "sr-only"));
-            return stop;
-          }));
-        }
-        if (field.kind === "select") view.control.value = value;
-        else {
+        if (id === "model") {
+          const limit = [...models, currentModel].find(option => sameModel(option, model))?.contextWindow;
+          renderModelButton(view.control, model, limit, "Unavailable");
+        } else {
+          renderSteps(view, choices);
           for (const input of view.track.querySelectorAll("input")) input.checked = input.value === value;
           syncSteps(view, value || "Unknown");
         }
@@ -2808,8 +2888,10 @@ function createThreadView(host, row) {
       : optionsLoad ? "Loading model options..." : optionsError ? `${optionsError} Tap Refresh options to retry.`
       : !connected ? "Reconnect to read current settings." : owner?.phase !== "ready" ? "Waiting for thread setup."
       : !controlsCurrent() ? "Take control to change settings." : "Changes apply to this thread on the execution host.";
+    modelPicker.update(key);
     $("quick-hint").textContent = enabled && !optionsLoad && !optionsError ? "" : $("settings-hint").textContent;
   }
+  let settingsError;
   const chatHeader = $("quick-badge").closest(".screen-header");
   function placeQuickPanel() {
     const rect = chatHeader.getBoundingClientRect(), panel = $("quick-panel");
@@ -2861,6 +2943,7 @@ function createThreadView(host, row) {
     $("thread-directory").textContent = threadLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
     updateProjectLabel($("thread-project"), currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
+    if (!owner?.error && owner?.settingsError !== settingsError) notice(settingsError = owner?.settingsError);
     const usage = $("context-usage");
     usage.textContent = contextUsageText(snapshot.conversation);
     usage.hidden = !usage.textContent;
@@ -3523,8 +3606,8 @@ function createThreadView(host, row) {
   function workingDirectory() { return row.live?.project || owner?.workspace?.project; }
   // A coordinator's own directory is not where its threads work, so offer the project's.
   $("new-thread").addEventListener("click", () => attempt(() => showCreate(coordinator ? { projectId: row.projectId }
-    : { host, directory: workingDirectory(), projectId: row.projectId })));
-  $("choose-directory").addEventListener("click", () => attempt(() => showCreate({ host, projectId: row.projectId })));
+    : { host, directory: workingDirectory(), projectId: row.projectId, copy: row })));
+  $("choose-directory").addEventListener("click", () => attempt(() => showCreate({ host, projectId: row.projectId, copy: row })));
   $("back").addEventListener("click", () => backTo(""));
   $("options").addEventListener("click", () => navigate(`${threadRoute(host, row)}/options`));
   $("options-back").addEventListener("click", () => backTo(threadRoute(host, row)));
@@ -3760,6 +3843,7 @@ function createThreadView(host, row) {
       if (!showTeam || screen !== nextScreen) resetTeam();
       if (wasChat && !showChat) savedScrollTop = $("transcript").scrollTop;
       if (!showChat) $("quick-panel").close();
+      if (!visible || nextScreen !== screen) modelPicker.close(key);
       if (visible) screen = nextScreen;
       element.hidden = !visible;
       chat.hidden = screen !== "conversation";

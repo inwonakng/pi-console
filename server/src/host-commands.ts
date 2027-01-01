@@ -3,10 +3,14 @@ import { isAbsolute } from "node:path";
 import { CommandError } from "./thread-commands.js";
 import { object } from "./pi-records.js";
 import { validProjectId } from "./project-definition.js";
+import { validNative } from "./thread-operations.js";
+import type { StartupSettings } from "./thread-queue.js";
 import type { ThreadBranch } from "./project-thread-branches.js";
 
+/** The model and thinking level a new thread starts with, instead of the host's defaults. */
+export type InitialSettings = Pick<StartupSettings, "model.set" | "thinking.set">;
 export type HostCommand = { id: string; serviceEpoch: string } & (
-  | { operation: "host.create"; payload: { cwd: string; provisional?: true; projectId?: string } }
+  | { operation: "host.create"; payload: { cwd: string; provisional?: true; projectId?: string; settings?: InitialSettings } }
   | { operation: "host.resume"; payload: { threadId: string } }
   | { operation: "host.recover"; payload: { threadId: string } }
   | { operation: "host.archive"; payload: { threadId: string; expectedVersion: string; archived: boolean; confirmed: true } }
@@ -41,10 +45,13 @@ export function hostCommand(value: unknown): HostCommand {
     throw new CommandError("invalid_command", "Invalid host command");
   }
   const p = value.payload;
-  if (value.operation === "host.create" ? Object.keys(p).some((key) => !["cwd", "provisional", "projectId"].includes(key))
+  if (value.operation === "host.create" ? Object.keys(p).some((key) => !["cwd", "provisional", "projectId", "settings"].includes(key))
     || typeof p.cwd !== "string" || !isAbsolute(p.cwd) || Buffer.byteLength(p.cwd) > 4096
     || p.provisional !== undefined && p.provisional !== true
     || p.projectId !== undefined && !validProjectId(p.projectId)
+    // A window sends its settings with its first message instead.
+    || p.settings !== undefined && (p.provisional || !object(p.settings) || !Object.entries(p.settings).every(([operation, payload]) =>
+      ["model.set", "thinking.set"].includes(operation) && object(payload) && validNative(operation, payload)))
     : value.operation === "host.resume" || value.operation === "host.recover" ? Object.keys(p).length !== 1 || !identifier(p.threadId)
     : value.operation === "host.archive" || value.operation === "host.delete"
       ? Object.keys(p).length !== 4 || !identifier(p.threadId) || typeof p.expectedVersion !== "string" || !/^[a-f0-9]{64}$/.test(p.expectedVersion)
@@ -58,7 +65,8 @@ export function hostCommand(value: unknown): HostCommand {
 export function hostFingerprint(command: HostCommand): string {
   return createHash("sha256").update(JSON.stringify([command.serviceEpoch, command.operation,
     command.operation === "host.create" ? [command.payload.cwd, ...(command.payload.provisional ? [true] : []),
-      ...(command.payload.projectId === undefined ? [] : [{ projectId: command.payload.projectId }])]
+      ...(command.payload.projectId === undefined ? [] : [{ projectId: command.payload.projectId }]),
+      ...(command.payload.settings === undefined ? [] : [{ settings: [command.payload.settings["model.set"] ?? null, command.payload.settings["thinking.set"] ?? null] }])]
       : command.operation === "host.resume" || command.operation === "host.recover" ? [command.payload.threadId]
       : command.operation === "host.archive" ? [command.payload.threadId, command.payload.expectedVersion, command.payload.archived, command.payload.confirmed]
       : [command.payload.threadId, command.payload.expectedVersion, command.payload.mode, command.payload.confirmed]])).digest("hex");

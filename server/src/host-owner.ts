@@ -20,7 +20,7 @@ import { ProjectThreadStore } from "./project-thread-store.js";
 import type { SummaryRequest } from "./project-thread-summaries.js";
 import { HubStore } from "./hub-store.js";
 import { ProjectHub, type HubProjectFields, type ProjectThread, type StartRequest, type ProjectThreadDetails } from "./project-hub.js";
-import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt } from "./host-commands.js";
+import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt, type InitialSettings } from "./host-commands.js";
 import { inspectEpoch, SIDE_AGENT_LABEL } from "../../pi/scripts/managed-process.mjs";
 import { LINUX_SESSION_NETWORK_LABEL } from "../../pi/scripts/linux-session-network.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -99,6 +99,8 @@ export type OwnedThreadState = ThreadActivity & {
   interactions: InteractionSnapshot;
   controller?: Controller;
   error?: string;
+  /** The chosen model could not be applied. Cleared by the next model change or prompt. */
+  settingsError?: string;
   lastFailure?: ThreadFailure;
   exit?: PiExit;
   startupTimings?: { validationMs: number; processMs: number; historyMs: number;
@@ -1241,7 +1243,7 @@ export class HostOwner {
       const receipt: HostReceipt = { id: command.id, serviceEpoch: this.serviceEpoch, operation: command.operation, status: "accepted" };
       let threadId: string;
       if (command.operation === "host.create") {
-        const { cwd, provisional, projectId } = command.payload;
+        const { cwd, provisional, projectId, settings } = command.payload;
         await this.checkProject(projectId);
         // The checkout's branch ends with this ID. Only its first thread gets it.
         const taskId = projectId ? await this.projects.repositories.userTaskId(projectId, cwd) : undefined;
@@ -1251,6 +1253,7 @@ export class HostOwner {
         // Subscribe in this turn, before startup or a close can run. The caller
         // immediately closes the subscription if allocation outlived its window.
         const thread = this.resume(threadId);
+        if (settings) thread.startWith(settings);
         opened?.(thread);
         return this.catalog.hostRecord(command.serviceEpoch, command.id)!.receipt;
       }
@@ -1496,6 +1499,9 @@ export class OwnedThread {
   private queueRunPending = false;
   private queueBusyRevision?: number;
   private startupPending = false;
+  /** Waiting for the new thread to be ready, then being applied. */
+  private initialSettings?: InitialSettings;
+  private settingsError?: string;
   private discarding = false;
   private rename?: RenameFlight;
   private nativePending = 0;
@@ -1592,6 +1598,9 @@ export class OwnedThread {
       this.changed();
     });
   }
+
+  /** Settings for a thread created just now. Call before its startup runs. */
+  startWith(settings: InitialSettings): void { this.initialSettings = structuredClone(settings); }
 
   // A quiescent writer has no process. Corrections reuse its thread, including
   // subscribers and history, but never the previous runtime's authority.
@@ -1723,6 +1732,7 @@ export class OwnedThread {
       const result = await this.interruptOperation(runtime.revision, runtime.threadProcess, "team-deliver", "spawn.ts", {}, { check, claim: () => ({ settings }) });
       if (result?.status !== "done") throw new CommandError("thread_unavailable", result?.status ?? "The settings were not confirmed");
       await runtime.threadProcess.request({ type: "get_state" }, current);
+      if (settings.model) this.scheduleRefresh();
       const { model, thinkingLevel } = this.conversation.threadState ?? {};
       return { model: model ? `${model.provider}/${model.id}` : "an unknown model", thinking: thinkingLevel ?? "unknown" };
     } finally { this.startupPending = false; this.scheduleQueue(); }
@@ -2195,6 +2205,8 @@ export class OwnedThread {
       }
       if ((this.startupPending || this.catalog.queue(this.id).some((item) => item.status === "queued" && item.startup !== undefined))
         && !command.operation.startsWith("control.") && !command.operation.startsWith("interaction.")
+        // Prompts for a new thread queue until its settings are applied.
+        && !(command.operation === "prompt.submit" && this.initialSettings)
         && !["turn.abort", "thread.kill"].includes(command.operation)) throw new CommandError("thread_busy", "First prompt settings are being applied; retry after startup");
       const rename = command.operation === "thread.rename" ? this.prepareRename(command, threadProcess) : undefined;
       if (this.bundled && contextOperation(this.bundled.operation) && ["prompt.submit", "queue.edit"].includes(command.operation)) throw new CommandError("thread_busy", "History transition pending; retain text and review after arrival");
@@ -2228,6 +2240,10 @@ export class OwnedThread {
       const itemId = receipt.result?.queueItemId;
       if (itemId && (command.operation === "prompt.submit" || command.operation === "queue.edit") && recipient) this.queueRecipients.set(itemId, recipient);
       if (itemId && command.operation === "queue.remove") this.queueRecipients.delete(itemId);
+      if (this.settingsError && ["prompt.submit", "model.set"].includes(command.operation)) {
+        this.settingsError = undefined;
+        this.changed();
+      }
       if (rename) this.rename = rename;
       if (bundled) {
         if (bashOperation(bundled.operation)) this.bashFlights.set(bundled.invocationId, bundled);
@@ -2538,6 +2554,24 @@ export class OwnedThread {
       const message = `Startup setting ${operation} did not complete; inspect its receipt before resubmitting`;
       // Pi or the extension refused the value itself, so another try would end the same way.
       throw outcome?.error && ["pi_rejected", "not_applied"].includes(outcome.error.code) ? new Undeliverable(message) : new CommandError("thread_unavailable", message);
+    }
+  }
+
+  private async applyInitialSettings(settings: InitialSettings): Promise<void> {
+    try { await this.applyStartup(randomUUID(), settings); }
+    catch {
+      if (this.stopRequested || this.exit) return;
+      const model = settings["model.set"];
+      const message = `Could not apply the chosen ${model ? `model (${model.provider}/${model.modelId})` : "thinking level"}. Check the model and thinking level before sending a prompt.`;
+      // Prompts accepted meanwhile were meant for the chosen model.
+      const interrupted = this.admission.then(() => this.interruptQueue("thread_unavailable", message));
+      this.admission = interrupted.then(() => undefined, () => undefined);
+      await interrupted;
+      this.settingsError = message;
+    } finally {
+      this.initialSettings = undefined;
+      this.startupPending = false;
+      this.changed();
     }
   }
 
@@ -3019,6 +3053,8 @@ export class OwnedThread {
       // authoritative settings; never optimistically mutate a frontend snapshot.
       if (command.operation.endsWith(".set")) {
         await threadProcess.request({ type: "get_state" }, () => { this.commandRuntime(command.runtimeRevision, threadProcess); });
+        // The context limit in the stats belongs to the model.
+        if (command.operation === "model.set") this.scheduleRefresh();
       }
     } catch (failure) { error = failure; }
     try { await this.finishCommand(receipt, error); }
@@ -3089,7 +3125,7 @@ export class OwnedThread {
       phase: this.phase, parentThreadId: this.record.parentThreadId, provisional: provisional === true,
       handoffId: this.bundled?.operation === "thread.handoff" ? this.bundled.invocationId : undefined,
       trust: this.trust, workspace: this.workspace, piState: this.conversation.threadState,
-      controller: this.control.snapshot(), error: this.error?.message, lastFailure,
+      controller: this.control.snapshot(), error: this.error?.message, settingsError: this.settingsError, lastFailure,
       exit: this.exit, startupTimings: this.startupTimings,
     }), interactions };
   }
@@ -3635,7 +3671,10 @@ export class OwnedThread {
       this.startupTimings.historyMs = performance.now() - historyStarted;
       this.checkRunning();
       if (!this.conversation.hydrated) throw new Error("Pi conversation did not reach a stable startup snapshot");
+      const settings = this.initialSettings;
+      if (settings) this.startupPending = true;
       this.phase = "ready";
+      if (settings) this.trackCommand(this.applyInitialSettings(settings));
       this.assignment?.started();
       if (!this.parentThreadId) this.host?.threadReady();
       this.changed();

@@ -113,6 +113,7 @@ export class RemoteListener {
         ["/client.js", "client.js", "text/javascript; charset=utf-8"],
         ["/diagnostics.js", "diagnostics.js", "text/javascript; charset=utf-8"],
         ["/snapshot.js", "snapshot.js", "text/javascript; charset=utf-8"],
+        ["/model-picker.js", "model-picker.js", "text/javascript; charset=utf-8"],
         ["/history-tree.js", "history-tree.js", "text/javascript; charset=utf-8"],
         ["/markdown.js", "markdown.js", "text/javascript; charset=utf-8"],
         [previewFramePath, "html-preview-frame.html", "text/html; charset=utf-8"],

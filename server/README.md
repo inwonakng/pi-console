@@ -603,6 +603,10 @@ Other actions fail with `invalid_command`. Success returns `{}` without a comman
 
 Host `host.create` / `host.resume` commands contain `{id,serviceEpoch,operation,payload}`.
 `host.create` accepts `{cwd,projectId?}` (and `provisional: true` for `window.open`).
+With the `host.create.settings` capability, a thread without `provisional` also accepts
+`settings: {"model.set"?: {provider,modelId}, "thinking.set"?: {level}}`. They are applied once the thread
+is ready, before its first prompt, and are part of the fingerprint. If that fails, prompts accepted meanwhile
+fail and the snapshot's `settingsError` says why, until the next model change or prompt.
 The optional project is validated and committed with the allocation, including
 for provisional threads. It is part of the command fingerprint. `projectId` requires
 the `projects` capability. For a thread without a checkout, `host.directories` with `projectId`

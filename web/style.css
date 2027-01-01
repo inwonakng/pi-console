@@ -408,6 +408,18 @@ fieldset:disabled .steps label { cursor: default; }
 [data-setting="thinking"][data-value="high"] { --setting-color: var(--peach); }
 [data-setting="thinking"][data-value="xhigh"] { --setting-color: var(--red); }
 
+/* Opens the model picker. Looks like a form field. */
+.model-field { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 14px; text-align: left; }
+.model-field::after { content: "▾"; flex: none; color: var(--muted); }
+.model-field:disabled { color: var(--disabled-text); }
+.model-field > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-field .model-name { flex: 0 1 auto; }
+.model-provider { flex: 0 1000 auto; min-width: 0; color: var(--overlay0); font-size: 12px; }
+.model-context { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; }
+.model-field:not(:has(.model-context))::after { margin-left: auto; }
+.field-label { display: block; margin-bottom: 6px; font-size: 12px; color: var(--muted); }
+.link-button { flex: none; color: var(--accent); font-size: 12px; }
+
 /* Header quick controls: the badge opens a compact modal panel placed under the header. The badge keeps
    its width; fitQuickBadge drops the model, then shortens values. */
 .thread-heading .thread-meta { overflow: hidden; }
@@ -422,8 +434,9 @@ fieldset:disabled .steps label { cursor: default; }
 .quick-panel { inset: auto; margin: 0; padding: 6px 12px; border-radius: 10px; box-shadow: 0 10px 30px #000b; }
 .quick-steps { min-width: 0; margin: 0; padding: 0; border: 0; }
 .quick-row { display: grid; margin: 0; grid-template-columns: 48px minmax(0, 1fr) 64px; align-items: center; gap: 12px; min-height: 34px; font-size: 11px; color: var(--muted); }
-label.quick-row { grid-template-columns: 48px minmax(0, 1fr); }
-.quick-row select { min-height: 30px; padding: 2px 8px; color: var(--text); }
+.quick-row:has(> .model-field) { grid-template-columns: 48px minmax(0, 1fr); }
+.quick-row .model-field { min-height: 30px; padding: 3px 8px; font-size: 12px; }
+.quick-row :is(.model-provider, .model-context) { font-size: 11px; }
 .quick-row .step-value { font-size: 12px; }
 .quick-steps .steps { --bar: 12px; height: 32px; margin: 0; }
 .quick-steps .steps label { top: calc(50% - 22px); }
@@ -445,6 +458,22 @@ dialog p { font-size: 12px; margin-top: 10px; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .dialog-heading h2 { margin: 0; }
 .dialog-heading button { flex-shrink: 0; }
+#create-model-field { margin-top: 12px; }
+.create-model-footer { display: flex; justify-content: space-between; gap: 12px; margin: 6px 0 12px; font-size: 12px; }
+.create-model-footer > span { min-width: 0; overflow-wrap: anywhere; }
+#create-thinking.loading .steps { visibility: hidden; }
+#model-dialog { width: min(460px, calc(100% - 32px)); height: min(560px, 80dvh); padding: 16px 18px; overflow: hidden; }
+#model-dialog[open] { display: flex; flex-direction: column; }
+#model-search { flex: none; }
+.model-state { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.model-state > span:not(:empty) { padding: 10px 0; overflow-wrap: anywhere; }
+#model-list { flex: 1; min-height: 0; margin: 8px -8px 0; overflow-y: auto; overscroll-behavior: contain; }
+#model-list h3 { padding: 10px 8px 4px; color: var(--overlay0); font-size: 11px; font-weight: 400; }
+.model-option { display: flex; align-items: baseline; gap: 12px; width: 100%; min-height: 40px; padding: 8px 8px 8px 26px; border-radius: 6px; font-size: 13px; text-align: left; }
+.model-option .model-name { min-width: 0; overflow-wrap: anywhere; }
+.model-option[aria-current="true"] { position: relative; background: var(--user-surface); }
+.model-option[aria-current="true"]::before { content: "✓"; position: absolute; left: 8px; color: var(--accent); }
+.model-context[data-small="true"] { color: var(--yellow); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
 #cwd-suggestions { max-height: 220px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 6px; margin-top: 4px; }
 .directory-option { padding: 10px 12px; min-height: 44px; overflow-wrap: anywhere; cursor: pointer; font-size: 12px; }
@@ -565,11 +594,14 @@ dialog p { font-size: 12px; margin-top: 10px; }
 
 /* Input and motion preferences */
 @media (hover: hover) {
+  .model-option:hover { background: var(--hover); }
+  .model-field:enabled:hover { border-color: var(--muted); }
   .button:enabled:hover:not(:active)::before { background: color-mix(in srgb, var(--button-fill), var(--text) 12%); }
   :where(.thread-stop, .switch[aria-checked="true"]):enabled:hover:not(:active) { filter: brightness(1.12); }
   :where(.brand, .project-toggle, .project-open, .switch:not([aria-checked="true"])):enabled:hover, .history-turn:enabled:hover,
   .thread-row:hover, .transcript details > summary:hover, .directory-option:hover { background: var(--hover); }
 }
+.model-option:active { background: var(--hover); }
 .button:enabled:active::before { background: color-mix(in srgb, var(--button-fill), var(--text) 21%); }
 :where(.brand, .project-toggle, .project-open, .history-turn, .switch, .thread-stop):enabled:active { filter: brightness(.86); }
 @media (prefers-reduced-motion: reduce) {
@@ -610,6 +642,8 @@ dialog p { font-size: 12px; margin-top: 10px; }
   .thread-actions button { text-align: left; }
   dialog { padding: 18px; width: calc(100% - 24px); max-height: calc(100dvh - 32px); }
   #history-dialog { width: calc(100% - 24px); }
+  /* Kept above the on-screen keyboard while searching. */
+  #model-dialog { inset: calc(var(--viewport-top, 0px) + 12px) 12px auto; margin: 0; width: auto; height: auto; max-height: calc(var(--viewport-height, 100dvh) - 24px); }
   #settings-dialog { max-height: calc(var(--viewport-height, 100dvh) - 32px); }
   .action-dialog {
     position: fixed;

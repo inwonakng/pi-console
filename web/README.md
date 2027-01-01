@@ -163,6 +163,10 @@ directory. Standard browser keyboard navigation remains
 available. Settings opens a modal with host connection status and reconnection
 controls; registrations for the same host share a single display entry.
 
+The New thread dialog can set the model and thinking level. Started from a live
+thread, it copies that thread's; otherwise the host's default applies. The same model
+picker opens from the thread header and Thread settings.
+
 The UI supports creation, attachment, control acquisition/takeover/release,
 prompts, abort, rename, handoff, questions, approvals, and queue inspection.
 **Handoff** under Thread settings > Thread actions creates a new thread with a briefing and accepts optional
