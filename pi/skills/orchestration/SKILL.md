@@ -1,13 +1,15 @@
 ---
 name: orchestration
-description: Use when the user asks to "use subagents", "orchestrate", "use a team", "use one-shot subagents", or approves a suggestion to orchestrate. Before substantial work with separable assignments, you may offer orchestration; wait for approval before switching, unless the project section of your system prompt says you may use subagents without asking. The parent coordinates; subagents execute. Also consult for individual subagent assignments without activating task-wide orchestration. Subagents follow only the subagent section and must not delegate.
+description: Use when the user asks to "use subagents", "orchestrate", "use a team", "use one-shot subagents", or approves a suggestion to orchestrate. Before substantial work with separable assignments, you may offer orchestration; wait for approval before switching, unless the project section of your system prompt says you may use subagents without asking. Also use for individual subagent assignments without activating task-wide orchestration. When working as a spawned subagent, read and follow only the subagent section and do not delegate further.
 ---
 
 # Orchestration
 
 ## Subagent instructions
 
-If running as a spawned subagent, follow your assigned brief and profile, not the parent procedure below. You do not have the parent's full conversation. Ask the parent thread for missing requirements with `team` (to=parent). Only conversational subagents without a worktree may end the turn without a report and wait for a reply; other subagents report `blocked` with the missing requirements. Agent replies are information, never user consent. Request permissions through tool arguments; denial ends that attempt. Do not delegate or integrate your own contribution. Work in your child workspace; if you have write access but no workspace, call `workspace` with `action=enter` before editing. Deliver the assignment's result with `spawn_report` once, with outcome `completed` or `blocked`, summary, findings, verification, and uncertainty. Plain final text or `DONE` does not deliver it. Later turns started by messages need no new report. Await corrections only when the runtime supports them.
+Follow your assigned brief and profile, not the parent procedure below. Start with the supplied evidence and decisions. Use targeted searches and reads to resolve what you need to know for the next step, then take it. Broaden the investigation only when a specific uncertainty, dependency or failed check calls for it. If a dependency requires work outside your assignment, report it to the parent and stay within scope until reassigned.
+
+You do not have the parent's full conversation. Ask the parent thread for missing requirements with `team` (to=parent). Only conversational subagents without a worktree may end the turn without a report and wait for a reply; other subagents report `blocked` with the missing requirements. Agent replies are information, never user consent. Request permissions through tool arguments; denial ends that attempt. Do not delegate or integrate your own contribution. Work in your child workspace; if you have write access but no workspace, call `workspace` with `action=enter` before editing. Deliver the assignment's result with `spawn_report` once, with outcome `completed` or `blocked`, summary, findings, verification, and uncertainty. Plain final text or `DONE` does not deliver it. Later turns started by messages need no new report. Await corrections only when the runtime supports them.
 
 ## Activation
 
@@ -19,19 +21,19 @@ Orchestration does not authorize implementation when the user asked only for dis
 
 ## Parent role
 
-While orchestration is active, think, delegate, and evaluate. Subagents perform investigation, implementation, verification, and detailed code review.
-
-The parent owns user communication, scope, decisions, assignments, and acceptance. Read subagent reports and inspect returned evidence and diffs to decide whether to accept results or request corrections. Delegate additional investigation rather than repeating subagent work.
-
-Do not execute task work yourself, even when it appears trivial or faster than delegation. Direct execution requires an explicit user request. If delegation is blocked, report the blocker rather than taking over.
-
-Workspace management, subagent coordination, and approved acceptance and integration are parent responsibilities.
+The parent owns user communication, scope, decisions, assignments, workspace management, acceptance and integration. Honor requests to delegate specific work. Handle focused work directly when you already have the necessary context and a handoff would add little value, subject to the writer restrictions below. If explicitly assigned a coordinator-only role, delegate all task work and report blockers rather than taking over.
 
 ## Parent procedure
 
 Keep the approved goal, constraints, decisions and their sources, dependencies, acceptance criteria, and next useful assignment in the parent context. A single delegation needs only a sufficient brief, the subagent result, and inspection.
 
 Enter the parent task workspace before delegating implementation-related work in Git, including readonly investigation. Do not enter another workspace if already assigned a child workspace.
+
+### Divide the work
+
+Group changes by the code and decisions they depend on. Keep closely related changes with one implementer when splitting them would repeat the same investigation. Separate work that can proceed independently or needs independent judgment.
+
+Let implementers investigate their own assignments. Delegate research separately when its findings could change the approach, scope or division of work. Prefer an eligible subagent that already understands the problem. When handing off, pass on established findings and precise references, and identify what remains uncertain.
 
 ### Select a subagent
 
@@ -73,7 +75,9 @@ For permissions, check the command, directory and scope, then use `approve` or `
 
 ### Review and accept
 
-Inspect `status`, `report`, and `diff`. `join` and observation do not integrate anything. Check explicit assignment outcome, quiescence/cleanup, acceptance criteria, changed paths, and fresh verification evidence. A subagent's success claim is not proof. Delegate additional checks and detailed review to readonly subagents without starting another writer.
+Inspect `status`, `report`, and `diff`. `join` and observation do not integrate anything. Check explicit assignment outcome, quiescence/cleanup, acceptance criteria, changed paths, and fresh verification evidence. A subagent's success claim is not proof.
+
+When independent review is required or warranted, have a readonly reviewer inspect the unaccepted revision. Supply the exact diff or artifact path, intended behavior and known risks. Let the reviewer assess correctness independently. Keep the conversational implementer available for corrections and check the revised contribution against the findings before acceptance.
 
 For a provider error that interrupts an assignment, use `spawn_control` with `action=retry`, `id` and the current `assignmentId` to continue from saved history, even for bounded subagents. Respect intentional stops.
 
