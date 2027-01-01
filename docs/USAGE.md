@@ -551,9 +551,10 @@ or instructions require the hub.
 
 ### GitHub pull requests
 
-Ask an ordinary thread to open, review and merge a PR. Install GitHub CLI (`gh`) and sign in on the
-thread's host. The repository must allow merge commits. Outside a project, the checkout's upstream
-remote (or `origin`) selects the repository. In projects, only a listed repository can be used.
+Ordinary threads use a PR to land changes on a GitHub default branch, even in `allowed-push` mode.
+Install GitHub CLI (`gh`) and sign in on the thread's host. The repository must allow merge commits.
+Outside a project, the checkout's upstream remote (or `origin`) selects the repository. In projects,
+only a listed repository can be used.
 
 - `workspace action=open_pr` publishes the active task and opens a PR against the remote default branch.
   The commit message supplies its title and body. Repeat after corrections to update the same branch.
@@ -561,7 +562,15 @@ remote (or `origin`) selects the repository. In projects, only a listed reposito
   show the diff for approval. `allowed-push` can merge without prompting. Readonly access blocks both actions.
   If the base moves, recheck the changes and use `open_pr` again. Retry `merge_pr` after an interrupted response.
 - A confirmed merge finishes the workspace. A clean checkout on the default branch can fast-forward;
-  other checkouts keep their files and index. Use `integrate` instead for local delivery or ignored file edits.
+  other checkouts keep their files and index. Use `integrate` with
+  `localOnly=true` for local work or ignored file edits, even in `allowed-push` mode.
+
+To allow direct pushes instead, set `github-delivery: direct` under `workspace` in the execution
+host's `config.yaml`. This applies to ordinary threads on that host. It does not grant push permission or
+change independent review. Local integration, feature branches and non-GitHub remotes keep their
+usual workflow. ubipi checks the host in the Git remote URL. Use `github.com` rather than an SSH
+alias that hides the host, or the rule can miss the repository. For a custom GitHub Enterprise
+host, set `GH_HOST` or sign in with `gh`.
 
 For coordinator-managed work, workers publish and the coordinator handles [delivery](PROJECTS.md#delivery).
 
@@ -818,6 +827,8 @@ notifications:
   default: enabled
 integration-mode:
   default: ask
+workspace:
+  github-delivery: pr
 review-mode:
   default: auto
 access-mode:
@@ -832,7 +843,8 @@ access-mode:
   by a project's coordinator are off unless you turn them on with `<leader>n`.
   WebUI device and thread opt-ins are separate.
 - Integration mode `ask` requests confirmation before integrating or discarding
-  workspaces. `allowed` skips that confirmation. Choose with `<leader>I`.
+  workspaces. `allowed` skips that confirmation for local integration and discard.
+  `allowed-push` also preauthorizes PR merges and permitted pushes. Choose with `<leader>I`.
 - Review mode is `off` for review on request, `auto` when a change warrants it, or
   `required` to block task workspace integration until a readonly reviewer passes the
   current changes, including selected ignored-file updates. User confirmation does not

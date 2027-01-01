@@ -1,4 +1,5 @@
 export function remoteRepository(url: string): { host: string; path: string } | undefined;
+export function isGitHubRemote(url: string, signal?: AbortSignal): Promise<boolean>;
 export function githubRepository(url: string, signal?: AbortSignal): Promise<string>;
 type Branches = { head: string; base: string; commit: string };
 type Expected = Branches & { number: number };

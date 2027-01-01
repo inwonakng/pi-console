@@ -21,12 +21,13 @@ export const configSchema = section("Local ubipi settings", {
 		default: { enum: ["enabled", "disabled"], default: "enabled", description: "Notification preference for new threads." },
 	}),
 	"integration-mode": section("Workspace integration permissions", {
-		default: { enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Ask before integration, allow local integration, or also commit and push upstream." },
+		default: { enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Ask before integration, allow local integration, or also allow PR merges and permitted upstream pushes." },
 	}),
 	"review-mode": section("Independent review of changes", {
 		default: { enum: ["off", "auto", "required"], default: "auto", description: "Review only on request, when a change warrants it, or for every change." },
 	}),
 	workspace: section("Task workspaces", {
+		"github-delivery": { enum: ["pr", "direct"], default: "pr", description: "Require pull requests for GitHub default branches, or allow direct workspace pushes." },
 		"auto-pull": toggle("Fetch and fast-forward before creating a task workspace.", true),
 		"auto-commit": toggle("Commit each top-level integration. Allowed-push always commits.", false),
 	}),
