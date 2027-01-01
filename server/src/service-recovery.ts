@@ -1,7 +1,7 @@
 import { lstat, readFile, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { bootIdentity, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
+import { bootIdentity, epochCleanupProven, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
 import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogThread } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
 import { serverCommand, serviceInstallation } from "./service-paths.js";
@@ -124,12 +124,13 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
           }
         }
         if (!epochs.length) return;
+        const recoverable = new Set(epochs.filter(epoch => epochCleanupProven(evidence, epoch)));
         const { db } = await openStorage(root, () => {}, epochs);
         try {
           db.exec("BEGIN IMMEDIATE");
           for (const epoch of epochs) for (const row of db.prepare("SELECT id,metadata FROM threads WHERE owner_epoch=?").all(epoch)) {
             const thread = JSON.parse(String(row.metadata)) as CatalogThread;
-            if (thread.stopReason !== "user") thread.stopReason = "error";
+            thread.stopReason ??= recoverable.has(epoch) ? "service_shutdown" : "error";
             delete thread.ownerEpoch;
             db.prepare("UPDATE threads SET owner_epoch=NULL,metadata=? WHERE id=?").run(JSON.stringify(thread), row.id);
           }

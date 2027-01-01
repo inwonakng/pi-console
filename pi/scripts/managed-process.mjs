@@ -235,6 +235,36 @@ export function managedJobId(child) {
   return contexts.get(child)?.id;
 }
 
+/** Sealing prevents new launches, but forced reconciliation doesn't prove existing jobs stopped. */
+export function epochCleanupProven(db, epoch) {
+  const row = db.prepare("SELECT recovery FROM epochs WHERE id=? AND state='sealed'").get(epoch);
+  if (!row) return false;
+  if (row.recovery === null) {
+    return !db.prepare("SELECT 1 FROM jobs WHERE epoch=? AND status NOT IN ('done','cancelled') LIMIT 1").get(epoch);
+  }
+  const basis = JSON.parse(row.recovery)?.basis;
+  return basis === 'previous_boot' || basis === 'systemd_cleanup';
+}
+
+/** A restored Bash job has no ChildProcess handle. Only trust its supervisor's durable evidence. */
+export function managedCleanupProven(id, epoch) {
+  const path = process.env.UBIPI_PROCESS_REGISTRY;
+  if (!path || !process.env.UBIPI_OWNER_EPOCH || !uuid.test(id ?? epoch)) return false;
+  let db;
+  try {
+    db = database(path, { readOnly: true });
+    // Admission can be interrupted before the supervisor acknowledges the launch.
+    if (id === undefined) return epochCleanupProven(db, epoch);
+    const row = db.prepare("SELECT status,result,epoch FROM jobs WHERE id=? AND label='/bin/bash' AND launch_open=0").get(id);
+    if (!row || (epoch !== undefined && row.epoch !== epoch)) return false;
+    // A late supervisor can report done after force retired its descendants as interrupted.
+    if (!epochCleanupProven(db, row.epoch)) return false;
+    return row.status === 'interrupted' || (row.status === 'done' && JSON.parse(row.result)?.managedUnresolved === false);
+  } catch {
+    return false; // Missing or unreadable evidence leaves the transition blocked.
+  } finally { db?.close(); }
+}
+
 export function managedResult(child) {
   const context = contexts.get(child);
   if (!context) return undefined;

@@ -856,7 +856,7 @@ async function updateHosts() {
 async function restartHost(host, force = false, expectedBuild) {
   if (host.restarting || !host.connected) throw new Error("Host unavailable for restart.");
   const connection = host.client, hello = host.hello;
-  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Saved threads stay stopped. Installation and frontend restart are separate.`)) return;
+  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Open chats can reconnect automatically. Installation and frontend restart are separate.`)) return;
   if (!host.connected || host.client !== connection || host.hello.serviceEpoch !== hello.serviceEpoch) throw new Error("Host connection changed; select restart again.");
   const query = { id: requestId(), serviceEpoch: hello.serviceEpoch };
   host.restarting = true;
@@ -892,7 +892,7 @@ async function restartHost(host, force = false, expectedBuild) {
         if (expectedBuild && (receipt.result.buildId !== expectedBuild || host.hello.serviceEpoch === hello.serviceEpoch)) {
           throw new Error("Running server does not match the installed build.");
         }
-        host.restartMessage += " Saved threads stay stopped until explicitly resumed.";
+        host.restartMessage += " Open chats can reconnect automatically.";
         if (expectedBuild) return;
         await connectAll();
         notice(`${host.alias}: ${host.restartMessage}`);
@@ -907,7 +907,7 @@ async function restartHost(host, force = false, expectedBuild) {
   } finally {
     host.restarting = false;
     renderOverview();
-    if (forceOffered && confirm(`${host.alias}: ${host.restartMessage}\nForce restart and interrupt owned work? History/workspaces are kept; threads stay stopped.`)) {
+    if (forceOffered && confirm(`${host.alias}: ${host.restartMessage}\nForce restart and interrupt owned work? History/workspaces are kept. Open chats can reconnect automatically.`)) {
       await restartHost(host, true);
     }
   }
@@ -3756,15 +3756,31 @@ function createThreadView(host, row) {
     renderControls();
     return reconnectPromise;
   }
+  // Only a previously attached, open chat can recover. History and bookmarks never start threads.
+  function recoverableChat() {
+    return !parentId && !row.live && !row.archived && row.stopReason === "service_shutdown"
+      && snapshot && snapshot.serviceEpoch !== host.hello?.serviceEpoch && supports(host, "host.recover");
+  }
   function recover(check) {
     if (recoverPromise) return recoverPromise;
-    if (disposed || !recoveryAllowed || !registered(host) || host.recovery.blocked || recovery.blocked || !canRecover() || !attachable()) return;
+    if (disposed || !recoveryAllowed || !registered(host) || host.recovery.blocked || recovery.blocked || !canRecover() || (!attachable() && (element.hidden || !recoverableChat()))) return;
     recoverPromise = (async () => {
       if (connected && host.connected && hello.serviceEpoch !== host.hello.serviceEpoch) {
         clearControlIntent();
         client.close("Host service restarted. Recovering read only.", "stream_changed");
       }
-      if (!connected) {
+      if (host.connected && recoverableChat()) {
+        const connection = host.client;
+        try {
+          await hostCommand(host, "host.recover", { threadId: selectedId });
+          // The subscription publishes the new runtime. Attach through normal read-only recovery.
+        } catch (error) {
+          if (!disposed && host.client === connection && host.connected && !row.live) {
+            recoveryAllowed = false;
+            notice(error.message);
+          }
+        }
+      } else if (!connected) {
         if (host.connected && Date.now() >= recovery.due) await reconnect(true);
       } else if (check) {
         const captured = context();
@@ -3817,7 +3833,7 @@ function createThreadView(host, row) {
       observeControlOwner();
       if (!attachable()) {
         clearControlIntent();
-        recoveryAllowed = false;
+        if (!value || !recoverableChat()) recoveryAllowed = false;
         if (reconnectPromise && !connected) {
           ++connectionAttempt;
           reconnectingClient?.close("Thread stopped or unavailable. Resume it explicitly from History.", "thread_attach_failed");

@@ -16,7 +16,7 @@ import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThr
 import { Schedules, type ScheduleRow } from "./schedules.js";
 export type { CatalogThread } from "./catalog-storage.js";
 
-export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "managed" | "check" | "reviewMode" | "previousSession" | "continuedBy">;
+export type CatalogSummary = Pick<CatalogThread, "id" | "parentThreadId" | "cwd" | "name" | "stopReason" | "lastFailure" | "createdAt" | "pinned" | "archived" | "projectId" | "membershipId" | "role" | "origin" | "managed" | "check" | "reviewMode" | "previousSession" | "continuedBy">;
 
 const MiB = 1024 * 1024;
 // Free-space admission policy, not a guarantee against other writers or disk loss.
@@ -112,8 +112,8 @@ export class ThreadCatalog {
   list(): CatalogThread[] { return this.listThreads(true); }
 
   listSummaries(): CatalogSummary[] {
-    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, managed, check, reviewMode, previousSession, continuedBy }) =>
-      ({ id, parentThreadId, cwd, name, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check, reviewMode,
+    return this.listThreads(false).map(({ id, parentThreadId, cwd, name, stopReason, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, managed, check, reviewMode, previousSession, continuedBy }) =>
+      ({ id, parentThreadId, cwd, name, stopReason, lastFailure, createdAt, pinned, archived, projectId, membershipId, role, origin, check, reviewMode,
         managed: managed ?? origin === "coordinator", previousSession, continuedBy }));
   }
 
@@ -468,6 +468,8 @@ export class ThreadCatalog {
       const thread = this.get(id);
       if (thread.ownerEpoch !== undefined && thread.ownerEpoch !== this.epoch) throw new Error("Thread ownership changed before recording its failure");
       thread.lastFailure = structuredClone(failure);
+      // Unlike lastFailure, the stop reason is cleared on the next ownership claim.
+      if (thread.stopReason !== "user") thread.stopReason = "error";
       this.updateThread(thread);
     });
   }
