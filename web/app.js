@@ -1731,7 +1731,7 @@ function toggleViewportDiagnostics() {
   document.body.append(panel);
   const update = () => {
     const viewport = window.visualViewport;
-    const prompt = document.querySelector('.thread:not([hidden]) .chat-screen:not([hidden]) [data-id="prompt"]');
+    const prompt = document.querySelector('.thread-view:not([hidden]) .chat-screen:not([hidden]) [data-id="prompt"]');
     const bounds = node => {
       if (!node) return "-";
       const rect = node.getBoundingClientRect();
