@@ -367,11 +367,9 @@ of frontend attachments. Sanitized TMUX prevents host UI review
 launches while retaining review data. Existing external services are not adopted/killed.
 
 Host resources default to `HOME/.local/state/ubipi/service/<channel>`, preserve
-host credentials/settings and use explicit sanitized environment/PATH. Bundled and
-installed Pi trees/dependencies are fingerprinted; top-level checks, inherited
-stat/realpath/resolution manifests and bundled before-switch guards refuse dev
-resource changes. This is change detection, not atomic source isolation; arbitrary
-user/project resources are not part of the service build fingerprint.
+host credentials/settings and use explicit sanitized environment/PATH. Application
+and Pi launcher paths are resolved once at service startup; later changes to files at
+those paths are not detected.
 
 Effects are bounded, recipient/grant/runtime/cwd-bound **inspect-only offers** from
 the owned stream, not claims about which attachment initiated an extension event.
@@ -398,11 +396,6 @@ Temporary probes ran outside the repository and were removed; none ship as tests
   subscriptions exercised recipient filtering, takeover, owner-history revision,
   synchronous expiry and same-attachment reacquisition checks; snapshots excluded
   offers. These are server component checks, not actual frontend draft application.
-- Changed bundled dev resources refused a same-child `switch_session` before reload
-  (runtime ID unchanged), and refused a future runtime. A targeted inherited-manifest
-  probe detected a newly installed nearer hoisted dependency outside the original
-  dependency trees, including package-less index directories and CommonJS file
-  candidates. The latter were an additional source-review finding, then corrected.
 - Real Pi with an isolated offline fixture provider started **both actual bundled
   spawn and side Pi runtimes**, confirmed via child startup markers, then stopped
   them with active work and an actual TERM-ignoring RPC bash. Managed registry jobs

@@ -1,5 +1,5 @@
 import { HISTORY_COMMAND, HISTORY_STATUS, HistoryRead, savedHistoryPreview, type HistoryIdentity, type HistoryKind, type HistoryData } from "./thread-history.js";
-import { lstat, open } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { SubagentThread, subagentLaunch } from "./subagent-thread.js";
 import { COORDINATOR_DENIAL, PROJECT_MESSAGE, PROJECT_PENDING, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, SUBAGENT_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery, type ThreadSettings } from "../../pi/extensions/shared/team.mjs";
 import { EventEmitter } from "node:events";
@@ -261,12 +261,6 @@ export class HostOwner {
     const pinned = { ...options, root: resources.root, binary: resources.binary, appRoot: resources.appRoot, environment: { ...resources.environment } };
     const catalog = await ThreadCatalog.open(pinned);
     try {
-      const manifest = join(catalog.root, `resources-${catalog.epoch}.json`);
-      const file = await open(manifest, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify({ buildId: resources.buildId, files: resources.files, resolutions: resources.resolutions, lookup: resources.lookup })); await file.sync(); }
-      finally { await file.close(); }
-      pinned.environment.UBIPI_RESOURCE_MANIFEST = manifest;
-      pinned.environment.UBIPI_BUILD_ID = resources.buildId;
       pinned.environment.UBIPI_PROCESS_REGISTRY = catalog.processRegistry;
       pinned.environment.UBIPI_OWNER_EPOCH = catalog.epoch;
       return new HostOwner(catalog, pinned, resources, new ProjectStore(catalog.root), await ProjectDatabase.open(catalog.root));
@@ -278,7 +272,7 @@ export class HostOwner {
   async runPeerBash(command: string, timeout: number, signal: AbortSignal): ReturnType<typeof executePeerBash> {
     this.assertOpen();
     this.assertAdmission();
-    this.catalog.assertLaunchAllowed();
+    this.catalog.assertExecutionAllowed();
     const task = executePeerBash(command, timeout, AbortSignal.any([signal, this.peerBashLifetime.signal]), this.options.environment);
     this.peerBashRuns.add(task);
     try { return await task; }
@@ -290,7 +284,6 @@ export class HostOwner {
     await Promise.allSettled(this.peerBashRuns);
     // Catalog close refuses to release ownership if managed cleanup is unproven.
   }
-  get buildId(): string { return this.resources.buildId; }
   get hostId(): string { return this.catalog.hostId; }
   get serviceEpoch(): string { return this.catalog.epoch; }
   list(): (CatalogThread & { live?: OwnedThreadSummary })[] {
@@ -743,7 +736,7 @@ export class HostOwner {
       await this.projects.requireActive(projectId);
       const check = () => { this.assertOpen(); admission(); };
       check();
-      this.catalog.assertLaunchAllowed();
+      this.catalog.assertExecutionAllowed();
       const directory = await this.projects.coordinatorDirectory(projectId); // The thread cannot start without it.
       // With a name, Pi asks no model for a title.
       const record = this.catalog.coordinator(projectId)
@@ -760,7 +753,7 @@ export class HostOwner {
     this.hostAdmitting++;
     const task = this.hostAdmission.then(() => {
       this.assertOpen();
-      this.catalog.assertLaunchAllowed();
+      this.catalog.assertExecutionAllowed();
       return run();
     });
     this.hostAdmission = task.then(() => undefined, () => undefined);
@@ -776,7 +769,7 @@ export class HostOwner {
   private async summarizeThread(request: SummaryRequest, signal: AbortSignal): Promise<unknown> {
     const run = (cwd?: string) => {
       this.assertOpen();
-      this.catalog.assertLaunchAllowed();
+      this.catalog.assertExecutionAllowed();
       return runHelper(this.resources, this.options.environment, { name: "thread-report", argument: JSON.stringify({ ...request, check: cwd === undefined }), deadlineMs: SUMMARY_MS,
         cwd, ignoreProject: cwd === undefined, sessionFile: request.file, signal, assertExecutionAllowed: () => this.catalog.assertExecutionAllowed() });
     };
@@ -856,7 +849,7 @@ export class HostOwner {
       if (!task) {
         task = this.hostAdmission.then(async () => {
           this.assertOpen();
-          this.catalog.assertLaunchAllowed();
+          this.catalog.assertExecutionAllowed();
           try {
             // Discovery belongs to the owner, not the first reader's connection.
             const options = await readHostOptions(this.resources, this.options.environment,
@@ -919,7 +912,7 @@ export class HostOwner {
   }
 
   private async withSavedHelper<T>(run: (request: SavedThreadRequest) => Promise<T>): Promise<T> {
-    this.catalog.assertLaunchAllowed();
+    this.catalog.assertExecutionAllowed();
     try {
       return await withSavedThreadHelper({ binary: this.options.binary, appRoot: this.options.appRoot,
         sessionDirectory: join(this.catalog.root, "sessions"), workspaceRoot: join(this.catalog.root, "workspaces"),
@@ -1248,7 +1241,6 @@ export class HostOwner {
       const receipt: HostReceipt = { id: command.id, serviceEpoch: this.serviceEpoch, operation: command.operation, status: "accepted" };
       let threadId: string;
       if (command.operation === "host.create") {
-        this.catalog.assertLaunchAllowed();
         const { cwd, provisional, projectId } = command.payload;
         await this.checkProject(projectId);
         // The checkout's branch ends with this ID. Only its first thread gets it.
@@ -1330,7 +1322,7 @@ export class HostOwner {
     this.hostAdmitting++;
     const task = this.hostAdmission.then(async () => {
       this.assertOpen();
-      this.catalog.assertLaunchAllowed();
+      this.catalog.assertExecutionAllowed();
       if (inspectEpoch(this.catalog.processRegistry, this.serviceEpoch).some(job => job.status === "unresolved")) return;
       const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
       const protectedThreads = new Set<string>();
@@ -3567,7 +3559,6 @@ export class OwnedThread {
         await this.catalog.validateSessionFile(this.id);
         const threadTools = await this.host?.threadTools(this.id);
         this.checkRunning();
-        this.catalog.assertLaunchAllowed();
         this.processRevision = 0;
         this.projectionBase = undefined;
         this.bundledCommands = undefined;

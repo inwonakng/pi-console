@@ -1,6 +1,6 @@
 // Run on the staged runtime under the installer lock, before switching current.
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const [installRoot, release] = process.argv.slice(2);
@@ -50,8 +50,6 @@ pkg.pi.skills = readdirSync(skills).sort().map(name => {
   } else {
     renameSync(source, target);
   }
-  // Keep the package tree fingerprintable, but give Pi the stable path directly.
-  symlinkSync(relative(join(installed, "skills"), target), source);
   return relative(installed, target);
 });
 writeFileSync(manifest, JSON.stringify(pkg, null, 2) + "\n");

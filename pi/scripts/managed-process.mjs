@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { openSync, closeSync, lstatSync, fsyncSync, readFileSync, realpathSync, existsSync } from 'node:fs';
+import { openSync, closeSync, lstatSync, fsyncSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -43,34 +43,6 @@ export function bootIdentity() {
     if (/^[a-f0-9]{32}$/i.test(machineId) && uuid.test(bootId)) return { machineId, bootId };
   } catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-  }
-}
-
-export function assertManagedResources(env = process.env) {
-  if (!env.UBIPI_RESOURCE_MANIFEST) return;
-  privateFile(env.UBIPI_RESOURCE_MANIFEST);
-  const manifest = JSON.parse(readFileSync(env.UBIPI_RESOURCE_MANIFEST, 'utf8'));
-  if (manifest.buildId !== env.UBIPI_BUILD_ID || !Array.isArray(manifest.files)) throw new Error('Invalid host resource manifest');
-  assertResourceManifest(manifest);
-}
-
-// Reuse the startup snapshot; launch checks inspect metadata, never file contents.
-export function assertResourceManifest(manifest) {
-  for (const candidate of manifest.lookup ?? []) {
-    let target = null;
-    try { target = realpathSync(candidate.path); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (target !== candidate.target) throw new Error('Host dependency lookup changed; restart required: ' + candidate.path);
-  }
-  for (const dependency of manifest.resolutions ?? []) {
-    const paths = createRequire(dependency.from).resolve.paths(dependency.name) ?? [];
-    const candidate = paths.map(path => join(path, dependency.name)).find(path => existsSync(join(path, 'package.json')));
-    if ((candidate ? realpathSync(candidate) : null) !== dependency.target) throw new Error('Host dependency resolution changed; restart required: ' + dependency.name);
-  }
-  for (const file of manifest.files) {
-    if (realpathSync(file.path) !== file.target) throw new Error('Host resources changed; restart required');
-    const stat = lstatSync(file.target, { bigint: true });
-    for (const key of ['ino','mode','size','mtimeNs','ctimeNs']) if (String(stat[key]) !== file[key]) throw new Error('Host resources changed; restart required: ' + file.path);
   }
 }
 
@@ -137,22 +109,8 @@ function transaction(db, f) {
   catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
-function assertLaunchAllowed(db, epoch) {
-  const state = db.prepare('SELECT state FROM epochs WHERE id=?').get(epoch)?.state;
-  if (state === 'restart-required') throw new Error('Host runtime resources changed or became unreadable; restart the service before launching more managed work');
-  if (state !== 'active') throw new Error('Managed launch admission is sealed');
-}
-
-export function assertManagedLaunchAllowed(path, epoch) {
-  const db = registry(path);
-  try { assertLaunchAllowed(db, epoch); }
-  finally { db.close(); }
-}
-
 function ancestorsOpen(db, job) {
-  const state = db.prepare('SELECT state FROM epochs WHERE id=?').get(job.epoch)?.state;
-  // Resource changes fence new launches, but must not stop existing workloads.
-  if (state !== 'active' && state !== 'restart-required') return false;
+  if (db.prepare('SELECT state FROM epochs WHERE id=?').get(job.epoch)?.state !== 'active') return false;
   let parent = job.parent;
   while (parent) {
     const row = db.prepare('SELECT parent,status,launch_open FROM jobs WHERE id=?').get(parent);
@@ -215,13 +173,10 @@ export function managedSpawn(command, args, options) {
     if (options.workloadEnv) throw new Error('Separate workload environment requires managed supervision');
     return spawn(command, args, options);
   }
-  // The supervisor validates resources immediately before granting execution,
-  // including nested launches. Do not repeat its full scan in the caller.
   const db = registry(path);
   const id = randomUUID();
   try { transaction(db, () => {
     const job = { epoch, parent: env.UBIPI_PROCESS_JOB || null };
-    assertLaunchAllowed(db, epoch);
     if (!ancestorsOpen(db, job)) throw new Error('Managed launch admission is sealed');
     db.prepare("INSERT INTO jobs VALUES(?,?,?,?,'intent',1,NULL)").run(id, epoch, job.parent, options.label ?? command);
   }); } finally { db.close(); }
@@ -317,7 +272,6 @@ async function supervise(path, id) {
   let finished = false;
   let directUnresolved = false;
   let sealed = false;
-  let pendingRefusalEpoch;
   let listingFailed = false;
   const known = new Map();
   const stop = () => { stopAt ??= performance.now(); };
@@ -330,19 +284,9 @@ async function supervise(path, id) {
     if (message?.type !== 'launch' || launched || finished) return;
     launched = true;
     try {
-      const job = db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
-      if (!job) throw new Error('Managed launch has no registered intent');
-      assertLaunchAllowed(db, job.epoch);
-      try { assertManagedResources(message.env); }
-      catch (error) {
-        // The loop must persist this refusal before starting terminal cleanup.
-        pendingRefusalEpoch = job.epoch;
-        throw new Error('Host runtime resources changed or became unreadable; restart the service before launching more managed work', { cause: error });
-      }
       transaction(db, () => {
-        const current = db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
-        assertLaunchAllowed(db, job.epoch);
-        if (stopAt || !current || current.status !== 'intent' || !ancestorsOpen(db, current)) throw new Error('Managed launch was cancelled before execution');
+        const job = db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
+        if (stopAt || !job || job.status !== 'intent' || !ancestorsOpen(db, job)) throw new Error('Managed launch was cancelled before execution');
         db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);
       });
       // Durable grant precedes fork. Death in this window is known uncertainty,
@@ -364,18 +308,6 @@ async function supervise(path, id) {
     db = registry(path);
     const currentJob = db.prepare('SELECT * FROM jobs WHERE id=?');
     while (!finished) {
-      if (pendingRefusalEpoch) {
-        try {
-          transaction(db, () => db.prepare("UPDATE epochs SET state='restart-required' WHERE id=? AND state='active'").run(pendingRefusalEpoch));
-          pendingRefusalEpoch = undefined;
-        } catch (error) {
-          // Retry within the existing cleanup grace; never publish cancelled/done
-          // with a lost refusal. Persistent storage failure leaves ownership unproven.
-          if (performance.now() - stopAt > 8000) throw error;
-          await delay(50);
-          continue;
-        }
-      }
       const job = currentJob.get(id);
       if (!job || !job.launch_open || !ancestorsOpen(db, job)) stop();
       // Registry admission still observes ancestor cancellation/reconciliation,

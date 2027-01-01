@@ -3,7 +3,6 @@ import { executionCwd, setExecutionCwd, withExecutionCwd } from "./execution-cwd
 import { join } from "node:path";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
-import { assertManagedResources } from "../../scripts/managed-process.mjs";
 import { assertHistoryWorkspaceAvailable, beginWorkspaceContinuation, clearWorkspaceContinuation, getWorkspaceContinuation, getWorkspaceTransitionError, getPendingWorkspaceId, isWorkspaceFinalized, loadWorkspace, workspaceForContext, setExpectedWorkspaceMissing, setPendingWorkspace, setWorkspaceTransitionError, sameSessionFile, workspaceDisplayState, WORKSPACE_CONTINUATION_STATUS, type WorkspaceRecord } from "./workspace";
 import { hasRunningSubagents, resumeSubagentEvents, subagentHistoryBlockReason, withSubagentWorkspaceRestore } from "./subagent-state";
 import { prepareProjectTrust, projectTrustReady } from "./project-trust";
@@ -191,7 +190,6 @@ export async function moveToLocation(
   };
   try {
     setWorkspaceTransitionError(file, undefined);
-    if (previousCwd !== cwd || options.reload) assertManagedResources();
     if (leafId !== null && !options.reload && !ctx.sessionManager.getEntry(leafId)) throw new Error(`Unknown session entry: ${leafId}`);
     assertHistoryWorkspaceAvailable(cwd);
     if (!existsSync(cwd)) throw new Error(`Working directory is unavailable: ${cwd}`);
@@ -249,7 +247,6 @@ export async function moveToLocation(
       }
       await options.beforeSwitch?.();
       assertBashTransitionAllowed();
-      assertManagedResources();
       releaseSelection = preserveModelForSwitch(ctx);
       // Revalidate after async trust/beforeSwitch work, then carry the exemption
       // through Pi's session_before_switch hook for this replacement only.

@@ -198,8 +198,7 @@ for captured PATH/environment, login/logout, lingering and sleep limitations.
 Server-only mode refuses frontend/tmux operations
 with instructions to install `--full`. It still requires Pi 1.3.0, Node >=22.19,
 Bash/Git/ripgrep and the sandbox runtime prerequisites (Linux bubblewrap/socat).
-The installer never upgrades the external Pi/Node executables; changing those can
-invalidate live service resource checks, so keep them unchanged during live work.
+The installer never upgrades the external Pi/Node executables.
 Selecting an older release does not roll back Pi, Node, Neovim, personal packages, or user
 data. Credentials, settings, and history remain shared. Back them up before
 incompatible changes, and do not edit one thread in multiple processes.

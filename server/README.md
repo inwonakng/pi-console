@@ -92,8 +92,8 @@ are attachment-bound commands, separate from these service administration action
 
 In a terminal, lifecycle commands show named steps and elapsed time on stderr,
 with an update every five seconds while a step is pending. Startup readiness includes
-fingerprinting Pi/extensions and their dependencies, claiming catalog ownership,
-and opening listeners; it does not resume saved threads. Redirected output and
+checking the Pi version, claiming catalog ownership and opening listeners; it does
+not resume saved threads. Redirected output and
 automatic frontend startup omit progress. Failures identify the pending step before
 the error details. These messages are CLI output, not thread transcript entries.
 
@@ -567,9 +567,9 @@ remote authentication or isolation from other processes running as that user. Ea
 connection must handshake `{id,method:"hello",payload:{version:1}}` before other
 requests. Responses are `{type:"response",id,success,result|error}`; updates are
 `{type:"update",update}` with the owner's epoch/thread/runtime/sequence. The handshake
-reports capabilities, host, service epoch, resolved application path, running
-service build and separate runtime-resource fingerprint. CLI status compares the
-selected service build; it never silently restarts a different running build.
+reports capabilities, host, service epoch, resolved application path and running
+service build. CLI status compares the selected service build; it never silently
+restarts a different running build.
 
 Methods: `health`, `threads`, `threads.subscribe`, `host.organize`, `project.read`, `project.settings`, `project.edit`, `project.coordinator`, `project.mirror`, `project.thread.start`, `project.thread.message`, `project.thread.configure`, `project.thread.read`, `project.thread.stop`, `project.thread.pending`, `project.thread.interaction`, `project.thread.cancel`, `project.thread.reports`, `project.thread.reports.ack`, `project.thread.report`, `host.command`, `host.status`, `attach`, `detach`,
 `snapshot`, typed `thread.read`, `resource.read`, `resource.complete`, `host.directories`, `command`, `grant`, `heartbeat`, `command.status`, `effect.inspect`,
@@ -1084,16 +1084,12 @@ intentionally accepts unknown escaped descendants.
   optional; it is sanitized of Neovim/tmux/UI and inherited service-role variables,
   preserves provider/settings discovery, and supplies a documented default PATH.
   `binary` and `appRoot` remain explicit absolute host paths.
-- Resolved bundled/installed Pi resource trees and dependencies are fingerprinted;
-  `buildId` identifies those resources. Full checks before top-level processes and
-  inherited stat/realpath/dependency-resolution checks before nested launches
-  refuse changed resources. Bundled same-child workspace/thread switches are
-  checked before reloading. This is restart-required change detection, not an atomic
-  source snapshot for direct checkout launches, hot reload, or a pin on arbitrary
-  user/project extensions. Nightly installs instead ship immutable application/dependency
-  snapshots; rerun the installer after edits. Snapshots in the same installation
-  share service ownership even if the source checkout moves. Direct source launches
-  remain specific to their checkout.
+- The application and Pi launcher paths are resolved once at service startup, so
+  selecting another ubipi build or managed Pi release takes effect on restart.
+  Installs are immutable application/dependency snapshots; later changes to files at
+  the resolved paths are not detected. Snapshots in the same installation share
+  service ownership even if the source checkout moves. Direct source launches remain
+  specific to their checkout.
 - Main/side/spawn and bundled model-facing Bash use stable-ID detached supervisors and trusted workload anchors.
   `processes.sqlite` stores prelaunch intents, grants, ancestor launch fences and
   terminal cleanup evidence. Owner death disconnects the supervisor lifeline and
@@ -1137,8 +1133,8 @@ privilege changes, hostile PID churn and work handed to existing external servic
 escape tracking. Same-user process sampling is not a security boundary or pidfd-strength
 identity. Unknown escaped work may keep writing after cleanup and explicit resume; it
 alone does not block resume. Known unresolved work does. No VM/cgroup/privileged helper
-or new production package is required. The registry, recovery evidence and per-epoch
-resource manifests currently have no garbage collection.
+or new production package is required. The registry and recovery evidence currently
+have no garbage collection.
 
 B2 introduced inspection-only offers; E3 adds the bounded live frontend handlers
 above. Offers carry owned-stream provenance, recipient attachment/grant and
@@ -1615,9 +1611,9 @@ stdout EOF fail clearly and retire the child. Native RPC command failure rejects
 only that request. Unresolved outcomes are uncertain; the adapter never retries
 mutations. A flushed interaction response is not a Pi acknowledgment.
 
-This does not establish complete descendant cleanup. Best-effort crash reconciliation,
-awaited side/spawn cleanup and restart-required resource checks are implemented as B2
-components above; operational independently started service lifecycle remains B3.
+This does not establish complete descendant cleanup. Best-effort crash reconciliation
+and awaited side/spawn cleanup are implemented as B2 components above; operational
+independently started service lifecycle remains B3.
 
 Bundled dialogs have explicit closure tracking. Untagged third-party dialogs are
 identified by their absent lifecycle tag; do not present them as having verified

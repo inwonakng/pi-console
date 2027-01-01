@@ -251,7 +251,7 @@ export async function manageService(action: ManagementAction, options: HostOwner
       }
     }
     progress?.(action === "enable" && existing ? "Confirming running server and startup registration"
-      : "Waiting for server readiness: Pi/resource fingerprint checks, catalog ownership and listeners");
+      : "Waiting for server readiness: Pi version check, catalog ownership and listeners");
     for (let n = 0; n < 600; n++) {
       if (startupExit) throw await startupError(`Service exited during startup (${startupExit}).`);
       const view = await connect(true);

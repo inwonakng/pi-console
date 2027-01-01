@@ -6,7 +6,7 @@ import { isAbsolute, join, basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { object } from "./pi-records.js";
-import { assertManagedLaunchAllowed, beginEpoch, ownerLease, sealEpoch, inspectEpoch, unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
+import { beginEpoch, ownerLease, sealEpoch, inspectEpoch, unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { reconcileCommand, serviceInstallation } from "./service-paths.js";
 import { CommandError, type CommandReceipt, type StoredCommand } from "./thread-commands.js";
 import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
@@ -110,12 +110,6 @@ export class ThreadCatalog {
   assertExecutionAllowed(): void {
     if (this.failure) throw this.failure;
     if (this.closing || this.released) throw new Error("Service catalog is closing or closed");
-  }
-
-  /** Resource refusal fences new processes/helpers, never RPCs to existing processes. */
-  assertLaunchAllowed(): void {
-    this.assertExecutionAllowed();
-    assertManagedLaunchAllowed(this.processRegistry, this.epoch);
   }
 
   list(): CatalogThread[] { return this.listThreads(true); }

@@ -297,7 +297,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
               ...(owner.projectHub ? ["projects.hub", "projects.proposals"] : []),
               ...((!isRemote || access) && browserDevices ? ["browser.devices", "browser.pair"] : [])],
               transport: isRemote ? "ws" : "local", connectionId, hostId: owner.hostId,
-              buildId, runtimeBuildId: owner.buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
+              buildId, appRoot: options.appRoot, serviceEpoch: owner.serviceEpoch, stopping: owner.shutdownStarted,
               network: listenerAddresses(port), rexHostId: await rexHost.current(), ...(!isRemote ? { endpoint: path } : {}) };
             break;
           case "peer.pair.start": {
@@ -369,11 +369,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "health":
             exact(p, []);
-            result = { threads: [], serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
+            result = { threads: [], serviceEpoch: owner.serviceEpoch, buildId };
             break;
           case "threads":
             exact(p, []);
-            result = { threads: owner.list(), serviceEpoch: owner.serviceEpoch, buildId, runtimeBuildId: owner.buildId };
+            result = { threads: owner.list(), serviceEpoch: owner.serviceEpoch, buildId };
             break;
           case "threads.subscribe": {
             exact(p, []);

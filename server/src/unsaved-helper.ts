@@ -22,7 +22,7 @@ type HelperRun = {
   assertExecutionAllowed: () => void;
 };
 
-/** Run one fixed command in a normally initialized, unsaved Pi process under the host resource fence. */
+/** Run one fixed command in a normally initialized, unsaved Pi process. */
 export async function runHelper(resources: HostResources, environment: NodeJS.ProcessEnv,
   { name, argument, deadlineMs, cwd = resources.root, sessionFile, ignoreProject, provider, model, signal, assertExecutionAllowed }: HelperRun): Promise<unknown> {
   signal?.throwIfAborted();
