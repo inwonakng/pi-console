@@ -78,7 +78,7 @@ function bindDiagnostics(panel) {
 bindDiagnostics($("overview-diagnostics"));
 const notifications = setupNotifications($("notification-toggle"), $("notification-status"));
 notifications.onThreadsChange(() => renderOverview());
-const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || row?.cwd?.split("/").filter(Boolean).pop() || "Untitled thread";
+const sessionName = row => row?.role === "coordinator" ? "Coordinator" : row?.name || !row?.place && row?.cwd?.split("/").filter(Boolean).pop() || "Untitled thread";
 const threadKey = (hostId, threadId) => `${hostId}/${threadId}`;
 const threadRoute = (host, row) => `#threads/${host.hostId}/${row.id}`;
 let networkStatus;
@@ -277,7 +277,7 @@ function renderThreadActions() {
   const row = overviewRows(host).find(row => row.id === id);
   const issue = threadOrganizationIssue(host, row), projectIssue = issue || threadProjectIssue(host, row);
   $("thread-actions-name").textContent = row ? sessionName(row) : "Thread unavailable";
-  $("thread-actions-directory").textContent = threadLocation(host, row?.live?.project || row?.cwd);
+  $("thread-actions-directory").textContent = threadLocation(host, row, row?.live?.project || row?.cwd);
   $("thread-actions-current-project").textContent = row ? projectLabel(row.projectId) : "";
   $("thread-actions-status").textContent = issue;
   const selected = $("thread-actions-project").value, unusable = projectIssue ? "" : moveProblem(row, selected, threadActionsTarget.hubId);
@@ -1232,8 +1232,17 @@ function updateProjectLabel(label, row) {
   label.dataset.hub = projectHubs()[0]?.hostId ?? "";
   setProjectColor(label, row.projectId);
 }
-function threadLocation(host, directory) {
-  return [host.alias, directory].filter(Boolean).join(" · ");
+const repositoryName = (repo, parts = 1) => repo.replace(/\/+$/, "").replace(/\.git$/, "").replaceAll(":", "/").split("/").filter(Boolean).slice(-parts).join("/");
+// The path of a directory that ubipi chose for a project thread says nothing, so name the project and repository instead.
+function placeName(row) {
+  const project = findProject(row.projectId), { repo } = row.place, name = project ? projectName(project) : "project";
+  if (!row.projectId) return repo ? repositoryName(repo) : "project workspace";
+  if (!repo) return name;
+  const ambiguous = (project?.repos || []).some(other => other !== repo && repositoryName(other) === repositoryName(repo));
+  return `${name}/${repositoryName(repo, ambiguous ? 2 : 1)}`;
+}
+function threadLocation(host, row, directory) {
+  return [host.alias, row?.place ? placeName(row) : directory].filter(Boolean).join(" · ");
 }
 function threadMetadata(row, location) {
   const meta = text("div", "", "thread-meta");
@@ -1241,7 +1250,7 @@ function threadMetadata(row, location) {
   return meta;
 }
 const branchLabels = row => (row.branches || []).map(({ repo, ref, merged, deleted }) =>
-  `${/[^/:]+$/.exec(repo.replace(/\/+$/, "").replace(/\.git$/, ""))?.[0] ?? repo}:${ref.replace(/^refs\/heads\//, "")}${deleted ? " (merged, deleted)" : merged ? " (merged)" : ""}`);
+  `${repositoryName(repo)}:${ref.replace(/^refs\/heads\//, "")}${deleted ? " (merged, deleted)" : merged ? " (merged)" : ""}`);
 // Checks this thread asked for that no host has accepted yet.
 const waitingChecks = row => (projectHubs()[0]?.projects ?? []).flatMap(project => (project.starts || [])
   .filter(start => start.check && !start.error && start.requestedBy === row.id).map(start => ({ project, start })));
@@ -1264,7 +1273,7 @@ function renderThreadEntry({ host, row, key }, projectId, keys) {
   // Bookmark beside the title, notification bell beneath it beside the directory.
   const hostId = host.hostId || cachedHost(host)?.hostId;
   link.append(threadBookmark(row.pinned), heading, threadBell(notifications.enabledFor({ hostId, threadId: row.id })),
-    text("span", threadLocation(host, row.live?.project || row.cwd), "row-directory"));
+    text("span", threadLocation(host, row, row.live?.project || row.cwd), "row-directory"));
   const branches = branchLabels(row);
   const extra = [waitingChecks(row).length ? "check waiting" : "",
     branches.length ? `${branches.length === 1 ? "branch" : `${branches.length} branches`}: ${branches.join(", ")}` : ""].filter(Boolean).join(" · ");
@@ -1336,7 +1345,7 @@ function renderHistory() {
   $("history-list").replaceChildren(...entries.map(({ host, row }) => {
     const node = text("div", "", "history-row");
     const description = text("div", "", "history-description");
-    const location = [findProject(row.projectId) ? projectLabel(row.projectId) : "", threadLocation(host, row.cwd), threadStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
+    const location = [findProject(row.projectId) ? projectLabel(row.projectId) : "", threadLocation(host, row, row.cwd), threadStatus(host, row), row.archived ? "archived" : ""].filter(Boolean).join(" · ");
     description.append(text("div", sessionName(row)), threadMetadata(row, location));
     const open = button(row.live ? "Open" : "Resume", () => perform(() => openHistoryThread(host, row)),
       !hostOnline(host) || host.busy || Boolean(row.archived));
@@ -1406,8 +1415,10 @@ function newestThread(rows) {
   }
   return newest;
 }
-function defaultDirectory(rows, projectId) {
-  return (newestThread(rows.filter(row => (row.projectId ?? noProject) === projectId)) ?? newestThread(rows))?.cwd ?? "";
+function defaultDirectory(rows) {
+  // A directory that ubipi made for one thread is not offered to another.
+  const own = rows.filter(row => !row.place);
+  return (newestThread(own.filter(row => !row.projectId)) ?? newestThread(own))?.cwd ?? "";
 }
 // The host of the project's newest thread, else the hub.
 function defaultHost(projectId) {
@@ -1420,7 +1431,6 @@ function defaultHost(projectId) {
 }
 // `createOpening` tells one opening of the dialog from the next, so a late reply finds only its own.
 let createNote = "", createHub, createOpening = 0, submittedOpening;
-const placeOther = "other", placeHome = "home", placeRepo = "repo:";
 // The model and thinking level for the new thread; no model means the host's default. `hostKey` is the host
 // it was chosen on, `source` the thread it was copied from.
 let createChoice = {}, createModelNote = "", createOptions;
@@ -1498,55 +1508,36 @@ function showCreate({ host = null, directory = "", projectId = noProject, copy }
   createOpening++;
   directoryEdited = false;
   $("create-status").textContent = "";
-  $("cwd").value = directory || defaultDirectory(host.threads, id);
+  $("cwd").value = directory || defaultDirectory(host.threads);
   $("cwd").setCustomValidity("");
   const { model, thinkingLevel } = copy?.live ?? {};
   createChoice = model ? { model, thinking: thinkingLevel, hostKey: host.key, source: sessionName(copy) } : {};
   createModelNote = "";
   createOptions = undefined;
-  renderCreateProject(directory);
+  renderCreateProject();
   $("create-dialog").showModal();
   if (model) void loadCreateOptions();
   refreshDirectories();
 }
-function projectPlaces(project) {
-  const repos = project.repos || [];
-  if (!repos.length) return [[placeHome, "Project home directory (no repositories)"]];
-  return repos.map(remote => [placeRepo + remote, "Managed: " + remote]);
-}
-function renderCreateProject(directory) {
-  const host = createHost(), id = $("create-project").value, project = findProject(id);
-  const unsupported = Boolean(id && host && hostOnline(host) && !supports(host, "projects"));
+function renderCreateProject() {
+  const host = createHost(), id = $("create-project").value;
+  const unsupported = Boolean(id && host && hostOnline(host) && !supports(host, "project.workspace"));
   const problem = id && startableProject(id).problem;
   const status = !host || !hostOnline(host) ? `${host?.alias ?? "The host"} is not connected. Wait for it, or choose another host.`
-    : unsupported ? `${host.alias} does not support projects. Update it, or choose another host.`
+    : unsupported ? `${host.alias} does not support project workspaces. Update ubipi there, or choose another host.`
     : id ? hubChanged(createHub) || (problem ? `${problem}. Choose another one.` : "") : createNote;
   if ($("create-project-status").textContent !== status) $("create-project-status").textContent = status;
   $("create-title").textContent = id ? "New thread" : "New thread";
   $("create-submit").textContent = id ? "Start thread" : "Create thread";
   $("create-submit").disabled = submittedOpening === createOpening || Boolean(status && status !== createNote);
-  const places = host && project ? projectPlaces(project) : [], select = $("create-place");
-  // Keep a chosen place that the project no longer lists, instead of moving on to another one.
-  const chosen = directory === undefined && id ? select.selectedOptions[0] : undefined;
-  if (chosen && chosen.value !== placeOther && !places.some(([value]) => value === chosen.value)) places.push([chosen.value, chosen.text]);
-  if (places.length) places.push([placeOther, "Another directory…"]);
-  const selected = directory === undefined ? select.value
-    : directory ? placeOther : "";
-  if (select.length !== places.length || places.some(([value], index) => select.options[index].value !== value)) {
-    select.replaceChildren(...places.map(([value, label]) => new Option(label, value)));
-  }
-  if (places.length) select.value = places.some(([value]) => value === selected) ? selected : places[0][0];
-  const other = !places.length || select.value === placeOther;
-  $("create-place-field").hidden = !places.length;
-  // A closed select cuts off long URLs.
-  $("create-place-path").textContent = select.value.startsWith(placeRepo) ? select.value.slice(placeRepo.length) : "";
-  $("cwd-field").hidden = $("cwd").disabled = !other;
+  // A project thread gets a new directory of its own.
+  $("cwd-field").hidden = $("cwd").disabled = Boolean(id);
   renderCreateModel();
 }
 function refreshCreateDirectory() {
-  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.threads ?? [], $("create-project").value);
+  if (!directoryEdited) $("cwd").value = defaultDirectory(createHost()?.threads ?? []);
   $("cwd").setCustomValidity("");
-  renderCreateProject("");
+  renderCreateProject();
   refreshDirectories();
 }
 
@@ -1597,7 +1588,7 @@ function refreshDirectories() {
   const value = $("cwd").value.trim();
   if (!value) {
     // Host summaries are already ordered by most recent thread activity.
-    const paths = [...new Set(host.threads.map(row => row.cwd))].slice(0, 10);
+    const paths = [...new Set(host.threads.filter(row => !row.place).map(row => row.cwd))].slice(0, 10);
     renderDirectories(paths);
     directoryStatus(paths.length ? "Recent directories" : "Type an absolute path or ~/ to browse directories.");
     return;
@@ -1833,7 +1824,7 @@ $("thread-actions-create").addEventListener("click", () => {
   const row = host.threads.find(row => row.id === id);
   if (!row || !hostOnline(host)) return;
   $("thread-actions-dialog").close();
-  void perform(() => showCreate({ host, directory: row.live?.project || row.cwd, projectId: row.projectId, copy: row }));
+  void perform(() => showCreate({ host, directory: row.place ? "" : row.live?.project || row.cwd, projectId: row.projectId, copy: row }));
 });
 function threadOrganizationIssue(host, row) {
   return !hostOnline(host) ? "Host offline. Reconnect before changing this thread."
@@ -1900,14 +1891,12 @@ $("create-host").addEventListener("change", () => {
   if (createChoice.model) void loadCreateOptions();
 });
 $("create-project").addEventListener("change", () => { createHub = projectHubs()[0]?.hostId; refreshCreateDirectory(); });
-$("create-place").addEventListener("change", () => { renderCreateProject(); refreshDirectories(); });
 $("create-dialog").addEventListener("close", clearDirectories);
 $("create-form").addEventListener("submit", event => {
   event.preventDefault();
   const host = createHost();
   const projectId = $("create-project").value, cwd = $("cwd").value.trim();
-  const place = $("create-place-field").hidden ? placeOther : $("create-place").value;
-  if (place === placeOther && !cwd.startsWith("/") && cwd !== "~" && !cwd.startsWith("~/")) {
+  if (!projectId && !cwd.startsWith("/") && cwd !== "~" && !cwd.startsWith("~/")) {
     $("cwd").setCustomValidity("Use an absolute directory path or ~/ on the host.");
     $("cwd").reportValidity();
     return;
@@ -1919,7 +1908,7 @@ $("create-form").addEventListener("submit", event => {
   void (async () => {
     try {
       if (!host || !hostOnline(host)) throw new Error("Connect to this host while online first.");
-      if (projectId && !supports(host, "projects")) throw new Error(`${host.alias} does not support projects.`);
+      if (projectId && !supports(host, "project.workspace")) throw new Error(`${host.alias} does not support project workspaces. Update ubipi there.`);
       const connection = host.client, epoch = host.hello.serviceEpoch;
       // Another host may not have the model. Loading its list drops the model then, and says so.
       if (createChoice.model && createChoice.hostKey !== host.key) {
@@ -1930,8 +1919,7 @@ $("create-form").addEventListener("submit", event => {
       const { model, thinking } = createSettingsSupported(host) ? createChoice : {};
       const settings = model && { "model.set": { provider: model.provider, modelId: model.id }, ...(thinking && { "thinking.set": { level: thinking } }) };
       const directories = query => connection.request("host.directories", { serviceEpoch: epoch, ...query });
-      const path = place === placeHome ? (await directories({ projectId })).path
-        : place.startsWith(placeRepo) ? (await connection.request("project.checkout", { projectId, serviceEpoch: epoch, repo: place.slice(placeRepo.length) }, 130000)).path
+      const path = projectId ? (await connection.request("project.workspace", { projectId, serviceEpoch: epoch })).path
         : cwd.startsWith("~") ? (await directories({ path: cwd })).path : cwd;
       if (host.client !== connection || host.hello.serviceEpoch !== epoch) throw new Error("Host connection changed; create the thread again.");
       const id = await hostCommand(host, "host.create", { cwd: path, ...(projectId && { projectId }), ...(settings && { settings }) });
@@ -2081,7 +2069,7 @@ function createThreadView(host, row) {
   $("thread-meta").prepend(bookmark);
   updateProjectLabel($("thread-project"), row);
   $("thread-title").textContent = sessionName(row);
-  $("thread-directory").textContent = threadLocation(host, row.cwd);
+  $("thread-directory").textContent = threadLocation(host, row, row.cwd);
   const selectedId = row.id;
   const parentId = row.parentThreadId;
   const identity = host.hello.hostId;
@@ -2130,6 +2118,9 @@ function createThreadView(host, row) {
     fillProjectOptions($("thread-project-select"), row.projectId, row.projectId);
     $("organization-status").textContent = projectIssue;
     $("project-actions").hidden = !row.projectId;
+    // A project thread always starts in a new directory of its own.
+    $("new-thread").textContent = row.projectId ? "New thread in this project" : "New thread in this directory";
+    $("choose-directory").hidden = Boolean(row.projectId);
     $("open-coordinator").disabled = !findProject(row.projectId);
     $("manage-thread").hidden = Boolean(row.check || row.continuedBy || !supports(host, "project.manage"));
     $("manage-thread").disabled = Boolean(issue);
@@ -2181,9 +2172,8 @@ function createThreadView(host, row) {
   });
   if (coordinator) {
     bookmark.remove();
-    $("organization").hidden = $("handoff").hidden = $("rename").hidden = $("choose-directory").hidden = true;
+    $("organization").hidden = $("handoff").hidden = $("rename").hidden = true;
     $("history-fork").hidden = $("history-clone").hidden = true;
-    $("new-thread").textContent = "New thread in this project";
   }
   renderOrganization();
   const settingFields = new Map();
@@ -2456,7 +2446,7 @@ function createThreadView(host, row) {
     $("abort").hidden = Boolean(parentId) || !controlled || !active;
     $("abort").disabled = !controlled || busy || !active;
     $("choose-directory").disabled = !host.connected || navigator.onLine === false;
-    $("new-thread").disabled = !host.connected || navigator.onLine === false || !coordinator && !workingDirectory();
+    $("new-thread").disabled = !host.connected || navigator.onLine === false || !row.projectId && !workingDirectory();
     $("rename").disabled = !controlled || busy;
     const ready = owner?.phase === "ready";
     $("retry-turn").hidden = $("schedules").hidden = Boolean(parentId || row.check);
@@ -2928,7 +2918,7 @@ function createThreadView(host, row) {
     const currentRow = host.threads.find(item => item.id === selectedId) || row;
     $("thread-title").textContent = coordinator ? sessionName(row) : snapshot.piState?.sessionName || sessionName(currentRow);
     $("options-title").textContent = $("thread-title").textContent;
-    $("thread-directory").textContent = threadLocation(host, owner?.interactions.runtime?.cwd || currentRow.cwd);
+    $("thread-directory").textContent = threadLocation(host, currentRow, owner?.interactions.runtime?.cwd || currentRow.cwd);
     updateProjectLabel($("thread-project"), currentRow);
     if (host.connected && row.live && connected && owner?.error && $("notice").hidden) notice(owner.error);
     if (!owner?.error && owner?.settingsError !== settingsError) notice(settingsError = owner?.settingsError);
@@ -3587,7 +3577,7 @@ function createThreadView(host, row) {
       prompt.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
-  function workingDirectory() { return row.live?.project || owner?.workspace?.project; }
+  function workingDirectory() { return row.place ? "" : row.live?.project || owner?.workspace?.project; }
   // A coordinator's own directory is not where its threads work, so offer the project's.
   $("new-thread").addEventListener("click", () => attempt(() => showCreate(coordinator ? { projectId: row.projectId }
     : { host, directory: workingDirectory(), projectId: row.projectId, copy: row })));

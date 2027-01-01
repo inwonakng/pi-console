@@ -158,9 +158,15 @@ function previewForTool(event: ToolCallEvent, ctx: ExtensionContext): { text: st
   return { text: jsonPreview(input), filetype: "json" };
 }
 
+/** A repository that the user added to the project. Readonly threads only get its path. */
+function opensProjectRepository(input: Record<string, unknown>): boolean {
+  return input.action === "enter" && typeof input.repo === "string" && input.id === undefined && input.projectDir === undefined;
+}
+
 function workspaceManagesApproval(input: Record<string, unknown>, ctx: ExtensionContext): boolean {
   // Only external entry has its own permission. Keep normal ask-mode approval
   // for the home checkout even when it is addressed explicitly.
+  if (opensProjectRepository(input)) return true;
   if (input.action === "enter") {
     if (typeof input.id === "string") return loadWorkspace(input.id)?.externalProject === true;
     if (typeof input.projectDir !== "string") return false;
@@ -173,7 +179,7 @@ function workspaceManagesApproval(input: Record<string, unknown>, ctx: Extension
 function readonlyToolBlockReason(toolName: string, input: Record<string, unknown>): string | undefined {
   if (READONLY_TOOLS.has(toolName) || PATH_READ_TOOLS.has(toolName) || toolName === "bash") return undefined;
   if (toolName === "workspace") {
-    return typeof input.action === "string" && READONLY_WORKSPACE_ACTIONS.has(input.action)
+    return typeof input.action === "string" && (READONLY_WORKSPACE_ACTIONS.has(input.action) || opensProjectRepository(input))
       ? undefined : "workspace action is not read-only";
   }
   if (toolName === "spawn") {
@@ -576,7 +582,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
 
     const input = event.input as Record<string, unknown>;
     if (event.toolName === "workspace" && workspaceManagesApproval(input, ctx)) {
-      return mode === "readonly"
+      return mode === "readonly" && !opensProjectRepository(input)
         ? { block: true, reason: `Tool "workspace" is blocked in readonly mode (${String(input.action)} mutates the workspace).` }
         : undefined;
     }

@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { assertOwnSettings, gitAsync, gitDirectories, HOOKS_OFF, removeWorktreeAsync } from "../../pi/extensions/shared/git-sandbox.mjs";
@@ -22,6 +22,11 @@ async function directory(path: string): Promise<boolean> {
   if (!info.isDirectory() || info.uid !== process.getuid?.()) throw unavailable("Invalid managed repository directory");
   return true;
 }
+
+const exists = (path: string): Promise<boolean> => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
+  if (error.code !== "ENOENT") throw error;
+  return false;
+});
 
 async function ensure(path: string): Promise<void> {
   await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
@@ -45,6 +50,7 @@ async function taskReceipt(path: string): Promise<{ id: string; user: boolean } 
  * Serialize preparation per clone, independently of the host's thread admission queue. */
 export class ProjectRepositories {
   private readonly preparing = new Map<string, Promise<string>>();
+  private readonly remotes = new Map<string, string | undefined>();
   constructor(private readonly root: string) {}
 
   async storage(projectId: string): Promise<number> {
@@ -67,14 +73,49 @@ export class ProjectRepositories {
     if (task?.user && gitDirectories(tree).common === join(dirname(tree), "clone", ".git")) return task.id;
   }
 
-  checkout(projectId: string, remote: string, task?: string, check = false, name?: string): Promise<string> {
+  private path(projectId: string, remote: string): string {
+    return join(this.root, projectId, createHash("sha256").update(remote).digest("hex"));
+  }
+
+  /** The repository of a path inside a managed clone or checkout. Read once per clone: its origin never changes. */
+  remoteOf(path: string): string | undefined {
+    const [project, hash] = relative(this.root, path).split("/");
+    if (!project || !hash || !/^[0-9a-f]{64}$/.test(hash)) return;
+    const directory = join(this.root, project, hash);
+    if (!this.remotes.has(directory)) {
+      let remote: string | undefined;
+      try { remote = execFileSync("git", ["config", "--file", join(directory, "clone", ".git", "config"), "--get", "remote.origin.url"], { encoding: "utf8", stdio: "pipe", timeout: 5000 }).trimEnd(); }
+      catch { /* Only used for display. */ }
+      this.remotes.set(directory, remote);
+    }
+    return this.remotes.get(directory);
+  }
+
+  /** A finished checkout that was made for this thread. */
+  private async existing(path: string, id: string): Promise<string | undefined> {
+    const tree = join(path, await this.branchOf(path, id) ?? id);
+    if (!await directory(tree) || !await exists(join(tree, ".git"))) return;
+    const { common, own } = gitDirectories(tree);
+    if (common === join(path, "clone", ".git") && await exists(join(own, "index"))) return tree;
+  }
+
+  /** The directory and branch of this thread, whatever the thread was named when they were made. */
+  private async branchOf(path: string, id: string): Promise<string | undefined> {
+    const suffix = `-${id.slice(-8)}.json`;
+    for (const entry of await readdir(path)) {
+      if (entry.endsWith(suffix) && (await taskReceipt(join(path, entry)))?.id === id) return entry.slice(0, -".json".length);
+    }
+  }
+
+  /** `previous`: earlier sessions of the thread, newest first. Their checkout is used if the thread has none of its own. */
+  checkout(projectId: string, remote: string, task?: string, check = false, name?: string, previous: string[] = []): Promise<string> {
     const project = join(this.root, projectId);
-    const path = join(project, createHash("sha256").update(remote).digest("hex"));
+    const path = this.path(projectId, remote);
     const prepare = async () => {
       await ensure(this.root);
       await ensure(project);
       await ensure(path);
-      return this.prepare(await realpath(path), remote, task ?? randomUUID(), check, name ?? "", task === undefined);
+      return this.prepare(await realpath(path), remote, task ?? randomUUID(), check, name ?? "", task === undefined, previous);
     };
     const current = this.preparing.get(path);
     const next = (current ? current.then(prepare, prepare) : prepare()).catch((error: unknown) => {
@@ -86,7 +127,7 @@ export class ProjectRepositories {
     return next.finally(() => { if (this.preparing.get(path) === next) this.preparing.delete(path); });
   }
 
-  private async prepare(path: string, remote: string, id: string, check: boolean, name: string, user: boolean): Promise<string> {
+  private async prepare(path: string, remote: string, id: string, check: boolean, name: string, user: boolean, previous: string[]): Promise<string> {
     const root = join(path, "clone");
     const fresh = !await directory(root);
     if (fresh) {
@@ -104,12 +145,16 @@ export class ProjectRepositories {
     if (origin.status || origin.stdout.toString() !== remote + "\n") throw unavailable("The managed clone's origin has changed");
     // Checks already create their own worktree at the published commit.
     if (check) return root;
-    const branch = threadBranchName(name, id), tree = join(path, branch), receipt = `${tree}.json`;
+    const made = await this.branchOf(path, id), branch = made ?? threadBranchName(name, id), tree = join(path, branch), receipt = `${tree}.json`;
     // Keep using an existing checkout when a start from an older service is retried.
     const legacy = join(path, id);
     if (await directory(legacy)) {
       if (gitDirectories(legacy).common !== join(root, ".git")) throw unavailable("Invalid managed task checkout");
       return legacy;
+    }
+    if (!made) for (const earlier of previous) {
+      const found = await this.existing(path, earlier);
+      if (found) return found;
     }
     const saved = await taskReceipt(receipt);
     // Left by an interrupted attempt. Anything that is not empty stays.
@@ -118,6 +163,12 @@ export class ProjectRepositories {
     if (await directory(tree)) {
       // Retrying a stored start after a restart must never reset an existing worktree.
       if (!saved || gitDirectories(tree).common !== join(root, ".git")) throw unavailable("Invalid managed task checkout");
+      // Without an index, a crash interrupted writing the files. Calls for this clone are serialized, so a lock is left from then.
+      const { own } = gitDirectories(tree);
+      if (!await exists(join(own, "index"))) {
+        await rm(join(own, "index.lock"), { force: true });
+        await this.writeFiles(tree);
+      }
       return tree;
     }
     if (!fresh) {
@@ -133,21 +184,24 @@ export class ProjectRepositories {
     if (!saved) await replacePrivateJson(receipt, { id, user }, 256);
     await mkdir(tree, { mode: 0o700 });
     // Only an earlier attempt for this ID can have made the branch already.
-    const exists = saved && !(await gitAsync(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { root })).status;
-    const added = await gitAsync(["worktree", "add", "--no-checkout", ...exists ? [tree, branch] : ["--no-track", "-b", branch, tree, commit.stdout.toString().trim()]],
+    const branchExists = saved && !(await gitAsync(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { root })).status;
+    const added = await gitAsync(["worktree", "add", "--no-checkout", ...branchExists ? [tree, branch] : ["--no-track", "-b", branch, tree, commit.stdout.toString().trim()]],
       { root, may: ["refs", "worktrees"], writes: [tree] }, options);
     if (added.status) {
       await rmdir(tree).catch(() => { /* Never remove a worktree that may already be registered. */ });
       throw unavailable("Could not create the managed task branch");
     }
-    try {
-      const reset = await gitAsync([...HOOKS_OFF, "read-tree", "--reset", "-u", "--no-recurse-submodules", "HEAD"],
-        { root: tree, may: ["files", "index", "store"] }, options);
-      if (reset.status) throw unavailable("Could not check out the task files. Check Git filters on this host.");
-    } catch (error) {
+    try { await this.writeFiles(tree); }
+    catch (error) {
       await removeWorktreeAsync(root, tree, options);
       throw error;
     }
     return tree;
+  }
+
+  private async writeFiles(tree: string): Promise<void> {
+    const reset = await gitAsync([...HOOKS_OFF, "read-tree", "--reset", "-u", "--no-recurse-submodules", "HEAD"],
+      { root: tree, may: ["files", "index", "store"] }, options);
+    if (reset.status) throw unavailable("Could not check out the task files. Check Git filters on this host.");
   }
 }

@@ -7,7 +7,7 @@ local labels = {
 	threads = "loading threads", ["snapshot.history"] = "loading history", ["host.history"] = "loading preview",
 	["host.directories"] = "listing directories", ["host.saved"] = "checking threads", ["host.command"] = "updating threads",
 	["host.organize"] = "organizing threads",
-	["project.checkout"] = "preparing checkout", ["project.storage"] = "measuring storage",
+	["project.workspace"] = "preparing workspace", ["project.storage"] = "measuring storage",
 	["project.coordinator"] = "opening project", ["project.read"] = "loading project", ["project.edit"] = "saving project",
 	["host.status"] = "checking status", ["thread.manage"] = "updating thread", ["thread.manage.status"] = "checking status",
 	["service.restart"] = "restarting server", ["service.restart.status"] = "checking restart",

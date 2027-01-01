@@ -3,10 +3,13 @@ const LEGACY = /^refs\/heads\/ubipi\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[a-z0-9]+-)+[a
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+export function nameSlug(name) {
+  return name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
+}
+
 export function threadBranchName(name, id) {
   if (!UUID.test(id)) throw new Error("A thread branch needs a lowercase UUID.");
-  const slug = name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
-  return `${slug || "thread"}-${id.slice(-8)}`;
+  return `${nameSlug(name) || "thread"}-${id.slice(-8)}`;
 }
 
 export function isNamedThreadBranch(ref) {

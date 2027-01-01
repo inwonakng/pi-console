@@ -38,7 +38,7 @@ local function workspace_label(entry)
 	local name = vim.fn.fnamemodify(workspace_path(entry), ":t")
 	local hash = name:match("^task%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
 		or name:match("^child%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
-	return hash or "local"
+	return hash or entry.place and "" or "local"
 end
 
 -- Access, integration and review modes; notifications sit under the bookmark instead.
@@ -86,7 +86,7 @@ local function metadata(entry)
 	local host = text(entry.location) ~= "" and text(entry.location) or text(entry.host_name)
 	return {
 		status = text(entry.status),
-		directory = vim.fn.fnamemodify(entry.cwd, ":t"),
+		directory = text(hosts.directory_name(entry)),
 		workspace = workspace_label(entry),
 		host = host .. (entry.connected == false and " (unreachable)" or ""),
 		controller = controller_label(entry),
@@ -96,7 +96,7 @@ local function metadata(entry)
 end
 
 local function metadata_line(values)
-	local parts = { values.status, values.directory .. "@" .. values.workspace }
+	local parts = { values.status, values.directory .. (values.workspace ~= "" and "@" .. values.workspace or "") }
 	if values.model then table.insert(parts, values.model) end
 	vim.list_extend(parts, { "host: " .. values.host, "controller: " .. values.controller, values.branches })
 	return table.concat(parts, " · ")
@@ -242,7 +242,10 @@ function M.open(config)
 				table.insert(stripes, { row = row - 1, color = node.color })
 			elseif node.kind == "subagent" then
 				local subagent_rows = thread_list.subagent_rows(node, { access = access_indicator, details = {
-					function(run) return vim.fn.fnamemodify(node.entry.cwd, ":t") .. "@" .. workspace_label({ cwd = run.cwd }) end,
+					function(run)
+						local workspace = workspace_label({ cwd = run.cwd, place = node.entry.place })
+						return text(hosts.directory_name(node.entry)) .. (workspace ~= "" and "@" .. workspace or "")
+					end,
 					function(run) return thread_list.model_name(run.selectedModel) end,
 				} })
 				for offset, subagent_row in ipairs(subagent_rows) do
@@ -269,7 +272,7 @@ function M.open(config)
 				table.insert(stripes, { row = row - 1, color = node.color })
 				table.insert(stripes, { row = row, color = node.color })
 				highlight(row + 1, #metadata_prefix, #metadata_prefix + #values.status, icons.highlight(entry.status))
-				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.directory + #"@"
+				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.directory + (values.workspace ~= "" and #"@" or 0)
 				local workspace_end = workspace_start + #values.workspace
 				highlight(row + 1, #metadata_prefix + #values.status, workspace_start, "UbipiOverviewMetadata")
 				highlight(row + 1, workspace_start, workspace_end, values.workspace == "local" and "UbipiWorkspaceLocal" or "UbipiWorkspaceActive")

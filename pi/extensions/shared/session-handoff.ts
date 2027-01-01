@@ -8,7 +8,7 @@ import { seedSessionSetting } from "./session-settings";
 import { assertBashTransitionAllowed } from "./bash-jobs";
 import { modelReady } from "./model-readiness";
 import { handoffContribution, subagentHistoryBlockReason, type HandoffContribution } from "./subagent-state";
-import { isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, transferWorkspaceOwnership, workspaceForContext, type WorkspaceRecord } from "./workspace";
+import { isManagedCheckout, isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, taskWorkspacesForSession, transferWorkspaceOwnership, workspaceForContext, type WorkspaceRecord } from "./workspace";
 import { appendWorkspaceLocation, moveToLocation } from "./workspace-navigation";
 
 const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this thread. The next agent inherits this thread's board and will see this briefing and the user's next message, not this conversation or tool results. Keep the briefing short; focus on the immediate continuation, without repeating the board. Do not continue the work, respond to the user, ask questions, or call tools.
@@ -125,7 +125,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   }
 
   // Seed a detached session without submitting a prompt or copying source authority.
-  const home = workspace?.destinationCwd ?? cwd;
+  const home = source.getHeader()?.cwd ?? cwd;
   const detached = SessionManager.inMemory(home, { parentSession: sourceFile });
   const title = source.getSessionName();
   if (title) detached.appendSessionInfo(title);
@@ -141,6 +141,11 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
     briefing += "\n\nUnresolved subagent work: " + label + ". Retained workspace: " + workspaceId
       + ". Inspect with spawn_control report/diff (id: " + runId + ", assignmentId: " + assignmentId
       + "). No changes were accepted or discarded.";
+  }
+  const left = taskWorkspacesForSession(sourceFile).filter(task => task.id !== workspace?.id && !isWorkspaceFinalized(task));
+  if (left.length) {
+    briefing += "\n\nThe previous thread keeps these other unfinished task workspaces, which cannot be entered here. Read their changes by path, and tell the user before redoing that work:\n"
+      + left.map(task => `- ${task.worktreePath} (into ${task.destinationRoot})`).join("\n");
   }
   detached.appendCustomMessageEntry("ubipi-handoff", briefing, true, { sourceSessionId, instructions });
   const sessionFile = join(source.getSessionDir(), `${detached.getSessionId()}.jsonl`);
@@ -168,7 +173,7 @@ function currentChild(taskId: string, writer: HandoffContribution | undefined, s
 }
 
 function workspaceHandoffBlock(record: WorkspaceRecord, source: string): string | undefined {
-  if (record.externalProject) return "Return to the home project before handing off an external workspace.";
+  if (record.externalProject && !isManagedCheckout(record.destinationRoot)) return "Return to the home project before handing off an external workspace.";
   if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) return "Only the thread that owns a task workspace can hand it off.";
   if (!record.retained || isWorkspaceFinalized(record) || !["active", "retained"].includes(record.lifecycle)) return "Finish the workspace transition before handing off.";
 }
@@ -184,7 +189,7 @@ export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, { wor
     if (!currentChild(record.id, contribution?.writer, source)) throw new Error("Subagent workspace changed during handoff.");
   };
   validate(workspace);
-  const moved = await moveToLocation(ctx, workspace.destinationCwd, ctx.sessionManager.getLeafId(), {
+  const moved = await moveToLocation(ctx, ctx.sessionManager.getHeader()?.cwd ?? workspace.destinationCwd, ctx.sessionManager.getLeafId(), {
     markLocation: true,
     onArrival: async next => {
       await transferWorkspaceOwnership(workspace.id, successor, validate, contribution && {

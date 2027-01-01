@@ -53,21 +53,20 @@ export type PiProcessOptions = {
 function threadToolArguments({ tools, check }: ProjectThreadToolSelection): string[] {
   const args: string[] = [];
   const excluded = new Set<string>();
-  if (tools?.length) {
-    if (!/^[+-]/.test(tools[0]!)) {
-      const selected = !check && tools.includes("workspace") ? [...tools, "check_on_host"] : tools;
-      args.push("--tools", selected.join(","));
-      if (!tools.some((tool) => /^mcp__|_mcp_resource/.test(tool))) args.push("--no-mcp");
-    } else {
-      // The last entry for each name counts. Exclude removed extension tools as well as Pi's own tools.
-      const changes = new Map(tools.map((tool) => [tool.slice(1), tool[0]]));
-      const added: string[] = [];
-      for (const [name, sign] of changes) {
-        if (sign === "+") added.push(`+${name}`);
-        else excluded.add(name);
-      }
-      if (added.length) args.push("--tools", added.join(","));
+  if (tools?.length && !/^[+-]/.test(tools[0]!)) {
+    const selected = !check && tools.includes("workspace") ? [...tools, "check_on_host"] : tools;
+    args.push("--tools", selected.join(","));
+    if (!tools.some((tool) => /^mcp__|_mcp_resource/.test(tool))) args.push("--no-mcp");
+  } else {
+    // A project thread opens repositories with the workspace tool, so it has that tool unless the project removes it.
+    // The last entry for each name counts. Exclude removed extension tools as well as Pi's own tools.
+    const changes = new Map([...check ? [] : ["+workspace"], ...tools ?? []].map((tool) => [tool.slice(1), tool[0]]));
+    const added: string[] = [];
+    for (const [name, sign] of changes) {
+      if (sign === "+") added.push(`+${name}`);
+      else excluded.add(name);
     }
+    if (added.length) args.push("--tools", added.join(","));
   }
   // Keep the original selection, even when all selected tools are excluded or a wildcard matches them.
   if (check) {

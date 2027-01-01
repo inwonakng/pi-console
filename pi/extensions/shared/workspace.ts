@@ -2064,7 +2064,7 @@ function assertRevertTarget(root: string, workspaceId: string, exceptId?: string
 /** Prepare a reversal against the current checkout, never reset its branch or
  * replay a historical whole-file snapshot over later work. */
 export async function createRevertWorkspace(input: {
-  workspaceId: string; destinationCwd: string; sourceSessionFile: string; reason: string;
+  workspaceId: string; destinationCwd: string; externalProject?: boolean; sourceSessionFile: string; reason: string;
 }, signal?: AbortSignal): Promise<WorkspaceRecord> {
   const root = findGitRoot(input.destinationCwd);
   if (!root || workspaceForContext(input.destinationCwd)) throw new Error("Prepare a revert from the origin checkout, outside any active workspace.");
@@ -2073,7 +2073,7 @@ export async function createRevertWorkspace(input: {
     checkCancellation(signal);
     const target = assertRevertTarget(root, input.workspaceId);
     const commit = target.integrationCommit!;
-    const record = createWorkspace({ kind: "task", destinationCwd: input.destinationCwd,
+    const record = createWorkspace({ kind: "task", destinationCwd: input.destinationCwd, externalProject: input.externalProject,
       sourceSessionFile: input.sourceSessionFile, label: `revert-${commit.oid.slice(0, 8)}` });
     record.reverts = { workspaceId: target.id, commit: commit.oid, reason: input.reason.trim(), prepared: false };
     saveWorkspace(record);
@@ -2341,7 +2341,7 @@ function branchAt(cwd: string): string | undefined {
 }
 
 /** Check threads start from the shared clone itself, which has no branch of their own. */
-const isManagedCheckout = (root: string): boolean => basename(root) !== "clone" && pathInside(canonicalPath(REPOSITORIES_DIR), canonicalPath(root));
+export const isManagedCheckout = (root: string): boolean => basename(root) !== "clone" && pathInside(canonicalPath(REPOSITORIES_DIR), canonicalPath(root));
 function managedBranch(root: string): string | undefined {
   return isManagedCheckout(root) ? branchAt(root) : undefined;
 }

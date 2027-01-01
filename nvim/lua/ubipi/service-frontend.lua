@@ -730,13 +730,22 @@ ctx.ui.refused_by_coordinator = function(action)
 end
 -- The thread's project as the hub shows it, for the statusline and a coordinator's transcript header.
 local function thread_project_display()
-	if not thread_id then return nil end
 	local hosts = require("ubipi.service-hosts")
+	if not thread_id then
+		local id, place = state.new_thread_project, hosts.unstarted_place(selected_cwd)
+		if not id or not place then return nil end
+		local project = hosts.project(id) or {}
+		return { id = id, name = project.name, color = project.color, directory = hosts.place_name(id, place) }
+	end
 	local host = hosts.find(M.config.expected_host)
 	local row = thread_row(host and host.rows, true)
 	if not row then return nil end
 	local project = hosts.project(row.projectId)
 	local display = project and { id = project.id, name = project.name, color = project.color, role = row.role } or { role = row.role }
+	if row.place then
+		display.directory = hosts.place_name(row.projectId, row.place)
+		display.repository = row.place.repo and hosts.repository_name(project, row.place.repo)
+	end
 	if row.role == "coordinator" then
 		display.repos, display.threads = project and project.repos, hosts.project_threads(row.projectId)
 	end
@@ -767,8 +776,9 @@ function M.host_rows_changed(identity, desktop_changed)
 	local pinned, notifications, project = thread_pinned(), notification_status(), thread_project_display()
 	if pinned == state.pinned and notifications == state.notification_status and vim.deep_equal(project, state.project)
 		and not (coordinator and current_owner_label() ~= state.host_name) then return end
+	local moved = (project and project.directory) ~= (state.project and state.project.directory)
 	state.pinned, state.notification_status, state.project = pinned, notifications, project
-	if project and project.role == "coordinator" then render(true)
+	if moved or project and project.role == "coordinator" then render(true)
 	elseif state.frontend_visible then statusline.update(ctx) end
 end
 local function update_status_state()
@@ -2454,6 +2464,20 @@ ctx.ui.startable_project = function(id)
 	if problem then notify(problem .. "; the thread starts without a project.", vim.log.levels.WARN) end
 	return project
 end
+-- Calls `open` with the directory for a new thread: in a project a new one, else the current thread's.
+ctx.ui.new_thread_directory = function(cwd, project_id, open)
+	local hosts, captured = require("ubipi.service-hosts"), stamp()
+	local startable, problem = hosts.startable_project(project_id)
+	if not startable and (state.project and state.project.directory or hosts.unstarted_place(cwd)) then
+		return notify((problem and problem .. ". " or "") .. "This directory belongs to the current thread. Choose another one with :UbipiCd.", vim.log.levels.WARN)
+	end
+	local project = ctx.ui.startable_project(project_id)
+	if not project then return open(cwd, nil) end
+	hosts.project_workspace(hosts.find(M.config.expected_host), project, function(path)
+		if same_selection(captured) then open(path, project)
+		else notify("Something else was opened meanwhile; no thread was started.") end
+	end)
+end
 -- A coordinator's own directory is not where its threads work, so ask like the lists do.
 ctx.ui.new_coordinator_thread = function()
 	if not (thread_id and state.project and state.project.role == "coordinator" and state.project.id) then return false end
@@ -2465,16 +2489,18 @@ function M.new_thread()
 	if ctx.ui.new_coordinator_thread() then return end
 	with_new_thread_cwd(function(cwd, project_id)
 		local captured = stamp()
-		local function open() M.select_owner(M.config, nil, false, cwd, project_id) end
+		local function open(directory, project) M.select_owner(M.config, nil, false, directory, project) end
 		-- Unused, eagerly allocated windows do not have a thread to leave.
-		if not thread_id or ctx.ui.window_id and not ctx.ui.window_submission then open(); return end
+		if not thread_id or ctx.ui.window_id and not ctx.ui.window_submission then open(cwd, project_id); return end
 		local choices = { "Detach and start new", "Cancel" }
 		if can_kill_thread() then table.insert(choices, 1, "Stop and start new") end
 		vim.ui.select(choices, { prompt = "Start a new thread (Stop ends the current thread):" }, function(choice)
 			if not same_selection(captured) then return end
-			if choice == "Stop and start new" then
-				if backup() then kill_thread(true, open) end
-			elseif choice == "Detach and start new" then open() end
+			if choice ~= "Stop and start new" and choice ~= "Detach and start new" then return end
+			ctx.ui.new_thread_directory(cwd, project_id, function(directory, project)
+				if choice == "Detach and start new" then open(directory, project)
+				elseif backup() then kill_thread(true, function() open(directory, project) end) end
+			end)
 		end)
 	end)
 end
@@ -2610,9 +2636,11 @@ end
 function M.new_thread_window()
 	if ctx.ui.new_coordinator_thread() then return end
 	with_new_thread_cwd(function(cwd, project_id)
-		local opened, err = mux.launch_service(M.config.launcher, M.config, nil, cwd, ctx.ui.startable_project(project_id), {
-			model = state.model_id and { provider = state.provider, id = state.model_id }, thinking_level = state.thinking_level })
-		if not opened then notify(err) end
+		ctx.ui.new_thread_directory(cwd, project_id, function(directory, project)
+			local opened, err = mux.launch_service(M.config.launcher, M.config, nil, directory, project, {
+				model = state.model_id and { provider = state.provider, id = state.model_id }, thinking_level = state.thinking_level })
+			if not opened then notify(err) end
+		end)
 	end)
 end
 local function owner_read(kind, callback, captured)

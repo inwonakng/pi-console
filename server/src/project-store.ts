@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
+import { nameSlug } from "../../pi/extensions/shared/thread-branch-name.mjs";
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
 import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
 import { object } from "./pi-records.js";
@@ -121,13 +122,17 @@ export class ProjectStore {
 
   readonly repositories: ProjectRepositories;
   private readonly root: string;
+  private readonly workspaces: string;
   private isHub = false;
   private readonly inactiveIds = new Set<string>();
   get hub(): boolean { return this.isHub; }
 
   constructor(serviceRoot: string) {
     this.root = join(serviceRoot, "projects");
-    this.repositories = new ProjectRepositories(join(serviceRoot, "repositories"));
+    // Threads record canonical directories, which place() compares with these.
+    const storage = realpathSync(serviceRoot);
+    this.workspaces = join(storage, "project-workspaces");
+    this.repositories = new ProjectRepositories(join(storage, "repositories"));
   }
 
   disableHub(): void { this.isHub = false; this.scannedAt = -Infinity; this.cache.clear(); }
@@ -328,7 +333,7 @@ export class ProjectStore {
     });
   }
 
-  /** Replace this host's copy unless it is current. Files outside it, such as home/, stay as they are. */
+  /** Replace this host's copy unless it is current. Files outside it stay as they are. */
   mirror({ projectId: id, contentRevision, content }: ProjectMirror, admission: () => void): Promise<{ current: boolean }> {
     return this.writeMirror({ projectId: id, contentRevision, content }, admission, false);
   }
@@ -426,22 +431,38 @@ export class ProjectStore {
     if (remote !== null && !repos.includes(remote)) throw unavailable("The repository is not part of this project");
   }
 
-  async directory(id: string, remote: string | null, task?: string, check = false, name?: string): Promise<string> {
+  async directory(id: string, remote: string | null, task?: string, check = false, name?: string, previous?: string[]): Promise<string> {
     await this.requireRepo(id, remote);
-    return remote === null ? this.home(id) : this.repositories.checkout(id, remote, task, check, name);
+    return remote === null ? this.workspace(id, task) : this.repositories.checkout(id, remote, task, check, name, previous);
   }
 
   memoryDirectory(id: string): string { return join(this.root, id, "memory"); }
 
-  /** Working directory for threads without a checkout. */
-  home(id: string): Promise<string> { return this.workingDirectory(id, "home"); }
+  /** A new private directory for one thread. With `task`, the ID of a start that can be retried, it is found again. */
+  async workspace(id: string, task?: string): Promise<string> {
+    const { name } = await this.requireActive(id);
+    // Names are for people. A renamed project gets another directory for its later threads, and nothing moves.
+    const project = join(this.workspaces, `${nameSlug(name) || "project"}-${id.slice(0, 8)}`);
+    const path = join(project, `thread-${(task ?? randomUUID()).slice(-8)}`);
+    await ensureDirectory(this.workspaces, "project-workspaces/");
+    await ensureDirectory(project, "The project's workspaces");
+    if (task) await ensureDirectory(path, "The thread's workspace");
+    else await mkdir(path, { mode: 0o700 });
+    return path;
+  }
+
+  /** Where a thread works, if ubipi made the directory for a project thread. Without `repo` it is a project workspace.
+   * It stays that thread's own when the thread leaves the project. */
+  place(path: string): { repo?: string } | undefined {
+    if (path.startsWith(this.workspaces + "/")) return {};
+    const repo = this.repositories.remoteOf(path);
+    return repo === undefined ? undefined : { repo };
+  }
 
   /** The coordinator's working directory. Pi takes instructions and settings from there, so threads never share or write it. */
-  coordinatorDirectory(id: string): Promise<string> { return this.workingDirectory(id, "coordinator"); }
-
-  private async workingDirectory(id: string, name: string): Promise<string> {
-    const path = join(this.root, id, name);
-    await ensureDirectory(path, `${name}/`);
+  async coordinatorDirectory(id: string): Promise<string> {
+    const path = join(this.root, id, "coordinator");
+    await ensureDirectory(path, "coordinator/");
     return path;
   }
 
@@ -464,7 +485,7 @@ export class ProjectStore {
     try {
       await mkdir(temporary, { mode: 0o700 });
       // coordinator/ exists from the start, so that path checks also match its other spellings on a case-insensitive disk.
-      for (const name of ["memory", "home", "coordinator"]) await mkdir(join(temporary, name), { mode: 0o700 });
+      for (const name of ["memory", "coordinator"]) await mkdir(join(temporary, name), { mode: 0o700 });
       await replacePrivateFile(join(temporary, "project.yaml"), source);
       await replacePrivateFile(join(temporary, "INSTRUCTIONS.md"), instructions);
       await replacePrivateFile(join(temporary, "memory", "MEMORY.md"), "");

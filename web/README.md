@@ -160,7 +160,7 @@ Actions have on-screen controls. The custom keys apply to a focused Overview
 thread row: Up/Down reorder it within its project, Left reveals Stop on a running
 thread, and Right or Escape hides it. Use Send to submit a prompt, and Thread
 settings > Thread actions to rename, stop, or create a new thread in the same
-directory. Standard browser keyboard navigation remains
+project, or outside a project in the same directory. Standard browser keyboard navigation remains
 available. Settings opens a modal with host connection status and reconnection
 controls; registrations for the same host share a single display entry.
 

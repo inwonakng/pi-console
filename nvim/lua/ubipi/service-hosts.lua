@@ -472,6 +472,40 @@ function M.project(id)
 	end
 end
 
+local function clean(value) return (tostring(value):gsub("%c", " ")) end
+local function repository_name(repo, parts)
+	local path = clean(repo):gsub("/+$", ""):gsub("%.git$", ""):gsub(":", "/")
+	local names = vim.split(path, "/", { trimempty = true })
+	return table.concat(names, "/", math.max(1, #names - parts + 1))
+end
+-- The repository's own name, with its owner if the project has another one of that name.
+function M.repository_name(project, repo)
+	local name = repository_name(repo, 1)
+	for _, other in ipairs(project and project.repos or {}) do
+		if other ~= repo and repository_name(other, 1) == name then return repository_name(repo, 2) end
+	end
+	return name
+end
+-- Names for a directory that ubipi chose for a project thread, whose path says nothing. Nil for other directories.
+function M.place_name(project_id, place)
+	if not place then return nil end
+	local project = M.project(project_id)
+	if not project_id then return place.repo and M.repository_name(nil, place.repo) or "project workspace" end
+	local name = project and project.name and clean(project.name) or "project"
+	return place.repo and name .. "/" .. M.repository_name(project, place.repo) or name
+end
+-- The same before the host has reported the thread.
+function M.unstarted_place(cwd)
+	return type(cwd) == "string" and cwd:find("/project-workspaces/", 1, true) and vim.empty_dict() or nil
+end
+function M.directory_name(entry)
+	return M.place_name(entry.project_id, entry.place) or vim.fn.fnamemodify(type(entry.cwd) == "string" and entry.cwd or "", ":t")
+end
+local function row_directory(row)
+	local directory = M.place_name(row.projectId, row.place) or row.cwd
+	return directory and " | " .. directory or ""
+end
+
 -- The project if new threads can start in it, else nil and the reason. Without current
 -- rows from the hub it is kept; the hub itself then refuses it.
 function M.startable_project(id)
@@ -594,7 +628,7 @@ local function list_entries(attachments)
 				table.insert(entries, { id = id, host_id = identity, thread_id = row.id, host_name = host.alias,
 					connected = host.connected == true, status = host.connected and (row.live and (live.status or "Idle") or "Stopped") or "Unknown",
 					project_id = row.projectId, managed = row.managed, check = row.check, branches = row.branches, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
-					title = thread_title(row), cwd = row.cwd,
+					title = thread_title(row), cwd = row.cwd, place = row.place,
 					location = host.alias, controller = live.controller,
 					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
 					subagent_runs = members,
@@ -614,6 +648,7 @@ local function list_entries(attachments)
 			local entry = vim.deepcopy(pane)
 			entry.id = "pane:" .. pane.id
 			entry.frontend_pane, entry.project_id = pane.id, pane.intended_project
+			entry.place = pane.intended_project and M.unstarted_place(pane.cwd) or nil
 			entry.host_name = host and host.alias or "Unconnected frontend"
 			entry.location = host and host.alias or pane.location
 			entry.is_new_thread = true
@@ -814,7 +849,7 @@ local function saved_actions(host, rows, operation, archived, done)
 		if #allowed == 0 then finish(); return end
 		local lines = { verb .. " " .. #allowed .. " threads (" .. #allowed .. " files) on " .. host_label(host) .. "?" }
 		for _, item in ipairs(allowed) do
-			table.insert(lines, thread_title(item.row) .. (item.row.cwd and (" | " .. item.row.cwd) or ""))
+			table.insert(lines, thread_title(item.row) .. row_directory(item.row))
 			local preview = item.preview
 			if operation == "host.delete" then
 				table.insert(lines, preview.mode == "trash" and "Move to trash on this host" or "PERMANENT deletion")
@@ -971,7 +1006,7 @@ function M.history_picker(identity, opts)
 					if #chosen == 1 then open(); return end
 					local lines = { "Resume/open " .. #chosen .. " threads on " .. label .. "?" }
 					for _, row in ipairs(chosen) do
-						table.insert(lines, host_label(owners[row].host) .. " | " .. thread_title(row) .. (row.cwd and (" | " .. row.cwd) or ""))
+						table.insert(lines, host_label(owners[row].host) .. " | " .. thread_title(row) .. row_directory(row))
 					end
 					ui.confirm(table.concat(lines, "\n"), "Resume", open)
 					return
@@ -1094,23 +1129,14 @@ local function sorted_hosts()
 	end)
 	return choices
 end
--- Project threads get a new task checkout. Browsing a directory remains explicit.
-local function pick_directory(host, project, connection, browse, done)
-	local choices = {}
-	for _, repo in ipairs(project.repos or {}) do
-		table.insert(choices, { label = "Managed: " .. repo, remote = repo })
+-- A project thread starts in a new directory of its own, never in the one of another thread.
+function M.project_workspace(host, project_id, done)
+	if not host or not host.connected then return tell("Host disconnected; no thread was started") end
+	if not M.supports(host, "project.workspace") then
+		return tell(host_label(host) .. " does not support project workspaces; update ubipi there, or start the thread on another host")
 	end
-	if #(project.repos or {}) == 0 then table.insert(choices, { label = "Project home directory (no repositories)", home = true }) end
-	if #choices == 0 then return browse() end
-	table.insert(choices, { label = "Another directory…", browse = true })
-	vim.ui.select(choices, { prompt = "Directory for " .. project.name .. " on " .. host.alias,
-		format_item = function(choice) return choice.label end }, function(choice)
-		if not choice then return end
-		if choice.browse then return browse() end
-		local method = choice.remote and "project.checkout" or "host.directories"
-		connection.request(method, { projectId = project.id, repo = choice.remote, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
-			if ok then done(page.path) else tell(page.message) end
-		end)
+	host.connection.request("project.workspace", { projectId = project_id, serviceEpoch = host.hello.serviceEpoch }, function(ok, result)
+		if ok then done(result.path) else tell(result.message) end
 	end)
 end
 function M.new_thread(project_id)
@@ -1120,9 +1146,6 @@ function M.new_thread(project_id)
 	local wanted = M.still_here()
 	M.select_host(function(host)
 		if not wanted() then return end
-		if project and not M.supports(host, "projects") then
-			return tell(host_label(host) .. " does not support projects; update it, or start the thread on another host")
-		end
 		local connection = host.connection
 		local epoch = host.hello.serviceEpoch
 		local function current() return host.connected and host.connection == connection and host.hello.serviceEpoch == epoch end
@@ -1138,24 +1161,33 @@ function M.new_thread(project_id)
 				if not current() or not wanted() then return end
 				if not ok then return tell(result.message) end
 				directories.owner_input({ label = host.alias, key = host.host_id,
-					default = directories.default_cwd(result.threads, project and project.id),
+					default = directories.default_cwd(result.threads),
 					current = current, request = function(query, callback)
 						connection.request("host.directories", vim.tbl_extend("force", query, { serviceEpoch = epoch }), callback)
 					end }, launch)
 			end)
 		end
-		if project then pick_directory(host, project, connection, browse, launch) else browse() end
+		if project then M.project_workspace(host, project.id, launch) else browse() end
 	end, nil, project_id)
 end
--- A new thread with the host, directory, project, model and thinking level of another.
+-- A new thread with the host, project, model and thinking level of another, and outside a project also its directory.
 function M.new_like(entry)
 	local host = M.find(entry.host_id)
 	if not host or not host.connected then return nil, "Host disconnected" end
-	local cwd = entry.cwd
-	if type(cwd) ~= "string" or cwd == "" then return nil, "Choose a directory on the selected host first" end
 	local project_id, problem = M.startable_project(entry.project_id)
+	if project_id then
+		local wanted = M.still_here()
+		M.project_workspace(host, project_id, function(cwd)
+			if not wanted() then return tell("Something else was opened meanwhile; no thread was started") end
+			local opened, err = launch_thread(host, nil, cwd, project_id, entry)
+			if not opened then tell(err) end
+		end)
+		return true
+	end
+	local cwd = entry.cwd
+	if type(cwd) ~= "string" or cwd == "" or entry.place then return nil, "Choose a directory on the selected host first" end
 	if problem then tell(problem .. "; the thread starts without a project.") end
-	return launch_thread(host, nil, cwd, project_id, entry)
+	return launch_thread(host, nil, cwd, nil, entry)
 end
 
 local function save_management(host_id, envelope, receipt)

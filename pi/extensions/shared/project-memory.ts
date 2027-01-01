@@ -9,6 +9,7 @@ const globals = globalThis as typeof globalThis & { [key]?: ProjectRunContext };
 
 export function setProjectRunContext(context?: ProjectRunContext): void { globals[key] = context; }
 export function projectCanPublish(): boolean { return globals[key]?.canPublish === true; }
+export function projectHasRepos(): boolean { return globals[key]?.hasRepos === true; }
 
 /** The session's own project memory, readable in every access mode. Undefined while it cannot be reached. */
 export function projectMemory(): string | undefined {

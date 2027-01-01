@@ -117,8 +117,8 @@ export type OwnedThreadSummary = Pick<OwnedThreadState, "phase" | "runtimeRevisi
   model?: { provider: string; id: string }; thinkingLevel?: string;
 };
 export type HostSummaries = {
-  /** `branches`: what a project's thread published. */
-  threads: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedThreadSummary; branches?: ThreadBranch[]; scheduled?: boolean })[];
+  /** `branches`: what a project's thread published. `place`: see ProjectStore.place. */
+  threads: (Omit<CatalogSummary, "archived"> & { archived?: true; live?: OwnedThreadSummary; branches?: ThreadBranch[]; place?: { repo?: string }; scheduled?: boolean })[];
   /** Hub only. */
   projects?: (ProjectSummary & HubProjectFields & { coordinatorThreadId?: string })[];
   hostId: string;
@@ -291,9 +291,14 @@ export class HostOwner {
   list(): (CatalogThread & { live?: OwnedThreadSummary })[] {
     // Old catalog JSON can still contain a group. Keep it on disk but off the wire.
     return this.catalog.list().map(({ group: _, threadBoard: _board, ...record }: CatalogThread & { group?: unknown }) => {
-      const thread = this.lookup(record.id);
-      return { ...record, ...(thread ? { live: thread.summary() } : {}) };
+      const live = this.lookup(record.id)?.summary();
+      return { ...record, ...this.place(record, live), ...(live ? { live } : {}) };
     });
+  }
+
+  private place({ role, cwd }: Pick<CatalogThread, "role" | "cwd">, live?: OwnedThreadSummary): { place?: { repo?: string } } {
+    const place = role ? undefined : this.projects.place(live?.project ?? cwd);
+    return place ? { place } : {};
   }
 
   /** Owner-local display projection only; never subscribes to subagents or other hosts. */
@@ -307,8 +312,9 @@ export class HostOwner {
     return { threads: records.map(({ archived, ...record }) => {
       const thread = this.lookup(record.id);
       const branches = record.projectId ? published.get(record.id) : undefined;
-      return { ...record, name: thread?.name || record.name, ...(archived === true ? { archived: true as const } : {}), ...(branches ? { branches } : {}),
-        ...(record.projectId && !record.role ? { scheduled: scheduled.has(record.id) } : {}), ...(thread ? { live: thread.summary() } : {}) };
+      const live = thread?.summary();
+      return { ...record, name: thread?.name || record.name, ...(archived === true ? { archived: true as const } : {}), ...(branches ? { branches } : {}), ...this.place(record, live),
+        ...(record.projectId && !record.role ? { scheduled: scheduled.has(record.id) } : {}), ...(live ? { live } : {}) };
     }), ...(projects ? { projects } : {}), hostId: this.hostId, serviceEpoch: this.serviceEpoch };
   }
 
@@ -320,6 +326,35 @@ export class HostOwner {
     this.assertOpen();
     if (!validProjectId(projectId) || typeof repo !== "string") throw new CommandError("invalid_command", "Invalid project or repository");
     return { path: await this.projects.directory(projectId, repo) };
+  }
+
+  /** A new directory for one thread that the user starts in a project. */
+  async projectWorkspace(projectId: unknown): Promise<{ path: string }> {
+    this.assertOpen();
+    if (!validProjectId(projectId)) throw new CommandError("invalid_command", "Invalid project ID");
+    return { path: await this.projects.workspace(projectId) };
+  }
+
+  /** The calling thread's own checkout of a project repository, named by its remote or a unique end of it. */
+  private async threadRepository(caller: OwnedThread, name: unknown): Promise<{ path: string }> {
+    const { threadId, projectId, name: threadName, repos } = await this.projectThread(caller);
+    if (typeof name !== "string" || !name.trim()) throw new CommandError("invalid_command", "Name one of the project's repositories");
+    const plain = (remote: string) => remote.replace(/\/+$/, "").replace(/\.git$/, "").replaceAll(":", "/").toLowerCase();
+    const wanted = plain(name.trim());
+    const matches = repos.includes(name) ? [name] : repos.filter((repo) => `/${plain(repo)}`.endsWith(`/${wanted}`));
+    if (matches.length !== 1) {
+      throw new CommandError("resource_unavailable", `${matches.length ? "Several repositories match" : "No project repository matches"} ${JSON.stringify(name)}. Use one of: ${repos.join(", ") || "(the project has none)"}`);
+    }
+    const remote = matches[0]!;
+    // A handoff continues the work, so it continues in the checkout of the session before it.
+    const previous: string[] = [];
+    for (let id = this.catalog.getMetadata(threadId).previousSession; id;) {
+      const thread: CatalogThread | undefined = this.catalog.find(id);
+      if (thread?.projectId !== projectId) break;
+      previous.push(id);
+      id = thread.previousSession;
+    }
+    return { path: await this.projects.directory(projectId, remote, threadId, false, threadName, previous) };
   }
 
   async projectStorage(projectId: unknown): Promise<{ bytes: number }> {
@@ -514,6 +549,7 @@ export class HostOwner {
       return { threadId: thread.id, name: caller.name || thread.name || "" };
     }
     if (call === "thread") return this.projectThread(caller);
+    if (call === "repository") return this.threadRepository(caller, params.repo);
     if (call === "check_target") {
       checkTexts(params);
       return (await this.checkTarget(caller, params)).alias;
@@ -807,16 +843,8 @@ export class HostOwner {
     return task.finally(() => { this.hostAdmitting--; });
   }
 
-  /** With `projectId` instead of `path`: the project's home/ on this host, for threads without a checkout. */
-  async directories(input: Record<string, unknown>, check: () => void): Promise<unknown> {
+  async directories(query: Record<string, unknown>, check: () => void): Promise<unknown> {
     this.assertOpen();
-    const { projectId, ...query } = input;
-    if (projectId !== undefined) {
-      if (!validProjectId(projectId) || query.path !== undefined) throw new CommandError("invalid_command", "Choose a path or a valid project ID");
-      check();
-      await this.projects.requireActive(projectId);
-      query.path = await this.projects.home(projectId);
-    }
     return completeDirectory(query, () => { this.assertOpen(); check(); });
   }
 

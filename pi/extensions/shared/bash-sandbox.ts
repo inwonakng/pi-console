@@ -385,7 +385,7 @@ async function executeRestricted(
   const protectedPaths = projectProtectedPaths([...initialPaths.write, ...writes, ...getGrantedScopes("write")].map(canonicalPath));
   const refused = writes.find((path) => protectedPaths.some((root) => pathInside(root, path)));
   if (refused) throw new Error(protectedPaths.includes(refused)
-    ? `Bash cannot write to ${refused} as a whole, because it holds protected project files. Request the project's home/ or a file outside the protected paths instead.`
+    ? `Bash cannot write to ${refused} as a whole, because it holds protected project files. Request a directory or file outside the protected paths instead.`
     : `Bash cannot write to ${refused}, because a wider writable path contains the projects directory, which makes all of it read-only. Use edit or write, or ask the user to narrow that path.`);
   const preview = { text: command, filetype: "sh" };
   const authorizations: PermissionAuthorization[] = [];

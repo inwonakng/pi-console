@@ -717,11 +717,13 @@ local function header_formats(state, width)
 		pin, pin_width = statusline_text(" " .. icon, hl), 1 + vim.fn.strdisplaywidth(icon)
 	end
 	local left_width = math.max(0, width - vim.fn.strdisplaywidth(right_plain) - 4 - pin_width)
-	local directory = truncate_plain_to_width(single_line(directory_name(state)), left_width)
-	local details = pin .. statusline_text(" " .. directory, "UbipiUsageStats")
+	-- A directory that ubipi chose is named after its project.
+	local place = state.project and state.project.directory
+	local directory = truncate_plain_to_width(single_line(place or directory_name(state)), left_width)
+	local details = pin .. statusline_text(" " .. directory, place and project_colors.highlight(state.project.color) or "UbipiUsageStats")
 	-- The project gives way before the directory name.
 	local project_width = left_width - vim.fn.strdisplaywidth(directory) - 3
-	if state.project and project_width > 0 then
+	if state.project and not place and project_width > 0 then
 		local label = state.project.name or "No project"
 		details = details .. "%#UbipiStatusSeparator# · "
 			.. statusline_text(truncate_plain_to_width(single_line(label), project_width), project_colors.highlight(state.project.color))

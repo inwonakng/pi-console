@@ -588,7 +588,7 @@ The owner pushes the same shape as `{type:"summaries",result}` when it changes.
 Rows include all non-deleted threads, including stopped, provisional, and archived threads.
 Each row has `id`, `cwd`, and `createdAt`, with optional `name`, `lastFailure`,
 `pinned: true`, `archived: true`, `projectId`, `membershipId` (defaults to the thread ID), `role: "coordinator"`,
-`origin: "user"|"coordinator"`, `check: true` (see [Checks on another host](#checks-on-another-host)), `branches` (see [Thread branches](#thread-branches)), and `live` (current runtime summary). Subagent rows have no
+`origin: "user"|"coordinator"`, `check: true` (see [Checks on another host](#checks-on-another-host)), `branches` (see [Thread branches](#thread-branches)), `place` `{repo?}` while a thread works in a directory that ubipi made for a project thread, with the remote of the repository it has open, and `live` (current runtime summary). Subagent rows have no
 `projectId`; they follow the thread in `parentThreadId`. The hub also sends `projects`
 (see [Projects](#projects)).
 
@@ -609,9 +609,10 @@ is ready, before its first prompt, and are part of the fingerprint. If that fail
 fail and the snapshot's `settingsError` says why, until the next model change or prompt.
 The optional project is validated and committed with the allocation, including
 for provisional threads. It is part of the command fingerprint. `projectId` requires
-the `projects` capability. For a thread without a checkout, `host.directories` with `projectId`
-instead of `path` returns the project's `home/` on that host, creating it if needed; its `path` is
-then the `cwd`. This also requires the `projects` capability, and the project must be active there.
+the `projects` capability. For a new project thread, `project.workspace` `{serviceEpoch,projectId}` makes a directory on that
+host and returns its `path`, which is then the `cwd`. Each call makes another one. It requires the `project.workspace` capability,
+and the project must be active there. `project.checkout` `{serviceEpoch,projectId,repo}` returns a new private checkout
+instead; current clients leave that to the thread, and only older ones use it.
 For a checkout path, `host.directories` with `origin: true` also returns the local Git origin
 if it is a supported remote without embedded credentials.
 Their receipt means allocation/scheduling, **not startup readiness or completed agent work**.
@@ -688,7 +689,7 @@ making a second project. Hand edits can still repeat a name. Unknown, malformed 
 fail with `resource_unavailable`. The hub also checks this when a thread is created in or
 moved to a project; other hosts check only the ID format. If the hub is offline, a client can use its last known
 project list to send `host.create` or `host.organize` to a connected execution host that supports projects.
-`host.directories` with a `projectId` requires an active local copy to resolve the project's `home/`.
+`project.workspace` requires an active local copy of the project.
 Editing project definitions or instructions and opening coordinators require the hub.
 
 The hub's summaries include `projects`, sorted by ID:
@@ -719,10 +720,10 @@ The hub uses these methods on every thread host. All need the `projects` capabil
   only asks whether the host's copy has that revision. `content` is
   `{definition,instructions,memories:[{name,content}]}`, where `definition` holds the
   `project.yaml` settings including `archived`. It replaces the copy and never
-  touches `home/` or anything else there. A hub refuses it. The whole request must fit the 2 MiB request limit.
+  touches anything else there. A hub refuses it. The whole request must fit the 2 MiB request limit.
 - `project.thread.start` `{threadId,projectId,name,repo,task,model?:{provider,modelId},thinking?,check?:{ref,commit}}` returns
   `{threadId}`. The caller chooses `threadId`, a UUID that becomes the thread ID. `repo` is
-  one of the project's remotes, or `null` for the project's `home/`. The host finds the directory
+  one of the project's remotes, or `null` for a project workspace of its own. The host finds the directory
   in its own copy of the project, so mirror first. The thread has origin `coordinator`,
   edit access and the project's `merge` as integration mode. `check` makes it a check thread.
 - `project.thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
@@ -826,14 +827,13 @@ they are not conversation messages. Threads without a project get no section.
 A thread can read its project's memory directory in every access mode without a prompt, also when `access-mode.read-paths` is
 restricted. `edit` and `write` refuse every project's `memory/` and `coordinator/` in every mode. Sandboxed Bash cannot write there either: when
 one of its writable paths contains `projects/`, all of `projects/` is read-only for it, and when one contains a single
-project's directory, that directory is. This includes `home/`, so Bash in a thread that works in a project's `home/` loses
-write access there while a directory above `projects/` is writable too, for example after approving `~`; `edit` and `write` still work, and on its own `home/` is writable. A `writePaths` request for
+project's directory, that directory is. Project workspaces are outside `projects/`, so this does not affect them. A `writePaths` request for
 a path that stays read-only is refused without asking the user. Bash without the sandbox, in full mode or after an unsandboxed
 approval, is not restricted.
 
 ##### Thread branches
 
-The workspace tool offers `publish` only in ordinary project threads. Each run gets `canPublish` from the service, based on the
+The workspace tool offers `publish` only in ordinary project threads. Each run gets `canPublish` from the service (and `hasRepos`, which offers `repo`), based on the
 calling thread's stored project membership, role, parent and check flag. The memory directory does not affect eligibility.
 The extension asks the service for the calling thread's ID and name, and its project's name and repositories; the service applies the same
 eligibility check again. The extension enforces publish permissions and pushes from its own process:

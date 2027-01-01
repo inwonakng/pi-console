@@ -34,8 +34,10 @@ end
 function M.default_cwd(rows, project_id)
 	local newest, matching
 	for _, row in ipairs(rows) do
-		if M.newer_thread(row, newest) then newest = row end
-		if row.projectId == project_id and M.newer_thread(row, matching) then matching = row end
+		-- A directory that ubipi made for one thread is not offered to another.
+		local own = not row.place
+		if own and M.newer_thread(row, newest) then newest = row end
+		if own and row.projectId == project_id and M.newer_thread(row, matching) then matching = row end
 	end
 	return matching and matching.cwd or newest and newest.cwd or "~/"
 end

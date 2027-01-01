@@ -193,7 +193,7 @@ function M.new()
 				end
 			end
 			for _, entry in ipairs(section.entries) do
-				if (not host_filter or host_filter == entry.host_id) and matches(M.text(entry.title), M.text(entry.cwd), M.text(entry.status),
+				if (not host_filter or host_filter == entry.host_id) and matches(M.text(entry.title), M.text(entry.cwd), M.text(hosts.directory_name(entry)), M.text(entry.status),
 					M.text(entry.host_name), M.text(entry.host_id), section.name) then table.insert(entries_shown, entry) end
 				if reveal and entry.id == reveal.id then collapsed[section.id] = false end
 				entry.check_waiting = waiting[entry.thread_id or ""]

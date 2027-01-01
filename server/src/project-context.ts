@@ -41,7 +41,7 @@ export async function projectRunContext(projects: ProjectStore, caller: Thread, 
   try {
     if (stopSignal.aborted) giveUp();
     const project = await Promise.race([late, projects.read(projectId)]);
-    return { canPublish, memory, section: projectSection(project, { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), board, memory }) };
+    return { canPublish, hasRepos: canPublish && project.repos.length > 0, memory, section: projectSection(project, { thread, helper: !!caller.parentThreadId, hostId, hosts: hosts?.(), board, memory }) };
   } catch (error) {
     return { canPublish, memory, section: unavailableSection(error instanceof Error ? error.message : String(error)) };
   } finally {

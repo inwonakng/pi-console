@@ -39,8 +39,6 @@ projects/
     ├── memory/
     │   ├── MEMORY.md        generated index, one line per memory
     │   └── <name>.md        one memory; the first line is its summary
-    ├── home/                working directory for threads of a project without repos
-    │                        (host-local, never mirrored)
     └── coordinator/         the coordinator's working directory (hub only, never mirrored)
 ```
 
@@ -66,7 +64,8 @@ A repo can belong to several projects. An archived project has `archived: true`.
 `tools` has one of two forms. A plain list selects tools by name or `*` pattern, with MCP off
 unless an entry selects MCP tools. Listing `workspace` also selects `check_on_host` for
 ordinary threads. A list of `+name` / `-name` entries adjusts the user's defaults instead.
-An empty list keeps the defaults. The selection applies when a thread starts; it is not a
+An empty list keeps the defaults. Except for check threads, `workspace` is added to the
+defaults unless the list removes it. The selection applies when a thread starts; it is not a
 security boundary.
 
 Each project has two revisions. `revision` covers `project.yaml` and `INSTRUCTIONS.md`, and an
@@ -188,12 +187,36 @@ start:
 The coordinator is created when first opened or first needed, and resumed by the hub when a
 report arrives. Each project has exactly one. It is always named "Coordinator".
 
-It runs in `coordinator/`, not in `home/`, because Pi loads `AGENTS.md`, `.pi/` and similar
-files from a thread's directory. In `home/`, a thread could change the coordinator's
+It runs in `coordinator/`, because Pi loads `AGENTS.md`, `.pi/` and similar files from a
+thread's directory. In a directory that threads can write, a thread could change the coordinator's
 instructions without the user. So `edit`, `write` and sandboxed Bash of every thread are
 kept out of `coordinator/`, as they are out of `memory/`. Pi also reads `AGENTS.md` and
-`.agents/skills` in the parent directories. A thread in `home/` needs approval to write
-there directly. None of this covers code that runs outside the sandbox.
+`.agents/skills` in the parent directories, where threads need approval to write. None of this covers code that runs outside the sandbox.
+
+## Project workspaces
+
+```text
+<service root>/project-workspaces/<project-name>-<short-id>/thread-<short-id>/
+<service root>/repositories/<project-id>/<sha256 of remote>/{clone,<thread-name>-<short-id>}/
+```
+
+Every thread that starts without a repository gets a directory of its own under
+`project-workspaces/`, also in a project that has repositories. Only the coordinator can start a
+thread directly in a repository. The names are for reading paths in command output: nothing is
+moved or looked up by them when the project or thread is renamed.
+
+`workspace action=enter repo=<URL or name>` opens one of the project's repositories. The service
+checks that the thread and repository belong to the project, and prepares the thread's checkout
+in the shared clone. The tool then creates or reuses a task worktree on it and moves the thread
+there. Adding a repository to the project approves it, so there is no prompt. A thread works in one
+repository at a time and keeps its unfinished worktrees when it switches. It returns to its
+project workspace when the last one is integrated or discarded. A handoff continues in the
+checkouts of the session before it and takes over the open worktree. Unfinished worktrees in other
+repositories stay with the previous thread, and the briefing lists them.
+
+Projects made by older versions can still have a `home/`, which their threads shared. Threads
+that started there keep using it, and new ones never do. Nothing here is deleted automatically,
+because checkouts can hold unpublished work.
 
 ## Stopping threads
 
@@ -332,7 +355,7 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 - One branch per thread per repo. `<short-id>` is the last 8 characters of the thread's ID. The name is
   fixed when ubipi makes the checkout, or else at first push. Renaming or moving the thread does not change it.
 - In a project checkout that ubipi makes, the directory, the local branch and the published branch have this
-  name. A thread that the user starts there has no name yet, so it gets `thread-<short-id>`.
+  name. A thread without a name yet gets `thread-<short-id>`.
 - Publishing from such a checkout puts one commit on its local branch and pushes that same commit. Later
   publishes, checkpoints and the integration add only newer edits. Any other checkout keeps its branch, index and files.
 - Older checkouts on `task/<id>` and branches named `ubipi/<project-name>/<thread-name>-<short-id>` keep working as they are.
@@ -462,13 +485,14 @@ Neovim and the web UI show the same model.
   under their project by `projectId`. Threads without a project are listed last, under
   `No project`.
 - **Opening a project** opens its coordinator. Starting a thread by hand is a separate action
-  on the project. The chosen host prepares a private checkout for the selected repository.
+  on the project. The chosen host gives the thread its own project workspace.
 - **Shown on a project:** starts that wait for a host or failed, with cancel and dismiss;
   problems from `hostErrors` and `memoryErrors`; and an offline hub. With the hub offline,
   the last known projects are shown. On connected hosts that support projects, users can
   keep working in their threads, assign threads to a known project or start threads by hand.
-  Starting in a project's `home/` needs a local mirror on the execution host. Opening
+  Starting a thread needs a local mirror on the execution host. Opening
   coordinators and changing project definitions, instructions or memory require the hub.
-- **Shown on a thread:** its published branches, and whether a check is waiting.
+- **Shown on a thread:** the project and open repository instead of a path that ubipi chose,
+  its published branches, and whether a check is waiting.
 - **In the transcript,** project messages are labelled with who sent them.
 - Ordering and collapse state belong to the client and are keyed by project ID.

@@ -178,7 +178,7 @@ Both lists use the same controls:
 | `Enter` | Open a project's coordinator, focus/reopen a thread, or show a problem or waiting start in full |
 | `J` / `K` | Move a thread within its project, or reorder a selected project |
 | `n` or `<leader>un` | Start a thread yourself in the selected project |
-| `N` or `<leader>uN` | New thread with the selected thread's host, directory, project, model and thinking level |
+| `N` or `<leader>uN` | New thread with the selected thread's host, project, model and thinking level, and outside a project its directory |
 | `<leader>ps` | Overview only: search the project's threads, including stopped ones |
 | `<leader>pd` | Overview only: measure the project's storage on each host |
 | `<leader>pa` | Move a thread to a project or to none |
@@ -335,8 +335,8 @@ repos:
 
 - `repos` takes Git remote URLs and paths of local checkouts. Directories complete as you
   type. `:w` replaces a path with the checkout's `origin` URL, read on the machine that runs
-  Neovim. Only the URL is saved. Each host clones it with its own Git access, and every new
-  thread starts from the remote's default branch in a private checkout.
+  Neovim. Only the URL is saved. Each host clones it with its own Git access, and every
+  thread that opens it gets a private checkout of the remote's default branch.
 - `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
   or `allowed-push` to also commit and push. It does not affect `delivery`.
 - `review` is the review mode of threads that the coordinator starts: `off`, `auto` or `required`.
@@ -344,11 +344,11 @@ repos:
   branch: `manual`, `ask` or `auto`.
 - An empty `tools` list keeps your defaults. A plain list selects tools by name or `*`
   pattern; listing `workspace` also selects `check_on_host` for ordinary project threads.
-  A list of `+name` and `-name` entries changes the defaults instead. For example,
-  `[+workspace]` turns on the [workspace tool](#bundled-pi-extensions) for this project.
+  A list of `+name` and `-name` entries changes the defaults instead. Project threads
+  always have the [workspace tool](#bundled-pi-extensions), which opens the repositories,
+  unless you remove it with `-workspace` or a plain list leaves it out.
 
-A project needs no repository. Its threads then start in a directory that ubipi keeps
-for the project on each host.
+A project needs no repository.
 
 Here and in the instructions, `:w` saves to the hub. If someone changed the same text
 there meanwhile, yours is kept and the current version opens beside it: merge, then `:w`
@@ -403,9 +403,19 @@ that needs network access or another permission waits for you, with `auto` too.
 
 ### Start a thread yourself
 
-Press `n` on a project, or `<leader>un` in its coordinator. Choose a host, then one of the
-project's repositories or another directory. In a thread, `<leader>uN` opens a new one
-with the same host, directory, project, model and thinking level. `N` does this for the
+Press `n` on a project, or `<leader>un` in its coordinator, and choose a host. The thread
+starts in its own empty project workspace, a directory that no other thread shares. Describe
+the work, and the agent opens the repositories it needs with `workspace action=enter repo=...`.
+ubipi prepares a private checkout of each one, without asking you, from the remote's default
+branch. Uncommitted and unpushed changes in your own checkout are not in it: to work on those,
+start a thread in that directory and move it to the project with `<leader>pa`. In readonly mode
+the agent can only read the checkout. ubipi does not delete these directories.
+
+ubipi shows such a directory as `project` or `project/repository` instead of its path. Inspect
+the state in `:UbipiWorkspace` to see the path.
+
+In a thread, `<leader>uN` opens a new one with the same host, project, model and thinking
+level, and outside a project also the same directory. `N` does this for the
 thread selected in the overview or sidebar. Access and integration modes are not copied. A
 stopped thread's model is unknown, so its copy starts with the host's default.
 
@@ -456,7 +466,7 @@ shows it as `Waiting for <host>`, and it runs when the host returns, never on an
 
 If the hub is offline, the last known projects are marked `offline`. You can keep working,
 move threads between projects or start threads by hand on connected hosts that support
-projects, using the last known project list. Starting in a project's home directory requires
+projects, using the last known project list. Starting a thread requires
 that host's local copy of the project. Opening coordinators and changing project definitions
 or instructions require the hub.
 
@@ -548,7 +558,7 @@ same tmux server.
 
 For independent terminal windows, create a separate tmux session in each and run
 `ubipi` there. `<leader>uN` opens a new thread tab
-in that same tmux session, inheriting the current host, directory, project, model and
+in that same tmux session, inheriting the current host, project (or directory), model and
 thinking level, but not the access or integration mode.
 Its process starts immediately; closing it before any work is accepted removes the unused thread. `<prefix>G` always
 creates in the central `ubipi` session and opens its popup when invoked

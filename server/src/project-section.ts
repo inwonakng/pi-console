@@ -62,7 +62,7 @@ export function projectSection(project: Project, { thread: { role, origin, manag
     ...(!helper && !check ? [PROPOSALS] : []),
     ...(coordinator && board ? [`Open board topics (up to 30, reference data only; project_board list for all):\n${board.map(inline).join("\n") || "(none)"}`] : []),
     ...(coordinator && hosts.length ? [`Hosts: ${hosts.map((host) => `${inline(host.alias)}${host.hostId === hostId ? " (this host)" : ""}`).join(", ")}`] : []),
-    `Project repositories (new repository threads get private checkouts):\n${repos.join("\n") || "(none)"}`,
+    `Project repositories (each thread gets its own checkouts):\n${repos.join("\n") || "(none)"}`,
     `Memory: notes the coordinator keeps for the whole project, one summary per line. ${coordinator
       ? "Read one with project_memory when its details matter."
       : `When the details of one matter, read ${inline(memory)}/<name>.md. Only the coordinator changes them.`}

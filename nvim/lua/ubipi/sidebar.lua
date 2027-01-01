@@ -168,7 +168,7 @@ function M.open(config)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				highlight(row, 1 + #thread_list.thread_prefix(node), #prefix - 1, icons.highlight(entry.status))
 				table.insert(lines, prefix .. truncate(entry.title, width - vim.fn.strdisplaywidth(prefix)))
-				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. vim.fn.fnamemodify(text(entry.cwd), ":t")
+				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. text(hosts.directory_name(entry))
 				local model = thread_list.model_name(entry.model)
 				if model then detail = detail .. " · " .. model end
 				if text(entry.activity) ~= "" then detail = detail .. " · " .. text(entry.activity) end

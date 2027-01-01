@@ -11,7 +11,7 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
+import { Type, type TOptional, type TString } from "typebox";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -21,8 +21,9 @@ import { previewPush, type PushPlan } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { requestSubagentWorkspace } from "./shared/spawn-protocol";
-import { projectCanPublish } from "./shared/project-memory";
+import { projectCanPublish, projectHasRepos } from "./shared/project-memory";
 import { callId, projectRequest } from "./shared/project-request";
+import { PROJECT_PROPOSALS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { threadRemote, type ProjectThread } from "./shared/thread-branch";
 import { projectTrustReady } from "./shared/project-trust";
 import { hasRunningSubagents, subagentHistoryBlockReason, subagentWorkspaceBlockReason } from "./shared/subagent-state";
@@ -64,6 +65,7 @@ import {
   deleteFinishedBranches,
   abandonBranch,
   includeNewIgnoredFiles,
+  isManagedCheckout,
   repositoryStatus,
   isWorkspaceFinalized,
   taskWorkspacesForSession,
@@ -92,6 +94,8 @@ type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 /** Publishing switches nothing, but its snapshot also needs commands and subagents to have ended. */
 const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo", "publish", "open_pr", "merge_pr"]);
 
+// Its own directory is no repository, but it can enter the project's.
+const projectThread = process.env[PROJECT_PROPOSALS] === "1" && process.env[PROJECT_ROLE] !== "coordinator";
 // Subagents move into a worktree the parent thread owns and integrates.
 const subagent = !!process.env.UBIPI_SPAWN_SUBAGENT_ID;
 const SUBAGENT_GUIDANCE = [
@@ -481,11 +485,11 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
     // Providers that fold system updates into the prefix would otherwise rewrite
     // the entire history on each switch. Only normalize checkout-local paths.
-    if (!root) return;
+    if (!root && !projectThread) return;
     const initial = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
     options.sections.cwd = `Initial directory: ${JSON.stringify(initial)}. The latest working directory notice supersedes it. Resolve relative paths in the current checkout.`;
     for (const file of options.contextFiles) {
-      if (pathInside(root, file.path)) file.path = relative(ctx.cwd, file.path);
+      if (root && pathInside(root, file.path)) file.path = relative(ctx.cwd, file.path);
     }
 
     // Persist the notice alongside the next prompt, never starting a turn just
@@ -506,7 +510,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (!hasLocation && (last || executionCwd(ctx) !== ctx.sessionManager.getHeader()?.cwd)) {
       messages.push({ role: "custom", customType: "workspace-cwd", display: false, timestamp: Date.now(), content: notice });
     }
-    if (!subagent && toolDirectory?.gitRoot && pi.getActiveTools().includes("workspace")) {
+    if (!subagent && (toolDirectory?.gitRoot || projectThread) && pi.getActiveTools().includes("workspace")) {
       const mode = messages.findLast(message => message.role === "custom" && message.customType === MODE_NOTICE);
       const current = integrationNotice();
       if (mode?.role !== "custom" || mode.content !== current.content) {
@@ -520,14 +524,28 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     return workspaceToolBlock(event.toolName, event.input as Record<string, unknown>, executionContext(ctx));
   });
 
+  const projectApprovalKey = (ctx: ExtensionContext, root: string) => `workspace-project:${ctx.sessionManager.getSessionId()}:${root}`;
   const approveProject = async (ctx: ExtensionContext, root: string) => {
-    const key = `workspace-project:${ctx.sessionManager.getSessionId()}:${root}`;
+    const key = projectApprovalKey(ctx, root);
     if (getAccessMode() === "readonly") throw new Error("Workspace entry is blocked in readonly mode.");
     if (getAccessMode() === "full" || loadSessionSetting(ctx, key) === true) return;
     const approved = await confirmDestructive(ctx, "Enter an external project?",
       `Allow workspaces for ${root} in this thread? ubipi may fetch and fast-forward this checkout before creating a Git worktree. Integration and pushing follow your integration mode.`, undefined, true);
     if (!approved || ctx.signal?.aborted || getAccessMode() === "readonly") throw new Error("External project entry was not approved.");
     saveSessionSetting(pi, key, true);
+  };
+
+  /** Where to undo or revert an integration. A project thread cannot move to the checkout it integrated into without a task
+   * there, so name that checkout if the service says it is this thread's. An open task in that checkout still refuses. */
+  const integrationCheckout = async (ctx: ExtensionContext, id: string, signal?: AbortSignal): Promise<string> => {
+    const cwd = executionCwd(ctx), root = loadWorkspace(id)?.destinationRoot;
+    if (!projectThread || !root || !isManagedCheckout(root) || findGitRoot(cwd) === root || taskForCurrentContext(ctx)?.destinationRoot === root) return cwd;
+    const open = taskWorkspacesForSession(sessionFile(ctx)).find(task => task.destinationRoot === root && !isWorkspaceFinalized(task));
+    if (open) throw new Error(`Integrate or discard the unfinished task ${open.id} in that repository first.`);
+    const { repos } = await projectRequest<ProjectThread>(ctx, "thread", {}, undefined, signal);
+    const { path } = await projectRequest<{ path: string }>(ctx, "repository", { repo: threadRemote(root, repos).repo }, undefined, signal);
+    if (canonicalPath(path) !== canonicalPath(root)) throw new Error("That integration is in another thread's checkout.");
+    return root;
   };
 
   const enterWorkspace = async (args: string, ctx: ExtensionCommandContext) => {
@@ -755,10 +773,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     },
   });
 
-  type WorkspaceParams = { action: WorkspaceAction; id?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
+  type WorkspaceParams = { action: WorkspaceAction; id?: string; repo?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
   type Move = (action: "enter" | "return", id: string) => Promise<void>;
   let executeWorkspace: (callId: string, params: WorkspaceParams, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext, move?: Move) => Promise<{ content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean; cleanupAttempted?: boolean }>;
-  const registerWorkspaceTool = (available: boolean, guidance: string[], publishes = false) => pi.registerTool({
+  const registerWorkspaceTool = (available: boolean, guidance: string[], publishes = false, hasRepos = false) => pi.registerTool({
     name: "workspace",
     defaultActive: false,
     label: "Workspace",
@@ -778,12 +796,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before integration, even when integration is pre-authorized. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
       "To remove an accidental local integration commit, use action=undo with its workspace id and a reason from the origin checkout. Undo requires explicit user confirmation even in allowed mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
       "Use action=revert only when the user explicitly wants a reversal commit retaining the original history. Review and verify the prepared reversal, then integrate it. Undo and revert do not restore included ignored-file updates; undo does not purge reflogs, saved refs or artifacts. Fix requests normally use a new corrective workspace and commit.",
+      ...(hasRepos ? ["To read or change one of the project's repositories, call workspace action=enter repo=<its URL or name> as the only tool call in that response, unless the thread already works in that repository. ubipi prepares this thread's own checkout; do not clone project repositories yourself. Use the same call to switch between repositories. Undo and revert of an integration into one of them work from any directory, but not while a task in that repository is open."] : []),
       ...guidance,
       "Call workspace with action=integrate, action=discard, or action=revert as the only tool call in that assistant response when the action changes the active workspace. Wait for the cwd switch before using more tools.",
     ],
     parameters: Type.Object({
       action: StringEnum(WORKSPACE_ACTIONS.filter((action) => publishes || action !== "publish"), { description: "Workspace lifecycle action." }),
       projectDir: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id. Git checkout path (relative to the thread home or absolute). Switch to its retained task workspace or create one at its root." })),
+      ...(hasRepos ? { repo: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id or projectDir. One of the project's repositories, by URL or name." })) } : {}) as { repo: TOptional<TString> },
       id: Type.Optional(Type.String({ description: "Workspace id for enter, status, integration, or discard; undo and revert require the original integration's workspace id." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List only: zero-based offset (default 0). Use nextOffset from the previous page." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
@@ -800,6 +820,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const action = params.action as WorkspaceAction;
       if (params.projectDir !== undefined && (action !== "enter" || params.id !== undefined || !params.projectDir.trim() || params.projectDir.includes("\0"))) {
         throw new Error("projectDir requires action=enter, a valid directory, and no id.");
+      }
+      if (params.repo !== undefined && (action !== "enter" || params.id !== undefined || params.projectDir !== undefined)) {
+        throw new Error("repo requires action=enter, and neither id nor projectDir.");
       }
       if (action === "status") {
         const record = params.id ? loadWorkspace(params.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
@@ -882,13 +905,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!params.id || !params.reason?.trim() || params.reason.includes("\0") || Buffer.byteLength(params.reason) > 8192) {
           throw new Error("Undo requires the recorded integration's workspace id and a reason (maximum 8 KiB, no NUL bytes).");
         }
-        const preview = await previewWorkspaceUndo(params.id, executionCwd(ctx), signal);
+        const cwd = await integrationCheckout(ctx, params.id, signal);
+        const preview = await previewWorkspaceUndo(params.id, cwd, signal);
         const target = loadWorkspace(params.id)!;
         const prompt = `Remove ${target.integrationCommit!.oid} from ${preview.branch}?${target.integrationCommit!.undo ? "\nResume the interrupted undo." : ""}\n\nAffected paths:\n${preview.files.map(path => JSON.stringify(path)).join("\n")}\n\nReason: ${params.reason}\n\nWorking files stay unchanged; the commit's changes become unstaged (new files become untracked). Unrelated staging is preserved. Ignored-file updates are not restored. Reflogs, saved refs and artifacts may retain the commit.\n\nRemote-tracking refs may be stale. Confirm that this commit has not been pushed or shared.`;
         const confirmed = await confirmDestructive(ctx, "Remove local integration commit?", prompt, params.approved, true);
         if (!confirmed) return { content: [{ type: "text", text: `Commit undo was not approved; no branch or index changes were made.${getInteractionMode(ctx) === "noninteractive" ? `\n\n${prompt}` : ""}` }], details: undefined };
         assertBashTransitionAllowed();
-        const record = await undoWorkspaceIntegration({ id: params.id, cwd: executionCwd(ctx), reason: params.reason, expected: preview }, signal);
+        const record = await undoWorkspaceIntegration({ id: params.id, cwd, reason: params.reason, expected: preview }, signal);
         publishWorkspaceState(ctx);
         return { content: [{ type: "text", text: `Removed ${record.integrationCommit!.oid} from ${preview.branch}. Working files were left unchanged and unrelated staging preserved. The removed commit may remain in reflogs, saved refs and artifacts.\n\n${formatWorkspaceRecord(record)}` }], details: record };
       }
@@ -896,8 +920,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (!params.id || !params.reason) throw new Error("Revert requires the recorded integration's workspace id and a reason.");
         const source = sessionFile(ctx);
         if (!source) throw new Error("Revert requires a persisted Pi session.");
+        const destinationCwd = await integrationCheckout(ctx, params.id, signal);
+        assertBashTransitionAllowed();
         const record = await createRevertWorkspace({ workspaceId: params.id, reason: params.reason,
-          destinationCwd: executionCwd(ctx), sourceSessionFile: source }, signal);
+          destinationCwd, externalProject: findGitRoot(destinationCwd) !== findGitRoot(ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd) || undefined, sourceSessionFile: source }, signal);
         if (!record.reverts?.prepared) return {
           content: [{ type: "text", text: `Revert was not prepared; the destination was not changed. Inspect or discard the retained workspace.\n${formatWorkspaceRecord(record)}` }],
           details: record,
@@ -916,11 +942,22 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         const home = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
         const homeRoot = findGitRoot(home);
+        let { projectDir } = params;
+        if (params.repo !== undefined) {
+          projectDir = (await projectRequest<{ path: string }>(ctx, "repository", { repo: params.repo }, undefined, signal)).path;
+          if (getAccessMode() === "readonly") {
+            return { content: [{ type: "text", text: `This thread is readonly. Its checkout of ${params.repo} is at ${projectDir}; read it there. Changes need a mode that allows editing, then the same call again.` }], details: undefined };
+          }
+          assertBashTransitionAllowed();
+          const root = findGitRoot(projectDir);
+          // The user approved the project's repositories by adding them. This also covers returning by id or path.
+          if (root && root !== homeRoot && loadSessionSetting(ctx, projectApprovalKey(ctx, root)) !== true) saveSessionSetting(pi, projectApprovalKey(ctx, root), true);
+        }
         let destinationCwd = home;
         let record = params.id ? loadWorkspace(params.id) : active;
         if (params.id && !record) throw new Error(`Unknown task workspace: ${params.id}`);
-        if (params.projectDir !== undefined) {
-          const requested = canonicalPath(resolveToolPath(params.projectDir, home));
+        if (projectDir !== undefined) {
+          const requested = canonicalPath(resolveToolPath(projectDir, home));
           const root = findGitRoot(requested);
           if (!root || workspaceForContext(requested) || pathInside(workspaceStorageRoot(), requested)) {
             throw new Error("projectDir must identify a Git checkout outside managed worktrees.");
@@ -942,7 +979,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           }
         }
         const destinationRoot = record?.destinationRoot ?? findGitRoot(destinationCwd);
-        if (!destinationRoot) throw new Error("A Git checkout is required for workspace entry.");
+        if (!destinationRoot) throw new Error(`A Git checkout is required for workspace entry.${projectHasRepos() ? " Name one of the project's repositories with repo." : ""}`);
         const externalProject = record?.externalProject || destinationRoot !== homeRoot;
         if (externalProject) await approveProject(ctx, destinationRoot);
         if (getAccessMode() !== "readonly") void deleteFinishedBranches(destinationRoot).catch(() => {});
@@ -1219,7 +1256,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     }
     const { active, gitRoot, autoCommit } = toolDirectory;
     // Keep recovery available when a previously assigned workspace is missing.
-    const available = !!gitRoot || !!getExpectedWorkspaceMissing();
+    const hasRepos = projectHasRepos();
+    const available = !!gitRoot || projectThread || !!getExpectedWorkspaceMissing();
     // The project extension gets eligibility from the service before every run.
     const publishes = projectCanPublish();
     // Without the workspace tool there is nothing to publish.
@@ -1233,9 +1271,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "The workspace tool enforces the current integration mode for task integration and discard. Follow the latest mode notice.",
       ...(publishes ? ["When sharing finished work for review, call workspace action=publish with commitMessage: a short, specific title followed by a blank line and a body explaining what changed and why. Use workspace action=publish with checkpoint=true only to share an intermediate snapshot, and omit commitMessage. Publishing creates or updates the thread's own remote branch, returns the remote, ref and commit, and never changes the user's own checkout. In a project checkout that ubipi made, the same commit also goes on its local branch, and integration then adds only later edits. The branch is deleted once its work is on the remote's default branch, or integrated and pushed. Never push that branch, or any other, yourself."] : []),
     ];
-    const nextContext = JSON.stringify([available, guidance]);
+    const nextContext = JSON.stringify([available, guidance, hasRepos]);
     if (nextContext === toolContext) return;
-    registerWorkspaceTool(available, guidance, publishes);
+    registerWorkspaceTool(available, guidance, publishes, hasRepos);
     toolContext = nextContext;
   }
 

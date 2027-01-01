@@ -436,7 +436,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           }
           case "host.directories": {
-            exact(p, ["serviceEpoch", "path", "projectId", "offset", "origin"]);
+            exact(p, ["serviceEpoch", "path", "offset", "origin"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             const { serviceEpoch: _epoch, ...query } = p;
             result = await owner.directories(query, () => {
@@ -454,6 +454,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "host.organize":
             await owner.organize(p, remoteAdmission);
             result = {};
+            break;
+          case "project.workspace":
+            exact(p, ["serviceEpoch", "projectId"]);
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
+            result = await owner.projectWorkspace(p.projectId);
             break;
           case "project.checkout":
           case "project.storage": {

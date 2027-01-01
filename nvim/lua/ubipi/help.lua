@@ -96,7 +96,7 @@ function M.toggle(ctx)
 		"- `:UbipiRestartThread` restart this thread process using the running server build; interrupts active work.",
 		"- `:UbipiHosts` choose Edit hosts for hosts.yaml or Edit host to jump to that machine in the same buffer. Use a hostname or IP in `endpoint`; `port` defaults to 8443. Save with `:w`. In Add host or Receive pairing, `:w` starts pairing and `:Pairing` shows actions. Pair browser approves a web UI from its four-digit code, whichever connected host serves it; select a `[browser]` entry to remove it. Network actions includes unfinished merges. Set as hub moves the hub; Leave network makes this machine its own hub again. Host actions attach or reconnect a host. Disable host closes its connections across the network and keeps the pairing; Enable host restores them. Restart server applies the installed build on a chosen host; force interruption requires separate confirmation, and saved threads stay stopped. Last server restart inspects the latest outcome.",
 		"- `:UbipiManagement` inspect overview management outcomes.",
-		"- `:UbipiNew` create a thread in the original directory. Its process starts immediately; unused windows are cleaned up on close.",
+		"- `:UbipiNew` create a thread in the same project, or outside a project in the original directory. Its process starts immediately; unused windows are cleaned up on close.",
 		"- `:UbipiRefreshOptions` refresh cached pre-start models, defaults, and commands; otherwise they expire after 60 seconds.",
 		"- `:UbipiTranscript` inspect thread history across all branches, read-only.",
 		"",
