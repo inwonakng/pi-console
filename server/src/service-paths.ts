@@ -11,7 +11,8 @@ export const serverCommand = (root: string, action: string): string =>
   `ubipi server ${action}`
   + (root === defaultRoot() ? "" : ` --root ${shellQuote(root)}`);
 /** `start` in a terminal offers recovery when the last server didn't shut down cleanly. */
-export const recoverySteps = (root: string): string => `To recover, run in a terminal: ${serverCommand(root, "start")}`;
+export const recoverySteps = (root: string, port?: number): string => `To recover, run in a terminal: ${startCommand(root, port)}`;
+export const startCommand = (root: string, port?: number): string => serverCommand(root, port === undefined ? "start" : `start --port ${port}`);
 /** For a live server with work it couldn't confirm stopped. The reader may be on another host. */
 export const forcedRestart = (root: string): string =>
   `run on ${hostname()}: ${serverCommand(root, "restart --force")} (this interrupts active work)`;

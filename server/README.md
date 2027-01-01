@@ -223,6 +223,7 @@ version, threads, connection URLs and file paths. `server status --json` retains
 full details, including `buildId` (running), `selectedBuildId`, `restartRequired`
 and startup registration. A stopped profile reports `running: false` and
 `claimPresent` in JSON; the summary warns when the last server didn't shut down cleanly.
+`processRunning: true` means a server process is alive but not answering.
 Restart waits for the departing endpoint and supervisor process before starting
 selected code. Old runtime trees must remain while their processes run.
 

@@ -2,7 +2,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { manageService, ServiceRecoveryRequired, type ManagementAction } from "./service-management.js";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
+import { ownerLease, unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
 import { resolve, join, isAbsolute, basename, dirname } from "node:path";
 import { listenerPort } from "./remote-transport.js";
 import { randomUUID } from "node:crypto";
@@ -11,7 +11,7 @@ import { object } from "./pi-records.js";
 import { hubOf, validateRegistry } from "./network.js";
 import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
-import { applicationRoot, defaultRoot, recoverySteps, requireNode, serverCommand, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { applicationRoot, defaultRoot, recoverySteps, requireNode, serverCommand, serviceBuild, serviceInstallation, startCommand } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
 import { LiveProcessesBlockRecovery, reconcileService } from "./service-recovery.js";
 
@@ -24,6 +24,12 @@ function terminalText(text: string, style: string, stream: NodeJS.WriteStream): 
 
 function row(label: string, value: string, style?: string): void {
   console.log(`  ${terminalText(label.padEnd(12), "2", process.stdout)} ${style ? terminalText(value, style, process.stdout) : value}`);
+}
+
+/** A live server holds its lease even when it doesn't answer. */
+function serverProcessRunning(root: string): boolean {
+  try { ownerLease(root).close(); return false; }
+  catch { return true; }
 }
 
 /** Terminal-only progress: redirected launcher startup and machine output stay quiet. */
@@ -69,7 +75,7 @@ function listenerScheme(network: Record<string, unknown>): "http" | "https" | un
 
 function reportStatus(status: Record<string, unknown>, root: string): void {
   console.log(terminalText("ubipi", "1", process.stdout));
-  row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.claimPresent ? "Not responding" : status.recoveryRequired ? "Stopped unexpectedly" : "Stopped",
+  row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.processRunning ? "Not responding" : status.recoveryRequired ? "Stopped unexpectedly" : "Stopped",
     status.running && !status.stopping ? "32" : "33");
   reportStartup(object(status.startup) ? status.startup : { enabled: false });
   row("Version", displayVersion(status.running ? status : { buildId: status.selectedBuildId }));
@@ -104,7 +110,10 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
     console.log();
     console.log(terminalText("Selected build differs. Run server restart to apply it (active work blocks restart).", "33", process.stdout));
   }
-  if (status.claimPresent || status.recoveryRequired) {
+  if (status.processRunning) {
+    console.log();
+    console.log(terminalText("The server process is running but not answering. It may still be starting or stopping. If this continues, check the log.", "33", process.stdout));
+  } else if (status.recoveryRequired) {
     console.log();
     console.log(terminalText(`The last server didn't shut down cleanly. ${recoverySteps(root)}`, "33", process.stdout));
   }
@@ -323,16 +332,17 @@ async function main(): Promise<void> {
     await runService({ ...options, port, systemdUnit }); return;
   }
   if (["start", "stop", "restart", "enable", "disable"].includes(action ?? "")) {
-    const manage = async () => {
+    const manage = async (port?: number) => {
       const progress = lifecycleProgress();
       try {
         return await manageService(action as ManagementAction, options, { force,
-          port: flags.has("--port") ? port : undefined, supervisorDirectory: flags.get("--supervisor-dir"), path: flags.get("--path"),
+          port, supervisorDirectory: flags.get("--supervisor-dir"), path: flags.get("--path"),
           progress: progress.step });
       } finally { progress.finish(); }
     };
     let result;
-    try { result = await manage(); }
+    const requestedPort = flags.has("--port") ? port : undefined;
+    try { result = await manage(requestedPort); }
     catch (error) {
       if (!(error instanceof ServiceRecoveryRequired) || !["start", "restart"].includes(action!)
         || !process.stdin.isTTY || !process.stderr.isTTY) throw error;
@@ -351,13 +361,13 @@ async function main(): Promise<void> {
         try { answer = await prompt.question("Start the server anyway? [y/N] "); }
         finally { prompt.close(); }
         if (!/^(y|yes)$/i.test(answer.trim())) {
-          console.error(`The server is stopped. To start it later, run: ${serverCommand(root, "start")}`);
+          console.error(`The server is stopped. To start it later, run: ${startCommand(root, requestedPort ?? error.port)}`);
           process.exitCode = 1;
           return;
         }
         await reconcileService({ root, appRoot: options.appRoot, force: true });
       } finally { progress.finish(); }
-      result = await manage();
+      result = await manage(requestedPort ?? error.port);
     }
     if (result.hello) await reportStarted(result.hello, result.alreadyRunning, result.startup);
     else if (result.message) console.log(terminalText(result.message, "22;32", process.stdout));
@@ -371,7 +381,8 @@ async function main(): Promise<void> {
       let claimPresent = false;
       try { await lstat(join(root, "owner.lock")); claimPresent = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       const recoveryRequired = claimPresent || (await catalogOwnerEpochs(root)).length > 0 || unreconciledEpochs(join(root, "processes.sqlite")).length > 0;
-      const status = { running: false, endpoint: join(root, "service.sock"), selectedBuildId, claimPresent, recoveryRequired, startup: supervisor ? await supervisor.status() : { enabled: false } };
+      const status = { running: false, endpoint: join(root, "service.sock"), selectedBuildId, claimPresent, recoveryRequired,
+        processRunning: claimPresent && serverProcessRunning(root), startup: supervisor ? await supervisor.status() : { enabled: false } };
       if (json) console.log(JSON.stringify(status)); else reportStatus(status, root);
       return;
     }

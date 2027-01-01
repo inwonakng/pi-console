@@ -15,9 +15,9 @@ import type { HostOwnerOptions } from "./host-owner.js";
 
 export type ManagementAction = "start" | "stop" | "restart" | "enable" | "disable";
 export class ServiceRecoveryRequired extends Error {
-  /** `stopFailure` is the old server's own account when this command stopped it. */
-  constructor(root: string, readonly stopFailure?: string) {
-    super(`${stopFailure ?? "The last server didn't shut down cleanly."}\n${recoverySteps(root)}`);
+  /** When this command stopped the old server: its own account of the failure, and the port to keep. */
+  constructor(root: string, readonly stopFailure?: string, readonly port?: number) {
+    super(`${stopFailure ?? "The last server didn't shut down cleanly."}\n${recoverySteps(root, port)}`);
   }
 }
 /** Shared CLI/frontend lifecycle path. Supervised Linux startup handles crash recovery. */
@@ -49,6 +49,8 @@ export async function manageService(action: ManagementAction, options: HostOwner
   let supervisor: ServiceSupervisor | undefined;
   // Set when the old server began shutdown but could not finish its cleanup.
   let stopFailure: string | undefined;
+  // A non-default port to keep on restart. Login startup saves its own.
+  let runningPort: number | undefined;
   const requireNoClaim = async (): Promise<void> => {
     const claimPath = join(root, "owner.lock");
     let claimPresent = false;
@@ -57,7 +59,7 @@ export async function manageService(action: ManagementAction, options: HostOwner
     // Saved records can show an unclean shutdown even if owner.lock is missing.
     const unclean = claimPresent || (await catalogOwnerEpochs(root)).length > 0 || unreconciledEpochs(join(root, "processes.sqlite")).length > 0;
     if (unclean && !(supervisor?.config.platform === "linux" && ["start", "restart", "enable"].includes(action))) {
-      throw new ServiceRecoveryRequired(root, stopFailure);
+      throw new ServiceRecoveryRequired(root, stopFailure, runningPort);
     }
   };
   const privateLog = async () => {
@@ -134,7 +136,11 @@ export async function manageService(action: ManagementAction, options: HostOwner
           return { hello: existing.hello, alreadyRunning: true };
         }
         if (action === "restart" && !supervisor && !explicitPort && object(existing.hello.network)
-          && typeof existing.hello.network.port === "number") extraArgs.push("--port", String(listenerPort(existing.hello.network.port)));
+          && typeof existing.hello.network.port === "number") {
+          const current = listenerPort(existing.hello.network.port);
+          if (current !== listenerPort()) runningPort = current;
+          extraArgs.push("--port", String(current));
+        }
       }
       catch (error) { existing.client.close(); throw error; }
     }
