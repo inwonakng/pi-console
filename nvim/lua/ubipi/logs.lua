@@ -128,7 +128,7 @@ function M.thread_failure(host, label, thread, failure, phase)
 	local usable = phase == "ready"
 	local availability = usable and "Thread is running again."
 		or phase == "initializing" and "Thread is starting."
-		or (failure.cleanupRequired or failure.exit and failure.exit.descendantsUnresolved) and "Cleanup unresolved; recovery is required before reopening."
+		or (failure.cleanupRequired or failure.exit and failure.exit.descendantsUnresolved) and "It needs recovery before you can reopen it."
 		or "Thread unavailable; start it from the thread picker."
 	local message = "Process failed: " .. M.truncate(failure.message, 120) .. ". " .. availability
 	M.add(usable and "warn" or "error", message, failure,
@@ -179,6 +179,11 @@ local function show_float(message, level)
 	end, display_timeout_ms[level] or 5000)
 end
 
+-- For messages whose later lines tell the user what to do next.
+function M.display_full(message, level)
+	vim.schedule(function() show_float(message, level_name(level)) end)
+end
+
 -- Coalesce bursts into the latest preview; every full message is already logged.
 function M.display(message, level)
 	pending = { message = message, level = level_name(level) }
@@ -209,7 +214,7 @@ end
 
 function M.notify(message, level, opts)
 	local _, changed = M.add(level, message, nil, opts)
-	if opts and opts.show and vim.o.cmdheight == 0 then vim.schedule(function() show_float(message, level_name(level)) end)
+	if opts and (opts.full or opts.show and vim.o.cmdheight == 0) then M.display_full(message, level)
 	elseif changed then M.display(message, level) end
 end
 

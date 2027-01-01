@@ -304,7 +304,7 @@ async function runSandboxed(
     if (!unresolved) {
       try { if (wrappedCommand) manager().cleanupAfterCommand(); }
       catch (error) {
-        throw Object.assign(new Error(`Bash sandbox cleanup remains unresolved: ${error instanceof Error ? error.message : String(error)}`), { managedUnresolved: true });
+        throw Object.assign(new Error(`Couldn't clean up the sandbox after a Bash command: ${error instanceof Error ? error.message : String(error)}`), { managedUnresolved: true });
       }
       release();
     }
@@ -440,7 +440,7 @@ export function withBashIdle<T>(operation: () => T | Promise<T>): Promise<T> {
   return enqueueAdmission(async () => {
     while (state.leases.size) {
       if ([...state.leases].some((lease) => lease.unresolved)) {
-        throw new Error("Bash managed cleanup remains unresolved; sandbox reset and host inspection are blocked.");
+        throw new Error("A Bash command may still be running, so the sandbox can't be reset yet");
       }
       await new Promise<void>((resolve) => {
         const changed = () => { state.changed.delete(changed); resolve(); };

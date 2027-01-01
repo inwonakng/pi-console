@@ -68,7 +68,7 @@ export const createManagedBash = (hooks: ManagedBashHooks = {}): BashOperations 
       await started.catch(() => {});
       const result = managedResult(child);
       if (result) hooks.onExit?.({ ...result, timedOut });
-      if (!result || result.managedUnresolved) throw new Error(`Bash managed cleanup remains unresolved${registryRoot ? `; recovery registry: ${registryRoot}` : ""}`);
+      if (!result || result.managedUnresolved) throw new Error(`${result?.error ?? "No cleanup result was recorded"}${registryRoot ? ` (recovery registry: ${registryRoot})` : ""}`);
       cleanupProven = true;
       if (registryRoot) rmSync(registryRoot, { recursive: true, force: true });
       if (hookError) throw hookError;
@@ -77,7 +77,7 @@ export const createManagedBash = (hooks: ManagedBashHooks = {}): BashOperations 
       if (result.error) throw new Error(result.error);
       return { exitCode: result.code ?? (result.signal ? 128 + (osConstants.signals[result.signal] ?? 0) : code ?? 1) };
     } catch (error) {
-      if (!cleanupProven) throw Object.assign(new Error(`Bash managed cleanup remains unresolved: ${error instanceof Error ? error.message : String(error)}`), { managedUnresolved: true });
+      if (!cleanupProven) throw Object.assign(new Error(`Couldn't confirm that the Bash command stopped: ${error instanceof Error ? error.message : String(error)}`), { managedUnresolved: true });
       throw error;
     } finally {
       if (timeout) clearTimeout(timeout);

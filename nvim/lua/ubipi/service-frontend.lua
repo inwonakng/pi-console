@@ -425,11 +425,14 @@ record_command = function(receipt, envelope, live)
 	local message = label .. ": " .. status
 	if failed then
 		local uncertain = status ~= "failed" or receipt.error and receipt.error.code == "stale_runtime"
-		if status == "uncertain" and operation == "history.delete" and receipt.error and receipt.error.code == "operation_uncertain" then
+		local code = receipt.error and receipt.error.code
+		if status == "uncertain" and (code == "delivery_uncertain" or operation == "history.delete" and code == "operation_uncertain") then
 			message = failure_reason(receipt.error)
+		elseif uncertain then
+			message = ("Couldn't confirm that \"%s\" finished. "):format(label)
+				.. (receipt.error and ("Reason: " .. failure_reason(receipt.error)) or "Check thread before trying again.")
 		else
-			message = (uncertain and ("Completion of " .. label .. " could not be confirmed.") or ("Action " .. label .. " not completed."))
-				.. " Reason: " .. failure_reason(receipt.error)
+			message = "Action " .. label .. " not completed. Reason: " .. failure_reason(receipt.error)
 		end
 		if operation == "side.draft" or operation:match("^workspace%.review%.") then message = message .. " Local draft retained." end
 	end
@@ -454,7 +457,9 @@ record_command = function(receipt, envelope, live)
 	})
 	entry.envelope, entry.receipt, entry.status = envelope, receipt, status
 	if status == "completed" or status == "failed" or status == "uncertain" then unresolved[id] = nil end
-	if live and failed and status ~= old_status then logs.display(message, "warn") end
+	if live and failed and status ~= old_status then
+		if message:find("\n", 1, true) then logs.display_full(message, "error") else logs.display(message, "warn") end
+	end
 end
 local function record_queue(item)
 	local key = table.concat({ owner_key(), thread_id, "queue", item.id }, "/")
@@ -785,7 +790,9 @@ local function update_status_state()
 	state.project = thread_project_display()
 	state.connection_status = job and (hello and "connected" or "connecting") or state.finding_rex_host and "connecting" or "disconnected"
 	local status_error = owner and owner.error or not attachment and thread_error or nil
-	if status_error and state.status_error ~= status_error then notify(status_error, vim.log.levels.ERROR) end
+	-- The stop's own outcome reports these; the thread log still records them.
+	local stopping = kill_pending and kill_pending.status ~= "confirming"
+	if status_error and state.status_error ~= status_error and not stopping then notify(status_error, vim.log.levels.ERROR) end
 	state.status_error = status_error
 	local terminal = owner and (owner.phase == "stopped" or owner.phase == "failed") and owner.phase
 	state.client_status = attachment and (terminal and ("thread " .. terminal) or control_current() and "active"
@@ -1617,7 +1624,8 @@ connect = function(automatic)
 				grant = nil
 				control_loss_generation = control_loss_generation + 1
 				state.control_loss_reason = tostring(value.reason)
-				notify("Control lost: " .. state.control_loss_reason, vim.log.levels.WARN)
+				-- Stopping a thread gives up its control.
+				if not kill_pending or kill_pending.status == "confirming" then notify(state.control_loss_reason, vim.log.levels.WARN) end
 				close_approval()
 				render()
 			end

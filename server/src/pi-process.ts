@@ -152,7 +152,7 @@ export class PiProcess {
             const evidence = managedResult(this.process);
             this.descendantsUnresolved = evidence ? evidence.managedUnresolved : true;
           } catch { this.descendantsUnresolved = true; }
-          if (this.descendantsUnresolved) this.fail(new Error("Pi exited without reconciled managed work"));
+          if (this.descendantsUnresolved) this.fail(new Error("Pi exited, but some of its processes may still be running"));
           this.process.stdin.destroy();
           this.process.stdout.destroy();
           this.process.stderr.destroy();

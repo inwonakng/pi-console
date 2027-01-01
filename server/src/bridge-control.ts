@@ -53,7 +53,7 @@ export class BridgeControl {
       && typeof owner.controller.grantId === "string" && typeof owner.controller.label === "string"
       ? owner.controller as Controller : undefined;
     if (controller?.grantId === attachment.controller?.grantId) return;
-    this.lose(controller ? `Control taken over by ${controller.label}` : "Control was revoked or expired");
+    this.lose(controller ? `Control taken over by ${controller.label}` : "You no longer have control of this thread");
     attachment.controller = controller;
     if (controller?.attachmentId !== attachment.attachmentId) return;
     const lease: Lease = { attachment, grantId: controller.grantId, pending: false, deadlineAt: performance.now() + 20000 };

@@ -282,7 +282,7 @@ export function managedResult(child) {
   const db = registry(context.path);
   try {
     const row = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(context.id);
-    if (row?.status !== 'done' || !row.result) return { code: null, signal: null, managedUnresolved: true, error: 'Managed supervisor ended without terminal cleanup evidence' };
+    if (row?.status !== 'done' || !row.result) return { code: null, signal: null, managedUnresolved: true, error: 'Cleanup was interrupted, so the command may still be running' };
     return JSON.parse(row.result);
   } finally { db.close(); }
 }
@@ -318,6 +318,7 @@ async function supervise(path, id) {
   let directUnresolved = false;
   let sealed = false;
   let pendingRefusalEpoch;
+  let listingFailed = false;
   const known = new Map();
   const stop = () => { stopAt ??= performance.now(); };
   // Install death handling BEFORE waiting for initialization/launch.
@@ -383,7 +384,16 @@ async function supervise(path, id) {
       // No launch request can arrive after owner death and a cancelled intent
       // cannot acquire a grant even if its supervisor starts very late.
       if (!sealed) { transaction(db, () => sealTree(db, id)); sealed = true; }
-      const rows = anchor?.pid || known.size ? processes() : new Map();
+      let rows;
+      try { rows = anchor?.pid || known.size ? processes() : new Map(); }
+      catch (error) {
+        // A busy machine can exceed the ps timeout; giving up here would leave
+        // the workload running. Retry until the final cleanup deadline.
+        if (performance.now() - stopAt > 12000) throw error;
+        listingFailed = true;
+        await delay(250);
+        continue;
+      }
       const delegated = new Set();
       const children = db.prepare(`WITH RECURSIVE tree(id) AS (SELECT id FROM jobs WHERE parent=? UNION ALL SELECT jobs.id FROM jobs JOIN tree ON jobs.parent=tree.id) SELECT id FROM tree`).all(id);
       for (const row of rows.values()) if (children.some(child => row.command.endsWith(`managed-process.mjs supervise ${path} ${child.id}`))) delegated.add(row.pid);
@@ -431,6 +441,8 @@ async function supervise(path, id) {
         }
         const nested = db.prepare(`WITH RECURSIVE tree(id) AS (SELECT id FROM jobs WHERE parent=? UNION ALL SELECT jobs.id FROM jobs JOIN tree ON jobs.parent=tree.id)
           SELECT jobs.id,jobs.status FROM jobs JOIN tree USING(id) WHERE status NOT IN ${terminal}`).all(id);
+        // Failed listings can delay the first signal past 8s; give it time to work.
+        const survivorLimit = listingFailed ? 12000 : 8000;
         const workloadClosed = !anchor || anchor.exitCode !== null || anchor.signalCode !== null;
         // The idle anchor is a trusted launch-fenced helper, not a workload.
         if (exit && known.size === 1 && known.has(anchor?.pid) && nested.length === 0 && anchor.connected) anchor.send({ type: 'finish' }, () => {});
@@ -438,9 +450,9 @@ async function supervise(path, id) {
           exit ??= { code: null, signal: null, error: 'Managing process ended before launch' };
           transaction(db, () => db.prepare("UPDATE jobs SET status='done',launch_open=0,result=? WHERE id=?").run(JSON.stringify({ ...exit, managedUnresolved: false }), id));
           finished = true;
-        } else if ((elapsed > 8000 && (known.size > 0 || directUnresolved)) || elapsed > 12000) {
+        } else if ((elapsed > survivorLimit && (known.size > 0 || directUnresolved)) || elapsed > 12000) {
           const result = { ...exit, code: exit?.code ?? null, signal: exit?.signal ?? null, managedUnresolved: true,
-            error: 'Known managed work did not finish within shutdown escalation', survivors: [...known.keys()], nested };
+            error: 'Some processes were still running after ubipi tried to stop them', survivors: [...known.keys()], nested };
           transaction(db, () => db.prepare("UPDATE jobs SET status='unresolved',launch_open=0,result=? WHERE id=?").run(JSON.stringify(result), id));
           finished = true;
         }
@@ -450,7 +462,7 @@ async function supervise(path, id) {
     const result = JSON.parse(db.prepare('SELECT result FROM jobs WHERE id=?').get(id).result);
     process.exitCode = result.managedUnresolved || result.error ? 1 : result.code ?? (result.signal ? 1 : 0);
   } catch (e) {
-    console.error('Managed supervisor failed; ownership remains unresolved:', e);
+    console.error("Couldn't finish cleaning up the command:", e);
     process.exitCode = 1;
   } finally {
     db?.close();

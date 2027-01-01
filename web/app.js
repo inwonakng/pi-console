@@ -317,7 +317,10 @@ function prepareThreadStop(host, row, pending = {}) {
       const summaries = await connection.request("threads.subscribe");
       if (registered(host) && host.client === connection) setSummaries(host, summaries);
     } catch (error) {
-      if (pendingStops.get(key) === pending) notice(`Could not confirm stop for "${sessionName(row)}": ${error.message}`);
+      if (pendingStops.get(key) === pending) {
+        notice(error.code === "delivery_uncertain" ? `${sessionName(row)}: ${error.message}`
+          : `Could not confirm stop for "${sessionName(row)}": ${error.message}`);
+      }
     } finally {
       if (pendingStops.get(key) === pending) {
         pending.message?.remove();
@@ -587,9 +590,14 @@ async function perform(action) {
   notice();
   try { await action(); } catch (error) { notice(error.message); }
 }
+function receiptProblem(receipt) {
+  // These messages already say what to check.
+  if (receipt.error?.code === "delivery_uncertain") return receipt.error.message;
+  return `${receipt.error?.message || receipt.status}. Command: ${receipt.id}. Inspect before resubmitting.`;
+}
 function receiptResult(receipt) {
   if (receipt.status === "failed" || receipt.status === "uncertain") {
-    throw new Error(`${receipt.error?.message || receipt.status}. Command: ${receipt.id}. Inspect before resubmitting.`);
+    throw Object.assign(new Error(receiptProblem(receipt)), { code: receipt.error?.code });
   }
   return receipt;
 }
@@ -2286,7 +2294,7 @@ function createThreadView(host, row) {
         const receipt = update.command;
         $("command-status").textContent = `${receipt.operation}: ${receipt.status} (${receipt.id})`;
         if (receipt.status === "failed" || receipt.status === "uncertain") {
-          notice(`${receipt.error?.message || receipt.status}. Command: ${receipt.id}. Inspect before resubmitting.`);
+          notice(receiptProblem(receipt));
         }
       }
       // Read a coalesced owner snapshot instead of duplicating its thread reducer.

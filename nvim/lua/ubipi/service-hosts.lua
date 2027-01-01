@@ -1228,6 +1228,9 @@ function M.manage(entry, action, argument)
 					if outcome.result.mode ~= preset.access then notify("Access mode unavailable; integration unchanged."); return end
 					local sent, problem = M.manage(entry, "set_integration_mode", preset.integration)
 					if not sent then notify(problem) end
+				elseif outcome.error and outcome.error.code == "delivery_uncertain" then
+					local message = entry.title .. ": " .. outcome.error.message
+					require("ubipi.logs").notify(message, vim.log.levels.ERROR, { full = message:find("\n", 1, true) ~= nil })
 				else notify(operation .. ": " .. outcome.status .. (outcome.error and ("\n" .. outcome.error.message) or "")) end
 			end
 			local attempts = 0

@@ -4,7 +4,7 @@ import { SubagentThread, subagentLaunch } from "./subagent-thread.js";
 import { COORDINATOR_DENIAL, PROJECT_MESSAGE, PROJECT_PENDING, TEAM_DELIVER_COMMAND, TEAM_DELIVERY_RESULT, SUBAGENT_REQUEST, recordTeamPost, teamBoardPath, validTeamMessage, type ProjectPost, type TeamDelivery, type ThreadSettings } from "../../pi/extensions/shared/team.mjs";
 import { EventEmitter } from "node:events";
 import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNotification } from "../../pi/extensions/shared/desktop-notification.mjs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
@@ -46,6 +46,7 @@ import { isNative, nativeCommand, readCommand, validRead, type NativeOperation }
 import { isBundled, BASH_TRANSITION_COMMAND, type BashTransitionPayload, BUNDLED_SOURCES, OPERATION_RESULT, operationCommand, operationResult, type BundledOperation, type OperationResult } from "./thread-bundled.js";
 import { bashOperation } from "./thread-bash.js";
 import { requireNetwork } from "./network.js";
+import { reconcileCommand } from "./service-paths.js";
 import { executePeerBash } from "./peer-bash.js";
 import { threadFailure, logThreadFailure, type ThreadFailure } from "./thread-diagnostics.js";
 
@@ -678,7 +679,7 @@ export class HostOwner {
       return { result, finished };
     });
     const error = await finished;
-    if (error) throw new CommandError("resource_conflict", `Stop requested but managed cleanup is unresolved: ${error.message}. Worktrees were not discarded.`);
+    if (error) throw new CommandError("resource_conflict", `Couldn't confirm that thread stopped: ${error.message}. Worktrees were not discarded.`);
     return result;
   }
 
@@ -3181,7 +3182,9 @@ export class OwnedThread {
     const outcome = structuredClone(receipt);
     outcome.status = error ? (error instanceof CommandError || error instanceof PiCommandError && error.outcome === "rejected" ? "failed" : "uncertain") : "completed";
     if (error) outcome.error = error instanceof CommandError ? { code: error.code, message: error.message }
-      : { code: outcome.status === "failed" ? "pi_rejected" : "delivery_uncertain", message: "Pi command did not produce a confirmed outcome; review command status before taking further action" };
+      : outcome.status === "failed" ? { code: "pi_rejected", message: "Pi rejected the request" }
+      : { code: "delivery_uncertain", message: receipt.operation === "thread.kill" && this.cleanupError
+        ? cleanupUnconfirmed(this.catalog.root) : unconfirmedCommand(receipt.operation) };
     await this.catalog.updateCommand(outcome);
     this.publish({ command: outcome });
   }
@@ -3633,7 +3636,7 @@ export class OwnedThread {
         if (this.threadProcess) {
           this.exit = await this.threadProcess.stop();
           this.syncRevision();
-          if (this.exit.descendantsUnresolved) throw new Error("Known Pi managed work remains unresolved; retain thread ownership for recovery");
+          if (this.exit.descendantsUnresolved) throw new Error("Some of its processes may still be running");
           const terminatedByStop = this.projectStopping && (this.exit.signal === "SIGTERM" || this.exit.signal === "SIGKILL");
           if (this.exit.error || this.exit.code !== 0 && !terminatedByStop) this.error ??= new Error(this.exit.error ?? "Pi exited abnormally");
         }
@@ -3652,7 +3655,7 @@ export class OwnedThread {
       } catch (error) {
         const original = failure ?? (this.error ? describeFailure() : undefined);
         this.cleanupError = asError(error);
-        this.error = new Error("Thread ownership cleanup failed; recovery is required", { cause: error });
+        this.error = new Error("Thread didn't shut down cleanly and needs recovery", { cause: error });
         const cleanup = describeFailure();
         cleanup.cleanupRequired = true;
         if (original) cleanup.message = `${cleanup.message}; original failure: ${original.message}`.slice(0, 1024);
@@ -4454,7 +4457,23 @@ class QueueDeferred extends Error {}
 function queueError(error: unknown): { code: string; message: string } {
   if (error instanceof CommandError) return { code: error.code, message: error.message };
   if (error instanceof PiCommandError && error.outcome === "rejected") return { code: "pi_rejected", message: error.message };
-  return { code: "delivery_uncertain", message: "Prompt delivery is uncertain; inspect the thread before editing/resubmitting" };
+  return { code: "delivery_uncertain", message: unconfirmedCommand("prompt.submit") };
+}
+
+const COMMAND_LABELS: Record<string, string> = {
+  "turn.abort": "Stop generation", "model.set": "Change model", "thinking.set": "Change thinking level",
+  "followUp.submit": "Send follow-up", "team.message": "Send team message",
+  "interaction.respond": "Answer request", "interaction.cancel": "Cancel request",
+};
+function unconfirmedCommand(operation: string): string {
+  if (operation === "thread.kill") return "Couldn't confirm that thread stopped.";
+  if (operation === "thread.restart") return "Couldn't confirm that thread restarted.";
+  if (operation === "prompt.submit") return "Couldn't confirm that your prompt was sent. Check thread before sending it again.";
+  return `Couldn't confirm that "${COMMAND_LABELS[operation] ?? operation.replaceAll(".", " ")}" finished. Check thread before trying again.`;
+}
+function cleanupUnconfirmed(root: string): string {
+  return `Couldn't confirm that everything in thread stopped. Some commands may still be running on ${hostname()}.\n`
+    + `Thread is locked until you recover it. Check for leftover processes, stop the server, then run: ${reconcileCommand(root)} --force`;
 }
 
 function asError(error: unknown): Error { return error instanceof Error ? error : new Error(String(error)); }
