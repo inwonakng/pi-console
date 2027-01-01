@@ -42,7 +42,7 @@ local function workspace_label(entry)
 end
 
 -- Access, integration and review modes; notifications sit under the bookmark instead.
-local indicator_widths = { 1, 2, 2 }
+local indicator_widths = { 1, 2, 1 }
 
 local function indicator_columns(entry)
 	local cells = {}
