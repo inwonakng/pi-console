@@ -324,11 +324,11 @@ end
 
 local function review_statusline_label(mode)
 	if mode == "off" then
-		return "󰈞-"
+		return "󰈤"
 	elseif mode == "auto" then
-		return "󰈞 "
+		return "󰈞"
 	elseif mode == "required" then
-		return "󰈞!"
+		return "󰈖"
 	end
 	return ""
 end
@@ -384,7 +384,7 @@ function M.status_indicators(state)
 			highlight = integration_highlight_group(integration_mode),
 		},
 		{
-			text = icon_only(review_statusline_label(state.review_mode)),
+			text = review_statusline_label(state.review_mode),
 			highlight = review_highlight_group(state.review_mode),
 		},
 		{
