@@ -69,7 +69,7 @@ export class SideRpc {
         this.fail(error);
         if (!this.stopping) onExit(error);
         try {
-          if (managedResult(this.process)?.managedUnresolved) reject(new Error("Side managed work remains unresolved"));
+          if (managedResult(this.process)?.managedUnresolved) reject(new Error("Some side chat processes may still be running"));
           else resolve();
         } catch (failure) { reject(failure); }
       });

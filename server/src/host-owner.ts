@@ -24,7 +24,7 @@ import { hostCommand, hostFingerprint, hostOrganization, type HostReceipt } from
 import { inspectEpoch, SIDE_AGENT_LABEL } from "../../pi/scripts/managed-process.mjs";
 import { LINUX_SESSION_NETWORK_LABEL } from "../../pi/scripts/linux-session-network.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { SavedHelperUnresolved, withSavedThreadHelper, type SavedPreview, type SavedThreadRequest } from "./saved-threads.js";
+import { withSavedThreadHelper, type SavedPreview, type SavedThreadRequest } from "./saved-threads.js";
 import { isAbsolute, join } from "node:path";
 import type { RpcCommand, RpcExtensionUIResponse, RpcResponse, RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { PiCommandError, PiProcess, type PiExit, type PiProcessOptions } from "./pi-process.js";
@@ -34,7 +34,7 @@ import { PiConversation, assistantText, messageKey, type ConversationChange, typ
 import { appendReportText, reportText } from "./project-thread-store.js";
 import { ThreadSubscription } from "./thread-subscription.js";
 import { CommandError, ThreadControl, commandFingerprint, threadCommand, type CommandReceipt, type Controller,
-  type ControlGrant, type ThreadCommand, validPromptText } from "./thread-commands.js";
+  type ControlGrant, serverRestarted, type ThreadCommand, validPromptText } from "./thread-commands.js";
 import { managementCommand, managementFingerprint, type ManagementCommand } from "./thread-management.js";
 import { ThreadCatalog, type CatalogThread, type CatalogSummary } from "./thread-catalog.js";
 import { QueueReservations, editableItem, STARTUP_OPERATIONS, validStartupSettings, type StartupSetting, type StartupSettings, type ProjectThreadStartup, type AcceptedQueueItem, type AcceptedQueueSnapshot } from "./thread-queue.js";
@@ -46,7 +46,7 @@ import { isNative, nativeCommand, readCommand, validRead, type NativeOperation }
 import { isBundled, BASH_TRANSITION_COMMAND, type BashTransitionPayload, BUNDLED_SOURCES, OPERATION_RESULT, operationCommand, operationResult, type BundledOperation, type OperationResult } from "./thread-bundled.js";
 import { bashOperation } from "./thread-bash.js";
 import { requireNetwork } from "./network.js";
-import { reconcileCommand } from "./service-paths.js";
+import { forcedRestart } from "./service-paths.js";
 import { executePeerBash } from "./peer-bash.js";
 import { threadFailure, logThreadFailure, type ThreadFailure } from "./thread-diagnostics.js";
 
@@ -786,7 +786,7 @@ export class HostOwner {
 
   organize(input: unknown, admission: () => void): Promise<void> {
     const command = hostOrganization(input);
-    if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh thread organization");
+    if (command.serviceEpoch !== this.serviceEpoch) throw serverRestarted();
     this.assertOpen();
     this.assertAdmission();
     this.hostAdmitting++;
@@ -914,11 +914,11 @@ export class HostOwner {
   private async withSavedHelper<T>(run: (request: SavedThreadRequest) => Promise<T>): Promise<T> {
     this.catalog.assertExecutionAllowed();
     try {
-      return await withSavedThreadHelper({ binary: this.options.binary, appRoot: this.options.appRoot,
+      return await withSavedThreadHelper(this.catalog.root, { binary: this.options.binary, appRoot: this.options.appRoot,
         sessionDirectory: join(this.catalog.root, "sessions"), workspaceRoot: join(this.catalog.root, "workspaces"),
         environment: this.options.environment, assertExecutionAllowed: () => this.catalog.assertExecutionAllowed() }, run);
     } catch (error) {
-      if (error instanceof SavedHelperUnresolved) {
+      if (error instanceof HelperUnresolved) {
         this.helperUnresolved = error;
         for (const thread of this.threads.values()) thread.storageFailed(error);
       }
@@ -1041,7 +1041,7 @@ export class HostOwner {
       if (recoverOnly && (record.stopReason === "user" || !previous.recoverable)) throw new CommandError("thread_unavailable", "Thread is stopping or failed; explicitly reopen it after cleanup");
       return previous;
     }
-    if (record.ownerEpoch) throw new Error("Thread has unresolved ownership; recovery is required");
+    if (record.ownerEpoch) throw new Error(`This thread didn't shut down cleanly. To reopen it, ${forcedRestart(this.catalog.root)}`);
     if (recoverOnly && record.stopReason !== "service_shutdown") throw new CommandError("thread_unavailable", "Thread was not stopped by service shutdown; explicitly reopen it first");
     if (assignment && previous) {
       previous.resumeSubagent(assignment);
@@ -1195,7 +1195,7 @@ export class HostOwner {
 
   manage(input: unknown, admission?: () => void): Promise<CommandReceipt> {
     const command = managementCommand(input);
-    if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Management request belongs to another service epoch");
+    if (command.serviceEpoch !== this.serviceEpoch) throw serverRestarted();
     this.assertOpen();
     const previous = this.catalog.commandRecord(command.serviceEpoch, command.id);
     if (previous) {
@@ -1219,7 +1219,7 @@ export class HostOwner {
     if (command.operation === "host.create" && command.payload.provisional && !opened) {
       throw new CommandError("invalid_command", "Provisional threads require a window attachment");
     }
-    if (command.serviceEpoch !== this.serviceEpoch) throw new CommandError("stale_epoch", "Host command belongs to another service epoch");
+    if (command.serviceEpoch !== this.serviceEpoch) throw serverRestarted();
     this.assertOpen();
     this.assertAdmission();
     this.hostAdmitting++;
@@ -1354,15 +1354,16 @@ export class HostOwner {
 
   /** `recovery` is added when only a forced restart can clear the block. */
   checkShutdown(force = false, recovery = ""): void {
-    this.assertOpen();
-    if (this.hostAdmitting > (this.workspaceCleanup ? 1 : 0)) throw new CommandError("thread_busy", "Host lifecycle admission is in progress; inspect and retry explicitly");
+    // Only a forced stop can recover from an unresolved helper, so it must not refuse one.
+    if (!(force && this.helperUnresolved && !this.closing)) this.assertOpen();
+    if (this.hostAdmitting > (this.workspaceCleanup ? 1 : 0)) throw new CommandError("thread_busy", "The server is opening or changing a thread. Try again in a moment.");
     if (!force) {
       for (const thread of this.threads.values()) {
         const reason = thread.stopBlockReason();
         if (reason) throw new CommandError("thread_busy", reason);
       }
       if (this.catalog.list().some((thread) => thread.acceptedQueue?.some((item) => item.status !== "failed"))) {
-        throw new CommandError("thread_busy", "Accepted queued work would be interrupted");
+        throw new CommandError("thread_busy", "Some threads still have queued messages");
       }
       // The thread-local network keeper and side chat Pi are stopped by normal
       // thread cleanup. A generating side chat blocks via stopBlockReason;
@@ -1376,9 +1377,8 @@ export class HostOwner {
           while (job.parent !== null) job = jobs.get(job.parent)!;
           return job.id;
         }));
-        const names = [...this.threads.values()].filter((thread) => thread.processJobId && roots.has(thread.processJobId))
-          .map((thread) => `"${thread.name || thread.id}"`);
-        const source = names.length ? ` from thread${names.length > 1 ? "s" : ""} ${names.join(", ")}` : " started by ubipi";
+        const threads = [...this.threads.values()].filter((thread) => thread.processJobId && roots.has(thread.processJobId));
+        const source = threads.length ? ` from thread${threads.length > 1 ? "s" : ""} ${threadNames(threads)}` : " started by ubipi";
         throw new CommandError("thread_busy", `Commands${source} may still be running.${recovery}`);
       }
     }
@@ -1394,8 +1394,8 @@ export class HostOwner {
   }
 
   private assertAdmission(): void {
-    if (this.draining) throw new CommandError("thread_unavailable", "Host service is stopping");
-    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "Host admission limit exceeded");
+    if (this.draining) throw new CommandError("thread_unavailable", "The server is stopping");
+    if (this.hostAdmitting >= 128) throw new CommandError("command_limit", "The server is handling too many requests. Try again in a moment.");
   }
 
   /** Administrative local shutdown. Fence all admissions synchronously after
@@ -1424,16 +1424,21 @@ export class HostOwner {
     try {
       // Drain maintenance before closing its managed transport or catalog authority.
       if (this.workspaceCleanup) await this.workspaceCleanup.catch(() => undefined);
-      if (this.helperUnresolved) throw this.helperUnresolved;
       const helper = this.projectThreads.close();
       const peerBash = this.closePeerBash();
       // stop() revokes runtime execution before its first await.
-      const results = await Promise.allSettled([...this.threads.values()].map((thread) => thread.stop()));
-      const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-      if (errors.length) {
-        const causes = [...new Set(errors.map((error) => asError(error).message))].join("; ").slice(0, 1024);
-        throw new AggregateError(errors, `Thread cleanup failed (${causes}); service ownership retained for recovery`);
+      const threads = [...this.threads.values()];
+      const results = await Promise.allSettled(threads.map((thread) => thread.stop()));
+      const failures = results.flatMap((result, index) => result.status === "rejected"
+        ? [{ thread: threads[index], error: asError(result.reason) }] : []);
+      if (failures.length) {
+        const running = failures.some(({ thread }) => thread.commandsUnconfirmed);
+        const details = [...new Set(failures.filter(({ thread }) => !thread.commandsUnconfirmed).map(({ error }) => error.message))].join("; ").slice(0, 1024);
+        throw new AggregateError(failures.map(({ error }) => error),
+          `Couldn't confirm that ${failures.length > 1 ? "these threads" : "this thread"} stopped: ${threadNames(failures.map(({ thread }) => thread))}.`
+          + (running ? ` Some of ${failures.length > 1 ? "their" : "its"} commands may still be running.` : "") + (details ? `\nDetails: ${details}` : ""));
       }
+      if (this.helperUnresolved) throw new Error("A background ubipi process may still be running.", { cause: this.helperUnresolved });
       await helper;
       await peerBash;
       this.closeProjects();
@@ -1464,7 +1469,7 @@ export class HostOwner {
 
   private assertOpen(): void {
     if (this.helperUnresolved) throw this.helperUnresolved;
-    if (this.closing) throw new Error("Host service is closing or closed");
+    if (this.closing) throw new Error("The server is stopping");
   }
 }
 
@@ -1881,6 +1886,7 @@ export class OwnedThread {
   get role(): CatalogThread["role"] { return this.record.role; }
   get name(): string | undefined { return this.conversation.threadState?.sessionName; }
   get processJobId(): string | undefined { return this.threadProcess?.jobId; }
+  get commandsUnconfirmed(): boolean { return this.exit?.descendantsUnresolved === true; }
   get finished(): boolean { return this.done && !this.lifecyclePending; }
   /** A client shows it, or did until a moment ago and may only have lost its connection. */
   get viewed(): boolean { return this.viewers.size > 0 || performance.now() - this.lastViewed < REOPEN_MS; }
@@ -1990,7 +1996,7 @@ export class OwnedThread {
       this.lifecycle = cleanup;
       try {
         await this.running;
-        if (this.cleanupError || this.exit?.descendantsUnresolved) throw this.cleanupError ?? new Error("Unused process cleanup is unresolved");
+        if (this.cleanupError || this.exit?.descendantsUnresolved) throw this.cleanupError ?? new Error("Some of its processes may still be running");
         await this.catalog.discardUnused(this.id);
       } finally { this.lifecyclePending = false; }
     }).catch((error: unknown) => this.commandFailure(error));
@@ -2068,7 +2074,7 @@ export class OwnedThread {
 
   /** Viewing is runtime-local, monotonic, and authorized by the current controller. */
   responseViewed(attachmentId: string, token: string, serviceEpoch: string, runtimeRevision: number, completionSeq: number): void {
-    if (serviceEpoch !== this.catalog.epoch) throw new CommandError("stale_epoch", "Thread service changed");
+    if (serviceEpoch !== this.catalog.epoch) throw serverRestarted();
     if (runtimeRevision !== this.runtimeRevision) throw new CommandError("stale_runtime", "Thread runtime changed");
     const controller = this.control.current();
     if (!controller || !this.control.matches(attachmentId, controller.grantId, token)) {
@@ -2090,9 +2096,9 @@ export class OwnedThread {
   /** Only the connection that allocated this window may submit before startup.
    * Acceptance owns the text/settings even if that connection immediately leaves. */
   submitWindow(input: Record<string, unknown>, attachmentId: string): Promise<CommandReceipt> {
-    if (input.serviceEpoch !== this.catalog.epoch) throw new CommandError("stale_epoch", "Window service changed");
+    if (input.serviceEpoch !== this.catalog.epoch) throw serverRestarted();
     if (!validPromptText(input.text) || !validStartupSettings(input.settings)) throw new CommandError("invalid_command", "Invalid window submission");
-    if (this.admitting >= 128) throw new CommandError("command_limit", "Service command admission limit exceeded");
+    if (this.admitting >= 128) throw new CommandError("command_limit", "This thread has too many pending requests. Try again in a moment.");
     const text = input.text.trim(), settings = structuredClone(input.settings);
     const fingerprint = createHash("sha256").update(JSON.stringify([this.id, this.catalog.epoch, "window.submit", text,
       STARTUP_OPERATIONS.map((operation) => settings[operation] ?? null)])).digest("hex");
@@ -2134,7 +2140,7 @@ export class OwnedThread {
     if (this.parentThreadId && !command.operation.startsWith("control.") && command.operation !== "team.message")
       throw new CommandError("thread_unavailable", "Subagent threads accept only directed messages");
     if (command.threadId !== this.id) return Promise.reject(new CommandError("invalid_command", "Command targets another thread"));
-    if (command.serviceEpoch !== this.catalog.epoch) return Promise.reject(new CommandError("stale_epoch", "Command belongs to another service epoch"));
+    if (command.serviceEpoch !== this.catalog.epoch) return Promise.reject(serverRestarted());
     if (command.operation === "team.message") {
       if (!this.parentThreadId || command.payload.id !== this.id) throw new CommandError("invalid_command", "Message must address the attached subagent");
       return this.admitCommand(command, admission);
@@ -2150,7 +2156,7 @@ export class OwnedThread {
   // Serialize a subagent intervention with other operations on the parent thread.
   // The viewer grant, command identity and receipt still belong to the subagent.
   private admitCommand(command: ThreadCommand, admission?: () => void, sender: OwnedThread = this): Promise<CommandReceipt> {
-    if (this.admitting >= 128) return Promise.reject(new CommandError("command_limit", "Service command admission limit exceeded"));
+    if (this.admitting >= 128) return Promise.reject(new CommandError("command_limit", "This thread has too many pending requests. Try again in a moment."));
     this.admitting++;
     const task = this.admission.then(async () => {
       admission?.();
@@ -2286,8 +2292,8 @@ export class OwnedThread {
     if (this.parentThreadId) throw new CommandError("thread_unavailable", "Manage this subagent through its parent thread");
     const command = managementCommand(input);
     if (command.threadId !== this.id) throw new CommandError("invalid_command", "Management targets another thread");
-    if (command.serviceEpoch !== this.catalog.epoch) throw new CommandError("stale_epoch", "Host service changed");
-    if (this.admitting >= 128) throw new CommandError("command_limit", "Service command admission limit exceeded");
+    if (command.serviceEpoch !== this.catalog.epoch) throw serverRestarted();
+    if (this.admitting >= 128) throw new CommandError("command_limit", "This thread has too many pending requests. Try again in a moment.");
     this.admitting++;
     const task = this.admission.then(async () => {
       admission?.();
@@ -3621,7 +3627,7 @@ export class OwnedThread {
         try { exit = await this.threadProcess.stop(); }
         finally { await releaseTransition(); }
         this.syncRevision();
-        if (exit.error || exit.code !== 0 || exit.descendantsUnresolved) throw new Error("Pi managed work did not finish cleanly for project trust replacement");
+        if (exit.error || exit.code !== 0 || exit.descendantsUnresolved) throw new Error("Pi didn't stop cleanly, so it couldn't restart with the new project trust setting");
         this.exit = undefined;
       }
       const historyStarted = performance.now();
@@ -4493,7 +4499,11 @@ function unconfirmedCommand(operation: string): string {
 }
 function cleanupUnconfirmed(root: string): string {
   return `Couldn't confirm that everything in thread stopped. Some commands may still be running on ${hostname()}.\n`
-    + `Thread is locked until you recover it. Check for leftover processes, stop the server, then run: ${reconcileCommand(root)} --force`;
+    + `Thread is locked until you recover it. Check for leftover processes, then ${forcedRestart(root)}`;
+}
+function threadNames(threads: OwnedThread[]): string {
+  const names = threads.slice(0, 10).map((thread) => `"${thread.name || thread.id}"`).join(", ");
+  return threads.length > 10 ? `${names} and ${threads.length - 10} more` : names;
 }
 
 function asError(error: unknown): Error { return error instanceof Error ? error : new Error(String(error)); }

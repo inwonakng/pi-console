@@ -350,7 +350,7 @@ missing durable service identity still blocks recovery.
 Catalog schemas and recovery payloads are unchanged; reopen marks unfinished
 receipts uncertain and queue items failed, never replayed.
 
-Startup remains non-recovering. Ownership errors show the lock path/recovery
+Startup remains non-recovering. Ownership errors show the recovery
 command even when only catalog ownership remains. Linux startup observes systemd
 exit state and includes the current invocation's journal excerpt and exact journal
 command; detached startup excerpts start at the new launch's log offset. Readiness

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, realpath } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,7 +10,11 @@ export const shellQuote = (value: string): string => "'" + value.replaceAll("'",
 export const serverCommand = (root: string, action: string): string =>
   `ubipi server ${action}`
   + (root === defaultRoot() ? "" : ` --root ${shellQuote(root)}`);
-export const reconcileCommand = (root: string): string => serverCommand(root, "reconcile");
+/** `start` in a terminal offers recovery when the last server didn't shut down cleanly. */
+export const recoverySteps = (root: string): string => `To recover, run in a terminal: ${serverCommand(root, "start")}`;
+/** For a live server with work it couldn't confirm stopped. The reader may be on another host. */
+export const forcedRestart = (root: string): string =>
+  `run on ${hostname()}: ${serverCommand(root, "restart --force")} (this interrupts active work)`;
 export const applicationRoot = (): string => fileURLToPath(new URL("../../", import.meta.url));
 // Service profiles are HOME-based, independent of XDG_STATE_HOME; --root is explicit.
 export const defaultRoot = (): string => join(homedir(), ".local/state/ubipi/service");

@@ -90,22 +90,22 @@ continues after the next start. Headless installation
 is available through `--server-only`. Confirmed thread restart/kill
 are attachment-bound commands, separate from these service administration actions.
 
-In a terminal, lifecycle commands show named steps and elapsed time on stderr,
-with an update every five seconds while a step is pending. Startup readiness includes
+In a terminal, lifecycle commands show on stderr when the server is stopping or starting,
+with an update every five seconds while they wait. Startup readiness includes
 checking the Pi version, claiming catalog ownership and opening listeners; it does
 not resume saved threads. Redirected output and
-automatic frontend startup omit progress. Failures identify the pending step before
-the error details. These messages are CLI output, not thread transcript entries.
+automatic frontend startup omit progress. These messages are CLI output, not thread
+transcript entries.
 
 Linux systemd services recover interrupted ownership automatically at startup,
 after systemd has cleaned up the previous service's cgroup. Other launch modes
-retain explicit recovery: interactive `server start` and `server restart` ask for
-`y` or `yes`; non-interactive commands show `server reconcile` instead.
+recover when `server start` or `server restart` runs in a terminal. They ask for
+`y` or `yes` only if commands from the old server may still be running;
+non-interactive commands don't recover and say to run `server start` in a terminal.
 Recovery still refuses foreign ownership and live/unresolved work without
 systemd-cleanup or previous-boot evidence. Saved threads remain stopped until
 `server resume --thread ID`; commands, queues and approvals are never replayed.
-Do not delete `owner.lock`: errors include its path and the recovery command.
-If it was already removed, reconciliation can
+Do not delete `owner.lock` in the service profile. If it was already removed, reconciliation can
 recover the installation/epoch identity retained in `processes.sqlite` and find
 orphaned thread ownership in the catalog.
 
@@ -117,8 +117,8 @@ results and original statuses as recovery evidence, and releases threads without
 claiming that commands succeeded. Same-boot live/unresolved work outside the
 supervised cleanup policy still refuses replacement. A profile copied from another machine is not proof of process death.
 
-If normal recovery cannot verify that old processes stopped, run
-`ubipi server reconcile --force`, then start the server. The command gives managed cleanup its normal
+To recover without a terminal, run `ubipi server reconcile`, then start the server.
+If it cannot verify that old processes stopped, add `--force`. The command gives managed cleanup its normal
 chance, then marks any remaining jobs interrupted without prompting. It still
 requires valid ownership and refuses a live server. Escaped processes may still be
 running; saved threads are not resumed or replayed. This also works for older
@@ -222,7 +222,7 @@ the registration nor live processes. Status summarizes the server, login startup
 version, threads, connection URLs and file paths. `server status --json` retains
 full details, including `buildId` (running), `selectedBuildId`, `restartRequired`
 and startup registration. A stopped profile reports `running: false` and
-`claimPresent` in JSON; the summary warns when an owner lock remains.
+`claimPresent` in JSON; the summary warns when the last server didn't shut down cleanly.
 Restart waits for the departing endpoint and supervisor process before starting
 selected code. Old runtime trees must remain while their processes run.
 

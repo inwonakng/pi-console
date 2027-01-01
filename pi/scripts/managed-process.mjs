@@ -63,7 +63,7 @@ export function ownerLease(root) {
   // leaving no winner with a zero busy timeout. Wait briefly at this boundary;
   // exhaustion still refuses ownership, without touching claims or recovery.
   try { db.exec('PRAGMA busy_timeout=50; BEGIN EXCLUSIVE'); }
-  catch (e) { db.close(); throw new Error('Service process is still alive or its lifetime lease is unavailable', { cause: e }); }
+  catch (e) { db.close(); throw new Error('Another ubipi server is still running, or its lock can\'t be opened', { cause: e }); }
   return { close() { db.close(); } };
 }
 

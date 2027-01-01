@@ -396,7 +396,7 @@ export async function openStorage(root: string, mutating: () => void, recoveryEp
       const meta = inspection.prepare("SELECT host_id FROM profile WHERE singleton=1").get();
       if (meta?.host_id !== activation.hostId) throw new Error("SQLite profile identity mismatch");
       const owned = inspection.prepare("SELECT owner_epoch FROM threads WHERE owner_epoch IS NOT NULL").all();
-      if (owned.some((row) => !recoveryEpochs?.includes(String(row.owner_epoch)))) throw new Error("Catalog contains unresolved live ownership; recovery required");
+      if (owned.some((row) => !recoveryEpochs?.includes(String(row.owner_epoch)))) throw new Error("The last server didn't shut down cleanly and needs recovery");
     }
   } finally { inspection.close(); }
   mutating();

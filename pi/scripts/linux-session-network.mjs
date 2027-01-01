@@ -106,10 +106,10 @@ export class LinuxSessionNetwork {
     let deadline;
     try {
       await Promise.race([this.done, new Promise((_, reject) => {
-        deadline = setTimeout(() => reject(new Error("Linux thread network cleanup remains unresolved")), 10000);
+        deadline = setTimeout(() => reject(new Error("The thread's network helper may still be running")), 10000);
       })]);
       const result = managedResult(this.child);
-      if (!result || result.managedUnresolved) throw new Error("Linux thread network cleanup remains unresolved");
+      if (!result || result.managedUnresolved) throw new Error("The thread's network helper may still be running");
       for (const fd of this.fds.splice(0)) closeSync(fd);
       if (this.registryRoot) rmSync(this.registryRoot, { recursive: true, force: true });
     } finally { clearTimeout(stop); clearTimeout(deadline); }

@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { privateDirectory, privateJson, syncDirectory } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
-import { serviceInstallation, shellQuote } from "./service-paths.js";
+import { serverCommand, serviceInstallation, shellQuote } from "./service-paths.js";
 
 const exec = promisify(execFile);
 type Startup = { version: 1; platform: "darwin" | "linux"; root: string; owner: string;
@@ -79,14 +79,14 @@ async function publish(path: string, text: string, replace = false): Promise<voi
       await syncDirectory(dirname(path));
       return;
     }
-    throw new Error(`Startup path already exists; refusing to replace: ${path}`);
+    throw new Error(`Startup file already exists, so it wasn't replaced: ${path}`);
   } finally {
     try { await unlink(temporary); } catch (error) { if (!missing(error)) throw error; }
   }
 }
 
 /** Serializes management until close/process death, independently of service ownership. */
-export async function managementLock(root: string): Promise<() => Promise<void>> {
+export async function managementLock(root: string, onWait?: () => void): Promise<() => Promise<void>> {
   await privateDirectory(root);
   // Keep the old path: old managers refuse this file, and new managers refuse
   // old directory locks. Never bypass a possibly live manager during upgrade.
@@ -105,7 +105,8 @@ export async function managementLock(root: string): Promise<() => Promise<void>>
       try { db.exec("BEGIN EXCLUSIVE"); break; }
       catch (error) {
         if ((error as { errcode?: number }).errcode !== 5) throw error; // SQLITE_BUSY only.
-        if (attempt >= 600) throw new Error(`Another management command holds ${path}. Wait for it to finish; do not remove the lock file.`);
+        if (attempt >= 600) throw new Error("Another ubipi server command is still running. Try again when it finishes.");
+        if (attempt === 0) onWait?.();
         await new Promise((done) => setTimeout(done, 100));
       }
     }
@@ -124,12 +125,12 @@ export class ServiceSupervisor {
       || !["darwin", "linux"].includes(String(value.platform)) || typeof value.owner !== "string"
       || typeof value.directory !== "string" || typeof value.label !== "string" || typeof value.node !== "string"
       || typeof value.application !== "string" || !Array.isArray(value.args) || !value.args.every((arg) => typeof arg === "string")
-      || !object(value.environment) || !Object.values(value.environment).every((v) => typeof v === "string")) throw new Error("Invalid startup registration; leaving it untouched");
+      || !object(value.environment) || !Object.values(value.environment).every((v) => typeof v === "string")) throw new Error(`Login startup settings are damaged and weren't changed: ${configPath(root)}`);
     const { owner, application } = await serviceInstallation(appRoot);
     if (value.application !== application || value.owner !== owner) {
-      throw new Error(`Startup is registered for ${value.application}; refusing management from ${application}`);
+      throw new Error(`Login startup belongs to another ubipi installation: ${value.application}. Use that installation to manage it.`);
     }
-    if (value.platform !== process.platform || directory && resolve(directory) !== value.directory) throw new Error("Startup registration platform/directory differs; refusing management");
+    if (value.platform !== process.platform || directory && resolve(directory) !== value.directory) throw new Error(`Login startup was set up for a different platform or directory: ${value.platform}, ${value.directory}`);
     const supervisor = new ServiceSupervisor(value as Startup);
     await supervisor.assertDefinition(true);
     return supervisor;
@@ -159,7 +160,7 @@ export class ServiceSupervisor {
     if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o022) throw new Error("Supervisor directory must be owned by this user and not writable by others");
     // Refuse unrelated definitions before recording intent. Registration must be
     // durable first, so every published definition has an owned recovery record.
-    try { await lstat(definitionPath(supervisor.config)); throw new Error("Supervisor definition already exists; refusing adoption"); }
+    try { await lstat(definitionPath(supervisor.config)); throw new Error(`Startup file already exists and ubipi didn't create it, so it wasn't changed: ${definitionPath(supervisor.config)}`); }
     catch (error) { if (!missing(error)) throw error; }
     await publish(configPath(options.root), JSON.stringify(supervisor.config) + "\n");
     await supervisor.ensureDefinition();
@@ -181,7 +182,7 @@ export class ServiceSupervisor {
       const text = await file.readFile("utf8");
       if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o022
         || text !== definition(this.config)) {
-        throw new Error(`Supervisor definition was changed or is unowned; refusing: ${path}`);
+        throw new Error(`Startup file was changed outside ubipi, or other users can change it: ${path}`);
       }
     } finally { await file.close(); }
     return true;
@@ -204,7 +205,7 @@ export class ServiceSupervisor {
         throw new Error(`Node >=22.19.0 required; found ${stdout.trim() || "no version"}`);
       }
     } catch (cause) {
-      throw new Error(`Startup Node (${this.config.node}) is unavailable or unsupported with the saved PATH (${this.config.environment.PATH}). ${(cause as Error).message}\nRestore Node or explicitly recreate startup registration with ubipi server disable followed by server enable (use the same --root ${shellQuote(this.config.root)}). Saved history is preserved; disable refuses active work unless explicitly forced.`, { cause });
+      throw new Error(`Startup Node (${this.config.node}) is unavailable or unsupported with the saved PATH (${this.config.environment.PATH}). ${(cause as Error).message}\nRestore Node, or set up login startup again: ${serverCommand(this.config.root, "disable")}, then ${serverCommand(this.config.root, "enable")}. Saved threads are kept.`, { cause });
     }
   }
   private async launchdStatus(): Promise<string | undefined> {
@@ -215,7 +216,7 @@ export class ServiceSupervisor {
       throw error;
     }
     const loadedPath = stdout.split("\n").map((line) => line.trim()).find((line) => line.startsWith("path = "))?.slice(7);
-    if (!loadedPath || await this.canonicalDefinition(loadedPath) !== await this.canonicalDefinition()) throw new Error("Loaded launchd label belongs to another definition; refusing management");
+    if (!loadedPath || await this.canonicalDefinition(loadedPath) !== await this.canonicalDefinition()) throw new Error(`launchd loaded ${this.config.label} from a startup file that isn't this installation's`);
     return stdout;
   }
   async loaded(): Promise<boolean> {
@@ -223,7 +224,7 @@ export class ServiceSupervisor {
     if (config.platform === "darwin") return await this.launchdStatus() !== undefined;
     const { stdout } = await systemctl(["show", `${config.label}.service`, "--property=FragmentPath", "--value"]);
     if (!stdout.trim()) return false;
-    if (await this.canonicalDefinition(stdout.trim()) !== await this.canonicalDefinition()) throw new Error("Loaded systemd unit belongs to another definition; refusing management");
+    if (await this.canonicalDefinition(stdout.trim()) !== await this.canonicalDefinition()) throw new Error(`systemd loaded ${this.config.label} from a startup file that isn't this installation's`);
     return true;
   }
   /** Only the new systemd main process may treat its predecessor's cgroup as cleaned. */
@@ -292,14 +293,14 @@ export class ServiceSupervisor {
       + (details ? `\n${details}` : "") + `\nInspect: ${this.logLocation()}`;
   }
   async assertStopped(): Promise<void> {
-    if (await this.running()) throw new Error("Supervisor startup/shutdown is in progress without a reachable service; wait and retry explicitly. No service was interrupted.");
+    if (await this.running()) throw new Error("The server is still starting or stopping. Try again in a moment.");
   }
   async waitStopped(): Promise<void> {
     for (let attempt = 0; attempt < 600; attempt++) {
       if (!await this.running()) return;
       await new Promise((done) => setTimeout(done, 100));
     }
-    throw new Error("Supervisor still tracks the departing service process; refusing teardown/replacement");
+    throw new Error(`The server still shows as running a minute after it was told to stop. It may have restarted by itself. Check it with: ${serverCommand(this.config.root, "status")}`);
   }
   /** Change listener arguments only after guarded shutdown, preserving the captured environment. */
   async configurePort(port?: number): Promise<void> {

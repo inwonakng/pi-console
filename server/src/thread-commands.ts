@@ -17,6 +17,7 @@ export type CommandErrorCode = "invalid_command" | "stale_epoch" | "stale_runtim
 export class CommandError extends Error {
   constructor(readonly code: CommandErrorCode, message: string, readonly delivery?: "not_sent") { super(message); }
 }
+export const serverRestarted = (): CommandError => new CommandError("stale_epoch", "The server restarted. Try again.");
 
 type Envelope = {
   version: 1; id: string; threadId: string; serviceEpoch: string; runtimeRevision: number; attachmentId: string;

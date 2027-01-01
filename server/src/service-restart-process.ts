@@ -40,7 +40,7 @@ async function restart({ options, receipt }: { options: HostOwnerOptions & { roo
     const hello = outcome.hello;
     if (!hello || hello.hostId !== receipt.hostId || typeof hello.serviceEpoch !== "string"
       || hello.serviceEpoch === receipt.serviceEpoch || hello.buildId !== selectedBuild) {
-      throw new Error("Replacement host/epoch/build did not match the requested restart; inspect the service log");
+      throw new Error("The server restarted, but it isn't running the expected version. Check service.log.");
     }
     receipt.status = "completed";
     receipt.result = { serviceEpoch: hello.serviceEpoch, buildId: selectedBuild };

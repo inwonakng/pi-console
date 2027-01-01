@@ -75,8 +75,8 @@ export class ServiceRestart {
       if (previous.force !== payload.force) throw new CommandError("invalid_command", "Restart ID was already used with another force value");
       return previous;
     }
-    if (this.pending) throw new CommandError("thread_busy", "A server restart is already pending; inspect its outcome");
-    if (this.receipts.size >= 128) throw new CommandError("thread_busy", "Restart request limit reached; use the local CLI");
+    if (this.pending) throw new CommandError("thread_busy", "The server is already restarting");
+    if (this.receipts.size >= 128) throw new CommandError("thread_busy", "Too many restart requests. Restart from a terminal on that machine instead: ubipi server restart");
     // Set before the first asynchronous write/spawn so concurrent requests cannot race.
     this.pending = payload.id;
     const receipt: RestartReceipt = { id: payload.id, serviceEpoch: this.epoch, hostId: this.hostId,
@@ -85,7 +85,7 @@ export class ServiceRestart {
     try {
       const latest = await readRestart(this.options.root);
       if (latest?.status === "accepted") {
-        throw new CommandError("thread_busy", "Previous restart outcome is unresolved; inspect service-restart.json and the service log before retrying");
+        throw new CommandError("thread_busy", "Couldn't confirm that the previous restart finished. Check service.log on that machine, then restart from a terminal there: ubipi server restart");
       }
       admission();
       await writeRestart(this.options.root, receipt);

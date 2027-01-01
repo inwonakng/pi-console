@@ -1,11 +1,16 @@
 import { join } from "node:path";
 import { PiProcess, type PiExit } from "./pi-process.js";
 import type { HostResources } from "./host-resources.js";
+import { forcedRestart } from "./service-paths.js";
 
 const MAX_BYTES = 1024 * 1024;
 
 /** Its processes were not confirmed finished. */
-export class HelperUnresolved extends Error {}
+export class HelperUnresolved extends Error {
+  constructor(root: string, cause: unknown) {
+    super(`A background ubipi process may still be running. To recover, ${forcedRestart(root)}`, { cause });
+  }
+}
 
 type HelperRun = {
   /** `pi/scripts/<name>.ts` registers `/ubipi-<name>` and answers once with the status `ubipi-<name>-result`. */
@@ -59,7 +64,7 @@ export async function runHelper(resources: HostResources, environment: NodeJS.Pr
     try {
       exit = await helper.stop();
       if (exit.descendantsUnresolved) throw new Error("Unresolved descendants");
-    } catch { throw new HelperUnresolved(`Cleanup of the ${name} helper is unresolved; explicitly reconcile before further execution`); }
+    } catch (error) { throw new HelperUnresolved(resources.root, error); }
     if (exit.error) throw new Error("The helper process failed");
   }
   return value;

@@ -10,7 +10,6 @@ import { HubMerge } from "./hub-merge.js";
 import { hubOf } from "./network.js";
 import { hostOrigin, peerEndpoint } from "../../pi/extensions/shared/read-host-registry.mjs";
 import { chmod, lstat, unlink } from "node:fs/promises";
-import { hostname } from "node:os";
 import { join } from "node:path";
 import { HostOwner, type HostOwnerOptions, type HostSummaries, type OwnedThread, type OwnedThreadUpdate, type OriginNotification, type SnapshotCursor } from "./host-owner.js";
 import { CONVERSATION_SECTIONS } from "./pi-conversation.js";
@@ -20,11 +19,11 @@ import { DesktopNotifications } from "./desktop-notifications.js";
 import { WebPushNotifications } from "./web-push.js";
 import type { ThreadSubscription } from "./thread-subscription.js";
 import { projectSettingsDraft, projectTools } from "./project-definition.js";
-import { CommandError } from "./thread-commands.js";
+import { CommandError, serverRestarted } from "./thread-commands.js";
 import { identifier, hostCommand } from "./host-commands.js";
 import { object } from "./pi-records.js";
 import { CAPABILITIES, MAX_REQUEST, PROTOCOL, REMOTE_METHODS, records, RecordWriter } from "./local-protocol.js";
-import { defaultRoot, endpoint, serverCommand, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { defaultRoot, endpoint, forcedRestart, recoverySteps, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { HostsConflict } from "./hosts-edit.js";
 import { HubSync } from "./hub-sync.js";
 import { ServiceRestart } from "./service-restart.js";
@@ -420,7 +419,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           case "host.options":
             exact(p, ["serviceEpoch", "cwd", "refresh"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; refresh model options");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             result = await owner.optionsForHost(p.cwd, () => {
               if (socket.destroyed) throw new CommandError("attachment_closed", "Host options reader disconnected");
               remoteAdmission?.();
@@ -428,7 +427,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           case "host.complete": {
             exact(p, ["serviceEpoch", "cwd", "prefix", "offset"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; retry completion");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             const { serviceEpoch: _epoch, cwd, ...query } = p;
             result = await owner.completeForHost(cwd, query, () => {
               if (socket.destroyed) throw new CommandError("attachment_closed", "Host completion reader disconnected");
@@ -438,7 +437,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "host.directories": {
             exact(p, ["serviceEpoch", "path", "projectId", "offset", "origin"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; select a directory again");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             const { serviceEpoch: _epoch, ...query } = p;
             result = await owner.directories(query, () => {
               if (socket.destroyed) throw new CommandError("attachment_closed", "Directory reader disconnected");
@@ -448,7 +447,8 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "thread.board":
             exact(p, p.text === undefined ? ["serviceEpoch", "threadId"] : ["serviceEpoch", "threadId", "revision", "text"]);
-            if (p.serviceEpoch !== owner.serviceEpoch || !identifier(p.threadId)) throw new CommandError("stale_epoch", "Refresh the thread and reopen its board");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
+            if (!identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid thread identity");
             result = await owner.threadBoard(p.threadId, p, remoteAdmission);
             break;
           case "host.organize":
@@ -459,7 +459,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "project.storage": {
             const checkout = record.method === "project.checkout";
             exact(p, checkout ? ["serviceEpoch", "projectId", "repo"] : ["serviceEpoch", "projectId"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; try again");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             result = checkout ? await owner.checkoutProject(p.projectId, p.repo) : { ...await owner.projectStorage(p.projectId), ...await hubSync!.storage(p.projectId) };
             break;
           }
@@ -506,7 +506,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "project.thread.reports.ack": owner.projectThreads.acknowledge(p); result = {}; break;
           case "host.history": {
             exact(p, ["serviceEpoch", "threadId", "offset", "version"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; reopen history");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             if (!identifier(p.threadId)) throw new CommandError("invalid_command", "Invalid history thread identity");
             const { serviceEpoch: _epoch, threadId, ...query } = p;
             result = await owner.history(threadId, query, () => {
@@ -517,7 +517,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           }
           case "host.saved": {
             exact(p, ["serviceEpoch", "threadId", "threadIds"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Host service changed; select the saved thread again");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             const ids = p.threadIds === undefined ? p.threadId : p.threadIds;
             if (Array.isArray(ids) ? p.threadId !== undefined || ids.length < 1 || ids.length > 128 || !ids.every(identifier) || new Set(ids).size !== ids.length
               : p.threadIds !== undefined || !identifier(ids)) throw new CommandError("invalid_command", "Invalid saved thread identities (maximum 128 per batch)");
@@ -596,11 +596,11 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
           case "detach": exact(p, []); detach(); result = {}; break;
           case "service.install": {
             exact(p, ["hostId", "serviceEpoch", "action", "confirmed"]);
-            if (p.hostId !== owner.hostId || p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Server changed");
+            if (p.hostId !== owner.hostId || p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             const restart = await restarts.latest();
             remoteAdmission();
             if (installing || stopping || restart?.status === "accepted") throw new CommandError("thread_busy", "Install or restart pending");
-            const recovery = ` Check for leftover processes on ${hostname()}, then run there: ${serverCommand(options.root, "restart --force")} (this interrupts active work)`;
+            const recovery = ` Check for leftover processes, then ${forcedRestart(options.root)}`;
             if (p.action === "check" && p.confirmed === false && !plan && !installedBuild) {
               const preview = await planInstall(options.appRoot);
               // Already-current hosts keep working while other hosts catch up.
@@ -642,7 +642,7 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             break;
           case "service.stop":
             exact(p, ["serviceEpoch", "force"]);
-            if (p.serviceEpoch !== owner.serviceEpoch) throw new CommandError("stale_epoch", "Service epoch changed");
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
             if (installing) throw new CommandError("thread_busy", "An installation is in progress");
             if (typeof p.force !== "boolean") throw new CommandError("invalid_command", "Stop requires an intentional force boolean");
             await shutdown(p.force); result = { stopped: true }; stopAfterReply = true; break;
@@ -812,5 +812,5 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
   process.once("SIGTERM", sigterm); process.once("SIGINT", sigint);
   try { await stopped; }
   finally { process.off("SIGTERM", sigterm); process.off("SIGINT", sigint); }
-  if (shutdownFailure) throw new Error("Shutdown cleanup failed; service lock retained. Inspect and explicitly reconcile before restarting", { cause: shutdownFailure });
+  if (shutdownFailure) throw new Error(`The server stopped, but its cleanup didn't finish.\n${recoverySteps(options.root)}`, { cause: shutdownFailure });
 }

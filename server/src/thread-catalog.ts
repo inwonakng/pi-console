@@ -7,8 +7,8 @@ import { setImmediate } from "node:timers/promises";
 import { type DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { object } from "./pi-records.js";
 import { beginEpoch, ownerLease, sealEpoch, inspectEpoch, unreconciledEpochs } from "../../pi/scripts/managed-process.mjs";
-import { reconcileCommand, serviceInstallation } from "./service-paths.js";
-import { CommandError, type CommandReceipt, type StoredCommand } from "./thread-commands.js";
+import { forcedRestart, recoverySteps, serviceInstallation } from "./service-paths.js";
+import { CommandError, serverRestarted, type CommandReceipt, type StoredCommand } from "./thread-commands.js";
 import { validQueueItem, type AcceptedQueueItem } from "./thread-queue.js";
 import { validEffectiveTitle } from "./thread-rename.js";
 import { catalogOwnerEpochs, commandBytes, insertCommand, insertQueue, insertThread, openStorage, privateDirectory, privateJson,
@@ -55,16 +55,13 @@ export class ThreadCatalog {
     let lock: FileHandle;
     try {
       const owned = [...new Set([...await catalogOwnerEpochs(root), ...unreconciledEpochs(join(root, "processes.sqlite"))])];
-      if (owned.length) throw new Error(`Ownership remains from interrupted service epoch(s): ${owned.join(", ")}. \nRun explicit recovery: ${reconcileCommand(root)}\nDo not delete ${lockPath}.`);
+      if (owned.length) throw new Error(`The last server didn't shut down cleanly.\n${recoverySteps(root)}`);
       lock = await open(lockPath, "wx", 0o600);
     }
     catch (error) {
       lifetime.close();
       if (object(error) && error.code === "EEXIST") {
-        let owner = "unknown checkout";
-        try { const value = await privateJson(lockPath, 16384); if (object(value) && typeof value.appRoot === "string") owner = value.appRoot; }
-        catch { /* Unreadable claims still block replacement. */ }
-        throw new Error(`Service owner lock remains: ${lockPath} (${owner}).\nRun explicit recovery: ${reconcileCommand(root)}\nDo not delete the lock. No replacement started.`);
+        throw new Error(`The last server didn't shut down cleanly.\n${recoverySteps(root)}`);
       }
       throw error;
     }
@@ -89,7 +86,7 @@ export class ThreadCatalog {
       lifetime.close();
       if (retainClaim) {
         await lock.close();
-        throw new Error("Catalog initialization did not finish; retain the service lock for inspection/recovery", { cause: error });
+        throw new Error(`Couldn't finish opening the thread database.\n${recoverySteps(root)}`, { cause: error });
       }
       let cleanupError: unknown;
       try {
@@ -101,7 +98,7 @@ export class ThreadCatalog {
         await syncDirectory(root);
       } catch (failure) { cleanupError = failure; }
       finally { await lock.close(); }
-      if (cleanupError) throw new AggregateError([error, cleanupError], "Catalog initialization failed; claim cleanup needs inspection", { cause: error });
+      if (cleanupError) throw new AggregateError([error, cleanupError], `Couldn't open the thread database or release the server lock.\n${recoverySteps(root)}`, { cause: error });
       throw error;
     }
   }
@@ -614,7 +611,7 @@ export class ThreadCatalog {
     const copy = structuredClone(command);
     const items = queue && structuredClone(queue);
     return this.serial(async () => {
-      if (copy.receipt.serviceEpoch !== this.epoch) throw new CommandError("stale_epoch", "Command belongs to another service epoch");
+      if (copy.receipt.serviceEpoch !== this.epoch) throw serverRestarted();
       if (this.commandRecord(copy.receipt.serviceEpoch, copy.receipt.id)) throw new CommandError("command_conflict", "Command ID is already reserved");
       if (Buffer.byteLength(JSON.stringify(copy)) > commandBytes(copy)) throw new Error("Command receipt exceeds its reserved slot");
       await this.storageCapacity(commandBytes(copy), essential.has(copy.receipt.operation));
@@ -647,7 +644,7 @@ export class ThreadCatalog {
       admission();
       const thread = this.get(id);
       if (thread.ownerEpoch !== undefined && (!live || thread.ownerEpoch !== this.epoch)) {
-        throw new CommandError("thread_unavailable", "Thread has unresolved ownership; recovery is required");
+        throw new CommandError("thread_unavailable", `This thread didn't shut down cleanly. To recover it, ${forcedRestart(this.root)}`);
       }
       thread.stoppedByCoordinator = true;
       this.markStopped(thread);
@@ -751,7 +748,7 @@ export class ThreadCatalog {
     const pending = this.db.prepare("SELECT coalesce(sum(reserved_bytes),0) AS bytes FROM commands WHERE status='accepted'").get()!;
     // WAL plus main-file growth/checkpoint scratch and outstanding outcome budgets.
     if (free < 2 * (Number(pending.bytes) + bytes) + (control ? CONTROL_HEADROOM : ORDINARY_HEADROOM)) {
-      throw new CommandError("storage_pressure", "Insufficient free space for durable admission and recovery headroom; no command dispatched");
+      throw new CommandError("storage_pressure", "Not enough free disk space on the server. Nothing was sent.");
     }
   }
 
@@ -786,7 +783,7 @@ export class ThreadCatalog {
       }
       if (this.db.prepare("SELECT 1 FROM threads WHERE owner_epoch IS NOT NULL LIMIT 1").get()) throw new Error("Stop owned threads before releasing the service catalog");
       const jobs = inspectEpoch(this.processRegistry, this.epoch);
-      if (jobs.some((job) => !["done", "cancelled", "interrupted"].includes(job.status))) throw new Error("Known managed processes remain unresolved; retain ownership");
+      if (jobs.some((job) => !["done", "cancelled", "interrupted"].includes(job.status))) throw new Error("Some commands may still be running");
       sealEpoch(this.processRegistry, this.epoch);
       try { this.checkpoint(true); this.db.close(); }
       catch (error) { throw this.fence(error); }
@@ -794,7 +791,7 @@ export class ThreadCatalog {
       const owner = await privateJson(path, 16384);
       const original = await this.lock.stat();
       const current = await lstat(path);
-      if (!object(owner) || owner.epoch !== this.epoch || original.dev !== current.dev || original.ino !== current.ino) throw new Error("Service lock changed; refusing to remove it");
+      if (!object(owner) || owner.epoch !== this.epoch || original.dev !== current.dev || original.ino !== current.ino) throw new Error("The server lock changed while the server was running, so it wasn't removed");
       await unlink(path);
       this.released = true;
       try { await syncDirectory(this.root); }
@@ -854,7 +851,7 @@ export class ThreadCatalog {
 
   private checkpoint(final: boolean): void {
     const row = this.db.prepare(`PRAGMA wal_checkpoint(${final ? "TRUNCATE" : "PASSIVE"})`).get()!;
-    if (final && Number(row.busy) !== 0) throw new Error("SQLite checkpoint blocked; ownership must remain claimed");
+    if (final && Number(row.busy) !== 0) throw new Error("Couldn't finish writing the thread database because another program is using it");
     // PASSIVE busy is a valid partial checkpoint; WAL remains authoritative.
   }
 
@@ -868,7 +865,7 @@ export class ThreadCatalog {
 
   private fence(error: unknown): Error {
     if (!this.failure) {
-      this.failure = new Error("SQLite storage unavailable or commit uncertain; further mutations fenced, retain service lock for recovery", { cause: error });
+      this.failure = new Error(`Couldn't save to the thread database, so the server stopped accepting changes. Check free disk space, then ${forcedRestart(this.root)}`, { cause: error });
       this.resolveFailure(this.failure);
     }
     return this.failure;

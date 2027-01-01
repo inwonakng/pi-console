@@ -2,10 +2,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PiProcess, type PiProcessOptions } from "./pi-process.js";
+import { HelperUnresolved } from "./unsaved-helper.js";
 import { object } from "./pi-records.js";
 import type { ThreadBranch } from "./project-thread-branches.js";
-
-export class SavedHelperUnresolved extends Error {}
 
 export type SavedPreview = { success: true; version: string; archiveBlocked: boolean; mode: "trash" | "permanent";
   workspaces: { id: string; label: string; retained: boolean; worktreePath: string; resultPatchPath: string }[];
@@ -42,7 +41,7 @@ function validPreview(data: Record<string, unknown>): boolean {
 
 /** One bounded operation owns the helper, including its drained managed cleanup.
  * Requests are sequential; no helper survives its operation or admission lane. */
-export async function withSavedThreadHelper<T>(options: HelperOptions, run: (request: SavedThreadRequest) => Promise<T>): Promise<T> {
+export async function withSavedThreadHelper<T>(root: string, options: HelperOptions, run: (request: SavedThreadRequest) => Promise<T>): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "ubipi-saved-"));
   let child: PiProcess | undefined;
   let pending: SavedPayload | BatchPayload | CleanupPayload | DiscardPayload | undefined;
@@ -83,8 +82,8 @@ export async function withSavedThreadHelper<T>(options: HelperOptions, run: (req
     if (child) {
       try {
         const exit = await child.stop();
-        if (exit.descendantsUnresolved) throw new SavedHelperUnresolved("Saved-thread helper cleanup is unresolved; retain the service lock and explicitly reconcile before further execution");
-      } catch (error) { throw new SavedHelperUnresolved("Saved-thread helper execution/cleanup is unresolved", { cause: error }); }
+        if (exit.descendantsUnresolved) throw new Error("Unresolved descendants");
+      } catch (error) { throw new HelperUnresolved(root, error); }
     }
     await rm(directory, { recursive: true, force: true });
   }

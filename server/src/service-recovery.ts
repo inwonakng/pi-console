@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { bootIdentity, interruptEpoch, inspectEpoch, ownerLease, registry, sealEpoch, unreconciledEpochs, type BootIdentity } from "../../pi/scripts/managed-process.mjs";
 import { catalogOwnerEpochs, openStorage, privateDirectory, privateJson, syncDirectory, type CatalogThread } from "./catalog-storage.js";
 import { object } from "./pi-records.js";
-import { reconcileCommand, serviceInstallation } from "./service-paths.js";
+import { serverCommand, serviceInstallation } from "./service-paths.js";
 import { managementLock } from "./service-supervisor.js";
 
 export type RecoveryOptions = { root: string; appRoot: string; force?: boolean };
@@ -12,9 +12,13 @@ const terminal = new Set(["done", "cancelled", "interrupted"]);
 
 /** Recovery cannot establish that old processes ended; only a forced reconcile proceeds. */
 export class LiveProcessesBlockRecovery extends Error {
-  constructor(readonly reason: string, forceCommand: string) {
-    super(`${reason}\nOld processes may still be running. To proceed anyway:\n  ${forceCommand}`);
+  constructor(readonly reason: string, root: string) {
+    super(`The last server didn't shut down cleanly. ${reason}\nTo recover without stopping them, run: ${serverCommand(root, "reconcile --force")}`);
   }
+}
+/** Records are checked before recovery changes anything. */
+function unusableRecords(details: string): Error {
+  return new Error(`Can't recover automatically because the saved server records are damaged or don't match. Nothing was changed.\nDetails: ${details}`);
 }
 
 async function optionalJson(path: string): Promise<unknown> {
@@ -26,7 +30,7 @@ function claimValue(text: string, epoch?: string): { epoch: string; appRoot: str
   if (!object(value) || value.schemaVersion !== 3 || typeof value.epoch !== "string"
     || epoch !== undefined && value.epoch !== epoch || typeof value.appRoot !== "string" || !isAbsolute(value.appRoot)
     || value.systemdUnit !== undefined && typeof value.systemdUnit !== "string") {
-    throw new Error("Invalid service claim; manual inspection required");
+    throw unusableRecords("owner.lock or its saved copy is invalid");
   }
   return { epoch: value.epoch, appRoot: value.appRoot, systemdUnit: value.systemdUnit as string | undefined };
 }
@@ -35,7 +39,7 @@ function bootValue(text: string | null): BootIdentity | undefined {
   const value: unknown = JSON.parse(text);
   if (value === null) return;
   if (!object(value) || typeof value.machineId !== "string" || !/^[a-f0-9]{32}$/i.test(value.machineId)
-    || typeof value.bootId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value.bootId)) throw new Error("Invalid persisted boot identity; manual inspection required");
+    || typeof value.bootId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value.bootId)) throw unusableRecords("the saved boot ID is invalid");
   return { machineId: value.machineId, bootId: value.bootId };
 }
 
@@ -53,7 +57,7 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
       const path = join(root, "owner.lock");
       const claim = await optionalJson(path);
       const claimText = claim === undefined ? undefined : await readFile(path, "utf8");
-      if (claimText && JSON.stringify(JSON.parse(claimText)) !== JSON.stringify(claim)) throw new Error("Service lock changed during recovery");
+      if (claimText && JSON.stringify(JSON.parse(claimText)) !== JSON.stringify(claim)) throw new Error("Another process changed the server lock during recovery. Nothing was changed. Try again.");
       const currentClaim = claimText === undefined ? undefined : claimValue(claimText);
       const owned = await catalogOwnerEpochs(root);
       const processes = join(root, "processes.sqlite");
@@ -71,20 +75,20 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
         // replacement left a different claim from the catalog's crashed owner.
         const targets = epochs.map((epoch) => {
           const row = evidence.prepare("SELECT claim,owner,boot,recovery FROM epochs WHERE id=?").get(epoch);
-          if (!row) throw new Error(`Execution epoch ${epoch} is missing; manual inspection required`);
+          if (!row) throw unusableRecords(`server run ${epoch} is missing from processes.sqlite`);
           const onDisk = currentClaim?.epoch === epoch ? claimText : undefined;
           const archived = evidence.prepare("SELECT claim FROM recoveries WHERE epoch=?").get(epoch)?.claim;
-          if (typeof row.claim !== "string" || !row.claim || typeof row.owner !== "string") throw new Error(`Durable service identity is missing for epoch ${epoch}; refusing recovery`);
+          if (typeof row.claim !== "string" || !row.claim || typeof row.owner !== "string") throw unusableRecords(`server run ${epoch} has no saved lock or installation`);
           const text = row.claim;
-          if (onDisk !== undefined && onDisk !== text) throw new Error(`Service claim differs from durable epoch ${epoch}; leaving data unchanged`);
+          if (onDisk !== undefined && onDisk !== text) throw unusableRecords(`owner.lock differs from the saved copy for server run ${epoch}`);
           const identity = claimValue(text, epoch);
           const sameRuntime = versions ? dirname(identity.appRoot) === versions : identity.appRoot === application;
           if (!sameRuntime || row.owner !== owner) {
-            throw new Error(`Epoch ${epoch} belongs to another installation/checkout (${row.owner}); refusing recovery from ${owner}`);
+            throw new Error(`This server belongs to another ubipi installation: ${row.owner}. Use that installation to manage it.`);
           }
-          if (typeof archived === "string" && archived !== text) throw new Error(`Conflicting recovery claim evidence for ${epoch}`);
+          if (typeof archived === "string" && archived !== text) throw unusableRecords(`the saved lock copies differ for server run ${epoch}`);
           const boot = bootValue(typeof row.boot === "string" ? row.boot : null);
-          if (boot && currentBoot && boot.machineId !== currentBoot.machineId) throw new Error(`Epoch ${epoch} belongs to another host; local reboot recovery is not evidence of its process termination`);
+          if (boot && currentBoot && boot.machineId !== currentBoot.machineId) throw unusableRecords(`server run ${epoch} was on another machine`);
           return { epoch, text, boot, systemdUnit: identity.systemdUnit, recovered: row.recovery !== null };
         });
         // Archive exact durable claim bytes before changing catalog ownership or
@@ -113,9 +117,8 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
                 break;
               }
               const hint = !boot || !currentBoot
-                ? " No usable boot evidence is available; process termination cannot be established." : "";
-              throw new LiveProcessesBlockRecovery(`Known managed work is still live or unresolved for ${epoch}; replacement blocked: ${pending.map((job) => `${job.id} (${job.status})`).join(", ")}.${hint}`,
-                `${reconcileCommand(root)} --force`);
+                ? " If this machine has rebooted since, they have stopped." : "";
+              throw new LiveProcessesBlockRecovery(`Some of its commands may still be running.${hint}`, root);
             }
             await delay(50);
           }
@@ -131,10 +134,10 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
             db.prepare("UPDATE threads SET owner_epoch=NULL,metadata=? WHERE id=?").run(JSON.stringify(thread), row.id);
           }
           db.exec("COMMIT");
-          if (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0) throw new Error("Recovery checkpoint blocked; retry reconciliation before starting");
+          if (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0) throw new Error("Couldn't finish recovery because another program is using the thread database. Try again.");
         } finally { db.close(); }
         const now = await optionalJson(path);
-        if (JSON.stringify(now) !== JSON.stringify(claim)) throw new Error("Service lock changed during recovery; refusing removal");
+        if (JSON.stringify(now) !== JSON.stringify(claim)) throw new Error("Another process changed the server lock, so recovery didn't finish. Try again.");
         if (claimText !== undefined) { await unlink(path); await syncDirectory(root); }
       } finally { evidence.close(); }
     } finally { lifetime.close(); }

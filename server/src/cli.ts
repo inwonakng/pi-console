@@ -11,7 +11,7 @@ import { object } from "./pi-records.js";
 import { hubOf, validateRegistry } from "./network.js";
 import { LocalClient } from "./local-client.js";
 import { runService } from "./local-service.js";
-import { applicationRoot, defaultRoot, reconcileCommand, requireNode, serviceBuild, serviceInstallation } from "./service-paths.js";
+import { applicationRoot, defaultRoot, recoverySteps, requireNode, serverCommand, serviceBuild, serviceInstallation } from "./service-paths.js";
 import { ServiceSupervisor } from "./service-supervisor.js";
 import { LiveProcessesBlockRecovery, reconcileService } from "./service-recovery.js";
 
@@ -27,36 +27,28 @@ function row(label: string, value: string, style?: string): void {
 }
 
 /** Terminal-only progress: redirected launcher startup and machine output stay quiet. */
-function lifecycleProgress(action: string): { step: (message: string) => void; finish: (success: boolean) => void } {
+function lifecycleProgress(): { step: (message: string) => void; finish: () => void } {
   const enabled = !!process.stdout.isTTY && !!process.stderr.isTTY;
-  const started = performance.now();
-  let current = "", stepStarted = started;
+  let current = "";
   let timer: NodeJS.Timeout | undefined;
-  const elapsed = () => ((performance.now() - started) / 1000).toFixed(1);
-  const print = (message: string) => {
-    if (enabled) console.error(`  [${elapsed()}s] ${message}`);
-  };
   return {
     step(message) {
       if (!enabled || message === current) return;
       clearInterval(timer);
       current = message;
-      stepStarted = performance.now();
-      print(`${message}...`);
-      timer = setInterval(() => print(`Still in progress (${((performance.now() - stepStarted) / 1000).toFixed(0)}s): ${current}`), 5000);
+      const started = performance.now();
+      console.error(`  ${message}...`);
+      timer = setInterval(() => console.error(`  Still waiting (${((performance.now() - started) / 1000).toFixed(0)}s)...`), 5000);
       timer.unref();
     },
-    finish(success) {
-      clearInterval(timer);
-      print(success ? `${action} completed.` : `${action} did not complete${current ? ` during: ${current}` : "."}`);
-    },
+    finish() { clearInterval(timer); },
   };
 }
 
 function displayVersion(hello: Record<string, unknown>): string {
   const version = typeof hello.appRoot === "string" && basename(dirname(hello.appRoot)) === "versions"
     ? basename(hello.appRoot) : String(hello.buildId ?? "Unknown");
-  return version.replace(/\b[a-f0-9]{40,64}\b/g, (hash) => hash.slice(0, 12));
+  return version.replace(/-(?:full|server-only)-[a-zA-Z0-9]{6}$/, "").replace(/\b[a-f0-9]{40,64}\b/g, (hash) => hash.slice(0, 12));
 }
 
 function reportStartup(startup: Record<string, unknown>): void {
@@ -77,7 +69,7 @@ function listenerScheme(network: Record<string, unknown>): "http" | "https" | un
 
 function reportStatus(status: Record<string, unknown>, root: string): void {
   console.log(terminalText("ubipi", "1", process.stdout));
-  row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.claimPresent ? "Unreachable (owner lock remains)" : status.recoveryRequired ? "Recovery required (ownership remains)" : "Stopped",
+  row("Server", status.running ? status.stopping ? "Stopping" : "Running" : status.claimPresent ? "Not responding" : status.recoveryRequired ? "Stopped unexpectedly" : "Stopped",
     status.running && !status.stopping ? "32" : "33");
   reportStartup(object(status.startup) ? status.startup : { enabled: false });
   row("Version", displayVersion(status.running ? status : { buildId: status.selectedBuildId }));
@@ -114,8 +106,7 @@ function reportStatus(status: Record<string, unknown>, root: string): void {
   }
   if (status.claimPresent || status.recoveryRequired) {
     console.log();
-    if (status.claimPresent) row("Owner lock", join(root, "owner.lock"));
-    console.log(terminalText(`Recovery is explicit: ${reconcileCommand(root)}. Do not delete ownership files.`, "33", process.stdout));
+    console.log(terminalText(`The last server didn't shut down cleanly. ${recoverySteps(root)}`, "33", process.stdout));
   }
 }
 
@@ -124,7 +115,7 @@ async function reportStarted(hello: Record<string, unknown>, alreadyRunning = fa
   const selectedBuildId = await serviceBuild();
   const scheme = listenerScheme(hello.network);
   const message = startup ? startup.enabled ? "Login startup enabled." : "Startup registration saved; login startup is not enabled."
-    : alreadyRunning ? "Server is already running." : "Server started successfully.";
+    : alreadyRunning ? "Server is already running." : "Server started.";
   console.log(terminalText(message, startup && !startup.enabled ? "33" : "32", process.stdout));
   if (startup) row("Server", alreadyRunning ? "Already running (not restarted)" : "Started", "32");
   row("Version", displayVersion(hello));
@@ -315,9 +306,9 @@ async function main(): Promise<void> {
   };
   const port = listenerPort(flags.get("--port"));
   if (action === "reconcile") {
-    if (force) console.error("Forced reconciliation may leave old processes running.");
+    if (force) console.error("Commands from the last server may keep running.");
     await reconcileService({ root, appRoot: options.appRoot, force });
-    console.log("Reconciled ownership. Start the service, then resume threads as needed."); return;
+    console.log(`Recovery finished. To start the server, run: ${serverCommand(root, "start")}`); return;
   }
   if (action === "run") {
     await serviceInstallation(options.appRoot);
@@ -333,39 +324,39 @@ async function main(): Promise<void> {
   }
   if (["start", "stop", "restart", "enable", "disable"].includes(action ?? "")) {
     const manage = async () => {
-      const progress = lifecycleProgress(`Server ${action}`);
-      let success = false;
+      const progress = lifecycleProgress();
       try {
-        const result = await manageService(action as ManagementAction, options, { force,
+        return await manageService(action as ManagementAction, options, { force,
           port: flags.has("--port") ? port : undefined, supervisorDirectory: flags.get("--supervisor-dir"), path: flags.get("--path"),
           progress: progress.step });
-        success = true;
-        return result;
-      } finally { progress.finish(success); }
+      } finally { progress.finish(); }
     };
     let result;
     try { result = await manage(); }
     catch (error) {
       if (!(error instanceof ServiceRecoveryRequired) || !["start", "restart"].includes(action!)
         || !process.stdin.isTTY || !process.stderr.isTTY) throw error;
-      console.error(terminalText(error.reason, "33", process.stderr));
-      console.error("The previous server's ownership must be reconciled before a new server can start.");
-      const confirm = async (question: string): Promise<boolean> => {
-        const prompt = createInterface({ input: process.stdin, output: process.stderr });
-        try { return /^(y|yes)$/i.test((await prompt.question(question)).trim()); }
-        finally { prompt.close(); }
-      };
-      if (!await confirm("Reconcile interrupted ownership and start the server? [y/N] ")) throw error;
       // Management has released its lock. Recovery acquires its own locks and
       // rechecks ownership; the retry then performs normal startup checks again.
+      const progress = lifecycleProgress();
+      progress.step("Checking for commands that are still running");
       try { await reconcileService({ root, appRoot: options.appRoot }); }
       catch (blocked) {
+        progress.finish();
         if (!(blocked instanceof LiveProcessesBlockRecovery)) throw blocked;
-        console.error(terminalText(blocked.reason, "33", process.stderr));
-        if (!await confirm("Force reconciliation? Old processes may keep running. [y/N] ")) throw blocked;
+        console.error(terminalText(error.stopFailure ?? `The last server didn't shut down cleanly. ${blocked.reason}`, "33", process.stderr));
+        console.error("If you continue, any commands still running won't be stopped and may keep changing files.");
+        const prompt = createInterface({ input: process.stdin, output: process.stderr });
+        let answer: string;
+        try { answer = await prompt.question("Start the server anyway? [y/N] "); }
+        finally { prompt.close(); }
+        if (!/^(y|yes)$/i.test(answer.trim())) {
+          console.error(`The server is stopped. To start it later, run: ${serverCommand(root, "start")}`);
+          process.exitCode = 1;
+          return;
+        }
         await reconcileService({ root, appRoot: options.appRoot, force: true });
-      }
-      console.error("Reconciled ownership. Starting the server.");
+      } finally { progress.finish(); }
       result = await manage();
     }
     if (result.hello) await reportStarted(result.hello, result.alreadyRunning, result.startup);
