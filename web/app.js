@@ -2421,6 +2421,15 @@ function createThreadView(host, row) {
   const revertingHistory = () => snapshot?.conversation?.statuses?.["ubipi-history-revert"] === "pending";
   const executionActive = () => owner?.piState?.isStreaming || ["Working", "Compacting", "Retrying"].includes(owner?.status)
     || owner?.subagentRuns?.some(run => !run.quiescent);
+  // Matches what /retry accepts (canRetry in pi/extensions/shared/schedule.ts).
+  function turnInterrupted() {
+    // Owner status can settle before the snapshot holding the final reply arrives.
+    if (!snapshot?.conversation || snapshot.conversation.execution.running) return false;
+    const last = snapshot.conversation.messages.findLast(message => !["compactionSummary", "branchSummary"].includes(message.role));
+    if (last?.role === "custom") return ["schedule_wake", "retry_turn", "project_message"].includes(last.customType);
+    return last?.role === "user" || last?.role === "toolResult"
+      || last?.role === "assistant" && ["error", "aborted", "toolUse", "length"].includes(last.stopReason);
+  }
   const handoffPending = () => startingHandoff || Boolean(owner?.handoffId);
   function canSend(controlled = Boolean(controlsCurrent()), ready = owner?.phase === "ready") {
     return controlled && ready && !busy && Boolean($("prompt").value.trim())
@@ -2454,6 +2463,9 @@ function createThreadView(host, row) {
     const ready = owner?.phase === "ready";
     $("retry-turn").hidden = $("schedules").hidden = Boolean(parentId || row.check);
     $("retry-turn").disabled = $("schedules").disabled = !controlled || !ready || busy || active;
+    $("retry-response").hidden = $("retry-turn").hidden || !available || !controlled || !ready || active
+      || handoffPending() || revertingHistory() || ["Busy", "Waiting"].includes(owner?.status) || !turnInterrupted();
+    $("retry-response").disabled = busy;
     $("thread-board").hidden = Boolean(coordinator || parentId || row.check || !supports(host, "thread.board"));
     $("thread-board").disabled = !connected;
     $("handoff").disabled = !controlled || !ready || busy || running || handoffPending() || ["Busy", "Waiting"].includes(owner?.status);
@@ -3493,7 +3505,9 @@ function createThreadView(host, row) {
   $("layout-diagnostics").addEventListener("click", toggleViewportDiagnostics);
   $("refresh-settings").addEventListener("click", () => { void loadSettings(); });
   $("abort").addEventListener("click", () => run(() => command("turn.abort")));
-  $("retry-turn").addEventListener("click", () => run(() => command("prompt.submit", { text: "/retry" })));
+  for (const id of ["retry-turn", "retry-response"]) {
+    $(id).addEventListener("click", () => run(() => command("prompt.submit", { text: "/retry" })));
+  }
   $("schedules").addEventListener("click", () => run(() => command("prompt.submit", { text: "/schedules" })));
   $("rename").addEventListener("click", () => {
     const title = prompt("Thread title", $("thread-title").textContent);
