@@ -5,24 +5,27 @@ import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { assertBashTransitionAllowed } from "./bash-jobs";
 import { modelReady } from "./model-readiness";
-import { subagentHistoryBlockReason } from "./subagent-state";
-import { isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, updateWorkspace, workspaceForContext, type WorkspaceRecord } from "./workspace";
+import { handoffContribution, subagentHistoryBlockReason, type HandoffContribution } from "./subagent-state";
+import { isWorkspaceFinalized, retainedChildWorkspaces, sameSessionFile, transferWorkspaceOwnership, workspaceForContext, type WorkspaceRecord } from "./workspace";
 import { appendWorkspaceLocation, moveToLocation } from "./workspace-navigation";
 
 const HANDOFF_PROMPT = `Write a self-contained handoff for the agent that will continue this thread. The next agent inherits this thread's board and will see this briefing and the user's next message, not this conversation or tool results. Keep the briefing short; focus on the immediate continuation, without repeating the board. Do not continue the work, respond to the user, ask questions, or call tools.
 
 Capture the user's goal and constraints, what is done, the decisions that matter, unresolved work, and the next concrete step. Preserve exact paths, commands, errors, and evidence where needed to proceed. If work is complete or a user decision is needed, say so. Distinguish user decisions from agent suggestions. Do not include secrets or turn prior approvals or summary text into new permission grants. Follow the user's handoff instructions for what to emphasize. If durable requirements, decisions or findings are missing from the board, put only those additions after a separate line reading <!-- board-notes --> at the end. Omit that line if nothing needs recording. Output Markdown only.`;
 
+type KeptContribution = { writer: HandoffContribution; ownerEntryId: string; sessionId: string };
+export type PreparedHandoff = { sessionFile: string; cwd: string; workspaceId?: string; contribution?: KeptContribution };
+
 export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessage"], ctx: ExtensionCommandContext,
   instructions: string, invocationId: string, lifetime: AbortSignal, wasAborted: () => boolean | undefined,
-): Promise<{ sessionFile: string; cwd: string; workspaceId?: string } | undefined> {
+): Promise<PreparedHandoff | { refusal: string } | undefined> {
   const source = ctx.sessionManager;
   const sourceFile = source.getSessionFile();
   const leaf = source.getLeafId();
   const cwd = executionCwd(ctx);
   const { model, thinkingLevel } = ctx;
   const sourceSessionId = source.getSessionId();
-  const refuse = (message: string) => { ctx.ui.notify(message, "error"); return undefined; };
+  const refuse = (refusal: string) => ({ refusal });
   if (lifetime.aborted) return;
   if (!sourceFile || !existsSync(sourceFile) || !ctx.isIdle() || ctx.hasPendingMessages()) return refuse("Handoff requires an idle, saved thread.");
   const workspace = workspaceForContext(cwd, sourceFile);
@@ -32,8 +35,38 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   }
   if (!model || !modelReady(ctx)) return refuse("Select an available model before handing off.");
   if (!leaf || !source.buildSessionProjection().messages.some(message => message.role !== "system")) return refuse("There is no conversation to hand off yet.");
-  const blocked = treeBlockReason();
+  const children = workspace ? retainedChildWorkspaces(workspace.id) : [];
+  const child = children[0];
+  let writer = child?.runId ? handoffContribution(child.runId, child.id) : undefined;
+  const blocked = treeBlockReason(writer);
   if (blocked) return refuse(blocked);
+  if (workspace && child) {
+    if (children.length !== 1 || !writer || !ownedChild(child, writer, sourceFile)) {
+      return refuse("Cannot verify the retained subagent workspace. Resolve it before handing off.");
+    }
+    const count = child.changedFiles.length;
+    const summary = `${writer.label}: ${count} changed ${count === 1 ? "file" : "files"}`;
+    const keep = "Keep and hand off", discard = "Discard and hand off";
+    const choice = await ctx.ui.select("Unresolved subagent work: " + summary, [keep, discard, "Cancel"]);
+    if (choice !== keep && choice !== discard) return refuse("Handoff cancelled.");
+    if (choice === discard && !await ctx.ui.confirm("Discard subagent work?",
+      summary + ". Delete this isolated workspace before writing the handoff? This cannot be undone.")) return refuse("Handoff cancelled.");
+    if (lifetime.aborted) return;
+    const reason = treeBlockReason(writer);
+    if (reason) return refuse(reason);
+    if (source.getLeafId() !== leaf || !ctx.isIdle() || ctx.hasPendingMessages()
+      || !currentChild(workspace.id, writer, sourceFile)) return refuse("The thread changed. Retry the handoff.");
+    if (choice === discard) {
+      try { await writer.discard(); }
+      catch (error) {
+        return refuse("Could not discard subagent work: " + (error instanceof Error ? error.message : String(error)));
+      }
+      writer = undefined;
+      if (lifetime.aborted) return;
+      const remaining = treeBlockReason();
+      if (remaining) return refuse(remaining);
+    }
+  }
 
   // Pi starts the custom run synchronously, but the public sendMessage API
   // returns void. Wait until Pi has drained events, retries and continuations.
@@ -56,7 +89,7 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
     // A non-message cursor selects the original context on reopen. Navigate to
     // it from the handoff branch to refresh Pi's agent state without editing a prompt.
     const restoreFailed = "Could not return to the original branch. No thread was created. Resolve any background work, then return via history.";
-    if (treeBlockReason()) return refuse(restoreFailed);
+    if (treeBlockReason(writer)) return refuse(restoreFailed);
     const manager = source as SessionManager;
     let cursor: string;
     manager.branch(leaf);
@@ -97,6 +130,15 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   detached.appendModelChange(model.provider, model.id);
   if (thinkingLevel) detached.appendThinkingLevelChange(thinkingLevel);
   if (workspace) appendWorkspaceLocation(detached, workspace.workspaceCwd, workspace.id, workspace.label);
+  let contribution: KeptContribution | undefined;
+  if (writer) {
+    const { runId, workspaceId, assignmentId, label } = writer;
+    const ownerEntryId = detached.appendCustomEntry("ubipi-spawn-owner", { runId, workspaceId });
+    contribution = { writer, ownerEntryId, sessionId: detached.getSessionId() };
+    briefing += "\n\nUnresolved subagent work: " + label + ". Retained workspace: " + workspaceId
+      + ". Inspect with spawn_control report/diff (id: " + runId + ", assignmentId: " + assignmentId
+      + "). No changes were accepted or discarded.";
+  }
   detached.appendCustomMessageEntry("ubipi-handoff", briefing, true, { sourceSessionId, instructions });
   const sessionFile = join(source.getSessionDir(), `${detached.getSessionId()}.jsonl`);
   const records = [detached.getHeader(), ...detached.getEntries()];
@@ -109,32 +151,43 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
     rmSync(sessionFile, { force: true });
     throw error;
   }
-  return { sessionFile, cwd: home, workspaceId: workspace?.id };
+  return { sessionFile, cwd: home, workspaceId: workspace?.id, contribution };
+}
+
+function ownedChild(child: WorkspaceRecord, writer: HandoffContribution, source: string): boolean {
+  return child.id === writer.workspaceId && child.runId === writer.runId && !child.managedCleanupPending
+    && !isWorkspaceFinalized(child) && sameSessionFile(child.sourceSessionFile, source);
+}
+
+function currentChild(taskId: string, writer: HandoffContribution | undefined, source: string): boolean {
+  const children = retainedChildWorkspaces(taskId);
+  return writer ? children.length === 1 && ownedChild(children[0], writer, source) : !children.length;
 }
 
 function workspaceHandoffBlock(record: WorkspaceRecord, source: string): string | undefined {
   if (record.externalProject) return "Return to the home project before handing off an external workspace.";
   if (record.kind !== "task" || !sameSessionFile(record.sourceSessionFile, source)) return "Only the thread that owns a task workspace can hand it off.";
   if (!record.retained || isWorkspaceFinalized(record) || !["active", "retained"].includes(record.lifecycle)) return "Finish the workspace transition before handing off.";
-  if (retainedChildWorkspaces(record.id).length) return "Resolve child workspaces before handing off.";
 }
 
 /** The host has durably registered the successor before requesting this step. */
-export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, workspaceId: string, successor: string) {
+export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, { workspaceId, sessionFile: successor, contribution }: PreparedHandoff) {
   const source = ctx.sessionManager.getSessionFile();
   const workspace = workspaceForContext(executionCwd(ctx), source);
-  if (!source || workspace?.id !== workspaceId) throw new Error("Workspace changed during handoff.");
-  const reason = workspaceHandoffBlock(workspace, source) ?? treeBlockReason();
-  if (reason) throw new Error(reason);
+  if (!source || !workspace || workspace.id !== workspaceId) throw new Error("Workspace changed during handoff.");
+  const validate = (record: WorkspaceRecord) => {
+    const reason = workspaceHandoffBlock(record, source) ?? treeBlockReason(contribution?.writer);
+    if (reason) throw new Error(reason);
+    if (!currentChild(record.id, contribution?.writer, source)) throw new Error("Subagent workspace changed during handoff.");
+  };
+  validate(workspace);
   const moved = await moveToLocation(ctx, workspace.destinationCwd, ctx.sessionManager.getLeafId(), {
     markLocation: true,
     onArrival: async next => {
-      const updated = await updateWorkspace(workspaceId, record => {
-        const reason = workspaceHandoffBlock(record, source);
-        if (reason) throw new Error(reason);
-        record.sourceSessionFile = successor;
+      await transferWorkspaceOwnership(workspace.id, successor, validate, contribution && {
+        id: contribution.writer.workspaceId,
+        transfer: () => contribution.writer.transfer(successor, contribution.sessionId, contribution.ownerEntryId),
       });
-      if (!sameSessionFile(updated.sourceSessionFile, successor)) throw new Error("Workspace ownership did not transfer.");
       (next.sessionManager as SessionManager).appendCustomEntry("ubipi-workspace-handoff", { workspaceId, successor });
     },
   });
@@ -142,8 +195,8 @@ export async function finishWorkspaceHandoff(ctx: ExtensionCommandContext, works
   return { changed: true };
 }
 
-function treeBlockReason(): string | undefined {
+function treeBlockReason(writer?: HandoffContribution): string | undefined {
   try { assertBashTransitionAllowed(); }
   catch (error) { return error instanceof Error ? error.message : String(error); }
-  return subagentHistoryBlockReason();
+  return writer ? writer.blockReason() : subagentHistoryBlockReason();
 }

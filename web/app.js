@@ -3463,6 +3463,7 @@ function createThreadView(host, row) {
     const captured = context(), serviceEpoch = hello.serviceEpoch;
     $("handoff-dialog").close();
     startingHandoff = true;
+    setStatus($("thread-status"), "Busy", { busyLabel: "starting handoff" });
     notice();
     renderControls();
     navigate(threadRoute(host, row), true);
@@ -3475,7 +3476,7 @@ function createThreadView(host, row) {
       if (!disposed) notice(error.message);
     } finally {
       startingHandoff = false;
-      if (!disposed) renderControls();
+      if (!disposed) { setStatus($("thread-status"), displayStatus(), owner || row.live); renderControls(); }
     }
   });
   $("composer").addEventListener("submit", event => {

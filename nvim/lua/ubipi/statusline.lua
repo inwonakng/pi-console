@@ -225,6 +225,7 @@ local function spinner_label(state)
 	if status == "Compacting" then return "compacting" end
 	if status == "Retrying" then return "retry" end
 	if status == "Busy" then return state.busy_label or "working" end
+	if state.history_operation and state.history_operation.handoff and status ~= "Waiting" then return "starting handoff" end
 	if status == "Working" or state.is_streaming then return "work" end
 	return local_activity.current()
 end

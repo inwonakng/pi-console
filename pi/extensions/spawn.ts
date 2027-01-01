@@ -22,7 +22,7 @@ import { accessGeneration, accessRevision, allowsWorkspaceWrites, effectiveSubag
 import { canonicalPath, pathInside, validatePermissionScope, getSavedGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasAutomatic, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
 import { readExtensionSettings, type SubagentModelSetting } from "./shared/read-extension-settings.mjs";
 import { saveSessionSetting } from "./shared/session-settings";
-import { assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
+import { type HandoffContribution, assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
 import { spawnRunIds } from "./shared/session-deletion";
 import { cleanTitle, TITLE_LIMIT, validSlug } from "./shared/labels";
 import { spawnDisplayDetails, type SpawnInteractionDetails, type SpawnInteractionOutcome, type SpawnInteractionRun } from "./shared/spawn-display.mjs";
@@ -834,6 +834,20 @@ async function prepareWorktreePatch(run: SpawnRun): Promise<void> {
   await prepareWorkspaceDiscard(record.id);
 }
 
+async function discardContribution(run: SpawnRun, assignmentId: string | undefined): Promise<void> {
+  if (run.worktree && !allowsWorkspaceWrites()) throw new Error("Contribution disposal requires parent edit, auto or full access mode");
+  if (assignmentId !== run.assignments.at(-1)!.id || !run.settled || run.child || run.cleanupError || run.accepting) throw new Error("Discard requires the current assignment and resolved process cleanup; stop active work first");
+  run.closing = true;
+  run.execution = "closed";
+  if (run.worktree) {
+    await prepareWorktreePatch(run);
+    const removed = await removeWorkspace(run.worktree.workspaceId, "discarded");
+    if (removed.retained) throw new Error(`Contribution cleanup unresolved: ${removed.integrationReason}`);
+  }
+  run.joined = true;
+  writeStatus(run);
+}
+
 async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promise<void> {
   if (!run.settled || run.child || !["closed", "idle"].includes(run.execution)) throw new Error("Subagent must be quiescent and cleanup settled before acceptance");
   if (run.assignments.at(-1)?.outcome !== "completed") throw new Error("Acceptance requires explicit assignment completion");
@@ -1230,7 +1244,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     // Only live activity counts as running; cleanup errors and unresolved
     // contributions are reported by historyBlockReason.
     registerSubagentRuntime(owner, () => Array.from(runs.values()).some((run) => !run.settled || run.status === "running" || run.joinRequested), historyBlockReason,
-      () => [...new Set([...runs.values()].filter(ownsWriter).flatMap((run) => run.protectedRoots ?? [run.childCwd]))], workspaceBlockReason, flushEvents);
+      () => [...new Set([...runs.values()].filter(ownsWriter).flatMap((run) => run.protectedRoots ?? [run.childCwd]))], workspaceBlockReason, flushEvents, handoffContribution);
     const references = new Map<string, string>();
     for (const entry of ctx.sessionManager.getEntries()) {
       for (const runId of spawnRunIds(entry)) {
@@ -1484,7 +1498,38 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }
   }
 
-  function historyBlockReason(changedIds?: ReadonlySet<string>): string | undefined {
+  // Only this settled assignment may bypass the writer and collection guards.
+  function handoffContribution(runId: string, workspaceId: string): HandoffContribution | undefined {
+    const run = runs.get(runId);
+    const assignment = run?.assignments.at(-1);
+    if (!run || !assignment || run.worktree?.workspaceId !== workspaceId) return;
+    const blockReason = () => {
+      if (retired || runs.get(runId) !== run || run.assignments.at(-1) !== assignment || run.accepting || run.child
+        || run.worktree?.workspaceId !== workspaceId || !sameSessionFile(run.parentSessionFile, sessionManager?.getSessionFile())) {
+        return "Subagent work changed or is still active. Wait for cleanup and retry the handoff.";
+      }
+      return historyBlockReason(undefined, run);
+    };
+    const status = run.status === "error" ? "failed" : run.status === "aborted" ? "stopped" : run.status;
+    return {
+      runId, workspaceId, assignmentId: assignment.id, label: `${run.slug || runId} (${status})`, blockReason,
+      async discard() {
+        try { await discardContribution(run, assignment.id); }
+        finally { publishSpawnStatus(); }
+      },
+      transfer(parentSessionFile, parentId, ownerEntryId) {
+        // Drop the old runtime's copy so shutdown cannot write back stale ownership.
+        writeStatus({ ...run, parentSessionFile, parentId, ownerEntryId });
+        runs.delete(runId);
+        for (const [key, event] of eventQueue) if (event.run === run) eventQueue.delete(key);
+        // A UI error after the durable write must not roll back just the workspaces.
+        try { publishSpawnStatus(); }
+        catch (error) { console.error("Could not refresh subagents after handoff", error); }
+      },
+    };
+  }
+
+  function historyBlockReason(changedIds?: ReadonlySet<string>, transferring?: SpawnRun): string | undefined {
     const all = Array.from(runs.values());
     if (changedIds && runtimeContext && !all.some(run => run.cleanupError)) {
       const protectedRuns = new Set(all.filter(run => !run.settled || run.status === "running" || run.joinRequested
@@ -1514,10 +1559,10 @@ export default function spawnExtension(pi: ExtensionAPI) {
     if (all.some((run) => !run.settled || run.status === "running" || run.joinRequested)) {
       return "Subagents or their cleanup are still active. Wait for them, join them, or stop them before changing history. Open <leader>uS to manage them.";
     }
-    if (all.some(ownsWriter)) {
+    if (all.some(run => run !== transferring && ownsWriter(run))) {
       return "A writer still owns an unaccepted contribution. Accept or explicitly discard it before changing history or workspaces.";
     }
-    if (all.some((run) => !run.joined && !run.cancellationRequested)) {
+    if (all.some((run) => run !== transferring && !run.joined && !run.cancellationRequested)) {
       return "There are subagent results that haven't been collected. Join them before changing history. Open <leader>uS to manage them.";
     }
     return undefined;
@@ -2829,17 +2874,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
           if (!run.cleanupError) { run.closing = true; run.execution = "closed"; writeStatus(run); }
         }
         if (params.action === "discard") {
-          if (run.worktree && !allowsWorkspaceWrites()) throw new Error("Contribution disposal requires parent edit, auto or full access mode");
-          if (params.assignmentId !== assignment.id || !run.settled || run.child || run.cleanupError || run.accepting) throw new Error("Discard requires the current assignment and resolved process cleanup; stop active work first");
-          run.closing = true;
-          run.execution = "closed";
-          if (run.worktree) {
-            await prepareWorktreePatch(run);
-            const removed = await removeWorkspace(run.worktree.workspaceId, "discarded");
-            if (removed.retained) throw new Error(`Contribution cleanup unresolved: ${removed.integrationReason}`);
-          }
-          run.joined = true;
-          writeStatus(run);
+          await discardContribution(run, params.assignmentId);
         }
         if (params.action === "accept") {
           if (params.assignmentId !== assignment.id || run.accepting) throw new Error("accept requires the current assignment ID and no acceptance in progress");

@@ -2825,7 +2825,7 @@ export class OwnedThread {
           // must not turn a completed settings change into a fatal uncertainty.
           if (!modeOperation(flight.operation) && !bashOperation(flight.operation)) this.checkIdentity();
         } else outcome.error = { code: result.code ?? "operation_failed", message: result.status === "failed"
-          ? "Operation was refused/cancelled before application" : unconfirmed };
+          ? result.refusal || "Operation was refused/cancelled before application" : unconfirmed };
       } catch (error) {
         outcome.status = !flight.dispatched && error instanceof CommandError ? "failed" : "uncertain";
         console.error(JSON.stringify({ type: "operation_failure", threadId: this.id, operation: flight.operation,

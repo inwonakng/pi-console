@@ -457,7 +457,7 @@ record_command = function(receipt, envelope, live)
 	})
 	entry.envelope, entry.receipt, entry.status = envelope, receipt, status
 	if status == "completed" or status == "failed" or status == "uncertain" then unresolved[id] = nil end
-	if live and failed and status ~= old_status then
+	if (live or operation == "thread.handoff" and outcomes[id]) and failed and status ~= old_status then
 		if message:find("\n", 1, true) then logs.display_full(message, "error") else logs.display(message, "warn") end
 	end
 end
@@ -524,7 +524,10 @@ local function command(operation, payload, callback, captured, terminal, submiss
 	unresolved[envelope.id] = envelope -- Diagnostic identity only, never replayed.
 	record_command({ id = envelope.id, status = "sending" }, envelope)
 	-- Local record for mutation gating and held sends; the server reports Busy.
-	if operation:match("^history%.") or operation == "thread.handoff" then state.history_operation = { id = envelope.id } end
+	if operation:match("^history%.") or operation == "thread.handoff" then
+		state.history_operation = { id = envelope.id, handoff = operation == "thread.handoff" }
+		statusline.update(ctx)
+	end
 	if terminal then outcomes[envelope.id] = { callback = terminal, captured = captured or stamp(), lifecycle = operation == "thread.kill", transition = operation == "history.navigate", history_refresh = operation == "history.delete" or operation == "history.prune" } end
 	if feedback_ui.tracks(operation) then
 		local entry = submission and submission.entry

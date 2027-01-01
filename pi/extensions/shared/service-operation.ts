@@ -61,7 +61,7 @@ export type OperationData = { bash?: BashServiceResult; mode?: string; changed?:
   workspaceId?: string; lifecycle?: string; integration?: string; commit?: string; reverts?: string; disposition?: "accepted"; status?: string; title?: string; enabled?: boolean; editorText?: string };
 export type OperationResult = {
   version: 1; invocationId: string; runtimeId: string; sessionId: string; sessionFile: string;
-  status: "completed" | "failed" | "uncertain"; data?: OperationData; code?: string; diagnostic?: string;
+  status: "completed" | "failed" | "uncertain"; data?: OperationData; code?: string; refusal?: string; diagnostic?: string;
 };
 /** Each fixed command owns a typed payload and must explicitly report success.
  * Returning undefined means a pre-mutation refusal/cancellation, never `handled`
@@ -69,7 +69,7 @@ export type OperationResult = {
  */
 type Payloads = { [O in BundledOperation as O["operation"]]: O["payload"] };
 export function registerServiceOperation<O extends keyof Payloads>(pi: ExtensionAPI, operation: O,
-  run: (payload: Payloads[O], ctx: ExtensionCommandContext, identity: { invocationId: string; runtimeId: string }) => Promise<OperationData | undefined>): void {
+  run: (payload: Payloads[O], ctx: ExtensionCommandContext, identity: { invocationId: string; runtimeId: string }) => Promise<OperationData | { refusal: string } | undefined>): void {
   if (process.env.UBIPI_SERVICE !== "1") return;
   pi.registerCommand(operationCommand(operation), { description: "Internal typed service operation", handler: async (args, ctx) => {
     const v: unknown = JSON.parse(args);
@@ -87,6 +87,10 @@ export function registerServiceOperation<O extends keyof Payloads>(pi: Extension
     }
     try {
       const data = await run(v.payload as Payloads[O], ctx, identity);
+      if (data && "refusal" in data) {
+        reply({ status: "failed", code: "not_applied", refusal: data.refusal.slice(0, 1024) });
+        return;
+      }
       reply(data ? { status: "completed", data } : { status: "failed", code: "not_applied" });
     } catch (error) {
       const refused = !!error && typeof error === "object" && "bashTransitionBlocked" in error && error.bashTransitionBlocked === true;

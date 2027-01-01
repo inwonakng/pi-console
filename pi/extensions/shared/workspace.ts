@@ -947,6 +947,29 @@ export async function updateWorkspace(id: string, update: (record: WorkspaceReco
   });
 }
 
+// A task has at most one writer. Hold both destination locks while moving
+// its records and run status, so a failed write can restore the old owner.
+export async function transferWorkspaceOwnership(taskId: string, successor: string,
+  validate: (task: WorkspaceRecord) => void, child?: { id: string; transfer: () => void },
+): Promise<void> {
+  await withWorkspaceLock(taskId, async task => {
+    const commit = async (writer?: WorkspaceRecord) => {
+      assertWorkspaceAvailable(task);
+      if (writer) assertWorkspaceAvailable(writer);
+      validate(task);
+      saveWorkspace({ ...task, sourceSessionFile: successor });
+      if (!writer || !child) return;
+      try {
+        saveWorkspace({ ...writer, sourceSessionFile: successor });
+        try { child.transfer(); }
+        catch (error) { saveWorkspace(writer); throw error; }
+      } catch (error) { saveWorkspace(task); throw error; }
+    };
+    if (child) await withWorkspaceLock(child.id, commit);
+    else await commit();
+  });
+}
+
 function checkCancellation(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error("Workspace operation aborted before application.");
 }

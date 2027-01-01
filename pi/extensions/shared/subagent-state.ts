@@ -2,7 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { pathInside } from "./paths";
 import { assertBashMutationAllowed } from "./bash-jobs";
 
+export type HandoffContribution = {
+  runId: string;
+  assignmentId: string;
+  workspaceId: string;
+  label: string;
+  blockReason(): string | undefined;
+  discard(): Promise<void>;
+  transfer(sessionFile: string, sessionId: string, ownerEntryId: string): void;
+};
+
 type SubagentRuntime = {
+  handoff?: (runId: string, workspaceId: string) => HandoffContribution | undefined;
   owner: symbol;
   hasRunning: () => boolean;
   historyBlockReason: (changedIds?: ReadonlySet<string>) => string | undefined;
@@ -16,8 +27,12 @@ const globalState = globalThis as typeof globalThis & Record<symbol, SubagentRun
 
 // Entrypoints are evaluated independently by Pi's cache-disabled loader.
 export function registerSubagentRuntime(owner: symbol, hasRunning: () => boolean, historyBlockReason: SubagentRuntime["historyBlockReason"],
-  protectedRoots: () => string[], workspaceBlockReason?: SubagentRuntime["workspaceBlockReason"], flush?: () => void): void {
-  globalState[STATE_KEY] = { owner, hasRunning, historyBlockReason, protectedRoots, workspaceBlockReason, flush };
+  protectedRoots: () => string[], workspaceBlockReason?: SubagentRuntime["workspaceBlockReason"], flush?: () => void, handoff?: SubagentRuntime["handoff"]): void {
+  globalState[STATE_KEY] = { owner, hasRunning, historyBlockReason, protectedRoots, workspaceBlockReason, flush, handoff };
+}
+
+export function handoffContribution(runId: string, workspaceId: string): HandoffContribution | undefined {
+  return globalState[STATE_KEY]?.handoff?.(runId, workspaceId);
 }
 
 export function retireSubagentRuntime(owner: symbol): boolean {

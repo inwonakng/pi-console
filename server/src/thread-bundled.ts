@@ -56,13 +56,14 @@ export function validBundled(operation: unknown, p: Record<string, unknown>): bo
 export function isBundled(value: { operation: string }): value is BundledOperation { return Object.hasOwn(BUNDLED_SOURCES, value.operation); }
 export type OperationResult = { version: 1; invocationId: string; runtimeId: string; sessionId: string; sessionFile: string;
   status: "completed" | "failed" | "uncertain"; data?: { bash?: BashServiceResult; mode?: string; changed?: boolean; sessionFile?: string; cwd?: string; workspaceId?: string;
-    lifecycle?: string; integration?: string; commit?: string; reverts?: string; disposition?: "accepted"; status?: string; title?: string; enabled?: boolean; editorText?: string }; code?: string; diagnostic?: string };
+    lifecycle?: string; integration?: string; commit?: string; reverts?: string; disposition?: "accepted"; status?: string; title?: string; enabled?: boolean; editorText?: string }; code?: string; refusal?: string; diagnostic?: string };
 export function operationResult(text: string | undefined): OperationResult {
   const v: unknown = JSON.parse(text ?? "null");
-  if (!object(v) || Object.keys(v).some((key) => !["version", "invocationId", "runtimeId", "sessionId", "sessionFile", "status", "data", "code", "diagnostic"].includes(key))
+  if (!object(v) || Object.keys(v).some((key) => !["version", "invocationId", "runtimeId", "sessionId", "sessionFile", "status", "data", "code", "refusal", "diagnostic"].includes(key))
     || v.version !== 1 || ![v.invocationId, v.runtimeId, v.sessionId, v.sessionFile].every((p) => typeof p === "string" && !!p && Buffer.byteLength(p) <= 4096)
     || typeof v.status !== "string" || !["completed", "failed", "uncertain"].includes(v.status)
     || (v.status === "completed" ? !object(v.data) : typeof v.code !== "string")
+    || (v.refusal !== undefined && (v.status !== "failed" || typeof v.refusal !== "string" || Buffer.byteLength(v.refusal) > 4096))
     || (v.diagnostic !== undefined && (typeof v.diagnostic !== "string" || Buffer.byteLength(v.diagnostic) > 8192))
     || (v.code !== undefined && (typeof v.code !== "string" || !/^[\w-]{1,128}$/.test(v.code)))) throw new Error("Invalid managed operation result");
   if (v.data !== undefined) {
