@@ -140,6 +140,7 @@ function M.open(config)
 	vim.wo[list_win].cursorline = true
 	vim.wo[list_win].cursorlineopt = "line"
 	list_cursor.attach(list_buf)
+	thread_list.disable_selection(list_buf)
 
 	local list = thread_list.new()
 	local rows = {}

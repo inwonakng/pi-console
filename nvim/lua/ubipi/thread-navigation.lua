@@ -59,6 +59,28 @@ function M.new(win)
 		end
 	end
 
+	-- Returns false, leaving the selection alone, when the click is not on an item.
+	function navigation.select_clicked(selected)
+		local mouse = vim.fn.getmousepos()
+		if mouse.winid ~= win or mouse.line == 0 then return false end
+		-- Clicks below the last line are reported as the last line.
+		local visible = vim.api.nvim_win_text_height(win, { start_row = vim.fn.line("w0", win) - 1 }).all
+		if mouse.winrow > visible then return false end
+		local cursor = vim.api.nvim_win_get_cursor(win)
+		vim.api.nvim_win_set_cursor(win, { mouse.line, 0 })
+		if not selected() then
+			vim.api.nvim_win_set_cursor(win, cursor)
+			return false
+		end
+		-- An item's detail lines belong to the closest start above them.
+		local target = mouse.line
+		for _, start in ipairs(starts) do
+			if start <= mouse.line then target = start end
+		end
+		select_row(target)
+		return true
+	end
+
 	return navigation
 end
 

@@ -21,6 +21,24 @@ function M.same(left, right)
 	return left ~= nil and right ~= nil and left.key == right.key
 end
 
+-- Lists are navigated by row, so selecting text in them has no meaning.
+function M.disable_selection(buf)
+	local keys = { "v", "V", "<C-v>", "<C-q>", "gv", "gn", "gN", "gh", "gH", "g<C-h>" }
+	for _, button in ipairs({ "Left", "Middle", "Right" }) do
+		for _, modifier in ipairs({ "", "S-", "C-", "M-" }) do
+			for _, event in ipairs({ "Mouse", "Drag", "Release" }) do
+				table.insert(keys, "<" .. modifier .. button .. event .. ">")
+			end
+			for clicks = 2, 4 do
+				table.insert(keys, "<" .. modifier .. clicks .. "-" .. button .. "Mouse>")
+			end
+		end
+	end
+	for _, key in ipairs(keys) do
+		vim.keymap.set("n", key, "<Nop>", { buffer = buf, nowait = true })
+	end
+end
+
 local summary_order = { "Working", "Waiting", "Idle", "Done", "Loading", "Compacting", "Stopping", "Error", "Stopped", "Unknown", "Unstarted" }
 local summary_status = { Retrying = "Working", Busy = "Working", Starting = "Loading", Unresponsive = "Unknown", Disconnected = "Unknown" }
 
@@ -279,7 +297,7 @@ function M.new()
 			local node = selected()
 			if node and node.entry then require("ubipi.team").from_list(node.entry, node.run) end
 		end, "Team board")
-		map("<CR>", function()
+		local function open()
 			local node = selected()
 			if node and node.run then return report(hosts.open({ host_id = node.entry.host_id, thread_id = node.run.runId })) end
 			if node and node.kind == "project" then
@@ -293,7 +311,11 @@ function M.new()
 			local entry = thread()
 			if not entry then return end
 			report(hosts.open(entry))
-		end, "Open project coordinator or focus/reopen thread")
+		end
+		map("<CR>", open, "Open project coordinator or focus/reopen thread")
+		map("<2-LeftMouse>", function()
+			if navigation.select_clicked(selected) then open() end
+		end, "Open the clicked row")
 		map("p", function()
 			local entry = thread()
 			if entry then report(hosts.organize({ action = "pin", pinned = not entry.pinned }, entry)) end

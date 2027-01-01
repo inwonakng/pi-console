@@ -44,6 +44,7 @@ function M.open(config)
 	end
 	vim.wo[win].cursorlineopt = "line"
 	list_cursor.attach(buf)
+	thread_list.disable_selection(buf)
 	vim.o.laststatus = 2
 	vim.wo[win].fillchars = "stl: ,stlnc: "
 	vim.wo[win].statusline = "%!v:lua.require('ubipi.sidebar').render_statusline()"
@@ -183,7 +184,7 @@ function M.open(config)
 				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "UbipiSubagent") end
 				if reveal and entry.id == reveal.id then focused_row = row end
 			end
-			rows[row] = node
+			for line = row, #lines do rows[line] = node end
 			table.insert(starts, row)
 			if thread_list.same(previous, node) then cursor = row end
 		end
