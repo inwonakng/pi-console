@@ -599,7 +599,7 @@ function piResourcePaths(root: string, worktree: string, relativeCwd: string): {
   return { copies: [...contextFiles, ...copies], links };
 }
 
-export function createWorkspace(input: {
+type WorkspaceInput = {
   kind: WorkspaceKind;
   externalProject?: boolean;
   destinationCwd: string;
@@ -609,11 +609,28 @@ export function createWorkspace(input: {
   label?: string;
   ignoredFiles?: string[];
   startedFrom?: WorkspaceRecord["startedFrom"];
-}): WorkspaceRecord {
-  const destinationRoot = findGitRoot(input.destinationCwd);
-  if (!destinationRoot) {
-    throw new Error("Workspaces require a Git repository.");
-  }
+};
+
+/** Synchronous subagent admission cannot wait for a command in this process. */
+export function createWorkspace(input: WorkspaceInput): WorkspaceRecord {
+  const root = findGitRoot(input.destinationCwd);
+  if (!root) throw new Error("Workspaces require a Git repository.");
+  const access = checkoutClaim([root], "workspace");
+  try {
+    const blocker = access.blocker();
+    if (blocker) throw new Error(blocker);
+    return createWorkspaceLocked(input, root);
+  } finally { access.release(); }
+}
+
+export function createTaskWorkspace(root: string, input: WorkspaceInput, signal: AbortSignal, checkCheckout: () => void): Promise<WorkspaceRecord> {
+  return withCheckoutLock(root, signal, async () => {
+    checkCheckout();
+    return createWorkspaceLocked(input, root);
+  });
+}
+
+function createWorkspaceLocked(input: WorkspaceInput, destinationRoot: string): WorkspaceRecord {
   gitDirectories(destinationRoot); // refuse an unsupported layout now, not when the work is done
   const destinationCwd = canonicalPath(input.destinationCwd);
   if (!pathInside(destinationRoot, destinationCwd)) {
@@ -746,7 +763,7 @@ export async function createBranchWorkspace(input: {
   const root = findGitRoot(input.checkout);
   if (!root) throw new Error("Workspaces require a Git repository.");
   rejectSparseCheckout(root);
-  return withDestinationLock(root, signal, async () => {
+  return withCheckoutLock(root, signal, async () => {
     const { remote } = threadRemote(root, [listed]);
     const live = (await remoteHeads(root, remote, signal)).heads.get(ref);
     const outdated = `${ref} no longer contains commit ${commit}: it was merged, deleted or restarted. Publish again if this is still needed.`;
@@ -758,7 +775,7 @@ export async function createBranchWorkspace(input: {
     // Fails if the branch moved in between, unless the commit was already here.
     if (gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${commit}^{commit}`]) !== commit) throw new Error(`Could not fetch ${commit} from ${remote}.`);
     checkCancellation(signal);
-    return createWorkspace({ kind: "task", destinationCwd: root, sourceSessionFile: input.sourceSessionFile, label: input.label, startedFrom: { repo, ref, commit } });
+    return createWorkspaceLocked({ kind: "task", destinationCwd: root, sourceSessionFile: input.sourceSessionFile, label: input.label, startedFrom: { repo, ref, commit } }, root);
   });
 }
 
@@ -941,18 +958,19 @@ function assertManagedCleanup(record: WorkspaceRecord): void {
 }
 
 export async function prepareWorkspaceDiscard(id: string): Promise<WorkspaceRecord> {
-  return withWorkspaceLock(id, async (record) => {
+  // Child finalization only captures the worktree. Parent Bash need not stop.
+  return withRecordLock(id, record => withSandboxIdle([record.worktreePath], undefined, async () => {
     assertManagedCleanup(record);
     assertCommitSettled(record);
     if (isWorkspaceFinalized(record)) return record;
     assertWorkspaceAvailable(record);
     return snapshotWorkspaceResult(record);
-  });
+  }));
 }
 
 /** Update live metadata from the record reloaded under the mutation lock. */
 export async function updateWorkspace(id: string, update: (record: WorkspaceRecord) => void): Promise<WorkspaceRecord> {
-  return withWorkspaceLock(id, async (record) => {
+  return withRecordLock(id, async (record) => {
     if (isWorkspaceFinalized(record)) return record;
     assertWorkspaceAvailable(record);
     update(record);
@@ -966,7 +984,7 @@ export async function updateWorkspace(id: string, update: (record: WorkspaceReco
 export async function transferWorkspaceOwnership(taskId: string, successor: string,
   validate: (task: WorkspaceRecord) => void, child?: { id: string; transfer: () => void },
 ): Promise<void> {
-  await withWorkspaceLock(taskId, async task => {
+  await withRecordLock(taskId, async task => {
     const commit = async (writer?: WorkspaceRecord) => {
       assertWorkspaceAvailable(task);
       if (writer) assertWorkspaceAvailable(writer);
@@ -979,7 +997,7 @@ export async function transferWorkspaceOwnership(taskId: string, successor: stri
         catch (error) { saveWorkspace(writer); throw error; }
       } catch (error) { saveWorkspace(task); throw error; }
     };
-    if (child) await withWorkspaceLock(child.id, commit);
+    if (child) await withRecordLock(child.id, commit);
     else await commit();
   });
 }
@@ -991,17 +1009,27 @@ function checkCancellation(signal?: AbortSignal): void {
 async function withWorkspaceLock<T>(id: string, fn: (record: WorkspaceRecord) => Promise<T>, signal?: AbortSignal, destructive = false): Promise<T> {
   checkCancellation(signal);
   if (destructive) assertBashTransitionAllowed();
+  return withRecordLock(id, record => withSandboxIdle([record.destinationRoot, record.worktreePath], signal,
+    () => destructive ? withBashTransition(() => fn(record)) : fn(record)), signal);
+}
+
+// Metadata updates (notably managed cleanup) must not wait for unrelated Bash.
+async function withRecordLock<T>(id: string, fn: (record: WorkspaceRecord) => Promise<T>, signal?: AbortSignal): Promise<T> {
   const initial = loadWorkspace(id);
   if (!initial) throw new Error(`Unknown workspace: ${id}`);
   return withDestinationLock(initial.destinationRoot, signal, async () => {
     const record = loadWorkspace(id);
     if (!record) throw new Error(`Workspace record disappeared: ${id}`);
-    return destructive ? withBashTransition(() => fn(record)) : fn(record);
+    return fn(record);
   });
 }
 
 export function syncWorkspaceDestination(root: string, signal: AbortSignal): Promise<void> {
-  return withDestinationLock(root, signal, () => withBashTransition(() => fastForwardUpstream(root, signal)));
+  return withCheckoutLock(root, signal, () => withBashTransition(() => fastForwardUpstream(root, signal)));
+}
+
+function withCheckoutLock<T>(root: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  return withDestinationLock(root, signal, () => withSandboxIdle([root], signal, fn));
 }
 
 async function withDestinationLock<T>(root: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
@@ -1045,9 +1073,80 @@ function processAlive(pid: number): boolean {
   }
 }
 
+function checkoutKey(root: string): string {
+  return createHash("sha256").update(resolve(root)).digest("hex").slice(0, 24);
+}
+
+// Linux bubblewrap briefly creates real files under the command's cwd. The
+// destination lock serializes workspace writers, but Bash in other processes
+// must also stay out of both checkouts while we snapshot or change them.
+// Publish before looking for the other side. On collision Bash backs out;
+// workspace operations keep their claim until all admitted commands clean up.
+function checkoutClaim(roots: string[], side: "bash" | "workspace", thread = "") {
+  if (process.platform !== "linux" || !roots.length) return { release() {}, blocker: () => undefined };
+  const keys = new Map(roots.map(root => [checkoutKey(root), root]));
+  const paths: string[] = [];
+  const release = () => { for (const path of paths) rmSync(path, { force: true }); };
+  mkdirSync(LOCKS_DIR, { recursive: true });
+  try {
+    for (const key of keys.keys()) {
+      const path = join(LOCKS_DIR, `${key}.${side}.${process.pid}.${randomUUID()}.${Buffer.from(thread).toString("base64url")}`);
+      writeFileSync(path, "", { flag: "wx" });
+      paths.push(path);
+    }
+  } catch (error) { release(); throw error; }
+  return {
+    release,
+    blocker(): string | undefined {
+      for (const entry of readdirSync(LOCKS_DIR)) {
+        const [key, kind, pid, , owner] = entry.split(".");
+        const root = keys.get(key!);
+        if (!root || kind !== (side === "bash" ? "workspace" : "bash")) continue;
+        if (!processAlive(Number(pid))) {
+          // Unique names: another waiter cannot remove a replacement claim.
+          rmSync(join(LOCKS_DIR, entry), { force: true });
+          continue;
+        }
+        if (side === "bash") return `A workspace operation is using ${root}. Retry the command when it finishes.`;
+        const id = Buffer.from(owner!, "base64url").toString();
+        return `A Bash command in thread ${id} is using ${root}. Wait for it to finish or stop it, then retry.`;
+      }
+    },
+  };
+}
+
+async function waitForCheckout(deadline: number, blocker: string, signal?: AbortSignal): Promise<void> {
+  if (performance.now() >= deadline) throw new Error(blocker);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  signal?.throwIfAborted();
+}
+
+export async function withSandboxIdle<T>(roots: string[], signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  const access = checkoutClaim(roots, "workspace");
+  try {
+    const deadline = performance.now() + 30_000;
+    for (let blocker; (blocker = access.blocker());) await waitForCheckout(deadline, blocker, signal);
+    return await run();
+  } finally { access.release(); }
+}
+
+export async function acquireSandboxCheckouts(directories: string[], thread: string, signal?: AbortSignal): Promise<() => void> {
+  const roots = directories.map(nearestCheckout).filter(root => root !== undefined);
+  const deadline = performance.now() + 30_000;
+  while (true) {
+    const claim = checkoutClaim(roots, "bash", thread);
+    let blocker;
+    try { blocker = claim.blocker(); }
+    catch (error) { claim.release(); throw error; }
+    if (!blocker) return claim.release;
+    claim.release();
+    await waitForCheckout(deadline, blocker, signal);
+  }
+}
+
 async function acquireFilesystemLock(destinationRoot: string, signal?: AbortSignal): Promise<() => void> {
   ensureDirectories();
-  const key = createHash("sha256").update(resolve(destinationRoot)).digest("hex").slice(0, 24);
+  const key = checkoutKey(destinationRoot);
   const lockPath = join(LOCKS_DIR, `${key}.lock`);
   const ownerPath = join(lockPath, "owner.json");
   const deadline = Date.now() + 30_000;
@@ -2073,8 +2172,8 @@ export async function createRevertWorkspace(input: {
     checkCancellation(signal);
     const target = assertRevertTarget(root, input.workspaceId);
     const commit = target.integrationCommit!;
-    const record = createWorkspace({ kind: "task", destinationCwd: input.destinationCwd, externalProject: input.externalProject,
-      sourceSessionFile: input.sourceSessionFile, label: `revert-${commit.oid.slice(0, 8)}` });
+    const record = createWorkspaceLocked({ kind: "task", destinationCwd: input.destinationCwd, externalProject: input.externalProject,
+      sourceSessionFile: input.sourceSessionFile, label: `revert-${commit.oid.slice(0, 8)}` }, root);
     record.reverts = { workspaceId: target.id, commit: commit.oid, reason: input.reason.trim(), prepared: false };
     saveWorkspace(record);
     // Reverse only this commit's delta; later compatible edits survive.

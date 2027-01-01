@@ -39,7 +39,8 @@ import { loadSessionSetting, saveSessionSetting } from "./shared/session-setting
 import { readExtensionSettings } from "./shared/read-extension-settings.mjs";
 import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, workspaceCwdNotice } from "./shared/workspace-navigation";
 import {
-  createWorkspace,
+  createTaskWorkspace,
+  withSandboxIdle,
   syncWorkspaceDestination,
   createRevertWorkspace,
   previewWorkspaceUndo,
@@ -301,12 +302,13 @@ async function statusWithRepositories(ctx: ExtensionContext, record?: WorkspaceR
   const roots = [...new Set((record ? [record.worktreePath, record.destinationRoot] : [findGitRoot(executionCwd(ctx)) ?? executionCwd(ctx)]).map(canonicalPath))];
   const authorizations = await Promise.all(roots.map((scope) => requestPermission(executionContext(ctx), { kind: "read", scope }, "workspace",
     { text: `Inspect repository status outside the command sandbox: ${scope}`, filetype: "text" }, () => {})));
-  return withBashIdle(async () => {
+  const inspect = async () => {
     for (const authorization of authorizations) await authorization.validate();
     return [record ? formatWorkspaceRecord(record) : formatStatus(ctx),
-      "Repository status (host view, after this thread's sandbox cleanup):",
+      "Repository status (host view, after sandbox cleanup):",
       ...roots.map(repositoryStatus)].join("\n\n");
-  });
+  };
+  return process.platform === "linux" ? withSandboxIdle(roots, ctx.signal, inspect) : withBashIdle(inspect);
 }
 
 function workspaceList(offset = 0, limit = 20) {
@@ -991,8 +993,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             }
           };
           checkCheckout();
+          const operationSignal = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
           if (readExtensionSettings().workspace?.["auto-pull"] !== false) {
-            const operationSignal = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
             try {
               await syncWorkspaceDestination(destinationRoot, operationSignal);
             } catch (error) {
@@ -1003,12 +1005,13 @@ export default function workspaceExtension(pi: ExtensionAPI) {
               if (!proceed) return { content: [{ type: "text", text: `Workspace entry cancelled. ${reason}` }], details: undefined, terminate: true };
             }
             operationSignal.throwIfAborted();
-            assertBashTransitionAllowed();
-            checkCheckout();
           }
-          record = createWorkspace({
+          record = await createTaskWorkspace(destinationRoot, {
             kind: "task", destinationCwd, sourceSessionFile: source, ignoredFiles: params.ignoredFiles,
             externalProject: externalProject || undefined,
+          }, operationSignal, () => {
+            assertBashTransitionAllowed();
+            checkCheckout();
           });
         }
         if (!existsSync(record.worktreePath)) {

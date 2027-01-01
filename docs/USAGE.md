@@ -961,9 +961,11 @@ the selected ignored files separately, without committing them. It refuses to
 overwrite independently created destination files.
 
 `workspace action=status` (or `/ubipi-workspace status`) includes host-side Git
-status for the worktree and origin after this thread's sandbox commands finish
-cleanup. Use it to check unexpected files reported by sandboxed `git status`:
-Linux sandbox protection placeholders can appear only in the command's view.
+status for the worktree and origin. On Linux, even a read-only command can
+create temporary sandbox mount points in the checkout. Workspace operations
+wait up to 30 seconds for commands in that checkout to clean up, including
+commands in other threads. If a command is blocking integration, wait for it
+to finish or stop it in the indicated thread and retry.
 
 In a project's thread, the agent can also [publish its work to a branch](#publish-a-branch)
 and [have it checked on another host](#check-on-another-host). Both need the workspace tool.

@@ -3,12 +3,13 @@ import { type BashOperations, type ExtensionContext } from "@earendil-works/pi-c
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createManagedBash, type ManagedBashHooks } from "./managed-bash";
 import { LinuxSessionNetwork } from "../../scripts/linux-session-network.mjs";
 import { shutdownBashJobs } from "./bash-jobs";
 import { withRepositoryMutation, subagentProtectedRoots } from "./subagent-state";
 import { childWorkspaceWriteBlock } from "./workspace-policy";
+import { acquireSandboxCheckouts } from "./workspace";
 import { projectWriteBlock, projectProtectedPaths } from "./project-memory";
 import { accessGeneration, accessRuntimeGeneration, getAccessMode, getScratchDirectory, setScratchDirectory } from "./access-state";
 import { readExtensionSettings } from "./read-extension-settings.mjs";
@@ -48,6 +49,8 @@ type BashState = {
   admission: Promise<void>;
   preparation: Promise<void>;
   leases: Set<ExecutionLease>;
+  wraps: number;
+  checkoutReleases: Map<string, () => void>;
   changed: Set<() => void>;
   config?: SandboxRuntimeConfig;
   runtime?: SandboxRuntime;
@@ -58,8 +61,9 @@ type BashState = {
 // lifetime ownership. A preparation mutex is not an execution-idle barrier.
 const STATE_KEY = Symbol.for("pi.agent.extensions.bash-state");
 const globalObject = globalThis as typeof globalThis & { [STATE_KEY]?: BashState };
-const state = globalObject[STATE_KEY] ??= {
+const state: BashState = globalObject[STATE_KEY] ??= {
   admission: Promise.resolve(), preparation: Promise.resolve(), leases: new Set(), changed: new Set(), macosDenialMonitor: false,
+  wraps: 0, checkoutReleases: new Map(),
 };
 
 function manager(): SandboxRuntime["SandboxManager"] { return state.runtime!.SandboxManager; }
@@ -198,6 +202,28 @@ async function runUnsandboxed(
   }));
 }
 
+// The Linux runtime defers mount-point cleanup until the last overlapping wrap
+// ends. Keep one claim per directory set until then, even across failed wraps.
+async function protectMountPoints(cwd: string, filesystem: FilesystemPolicy, ctx: ExtensionContext, signal?: AbortSignal) {
+  if (process.platform !== "linux") return;
+  // In-place workspace switches change the launch cwd, but the runtime also
+  // derives protected paths from process.cwd() wherever it can write there.
+  const directories = [cwd];
+  const origin = process.cwd();
+  if (origin !== cwd && filesystem.allowWrite.some(path => pathInside(path, origin))) directories.push(origin);
+  const thread = basename(process.env.UBIPI_THREAD_FILE ?? "", ".jsonl") || ctx.sessionManager.getSessionId();
+  const release = await acquireSandboxCheckouts(directories, thread, signal);
+  const key = JSON.stringify(directories);
+  if (state.checkoutReleases.has(key)) release();
+  else state.checkoutReleases.set(key, release);
+  state.wraps++;
+  return () => {
+    if (--state.wraps) return;
+    for (const unlock of state.checkoutReleases.values()) unlock();
+    state.checkoutReleases.clear();
+  };
+}
+
 async function runSandboxed(
   command: string,
   cwd: string,
@@ -216,6 +242,7 @@ async function runSandboxed(
   const commandId = randomBytes(16).toString("base64url");
   const encodedCommand = Buffer.from(commandId).toString("base64");
   const scratch = getScratchDirectory();
+  let releaseCheckout: (() => void) | undefined;
   let wrappedCommand = false;
   let unresolved = false;
   let registered = false;
@@ -230,6 +257,7 @@ async function runSandboxed(
     if (registered) { manager().unregisterCommandNetworkLists(commandId); registered = false; }
   };
   try {
+    releaseCheckout = await protectMountPoints(cwd, filesystem, ctx, options.signal);
     const prepared = await withPreparation(async () => {
       assertAuthority();
       state.network?.assertAlive();
@@ -258,6 +286,10 @@ async function runSandboxed(
       }
     });
     if ("error" in prepared) {
+      const unlock = releaseCheckout;
+      releaseCheckout = undefined;
+      try { unlock?.(); }
+      catch (error) { throw Object.assign(new Error(`Couldn't release sandbox checkout: ${error}`), { managedUnresolved: true }); }
       release();
       assertAuthority();
       if (options.signal?.aborted) throw new Error("aborted");
@@ -302,8 +334,10 @@ async function runSandboxed(
     // Keep registration, diagnostics, mount points and the execution lease if
     // descendant cleanup could not be proven. A reset is not reconciliation.
     if (!unresolved) {
-      try { if (wrappedCommand) manager().cleanupAfterCommand(); }
-      catch (error) {
+      try {
+        if (wrappedCommand) manager().cleanupAfterCommand();
+        releaseCheckout?.();
+      } catch (error) {
         throw Object.assign(new Error(`Couldn't clean up the sandbox after a Bash command: ${error instanceof Error ? error.message : String(error)}`), { managedUnresolved: true });
       }
       release();
