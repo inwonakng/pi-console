@@ -86,8 +86,8 @@ are attachment-bound commands, separate from these service administration action
 
 In a terminal, lifecycle commands show on stderr when the server is stopping or starting,
 with an update every five seconds while they wait. Startup readiness includes
-checking the Pi version, claiming catalog ownership and opening listeners; it does
-not resume saved threads. Redirected output and
+checking the Pi version, claiming catalog ownership and opening listeners, not
+reopening saved threads. Redirected output and
 automatic frontend startup omit progress. These messages are CLI output, not thread
 transcript entries.
 
@@ -115,7 +115,7 @@ To recover without a terminal, run `ubipi server reconcile`, then start the serv
 If it cannot verify that old processes stopped, add `--force`. The command gives managed cleanup its normal
 chance, then marks any remaining jobs interrupted without prompting. It still
 requires valid ownership and refuses a live server. Escaped processes may still be
-running; saved threads are not resumed or replayed. This also works for older
+running; the affected threads stay stopped. This also works for older
 macOS epochs without recorded boot IDs.
 
 Upgrading an old Linux service definition happens on
@@ -150,7 +150,15 @@ retain explicit crash recovery. `stop` leaves startup enabled;
 stop/restart/disable refuses work at the owner's execution boundary, not from a
 previous status snapshot. `--force` is intentional authorization to interrupt
 owned work; an in-flight host lifecycle admission can still refuse and require
-an explicit retry. Idle threads are stopped and saved, not resumed on restart.
+an explicit retry. Idle threads are stopped and saved.
+
+Once ready, the server reopens the threads that were live when it last stopped, four at
+a time and most recently active first. `reopenOnStart` in the catalog marks them; starting
+a thread clears it. They come back idle: interrupted prompts and commands are not replayed.
+Threads that the user stopped, that failed or that are archived stay stopped, as do
+subagents, checks and unused new threads. Coordinators reopen on the hub only, after it
+knows that no other host took over. After an unclean stop, this needs proof that the old
+processes ended; a forced reconcile leaves the affected threads stopped.
 
 Neovim Hosts (`<leader>uh`) and the web Hosts panel offer a confirmed Restart
 server action for local or connected hosts. `service.restart` accepts only the

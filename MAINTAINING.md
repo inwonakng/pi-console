@@ -200,7 +200,7 @@ thread. Startup is separately enabled with
 `ubipi server enable` (discovers `pi` on PATH). Service status
 compares running `buildId` and `selectedBuildId`, reports `restartRequired`, and
 shows threads/registration. Restart is explicit and guarded; it saves/stops idle
-threads and never replays work or automatically resumes them. A selected update
+threads, reopens them idle and never replays work. A selected update
 must not rewrite the running snapshot, its dependencies or external Pi/Node files.
 
 Use isolated installation destinations, `--root` and `--supervisor-dir` for lifecycle

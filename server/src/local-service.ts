@@ -800,7 +800,9 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
     console.log(JSON.stringify({ network: listenerAddresses(port) }));
     serviceDiagnostic("ready");
     startReady();
-    cleanupTimer = setTimeout(() => { void cleanup(); }, 30_000);
+    // Cleanup skips its turn while a thread is starting.
+    void owner.reopenThreads().catch((error: unknown) => console.error("Could not reopen threads", error))
+      .finally(() => { if (!stopping) cleanupTimer = setTimeout(() => { void cleanup(); }, 30_000); });
   } catch (error) {
     serviceDiagnostic("startup_failed", { code: diagnosticCode(error) });
     startFailed(error); hubSync?.close(); remoteNotifications.stop(); webPush?.close();

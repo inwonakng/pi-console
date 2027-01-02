@@ -389,7 +389,7 @@ async function main(): Promise<void> {
     try {
       const status = { ...view.hello, running: true, state: await view.client.request("threads"), selectedBuildId,
         restartRequired: view.hello.buildId !== selectedBuildId, startup: supervisor ? await supervisor.status() : { enabled: false },
-        stopNotice: "Normal stop suspends idle threads for frontend reconnect; active work refuses unless --force is intentional." };
+        stopNotice: "Normal stop saves idle threads and the next start reopens them; active work refuses unless --force is intentional." };
       if (json) console.log(JSON.stringify(status)); else reportStatus(status, root);
     }
     finally { view.client.close(); }

@@ -1467,7 +1467,7 @@ local function poll_restart(host, pending)
 				host.restart = nil
 				notify(restart_message(host, receipt))
 				if receipt.error and receipt.error.code == "thread_busy" and not pending.force then
-					ui.confirm(host.alias .. ": interrupt owned work? History/workspaces kept. Open chats can reconnect automatically.", "Force restart server", function()
+					ui.confirm(host.alias .. ": interrupt owned work? History/workspaces kept. Threads that were open come back idle.", "Force restart server", function()
 						restart_server(host, true)
 					end)
 				end
