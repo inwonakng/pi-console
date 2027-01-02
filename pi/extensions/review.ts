@@ -7,11 +7,11 @@ import { loadSessionSetting, saveSessionSetting } from "./shared/session-setting
 
 const MODE_NOTICE = "ubipi-review-mode";
 const VERIFY = "Always verify your own changes, whatever the review mode.";
-const REVIEWER = "An independent reviewer is a readonly subagent that did not write the change, or the user. If none is available, say that the change was not independently reviewed.";
+const REVIEWER = "For a PR, use agent=reviewer with readonly access and no isolation to review the published revision, or request user review. Otherwise use a readonly subagent that did not write the change, or the user. If none is available, say that the change was not independently reviewed.";
 const NOTICES: Record<ReviewMode, string> = {
   off: `Review mode: off. Do not request independent review unless the user asks for it. ${VERIFY}`,
-  auto: `Review mode: auto. Before finishing, request independent review of changes that are costly to get wrong, affect security or shared behavior, risk data loss, are hard to reverse, or leave you uncertain. Skip it for straightforward, localized edits that you can verify. ${REVIEWER} ${VERIFY}`,
-  required: `Review mode: required. Work in a task workspace. After verification and any child contributions, spawn a fresh agent=reviewer with accessMode=readonly, isolation=none and lifetime=bounded to review the full change. Wait for a pass on the captured revision before integrating or reporting the work as finished. User confirmation and self-review do not replace this check. If the reviewed contents change, obtain a new pass. ${VERIFY}`,
+  auto: `Review mode: auto. For ordinary GitHub tasks, review after open_pr and before merge_pr. Request independent review of changes that are costly to get wrong, affect security or shared behavior, risk data loss, are hard to reverse, or leave you uncertain. Skip it for straightforward, localized edits that you can verify. ${REVIEWER} ${VERIFY}`,
+  required: `Review mode: required. Work in a task workspace. After verification and any child contributions, open the PR first for ordinary GitHub tasks. Then spawn a fresh agent=reviewer with accessMode=readonly, isolation=none and lifetime=bounded to review the full change. Wait for a pass on the captured revision before merging, integrating locally or reporting the work as finished. User confirmation and self-review do not replace this check. If the PR head, base or reviewed contents change, obtain a new pass. ${VERIFY}`,
 };
 
 function reviewNotice() {

@@ -5,7 +5,6 @@ import { closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, 
 import type { Socket } from "node:net";
 import { basename, join } from "node:path";
 import { isGitHubRemote } from "./github.mjs";
-import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { getAccessMode } from "./access-state";
 import { assertNotMadeByBash } from "./bash-exposure";
 import { assertOwnSettings, gitDirectories, gitSync, stateDirectory, type GitPolicy } from "./git-sandbox.mjs";
@@ -241,80 +240,14 @@ export async function listRemoteHeads(root: string, remote: string, pattern: str
   return { heads: new Map(lines.flatMap(([oid, ref]) => ref?.startsWith("refs/heads/") ? [[ref, oid!] as const] : [])), ...(target ? { target } : {}) };
 }
 
-export type PushPlan = { skip: string } | {
-  target: NonNullable<ReturnType<typeof upstream>>;
-  parent: string; tip: string; url: string; ahead: number;
-};
-
-/** Only the destination of the reviewed branch is eligible, never push.default or a push mirror. */
-export function previewPush(root: string, commit?: WorkspaceCommit): PushPlan {
-  try {
-    const target = upstream(root);
-    if (!target) return { skip: "No remote upstream configured." };
-    const { branch, head } = commitDestination(root);
-    const parent = commit?.parent ?? head;
-    if (target.branch !== branch || (commit && (commit.branch !== branch || ![parent, commit.oid].includes(head)))) {
-      return { skip: "Destination branch or HEAD changed." };
+/** A private thread branch deliberately has no upstream. Classify the repository, not the branch. */
+export async function assertLocalIntegration(root: string, signal?: AbortSignal): Promise<void> {
+  for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
+    const urls = new Set(["fetch", "push"].flatMap(direction =>
+      text(root, ["remote", "get-url", ...(direction === "push" ? ["--push"] : []), "--all", "--", remote]).split("\n")));
+    for (const url of urls) {
+      if (await isGitHubRemote(url, signal)) throw new Error("GitHub work requires open_pr, then merge_pr. Managed workers publish for their coordinator.");
     }
-    const url = text(root, ["remote", "get-url", "--", target.remote]);
-    if (!url || url.includes("\n") || text(root, ["remote", "get-url", "--push", "--all", "--", target.remote]) !== url
-      || text(root, ["config", "--bool", "--default", "false", "--get", `remote.${target.remote}.mirror`]) !== "false") {
-      return { skip: "Push must target a single, non-mirrored upstream URL." };
-    }
-    const tip = text(root, ["rev-parse", "--verify", target.tracking]);
-    const [behind, ahead] = text(root, ["rev-list", "--left-right", "--count", `${tip}...${parent}`]).split(/\s+/).map(Number);
-    if (behind !== 0 || !Number.isSafeInteger(ahead)) return { skip: `Cannot verify a fast-forward to ${target.label}.` };
-    return { target, parent, tip, url, ahead };
-  } catch {
-    return { skip: "Could not verify the upstream and outgoing commits." };
-  }
-}
-
-export function directGitHubDelivery(): boolean {
-  return readExtensionSettings().workspace?.["github-delivery"] === "direct";
-}
-
-async function requiresPullRequests(url: string, signal?: AbortSignal): Promise<boolean> {
-  return !directGitHubDelivery() && await isGitHubRemote(url, signal);
-}
-
-/** Local integration must work offline. The cached HEAD is only a hint for the menu, never permission to push. */
-export async function previewDirectPush(root: string, plan: Exclude<PushPlan, { skip: string }>, signal?: AbortSignal): Promise<boolean> {
-  if (!await requiresPullRequests(plan.url, signal)) return true;
-  const { remote, tracking } = plan.target;
-  return text(root, ["for-each-ref", "--format=%(symref)", `refs/remotes/${remote}/HEAD`]) !== tracking;
-}
-
-/** Check before applying the workspace so a PR can still be opened. Repeat with fresh refs at push time. */
-export async function directPushBlock(root: string, plan: PushPlan, signal?: AbortSignal, live?: { target?: string }): Promise<string | undefined> {
-  if ("skip" in plan || !await requiresPullRequests(plan.url, signal)) return;
-  const { remote, ref, label } = plan.target;
-  const { target } = live ?? await listRemoteHeads(root, remote, ref, signal).catch(() => {
-    signal?.throwIfAborted();
-    return { target: undefined };
-  });
-  if (!target?.startsWith("refs/heads/")) return "Cannot verify the GitHub default branch. Direct push refused.";
-  if (target === ref) return `GitHub default branch ${label} requires a pull request. Use workspace open_pr, then merge_pr.`;
-}
-
-export async function pushIntegration(root: string, commit: WorkspaceCommit, plan: PushPlan, signal?: AbortSignal): Promise<NonNullable<WorkspaceCommit["push"]>> {
-  if ("skip" in plan) return { status: "skipped", message: `Push skipped: ${plan.skip}` };
-  const { target } = plan;
-  try { trustedEnvironment(root, ["push"]); }
-  catch (error) { return { status: "failed", message: `Push to ${target.label} was not started. Local commit retained. ${(error as Error).message}` }; }
-  try {
-    const matchesReview = () => commitDestination(root).head === commit.oid && isDeepStrictEqual(previewPush(root, commit), plan);
-    const changed = { status: "skipped" as const, message: `Push skipped: branch or upstream changed. Check ${target.label} before pushing.` };
-    if (!matchesReview()) return changed;
-    // A stale tracking ref must not silently authorize publishing older commits.
-    const live = await listRemoteHeads(root, target.remote, target.ref, signal);
-    const block = await directPushBlock(root, plan, signal, live);
-    if (block) return { status: "skipped", message: `Push skipped: ${block}` };
-    if (live.heads.get(target.ref) !== plan.tip || !matchesReview()) return changed;
-    await remoteGit(root, ["push", "--no-follow-tags", "--recurse-submodules=no", "--", target.remote, `${commit.oid}:${target.ref}`], signal);
-    return { status: "pushed", message: `Pushed to ${target.label}.` };
-  } catch {
-    return { status: "failed", message: `Push to ${target.label} failed or was interrupted. Local commit retained; check the remote before retrying.` };
   }
 }
 

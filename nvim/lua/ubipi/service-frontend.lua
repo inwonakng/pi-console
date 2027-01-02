@@ -1,6 +1,6 @@
 -- Attachments own UI/drafts only. Typed lifecycle requests execute on the owner.
 local M = { config = { access_modes = { "readonly", "ask", "edit", "auto", "full" },
-	integration_modes = { "ask", "allowed", "allowed-push" }, review_modes = { "off", "auto", "required" } } }
+	integration_modes = { "ask", "auto" }, review_modes = { "off", "auto", "required" } } }
 local tree = require("ubipi.tree")
 local layout = require("ubipi.layout")
 local transcript = require("ubipi.transcript")
@@ -381,7 +381,7 @@ local action_names = {
 	["thread.restart"] = "Restart thread process", ["thread.kill"] = "Stop thread",
 	["host.create"] = "Create thread", ["host.resume"] = "Resume thread", ["host.recover"] = "Recover thread",
 	["history.navigate"] = "Navigate history", ["workspace.enter"] = "Enter workspace",
-	["workspace.integrate"] = "Integrate workspace", ["workspace.discard"] = "Discard workspace",
+	["workspace.integrate"] = "Apply locally (non-GitHub only)", ["workspace.discard"] = "Discard workspace",
 }
 local function action_name(operation)
 	return action_names[operation] or operation:gsub("%.", " ")
@@ -817,7 +817,7 @@ local function update_status_state()
 	state.can_kill_thread = not kill_pending and not not can_kill_thread()
 	require("ubipi.keymaps").update_kill({ state = state, actions = M, buffer = ctx.buffer })
 	state.access_mode = (statuses["ubipi-access-mode"] or ""):match("^Mode: (%w+)$") or defaults.accessMode
-	state.integration_mode = (statuses["ubipi-integration-mode"] or ""):match("^Integration: ([%w-]+)$") or defaults.integrationMode
+	state.integration_mode = (statuses["ubipi-merge-mode"] or ""):match("^Merge: ([%w-]+)$") or defaults.integrationMode
 	state.review_mode = (statuses["ubipi-review-mode"] or ""):match("^Review: (%w+)$") or defaults.reviewMode
 	state.notification_status = notification_status()
 	state.workspace = owner and owner.workspace or (not thread_id and { localCheckout = true, cwd = selected_cwd } or nil)
@@ -860,7 +860,7 @@ local function update_status_state()
 	-- Retire each startup fallback once its owner value has arrived.
 	if initial then
 		if statuses["ubipi-access-mode"] then initial.accessMode = nil end
-		if statuses["ubipi-integration-mode"] then initial.integrationMode = nil end
+		if statuses["ubipi-merge-mode"] then initial.integrationMode = nil end
 		if statuses["ubipi-review-mode"] then initial.reviewMode = nil end
 		if pi_state.model then initial.model, initial.modelStatus = nil, nil end
 		if statuses["ubipi-model-readiness"] == "unavailable" then initial.model, initial.modelStatus = nil, nil end
@@ -2671,7 +2671,7 @@ local function setting(operation, payload, captured, preset)
 		local target = stamp()
 		command(operation, payload, nil, nil, function(receipt)
 			if receipt.status ~= "completed" then return end
-			if receipt.result.mode ~= payload.mode then notify("Access mode unavailable; integration and review unchanged."); return end
+			if receipt.result.mode ~= payload.mode then notify("Access mode unavailable; merge and review unchanged."); return end
 			command("integration.set", { mode = preset.integration }, nil, target, function(applied)
 				if applied.status == "completed" and preset.review then command("review.set", { mode = preset.review }, nil, target) end
 			end)
@@ -2701,7 +2701,7 @@ function M.set_access_mode(mode) setting("access.set", { mode = mode }) end
 function M.pick_access_mode() pick_setting("access.set", M.config.access_modes or { "readonly", "ask", "edit", "auto", "full" }, "Access mode") end
 function M.cycle_access_mode() cycle_setting("access.set", M.config.access_modes, state.access_mode) end
 function M.set_integration_mode(mode) setting("integration.set", { mode = mode }) end
-function M.pick_integration_mode() pick_setting("integration.set", M.config.integration_modes or { "ask", "allowed", "allowed-push" }, "Integration mode") end
+function M.pick_integration_mode() pick_setting("integration.set", M.config.integration_modes or { "ask", "auto" }, "Merge mode") end
 function M.cycle_integration_mode() cycle_setting("integration.set", M.config.integration_modes, state.integration_mode) end
 function M.set_review_mode(mode) setting("review.set", { mode = mode }) end
 function M.pick_review_mode() pick_setting("review.set", M.config.review_modes, "Review mode") end
@@ -3093,7 +3093,7 @@ end
 function M.pick_workspace()
 	if state.project and state.project.role == "coordinator" then notify("A project's coordinator has no workspace."); return end
 	local captured = stamp()
-	vim.ui.select({ "Inspect state", "Enter", "Integrate and return", "Discard" }, { prompt = "Workspace" }, function(action)
+	vim.ui.select({ "Inspect state", "Enter", "Apply locally (non-GitHub only)", "Discard" }, { prompt = "Workspace" }, function(action)
 		if action == "Inspect state" then
 			local lines = { "# Workspace", "" }
 			fields(lines, snapshot and snapshot.workspace, { { "kind", "Kind" }, { "lifecycle", "Status" },
@@ -3107,7 +3107,7 @@ function M.pick_workspace()
 				local paths = {}; for path in value:gmatch("[^,]+") do table.insert(paths, vim.trim(path)) end
 				command("workspace.enter", #paths > 0 and { ignoredFiles = paths } or {}, nil, captured)
 			end)
-		elseif action == "Integrate and return" or action == "Discard" then
+		elseif action == "Apply locally (non-GitHub only)" or action == "Discard" then
 			command(action == "Discard" and "workspace.discard" or "workspace.integrate", {}, nil, captured)
 		end
 	end)

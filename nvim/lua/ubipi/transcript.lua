@@ -48,14 +48,14 @@ function M.metadata_lines(ctx)
 		-- ubipi chose this directory, so its path says nothing. The workspace details show it.
 		local task = state.workspace and type(state.workspace.id) == "string" and state.workspace.id:match("%x+$")
 		vim.list_extend(lines, {
-			"integration: " .. yaml_value(state.integration_mode),
+			"merge: " .. yaml_value(state.integration_mode),
 			"project: " .. yaml_value(project.name),
 			"repository: " .. yaml_value(project.repository),
 			"workspace: " .. yaml_value(task and "task-" .. task or project.repository and "thread checkout" or "project workspace"),
 		})
 	else
 		vim.list_extend(lines, {
-			"integration: " .. yaml_value(state.integration_mode),
+			"merge: " .. yaml_value(state.integration_mode),
 			"directory: " .. yaml_value(state.workspace and state.workspace.project),
 			"workspace: " .. yaml_value(state.thread_cwd),
 		})

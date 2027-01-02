@@ -12,7 +12,7 @@ export type HostOptions = {
   models: (ModelIdentity & { contextWindow: number; thinkingLevels: ThinkingLevel[] })[];
   defaults: {
     accessMode?: "readonly" | "ask" | "edit" | "auto" | "full";
-    integrationMode?: "ask" | "allowed" | "allowed-push";
+    integrationMode?: "ask" | "auto";
     reviewMode?: "off" | "auto" | "required";
     notificationsEnabled?: boolean;
     model?: ModelIdentity;
@@ -62,7 +62,7 @@ export async function readHostOptions(resources: HostResources, environment: Nod
     || !Array.isArray(value.commands) || value.commands.length > 10_000 || !value.commands.every(commandInfo)
     || Object.keys(value.defaults).some(key => !["accessMode", "integrationMode", "reviewMode", "notificationsEnabled", "model", "thinkingLevel", "contextWindow", "modelStatus"].includes(key))
     || (value.defaults.accessMode !== undefined && (typeof value.defaults.accessMode !== "string" || !["readonly", "ask", "edit", "auto", "full"].includes(value.defaults.accessMode)))
-    || (value.defaults.integrationMode !== undefined && (typeof value.defaults.integrationMode !== "string" || !["ask", "allowed", "allowed-push"].includes(value.defaults.integrationMode)))
+    || (value.defaults.integrationMode !== undefined && (typeof value.defaults.integrationMode !== "string" || !["ask", "auto"].includes(value.defaults.integrationMode)))
     || (value.defaults.reviewMode !== undefined && (typeof value.defaults.reviewMode !== "string" || !["off", "auto", "required"].includes(value.defaults.reviewMode)))
     || (value.defaults.notificationsEnabled !== undefined && typeof value.defaults.notificationsEnabled !== "boolean")
     || (value.defaults.model !== undefined && (!modelIdentity(value.defaults.model) || Object.keys(value.defaults.model).length !== 2))

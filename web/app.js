@@ -2185,7 +2185,7 @@ function createThreadView(host, row) {
   // Each setting renders twice: full size in Thread settings and compact in the header's quick panel.
   for (const [id, label, shortLabel, operation, kind, choices] of [
     ["access", "Agent access mode", "Access", "access.set", "steps", [["readonly", "Read only"], ["ask", "Ask"], ["edit", "Edit"], ["auto", "Auto"], ["full", "Full access"]]],
-    ["integration", "Workspace integration", "Merge", "integration.set", "steps", [["ask", "Ask"], ["allowed", "Allow"], ["allowed-push", "Allow + push"]]],
+    ["integration", "Merge mode", "Merge", "integration.set", "steps", [["ask", "Ask"], ["auto", "Auto"]]],
     ["review", "Independent review", "Review", "review.set", "steps", [["off", "Off"], ["auto", "Auto"], ["required", "Required"]]],
     ["model", "Model", "Model", "model.set", "model", []],
     ["thinking", "Thinking level", "Think", "thinking.set", "steps", []],
@@ -2843,7 +2843,7 @@ function createThreadView(host, row) {
     const values = {
       model: modelValue, thinking: state?.thinkingLevel,
       access: statuses["ubipi-access-mode"]?.match(/^Mode: (\w+)$/)?.[1],
-      integration: statuses["ubipi-integration-mode"]?.match(/^Integration: ([\w-]+)$/)?.[1],
+      integration: statuses["ubipi-merge-mode"]?.match(/^Merge: ([\w-]+)$/)?.[1],
       review: statuses["ubipi-review-mode"]?.match(/^Review: (\w+)$/)?.[1],
     };
     // Not disabled while busy: dimming every control for each command round trip flickers.
@@ -2869,7 +2869,7 @@ function createThreadView(host, row) {
       const part = $("quick-badge").querySelector(`[data-setting="${id}"]`);
       part.dataset.value = value;
       part.dataset.long = id === "model" ? currentModel?.id ?? "--" : id === "integration" ? `⇄ ${value || "--"}` : id === "review" ? `⌕ ${value || "--"}` : value || "--";
-      part.dataset.short = id === "integration" ? { ask: "⇄?", allowed: "⇄✓", "allowed-push": "⇄↑" }[value] ?? part.dataset.long
+      part.dataset.short = id === "integration" ? { ask: "⇄?", auto: "⇄✓" }[value] ?? part.dataset.long
         : id === "review" ? { off: "⌕-", auto: "⌕", required: "⌕!" }[value] ?? part.dataset.long
         : { readonly: "read", minimal: "min", medium: "med" }[value] ?? part.dataset.long;
     }

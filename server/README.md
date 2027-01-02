@@ -717,7 +717,7 @@ The hub uses these methods on every thread host. All need the `projects` capabil
   `{threadId}`. The caller chooses `threadId`, a UUID that becomes the thread ID. `repo` is
   one of the project's remotes, or `null` for a project workspace of its own. The host finds the directory
   in its own copy of the project, so mirror first. The thread has origin `coordinator`,
-  edit access and the project's `merge` as integration mode. `check` makes it a check thread.
+  edit access and the project's `merge` as merge mode. `check` makes it a check thread.
 - `project.thread.message` `{messageId,threadId,projectId,membershipId,text}` returns `{messageId}`. A queued message keeps the original membership; for a pending start, `membershipId` is the `threadId`. The host refuses unscoped or stale ordinary messages, including after a move back to the same project. The original coordinator receives delivery errors without the message text.
 - A check result instead uses `project.thread.message` `{messageId,threadId,text,report:{threadId,name,host,outcome}}`, without scope. It follows the requesting thread even if it has moved or the original project is unavailable.
 - `project.thread.configure` `{threadId,projectId,membershipId,model?:{provider,modelId},thinking?,retry?}` returns `{model,thinking}`, the settings now
@@ -919,7 +919,7 @@ thread. And after cancelling a start that was sent but not confirmed, which the 
 The answer starts a turn in the asking thread, which is reported to the coordinator like any turn after a project message, also for a thread
 the user started. Its earlier turn, which ended while the check was pending, has its own report.
 
-A check thread has `check: true`, origin `coordinator`, edit access, integration mode `ask` and the host's default model.
+A check thread has `check: true`, origin `coordinator`, edit access, merge mode `ask` and the host's default model.
 It inherits the project's tool selection with `workspace` and `check_on_host` excluded after selection, even for wildcards or
 an allowlist containing only excluded tools. The service refuses its requests to publish or to start checks, and clients'
 workspace operations, clones, forks, handoffs and project changes. The coordinator cannot message it.

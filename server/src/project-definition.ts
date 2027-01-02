@@ -7,7 +7,7 @@ export type DeliveryPolicy = "manual" | "ask" | "auto";
 export type ProjectSettings = {
   name: string;
   color: string;
-  merge: "ask" | "allowed" | "allowed-push";
+  merge: "ask" | "auto";
   /** Independent review in threads that the coordinator starts. */
   review: "off" | "auto" | "required";
   delivery: DeliveryPolicy;
@@ -53,10 +53,11 @@ export function validRemote(value: unknown): value is string {
 }
 
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
-  const { name, color, merge, review, delivery, tools, repos } = value;
+  const { name, color, merge: storedMerge, review, delivery, tools, repos } = value;
+  const merge = storedMerge === "allowed" ? "ask" : storedMerge === "allowed-push" ? "auto" : storedMerge;
   if (name !== undefined && !validDisplayName(name)) fail("name must be trimmed text of at most 128 bytes");
   if (color !== undefined && !validColor(color)) fail("color must be a quoted lowercase \"#rrggbb\"");
-  if (merge !== undefined && merge !== "ask" && merge !== "allowed" && merge !== "allowed-push") fail("merge must be ask, allowed or allowed-push");
+  if (merge !== undefined && merge !== "ask" && merge !== "auto") fail("merge must be ask or auto");
   if (review !== undefined && review !== "off" && review !== "auto" && review !== "required") fail("review must be off, auto or required");
   if (delivery !== undefined && delivery !== "manual" && delivery !== "ask" && delivery !== "auto") fail("delivery must be manual, ask or auto");
   if (tools !== undefined && (!Array.isArray(tools) || tools.length > 64

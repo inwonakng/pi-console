@@ -12,10 +12,10 @@ export type BranchCheckout = { repo: string; ref: string; commit: string };
 
 export type BundledOperation =
   | { operation: "access.set"; payload: { mode: "readonly" | "ask" | "edit" | "auto" | "full" } }
-  | { operation: "integration.set"; payload: { mode: "ask" | "allowed" | "allowed-push" } }
+  | { operation: "integration.set"; payload: { mode: "ask" | "auto" } }
   | { operation: "review.set"; payload: { mode: "off" | "auto" | "required" } }
   | { operation: "access.cycle"; payload: { modes: ("readonly" | "ask" | "edit" | "auto" | "full")[] } }
-  | { operation: "integration.cycle"; payload: { modes: ("ask" | "allowed" | "allowed-push")[] } }
+  | { operation: "integration.cycle"; payload: { modes: ("ask" | "auto")[] } }
   | { operation: "review.cycle"; payload: { modes: ("off" | "auto" | "required")[] } }
   | { operation: "thread.handoff"; payload: { instructions: string } }
   | { operation: "history.navigate"; payload: { entryId: string; summarize: boolean } }

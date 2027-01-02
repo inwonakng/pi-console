@@ -158,7 +158,7 @@ export async function moveToLocation(
     }
     if (options.continueWith && !modelReady(nextCtx)) {
       releaseContinuation();
-      nextCtx.ui.notify("Workspace switch completed, but automatic continuation stopped because the selected model is unavailable or its provider is not configured. Select a valid model (in ubipi: <leader>m), then explicitly continue. No prompt was sent or queued.", "error");
+      nextCtx.ui.notify("Workspace switch completed, but automatic continuation stopped because the selected model is unavailable or its provider is not configured. Select a valid model (in ubipi: <leader>M), then explicitly continue. No prompt was sent or queued.", "error");
       return;
     }
     if (options.continueWith && continuation) {

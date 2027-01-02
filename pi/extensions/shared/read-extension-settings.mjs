@@ -12,6 +12,17 @@ export function parseExtensionSettings(source) {
 	const problem = document.errors[0] ?? document.warnings[0];
 	if (problem) throw problem;
 	const settings = document.contents === null ? {} : document.toJS();
+	// Retired settings cannot enable direct pushes or turn local-only permission into merge approval.
+	if (settings && Object.hasOwn(settings, "integration-mode")) {
+		const old = settings["integration-mode"];
+		if (!Object.hasOwn(settings, "merge-mode")) {
+			if (old?.default === "allowed") old.default = "ask";
+			if (old?.default === "allowed-push") old.default = "auto";
+			settings["merge-mode"] = old;
+		}
+		delete settings["integration-mode"];
+	}
+	if (settings?.workspace) delete settings.workspace["github-delivery"];
 	if (!validate(settings)) {
 		const { instancePath, message, params } = validate.errors[0];
 		const path = ["settings", ...instancePath.split("/").slice(1), params.additionalProperty].filter(Boolean).join(".");

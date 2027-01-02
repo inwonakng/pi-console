@@ -614,7 +614,11 @@ export class HostOwner {
       case "thread_stop": return this.requireHub().stop(projectId, params);
       case "thread_configure": return this.requireHub().configure(projectId, params);
       case "thread_cancel": return this.cancelThread(id, String(params.threadId));
-      case "project_merge": return this.requireHub().merge(projectId, params, caller.stopSignal, () => caller.summary().reviewMode === "required");
+      case "project_merge":
+        if (params.action !== "status" && caller.summary().accessMode === "readonly") {
+          throw new CommandError("permission_denied", "Readonly coordinators can only inspect delivery status");
+        }
+        return this.requireHub().merge(projectId, params, caller.stopSignal, () => caller.summary().reviewMode === "required");
       case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
       default: throw new Error("Unknown project request");
@@ -1985,7 +1989,7 @@ export class OwnedThread {
     const model = this.conversation.status("ubipi-model-readiness") === "unavailable" ? undefined : state?.model;
     return { ...this.activity(pendingInteractions > 0), sequence: this.sequence, phase: this.phase, runtimeRevision: this.runtimeRevision, controller: this.control.snapshot(), pendingInteractions,
       accessMode: this.conversation.status("ubipi-access-mode")?.match(/^Mode: (\w+)$/)?.[1],
-      integrationMode: this.conversation.status("ubipi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
+      integrationMode: this.conversation.status("ubipi-merge-mode")?.match(/^Merge: ([\w-]+)$/)?.[1],
       reviewMode: this.conversation.status("ubipi-review-mode")?.match(/^Review: (\w+)$/)?.[1],
       cwd: this.workspace?.cwd ?? this.record.cwd,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,

@@ -191,7 +191,7 @@ export class ProjectDelivery {
       const result = await repository.combine(remote.base, sources, `${base.message}\n\n${trailers}`);
       if ("files" in result) return { status: "conflict", repo, base: remote.base, conflict: result, message: "Nothing was pushed. Have a thread resolve this on top of the default branch and publish, then prepare again." };
       const threadId = randomUUID();
-      const review = (await this.projects.requireActive(projectId)).review === "required" || coordinatorRequiresReview()
+      const review = params.review === true || (await this.projects.requireActive(projectId)).review === "required" || coordinatorRequiresReview()
         || sourceRequiresReview(this.hub.threads(projectId), sources);
       const delivery: Delivery = { ...base, state: "open", target: remote.target, base: remote.base, candidate: result.commit, ref: deliveryRef(id),
         stat: result.stat, diff: result.diff, diffBytes: result.diffBytes, verification: { threadId, host: host.alias, run, ...(review && { review: true, hostId: host.hostId }) } };
@@ -200,6 +200,11 @@ export class ProjectDelivery {
       this.store.save(delivery);
       try {
         await repository.publish(delivery.ref, delivery.candidate);
+        const github = await githubRepository(delivery.repo, signal);
+        const pr = await openPullRequest(github, branches(delivery), delivery.message, signal);
+        if (pr.state !== "OPEN" || pr.draft || pr.baseCommit !== delivery.base) throw new Stale("The delivery PR is not open at the expected base.");
+        delivery.pr = { number: pr.number, url: pr.url };
+        this.store.save(delivery);
         this.hub.verify({ threadId, projectId, repo, name: threadName(`Verify: ${base.message.split("\n", 1)[0]}`), task: verificationTask(delivery, run, expect),
           check: { ref: delivery.ref, commit: delivery.candidate } }, host, topicId as number | undefined);
       } catch (error) {
@@ -278,13 +283,7 @@ export class ProjectDelivery {
       if (delivery.pr && await this.confirm(repository, remote, delivery, signal)) return;
       const verified = this.requireVerified(delivery);
       await this.assertCurrent(delivery, remote, coordinatorRequiresReview);
-      if (!delivery.pr) {
-        const github = await githubRepository(delivery.repo, signal);
-        const pr = await openPullRequest(github, branches(delivery), delivery.message, signal);
-        delivery.pr = { number: pr.number, url: pr.url };
-        this.store.save(delivery);
-        if (pr.baseCommit !== delivery.base) throw new Stale("The PR base changed while opening the pull request.");
-      }
+      if (!delivery.pr) throw new Stale("This delivery predates PR verification.");
       return verified;
     });
     if (!verified) return this.finish(delivery);
@@ -297,7 +296,7 @@ export class ProjectDelivery {
 
   private async land(delivery: Delivery, approval: unknown, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
     const { repo, base, candidate, sources, pr } = delivery;
-    if (!pr) fail("Review this delivery to open its pull request first");
+    if (!pr) fail("Prepare the delivery PR before landing");
     const refs = [delivery.ref, ...sources.map(({ ref }) => ref)];
     await this.use(repo, signal, async (repository) => {
       const first = await repository.remote(refs);
@@ -333,6 +332,10 @@ export class ProjectDelivery {
     if (actual.state !== "MERGED") {
       if (actual.state === "CLOSED" || actual.draft) throw new CommandError("resource_conflict", "The delivery PR is closed or a draft. Check it before retrying.");
       return false;
+    }
+    // Only a saved landing attempt proves verification and approval preceded an interrupted merge.
+    if (!result && delivery.state !== "landing") {
+      throw new CommandError("resource_conflict", `GitHub reports ${pr.url} merged outside this delivery. Reconcile the merge and cancel this delivery. No branches or threads were cleaned up.`);
     }
     if (!await landedOn(repository, remote, delivery, signal) || !await repository.contains(remote.base, actual.mergeCommit)
       || !await repository.confirmedMerge(actual.mergeCommit, delivery.base, delivery.candidate)) {
@@ -419,6 +422,10 @@ export class ProjectDelivery {
   private async cancel(delivery: Delivery, signal: AbortSignal): Promise<unknown> {
     if (delivery.state === "landed") fail("This delivery has already landed");
     const landed = await this.use(delivery.repo, signal, async (repository) => landedOn(repository, await repository.remote([]), delivery));
+    if (landed && delivery.state === "open") {
+      this.store.remove(delivery.id);
+      return { status: "cancelled", message: "The candidate landed outside this delivery. No branches or threads were cleaned up." };
+    }
     if (landed) throw new CommandError("resource_conflict", "This delivery did land. Land it again to finish its cleanup.");
     if (await this.undecided(delivery)) throw new CommandError("resource_conflict", `The delivery cannot be cancelled yet, because ${STILL_ARRIVING}`);
     return { status: "cancelled", message: `${delivery.target} does not contain the combined commit.${await this.discard(delivery)}` };
@@ -459,7 +466,7 @@ function assertSources({ target, heads }: RemoteState, sources: Source[]): void 
   }
 }
 
-const verificationTask = ({ candidate, base, target, sources, verification: { review } }: Delivery, run: string, expect: string): string => `Verify commit ${candidate} before it lands on ${target}. It combines these published commits with the default branch at ${base}:
+const verificationTask = ({ pr, candidate, base, target, sources, verification: { review } }: Delivery, run: string, expect: string): string => `Verify PR ${pr!.url} at commit ${candidate} before it lands on ${target}. It combines these published commits with the default branch at ${base}:
 ${sources.map(({ ref, commit }) => `- ${commit} (${ref})`).join("\n")}
 
 Your working directory is a worktree at the combined commit. Its result decides whether exactly this commit may land, so do not check anything else in its place. Do not push anything.

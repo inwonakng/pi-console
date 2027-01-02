@@ -20,16 +20,15 @@ export const configSchema = section("Local ubipi settings", {
 	notifications: section("Desktop notifications", {
 		default: { enum: ["enabled", "disabled"], default: "enabled", description: "Notification preference for new threads." },
 	}),
-	"integration-mode": section("Workspace integration permissions", {
-		default: { enum: ["ask", "allowed", "allowed-push"], default: "ask", description: "Ask before integration, allow local integration, or also allow PR merges and permitted upstream pushes." },
+	"merge-mode": section("Merge permissions", {
+		default: { enum: ["ask", "auto"], default: "ask", description: "Ask before merging a PR or merge automatically after verification and review." },
 	}),
 	"review-mode": section("Independent review of changes", {
 		default: { enum: ["off", "auto", "required"], default: "auto", description: "Review only on request, when a change warrants it, or for every change." },
 	}),
 	workspace: section("Task workspaces", {
-		"github-delivery": { enum: ["pr", "direct"], default: "pr", description: "Require pull requests for GitHub default branches, or allow direct workspace pushes." },
 		"auto-pull": toggle("Fetch and fast-forward before creating a task workspace.", true),
-		"auto-commit": toggle("Commit each top-level integration. Allowed-push always commits.", false),
+		"auto-commit": toggle("Commit local changes in non-GitHub repositories.", false),
 	}),
 	"access-mode": section("Tool access and sandbox settings", {
 		default: { enum: ["readonly", "ask", "edit", "auto", "full"], default: "auto", description: "Default tool access. Auto falls back to edit without an auto-permission model." },

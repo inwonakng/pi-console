@@ -578,7 +578,12 @@ export default function accessModeExtension(pi: ExtensionAPI) {
 
     // Project proposals own their one-time diff approval in every mode.
     if (process.env[PROJECT_PROPOSALS] === "1" && PROJECT_PROPOSAL_TOOLS.includes(event.toolName)) return undefined;
-    if (process.env[PROJECT_ROLE] === "coordinator" && COORDINATOR_TOOLS.includes(event.toolName)) return undefined;
+    if (process.env[PROJECT_ROLE] === "coordinator" && COORDINATOR_TOOLS.includes(event.toolName)) {
+      if (mode === "readonly" && event.toolName === "project_merge" && event.input.action !== "status") {
+        return { block: true, reason: "Readonly coordinators can only inspect delivery status." };
+      }
+      return undefined;
+    }
 
     const input = event.input as Record<string, unknown>;
     if (event.toolName === "workspace" && workspaceManagesApproval(input, ctx)) {

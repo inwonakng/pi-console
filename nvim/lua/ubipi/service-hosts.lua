@@ -1264,7 +1264,7 @@ function M.manage(entry, action, argument)
 			if not stored then notify(failure) end
 			local function finish(outcome)
 				if preset and outcome.status == "completed" then
-					if not preset.step and outcome.result.mode ~= preset.access then notify("Access mode unavailable; integration and review unchanged."); return end
+					if not preset.step and outcome.result.mode ~= preset.access then notify("Access mode unavailable; merge and review unchanged."); return end
 					local step = not preset.step and "integration" or preset.step == "integration" and reviews() and "review" or nil
 					if not step then notify("Thread mode preset: completed"); return end
 					local sent, problem = M.manage(entry, "set_mode_preset", vim.tbl_extend("force", preset, { step = step }))
