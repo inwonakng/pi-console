@@ -4,11 +4,14 @@ local buffers = {}
 local saved
 local group
 
+local function should_hide()
+	local mode = vim.api.nvim_get_mode().mode
+	return buffers[vim.api.nvim_get_current_buf()] ~= nil and (mode == "n" or mode == "no")
+end
+
 local function update()
 	local win = vim.api.nvim_get_current_win()
-	local mode = vim.api.nvim_get_mode().mode
-	local hide = buffers[vim.api.nvim_get_current_buf()] and (mode == "n" or mode == "no")
-	if hide then
+	if should_hide() then
 		if not saved then saved = vim.o.guicursor end
 		local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
 		local line = vim.wo[win].cursorline and vim.api.nvim_get_hl(0, { name = buffers[vim.api.nvim_get_current_buf()], link = false }) or {}
@@ -27,6 +30,14 @@ function M.attach(buf, highlight)
 	if not group then
 		group = vim.api.nvim_create_augroup("UbipiListCursor", { clear = true })
 		vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "ModeChanged", "ColorScheme" }, { group = group, callback = update })
+		-- Closing a window inside another autocommand, or with events ignored,
+		-- changes focus without WinEnter or BufEnter. Catch up once Neovim is idle.
+		vim.api.nvim_create_autocmd("SafeState", {
+			group = group,
+			callback = function()
+				if should_hide() ~= (saved ~= nil) then update() end
+			end,
+		})
 		vim.api.nvim_create_autocmd("CmdlineEnter", {
 			group = group,
 			callback = function()
