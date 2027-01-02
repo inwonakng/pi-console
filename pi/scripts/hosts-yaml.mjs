@@ -42,8 +42,8 @@ try {
     if (name === "project") {
       const { schemas } = await import("./settings-schemas.mjs");
       value = Object.fromEntries(Object.keys(schemas.project.properties).map(key => [key, value[key]]));
-      // Lua tables have no key order. An older hub still sends URL strings.
-      value.repos = value.repos?.map?.(repo => typeof repo === "string" ? repo : { name: repo.name, url: repo.url, description: repo.description });
+      // Lua tables have no key order.
+      value.repos = value.repos?.map?.(({ name, url, description }) => ({ name, url, description }));
     }
     process.stdout.write(stringify(value, { lineWidth: 0 }));
   } else if (mode === "field" || mode === "repos") {

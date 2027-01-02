@@ -1,5 +1,4 @@
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
-import { repoName } from "../../pi/extensions/shared/repo-name.mjs";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 
@@ -60,30 +59,19 @@ function repositories(input: unknown): ProjectRepo[] {
   const names = new Set<string>(), urls = new Set<string>();
   return input.map((entry, index) => {
     const path = `repos[${index}]`;
-    const legacy = typeof entry === "string";
-    if (!legacy && !object(entry)) fail(`${path} must be a repository mapping`);
-    if (!legacy) knownKeys(entry, ["name", "url", "description"], path);
-    const url = legacy ? entry : entry.url;
+    if (!object(entry)) fail(`${path} must be a mapping with name, url and description`);
+    knownKeys(entry, ["name", "url", "description"], path);
+    const { name, url } = entry;
     if (!validRemote(url)) fail(`${path}.url must be an SSH, HTTP or git remote URL without credentials`);
     if (urls.has(url)) fail("repos must not repeat a remote");
     urls.add(url);
-    const label = legacy ? repoName(url) : entry.name;
-    if (typeof label !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/.test(label)) fail(`${path}.name must be a short repository name`);
-    let name = label;
-    // Older URL lists can contain several repositories with the same basename.
-    if (legacy) for (let i = 2; names.has(name.toLowerCase()); i++) name = repoName(url).slice(0, 124) + "-" + i;
+    if (typeof name !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/.test(name)) fail(`${path}.name must be a short repository name`);
     if (names.has(name.toLowerCase())) fail(`${path}.name must be unique within this project`);
     names.add(name.toLowerCase());
-    const description = legacy ? "" : entry.description ?? "";
+    const description = entry.description ?? "";
     if (typeof description !== "string" || description.length > 512 || /[\p{Cc}\p{Cs}]/u.test(description)) fail(`${path}.description must be one line of at most 512 characters`);
     return { name, url, description };
   });
-}
-
-/** Hosts that predate named repositories accept URLs only, so send those while nothing would be lost. */
-export function mirroredRepos(repos: ProjectRepo[]): ProjectRepo[] | string[] {
-  const urls = repos.map(({ url }) => url);
-  return repositories(urls).every(({ name }, index) => name === repos[index]!.name && !repos[index]!.description) ? urls : repos;
 }
 
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {

@@ -662,8 +662,7 @@ joined by hyphens, at most 64 characters. IDs never change and are not shown to 
 with `repos` as `[{name,url,description}]`, `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
 covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memory.
 
-- Input also accepts a URL string as a `repos` entry; its name comes from the URL. Summaries list URLs only. Mirrors send URL
-  strings while every name is the derived one and no description is set, because older hosts refuse the mappings.
+- `repos` in summaries lists URLs only.
 - `project.settings` `{draft}` converts editable fields to `{yaml}` or YAML text to validated
   fields without saving.
 - `project.read` `{projectId}` returns the project value. Set `editor: true` for tool suggestions. With `memory: NAME` it returns

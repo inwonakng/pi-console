@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { nameSlug } from "../../pi/extensions/shared/thread-branch-name.mjs";
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
-import { INSTRUCTIONS_BYTES, externalGitHubRepo, mirroredRepos, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
+import { INSTRUCTIONS_BYTES, externalGitHubRepo, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import { ProjectRepositories } from "./project-repositories.js";
@@ -203,8 +203,8 @@ export class ProjectStore {
         contents.push({ name, content });
       }
       // A member with an older version refuses unknown settings, so these are left out at their defaults.
-      const { review, repos, ...shared } = definition;
-      return { projectId: id, contentRevision, content: { definition: { ...shared, repos: mirroredRepos(repos), ...(review === "auto" ? {} : { review }) }, instructions, memories: contents } };
+      const { review, ...shared } = definition;
+      return { projectId: id, contentRevision, content: { definition: { ...shared, ...(review === "auto" ? {} : { review }) }, instructions, memories: contents } };
     });
   }
 
