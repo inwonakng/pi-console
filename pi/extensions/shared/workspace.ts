@@ -354,15 +354,17 @@ function rejectUnsupportedRepositoryState(gitRoot: string): void {
   }
 }
 
-/** Symlinks match only non-directory ignore rules, so exclude shared links explicitly. */
-function addAllArgs(exclude: string[] = []): string[] {
-  return ["add", "-A", "--", ".", ...exclude.map((path) => `:(exclude,literal)${path}`)];
+/** Symlinks match only non-directory ignore rules, so exclude shared links explicitly. Not where a rule does match:
+ * Git skips those itself, and fails when an ignored path is named, even to exclude it. */
+function addAllArgs(root: string, exclude: string[] = []): string[] {
+  const named = exclude.filter((path) => gitResult(root, ["check-ignore", "-q", "--", path]).status !== 0);
+  return ["add", "-A", "--", ".", ...named.map((path) => `:(exclude,literal)${path}`)];
 }
 
 function captureSnapshot(gitRoot: string, workspaceId: string, purpose: string, trackedTree?: string, exclude?: string[]): Snapshot {
   const input = prepareSnapshot(gitRoot, workspaceId, purpose, trackedTree);
   try {
-    gitBuffer(gitRoot, addAllArgs(exclude), input.call);
+    gitBuffer(gitRoot, addAllArgs(gitRoot, exclude), input.call);
     return finishSnapshot(gitRoot, workspaceId, purpose, input);
   } finally {
     rmSync(input.directory, { recursive: true, force: true });
@@ -420,7 +422,7 @@ async function captureDiscardSnapshot(record: WorkspaceRecord, purpose: string):
   const root = record.worktreePath;
   const input = prepareSnapshot(root, record.id, purpose);
   try {
-    await gitAsync(root, addAllArgs(record.sharedPaths), input.call);
+    await gitAsync(root, addAllArgs(root, record.sharedPaths), input.call);
     return finishSnapshot(root, record.id, purpose, input);
   } finally {
     rmSync(input.directory, { recursive: true, force: true });
