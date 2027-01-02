@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Type } from "typebox";
 import type { ManagedBashHooks } from "./managed-bash";
-import type { ManagedExit } from "../../scripts/managed-process.mjs";
+import { managedCleanupProven, type ManagedExit } from "../../scripts/managed-process.mjs";
 
 export const BASH_JOBS_STATUS = "ubipi-bash-jobs";
 const PAGE_BYTES = 16 * 1024;
@@ -20,11 +20,11 @@ type StopReason = "stop" | "deadline" | "owner_shutdown";
 type Metadata = {
   version: 1; sessionId: string; jobId: string; command: string; cwd: string;
   state: BashJobState; createdAt: string; startedAt?: string; endedAt?: string;
-  managedId?: string; timeout?: number; exitCode: number | null; signal: string | null;
+  ownerEpoch?: string; managedId?: string; timeout?: number; exitCode: number | null; signal: string | null;
   sandboxBlocked: boolean; cleanup: Cleanup; stopReason?: StopReason; error?: string;
   completion: BashCompletionState;
 };
-export type BashJobSummary = Omit<Metadata, "version" | "sessionId"> & { restored: boolean };
+export type BashJobSummary = Omit<Metadata, "version" | "sessionId" | "ownerEpoch"> & { restored: boolean };
 export type BashJobLaunch = { kind: "bash_job_started"; jobId: string; managedId: string; state: BashJobState; startedAt: string };
 export type BashJobOutput = { jobId: string; stream: "stdout" | "stderr"; text: string; offset: number; nextOffset: number; totalBytes: number; eof: boolean };
 export type BashJobResult = { kind: "bash_job_result"; job: BashJobSummary; stdout: BashJobOutput; stderr: BashJobOutput };
@@ -166,12 +166,18 @@ export class BashJobs {
         || !["starting", "running", "terminal", "unresolved"].includes(meta.state)
         || (meta.state === "terminal" && meta.cleanup !== "complete")) throw new Error("Invalid Bash job metadata");
       // Inspection only: no old PID/handle is adopted, no launch or notification is replayed.
-      if (meta.state === "running" || meta.state === "starting") {
+      const recovered = meta.state !== "terminal" && managedCleanupProven(meta.managedId, meta.ownerEpoch);
+      if (recovered) {
+        meta.state = "terminal"; meta.cleanup = "complete";
+        meta.error = "Previous owner was interrupted. Cleanup confirmed; no command was replayed.";
+      } else if (meta.state === "running" || meta.state === "starting") {
         meta.state = "unresolved"; meta.cleanup = "unresolved";
         meta.error = "Previous owner ended without final cleanup evidence. No process was adopted or restarted.";
       }
       meta.completion = "suppressed";
-      this.jobs.set(meta.jobId, { meta, restored: true, admission: new AbortController(), lifetime: new AbortController(), done: Promise.resolve(), resolveDone: () => {} });
+      const job = { meta, restored: true, admission: new AbortController(), lifetime: new AbortController(), done: Promise.resolve(), resolveDone: () => {} };
+      if (recovered) this.persist(job);
+      this.jobs.set(meta.jobId, job);
     }
   }
 
@@ -198,7 +204,7 @@ export class BashJobs {
   }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   status(jobId: string): BashJobSummary {
-    const { version: _version, sessionId: _sessionId, ...meta } = this.get(jobId).meta;
+    const { version: _version, sessionId: _sessionId, ownerEpoch: _ownerEpoch, ...meta } = this.get(jobId).meta;
     return { ...meta, command: preview(meta.command, 512), cwd: preview(meta.cwd, 512), error: meta.error === undefined ? undefined : preview(meta.error, 512), restored: this.get(jobId).restored };
   }
   list(offset = 0, limit = 20): { kind: "bash_job_list"; jobs: BashJobSummary[]; nextOffset: number | null } {
@@ -232,6 +238,7 @@ export class BashJobs {
     const jobId = randomBytes(16).toString("base64url");
     let resolveDone!: () => void;
     const job: Job = { meta: { version: 1, sessionId: this.sessionId, jobId, command, cwd, timeout,
+      ownerEpoch: process.env.UBIPI_PROCESS_REGISTRY ? process.env.UBIPI_OWNER_EPOCH : undefined,
       state: "starting", createdAt: new Date().toISOString(), exitCode: null, signal: null,
       sandboxBlocked: false, cleanup: "pending", completion: "pending" }, restored: false,
       admission: new AbortController(), lifetime: new AbortController(), done: new Promise(resolve => { resolveDone = resolve; }), resolveDone: () => resolveDone() };

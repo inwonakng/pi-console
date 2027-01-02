@@ -17,5 +17,7 @@ export function inspectEpoch(path: string, epoch: string): ManagedJob[];
 export function managedSpawn(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; workloadEnv?: NodeJS.ProcessEnv; label?: string; stdio: ["pipe", "pipe", "pipe"] }): ChildProcessWithoutNullStreams;
 export function managedStarted(child: ChildProcess): Promise<string>;
 export function managedJobId(child: ChildProcess): string | undefined;
+export function epochCleanupProven(db: DatabaseSync, epoch: string): boolean;
+export function managedCleanupProven(id?: string, epoch?: string): boolean;
 export function managedResult(child: ChildProcess): ManagedExit | undefined;
 export function stopManaged(child: ChildProcess): boolean;

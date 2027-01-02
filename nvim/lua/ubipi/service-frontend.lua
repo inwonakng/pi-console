@@ -1509,8 +1509,8 @@ connect = function(automatic)
 	if job then notify("Already connected."); return end
 	reconnect_enabled, reconnect_ticket = true, nil
 	if automatic then
-		-- Reconnect can acquire unclaimed control but never replays prompts or restores threads.
-		selection_intent = nil
+		-- Only the selected thread can recover, and only after a verified service shutdown.
+		selection_intent = "recover"
 		fail_start("Lost connection while starting the thread. Reconnect, then send your message from :UbipiDrafts.")
 	end
 	generation = generation + 1
