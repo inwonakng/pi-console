@@ -1,5 +1,6 @@
 local store = require("ubipi.frontend-store")
 local editor_save = require("ubipi.editor-save")
+local project_colors = require("ubipi.project-colors")
 local M = {}
 
 local hints = vim.api.nvim_create_namespace("ubipi.settings.hints")
@@ -11,7 +12,20 @@ local function show_hint(buf)
 	if not field then return end
 	local hint = (field.required and "Required. " or "") .. (field.description or "")
 	if field.default ~= nil and not hint:find("Defaults to") then hint = hint .. " Default: " .. vim.inspect(field.default) end
+	if field.color then hint = "<leader>ca: pick a color. " .. hint end
 	vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_text = { { hint:gsub("%s+", " "), "Comment" } } })
+end
+
+local swatches = vim.api.nvim_create_namespace("ubipi.settings.swatches")
+local function show_swatches(buf, fields)
+	vim.api.nvim_buf_clear_namespace(buf, swatches, 0, -1)
+	for _, field in ipairs(fields) do
+		if project_colors.valid(field.color) then
+			-- The low priority keeps it before the hint and diagnostics.
+			vim.api.nvim_buf_set_extmark(buf, swatches, field.line, 0, { priority = 1,
+				virt_text = { { "██", project_colors.highlight(field.color) } } })
+		end
+	end
 end
 
 local function receive_fields(_, result)
@@ -21,6 +35,7 @@ local function receive_fields(_, result)
 	for _, field in ipairs(result.fields) do fields[tostring(field.line)] = field end
 	vim.b[buf].ubipi_fields = fields
 	vim.b[buf].ubipi_fields_tick = vim.api.nvim_buf_get_changedtick(buf)
+	show_swatches(buf, result.fields)
 	show_hint(buf)
 end
 
@@ -58,6 +73,8 @@ local function attach(buf, kind, action)
 			vim.ui.select(field.choices, { prompt = field.description or "Choose a value", format_item = tostring }, function(choice)
 				if choice ~= nil then apply({ path = field.path, value = choice }) end
 			end)
+		elseif field and field.color then
+			project_colors.pick(field.color, function(color) apply({ path = field.path, value = color }) end)
 		elseif action then action(field, apply)
 		else vim.notify("No action for this field") end
 	end, { buffer = buf, desc = "Settings field action" })

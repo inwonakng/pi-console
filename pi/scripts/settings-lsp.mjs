@@ -60,6 +60,8 @@ function fields(document) {
     if (!schema || !node?.range) return;
     const start = document.positionAt(node.range[0]);
     const field = { line: start.line, path, required, description: schema.description, default: schema.default, choices: schema.enum };
+    // The editor shows a swatch and a color picker on a field with `color`.
+    if (project && path[0] === "color") field.color = String(root.get("color") ?? "");
     if (project && path[0] === "repos" && typeof path[1] === "number") {
       const item = root.getIn(path.slice(0, 2), true);
       const url = isMap(item) ? item.get("url") : item?.value;

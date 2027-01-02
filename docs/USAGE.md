@@ -418,7 +418,8 @@ The line under the cursor shows what its field is for. Completion offers missing
 allowed values, and mistakes are marked before you save. `<leader>ca` acts on the field
 under the cursor:
 
-- `color`, `merge`, `review` or `delivery`: pick a value.
+- `color`: pick a palette color or enter a custom hex color. A swatch beside the value shows the current one.
+- `merge`, `review` or `delivery`: pick a value.
 - A repository's `url`: pick a local checkout.
 - A repository's `description`: draft one from a local checkout.
 - Anywhere else, including `repos`: add a repository from a local checkout.
