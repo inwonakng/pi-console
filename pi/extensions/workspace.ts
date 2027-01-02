@@ -261,6 +261,8 @@ function taskForCurrentContext(ctx: ExtensionContext): WorkspaceRecord | undefin
   return active?.kind === "task" && sameSessionFile(active.sourceSessionFile, sessionFile(ctx)) ? active : undefined;
 }
 
+const keptNote = (record: WorkspaceRecord) => `Kept ${record.label}: since the first check it has new work that is not in its recovery patch or not merged. Discard ${record.id} again to ask the user.`;
+
 function returnPending(record: WorkspaceRecord | undefined): boolean {
   return record?.kind === "task"
     && (record.lifecycle === "integration_pending" || record.lifecycle === "discard_pending");
@@ -645,21 +647,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         await ctx.waitForIdle();
         const lifecycle = record.lifecycle === "discard_pending" ? "discarded" : "integrated";
-        // The files can have changed since, above all when a restart came in between.
-        if (lifecycle === "discarded" && record.discardUnconfirmed && !await prepareWorkspaceDiscard(id).then(discardLosesNothing, () => false)) {
-          // Stay here with a usable thread. A transition error would come back on every restart.
-          await updateWorkspace(id, (current) => {
-            current.lifecycle = "active";
-            delete current.discardUnconfirmed;
-          });
-          setPendingWorkspace(undefined);
-          if (continuation) clearWorkspaceContinuation(continuation);
-          publishWorkspaceState(ctx);
-          ctx.ui.notify(`Kept ${record.label}: it now has work that its recovery patch does not hold. Discard it again to be asked.`, "warning");
-          return;
-        }
         const target = returnLocation(ctx, id);
-        const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), {
+        const options: NonNullable<Parameters<typeof moveToLocation>[3]> = {
           workspaceId: target.workspace?.id,
           workspaceLabel: target.workspace?.label,
           markLocation: true,
@@ -671,12 +660,19 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             const cleaned = await removeWorkspace(id, lifecycle);
             setPendingWorkspace(undefined);
             publishWorkspaceState(nextCtx);
+            if (cleaned.lifecycle === "active") {
+              // Read after this returns.
+              options.continueWith = keptNote(cleaned);
+              nextCtx.ui.notify(keptNote(cleaned), "warning");
+              return;
+            }
             nextCtx.ui.notify(cleaned.lifecycle === "cleanup_failed"
               ? `Returned to the previous location, but cleanup failed: ${cleaned.integrationReason ?? cleaned.worktreePath}`
               : `${lifecycle === "integrated" ? "Integrated" : "Discarded"} ${record.label} and returned to the previous location.`,
               cleaned.lifecycle === "cleanup_failed" ? "warning" : "info");
           },
-        });
+        };
+        const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), options);
         if (!moved) throw new Error("Return to the previous location was cancelled; the workspace was retained.");
         return moved;
       } catch (error) {
@@ -1204,7 +1200,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           terminate: true,
         };
       }
+      if (unconfirmed || prepared.discardUnconfirmed) await updateWorkspace(prepared.id, (current) => { current.discardUnconfirmed = unconfirmed || undefined; });
       const discarded = await removeWorkspace(prepared.id, "discarded");
+      if (discarded.lifecycle === "active") return { content: [{ type: "text", text: keptNote(discarded) }], details: discarded };
       return {
         content: [{ type: "text", text: discarded.lifecycle === "cleanup_failed"
           ? `Discard cleanup incomplete (${discarded.retained ? "worktree retained" : "worktree removed"}): ${discarded.integrationReason ?? discarded.worktreePath}. Recovery patch: ${discarded.resultPatchPath}${branchNote}`
