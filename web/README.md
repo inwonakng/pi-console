@@ -111,6 +111,7 @@ service-restart.json on that host before retrying.
 
 The permanent Overview tab shows open and pinned threads of the serving host and its
 registered hosts by [project](../docs/USAGE.md#projects), with search and host filtering.
+Pinned threads are listed first within their project; pinned and unpinned threads are reordered separately.
 Threads without a project come last, under **No project**. Project names, problems and
 waiting or failed thread starts come from the hub, which need not be the host serving the page. Order and
 collapse state are kept in this browser and survive renaming a project. Stopped threads are available

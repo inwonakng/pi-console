@@ -383,10 +383,10 @@ function bindThreadReorder(link, key, name, projectId, keys, canStop) {
     if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
     const after = event.key === "ArrowDown";
-    const visible = [...link.closest(".project-threads").children].map(node => node.dataset.key);
-    const adjacent = visible[visible.indexOf(key) + (after ? 1 : -1)];
-    if (!adjacent) return;
-    saveThreadOrder(projectId, moveItem(threadOrderFor(projectId, keys), key, adjacent, after));
+    const entry = link.closest(".thread-entry"), adjacent = after ? entry.nextElementSibling : entry.previousElementSibling;
+    // Pinned and unpinned threads are ordered separately.
+    if (!adjacent || adjacent.dataset.pinned !== entry.dataset.pinned) return;
+    saveThreadOrder(projectId, moveItem(threadOrderFor(projectId, keys), key, adjacent.dataset.key, after));
     renderOverview();
     findThreadEntry(key)?.querySelector(".thread-row").focus();
     $("reorder-status").textContent = `${name} moved ${after ? "down" : "up"}.`;
@@ -484,7 +484,8 @@ function bindThreadDrag(heading, key, projectId, keys, stop, onStop) {
     if (point.clientY < bounds.top + 60) overview.scrollTop -= 16;
     else if (point.clientY > bounds.bottom - 60) overview.scrollTop += 16;
     const over = document.elementFromPoint(point.clientX, point.clientY)?.closest(".thread-entry");
-    if (!over || over === drag.entry || over.parentElement !== drag.entry.parentElement) return;
+    if (!over || over === drag.entry || over.parentElement !== drag.entry.parentElement
+      || over.dataset.pinned !== drag.entry.dataset.pinned) return;
     const rect = over.getBoundingClientRect(), after = point.clientY > rect.top + rect.height / 2;
     drag.order = moveItem(drag.order, key, over.dataset.key, after);
     const before = after ? over.nextSibling : over;
@@ -978,7 +979,9 @@ function overviewSections() {
     // Keep first-time rows stable even when the host sorts summaries by activity.
     entries.sort((a, b) => (a.row.createdAt ?? "").localeCompare(b.row.createdAt ?? "") || a.key.localeCompare(b.key));
     const byKey = new Map(entries.map(entry => [entry.key, entry]));
-    return { id, project: known.get(id), entries: threadOrderFor(id, byKey.keys()).filter(key => byKey.has(key)).map(key => byKey.get(key)) };
+    // Pinned threads are listed first. `keys` ignores pins, so unpinning returns a thread to its place.
+    const keys = threadOrderFor(id, byKey.keys()).filter(key => byKey.has(key)), sorted = keys.map(key => byKey.get(key));
+    return { id, project: known.get(id), keys, entries: [...sorted.filter(({ row }) => row.pinned), ...sorted.filter(({ row }) => !row.pinned)] };
   }).filter(({ project, entries }) => !project?.archived || entries.some(({ host, row }) => hostOnline(host) && row.live));
 }
 function renderHubStatus() {
@@ -1102,7 +1105,7 @@ function renderOverview() {
   if (focusKey) findProjectControl(focusKey)?.focus({ preventScroll: true });
 }
 // A project's name opens its coordinator; the arrow beside it collapses the section.
-function renderSection({ id, project, entries }, index, matching, starts, hub, offline) {
+function renderSection({ id, project, keys }, index, matching, starts, hub, offline) {
   const name = project ? projectName(project) : "No project";
   const node = text("section", "", "project-section"), header = text("header", "", "project-heading"), body = text("div", "");
   node.setAttribute("aria-label", name);
@@ -1150,7 +1153,7 @@ function renderSection({ id, project, entries }, index, matching, starts, hub, o
   menu.setAttribute("aria-controls", "project-actions-dialog");
   header.append(menu);
   if (!body.hidden) {
-    const threads = text("div", "", "project-threads"), keys = entries.map(entry => entry.key);
+    const threads = text("div", "", "project-threads");
     if (project) {
       const notes = text("div", "", "project-notes");
       notes.append(...renderProjectNotes(project, starts, hub));
@@ -1280,6 +1283,7 @@ function renderThreadEntry({ host, row, key }, projectId, keys) {
   if (extra) link.append(text("span", extra, "thread-extra"));
   const entry = text("div", "", "thread-entry");
   entry.dataset.key = key;
+  entry.dataset.pinned = String(Boolean(row.pinned));
   const headingRow = text("div", "", "thread-entry-heading");
   const canStop = canRequestThreadStop(host, row);
   bindThreadReorder(link, key, sessionName(row), projectId, keys, canStop);
