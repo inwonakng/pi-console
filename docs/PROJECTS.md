@@ -52,9 +52,8 @@ a name, which breaks nothing.
 ```yaml
 name: app
 color: "#81c8be"
-merge: ask                   # ask | auto, for coordinator-started threads
+merge: ask                   # ask | auto, for combined PRs and coordinator-started threads
 review: auto                 # off | auto | required, for coordinator-started threads
-delivery: ask                # manual | ask | auto, for landing published work
 tools: []                    # optional tools for threads, see below
 repos:
   - name: app                  # unique in the project; agents can use it instead of the URL
@@ -396,12 +395,11 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 
 ## Delivery
 
-Workers publish their branches. The project's `delivery` setting controls how the coordinator merges
-the combined PR
-through `project_merge` on the hub:
+Workers publish their branches. The project's `merge` setting controls approval of the combined
+PR through `project_merge` on the hub. An explicit `ask` on the coordinator also requires approval.
 
-1. **Prepare.** Takes exact commits that threads of this project publish now, and one of the project's
-   repositories. In an empty temporary repository, they are merged onto the remote's current default
+1. **Prepare.** Takes exact commits published by managed workers. Use a listed repository or the
+   exact GitHub.com URL the workers published to from an external checkout. In an empty temporary repository, they are merged onto the remote's current default
    branch into one merge commit, the candidate. It has every published commit as a parent, a message from the
    coordinator and the user's Git identity. A conflict, or a commit that changes nothing, is returned and
    nothing is pushed.
@@ -413,7 +411,7 @@ through `project_merge` on the hub:
    reviews the entire combined diff. Its report must include `REVIEW: PASS` with the candidate's full ID
    immediately before the verification verdict (blank lines between are fine) and no other review result. If review becomes required after preparation and the
    check did not include it, prepare a new delivery.
-3. **Land.** `manual` stops before step 1. Otherwise the hub merges the verified PR.
+3. **Land.** The hub merges the verified PR.
    Install and authenticate `gh` on the hub. With `ask`, the user approves the PR, diff and verification results.
    With `auto`, the coordinator can merge after verification without another prompt. GitHub protections apply.
    Merge conflicts and failed checks go back to the responsible worker for correction.
@@ -451,8 +449,7 @@ landed thread's worktree stays on its host: that host does not learn that the br
 The verdict comes from a model that ran the check. It shows that the requested commands were reported as passing for this
 commit, not that the change is correct.
 
-Deliveries are stored with the hub's other project data and move with it. A project copied to a member with an older
-version is refused there while `delivery` is not the default `ask`.
+Deliveries are stored with the hub's other project data and move with it. If a legacy `delivery` setting conflicts with `merge`, ubipi uses `ask`. The next settings save removes `delivery`.
 
 ## Checks on another host
 

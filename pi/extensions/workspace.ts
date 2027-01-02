@@ -535,13 +535,16 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     saveSessionSetting(pi, key, true);
   };
 
-  /** Where to undo or revert an integration. A project thread cannot move to the checkout it integrated into without a task
-   * there, so name that checkout if the service says it is this thread's. An open task in that checkout still refuses. */
+  /** Only the originating thread may target an external checkout from another directory. */
   const integrationCheckout = async (ctx: ExtensionContext, id: string, signal?: AbortSignal): Promise<string> => {
-    const cwd = executionCwd(ctx), root = loadWorkspace(id)?.destinationRoot;
-    if (!projectThread || !root || !isManagedCheckout(root) || findGitRoot(cwd) === root || taskForCurrentContext(ctx)?.destinationRoot === root) return cwd;
-    const open = taskWorkspacesForSession(sessionFile(ctx)).find(task => task.destinationRoot === root && !isWorkspaceFinalized(task));
-    if (open) throw new Error(`Integrate or discard the unfinished task ${open.id} in that repository first.`);
+    const cwd = executionCwd(ctx), record = loadWorkspace(id), file = sessionFile(ctx);
+    const root = record?.destinationRoot;
+    if (!root || findGitRoot(cwd) === root) return cwd;
+    if (!file || !sameSessionFile(record.sourceSessionFile, file)) throw new Error("That integration belongs to another thread.");
+    const open = taskWorkspacesForSession(file).find(task => task.destinationRoot === root && !isWorkspaceFinalized(task));
+    if (open) throw new Error(`Finish or discard the unfinished task ${open.id} in that repository first.`);
+    if (!isManagedCheckout(root)) return root;
+    if (!projectThread) throw new Error("Return to the project thread that owns this checkout.");
     const { repos } = await projectRequest<ProjectThread>(ctx, "thread", {}, undefined, signal);
     const { path } = await projectRequest<{ path: string }>(ctx, "repository", { repo: threadRemote(root, repos).repo }, undefined, signal);
     if (canonicalPath(path) !== canonicalPath(root)) throw new Error("That integration is in another thread's checkout.");
@@ -794,7 +797,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "Switching workspaces leaves subagents in their original directories. Resolve dependent subagents before merging or discarding their workspace.",
       "When non-GitHub local commits are enabled, supply commitMessage describing what changed and why. Leave pushing to the workspace tool; never push separately on your own.",
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before publishing or committing, even in auto mode. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
-      "To remove an accidental local integration commit, use action=undo with its workspace id and a reason from the origin checkout. Undo requires explicit user confirmation even in auto mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
+      "To remove an accidental local integration commit, use action=undo with its workspace id and a reason. This thread can undo its own integrations from another directory. Undo requires explicit user confirmation even in auto mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
       "Use action=revert only when the user explicitly wants a reversal commit retaining the original history. Review and verify the prepared reversal, then follow the workspace delivery policy. Undo and revert do not restore included ignored-file updates; undo does not purge reflogs, saved refs or artifacts. Fix requests normally use a new corrective workspace and commit.",
       ...(hasRepos ? ["To read or change one of the project's repositories, call workspace action=enter repo=<its URL or name> as the only tool call in that response, unless the thread already works in that repository. ubipi prepares this thread's own checkout; do not clone project repositories yourself. Use the same call to switch between repositories. Undo and revert of an integration into one of them work from any directory, but not while a task in that repository is open."] : []),
       ...guidance,
@@ -908,7 +911,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const cwd = await integrationCheckout(ctx, params.id, signal);
         const preview = await previewWorkspaceUndo(params.id, cwd, signal);
         const target = loadWorkspace(params.id)!;
-        const prompt = `Remove ${target.integrationCommit!.oid} from ${preview.branch}?${target.integrationCommit!.undo ? "\nResume the interrupted undo." : ""}\n\nAffected paths:\n${preview.files.map(path => JSON.stringify(path)).join("\n")}\n\nReason: ${params.reason}\n\nWorking files stay unchanged; the commit's changes become unstaged (new files become untracked). Unrelated staging is preserved. Ignored-file updates are not restored. Reflogs, saved refs and artifacts may retain the commit.\n\nRemote-tracking refs may be stale. Confirm that this commit has not been pushed or shared.`;
+        const prompt = `Remove ${target.integrationCommit!.oid} from ${preview.branch} in ${target.destinationRoot}?${target.integrationCommit!.undo ? "\nResume the interrupted undo." : ""}\n\nAffected paths:\n${preview.files.map(path => JSON.stringify(path)).join("\n")}\n\nReason: ${params.reason}\n\nWorking files stay unchanged; the commit's changes become unstaged (new files become untracked). Unrelated staging is preserved. Ignored-file updates are not restored. Reflogs, saved refs and artifacts may retain the commit.\n\nRemote-tracking refs may be stale. Confirm that this commit has not been pushed or shared.`;
         const confirmed = await confirmDestructive(ctx, "Remove local integration commit?", prompt, params.approved, true);
         if (!confirmed) return { content: [{ type: "text", text: `Commit undo was not approved; no branch or index changes were made.${getInteractionMode(ctx) === "noninteractive" ? `\n\n${prompt}` : ""}` }], details: undefined };
         assertBashTransitionAllowed();

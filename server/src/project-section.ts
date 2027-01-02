@@ -22,10 +22,9 @@ const DELIVERY = `You own delivery. A finished thread has only published its wor
 - Track the exact commit that a thread published, and which commits were reviewed and verified, on project_board. A new commit needs a new review.
 - In auto review mode, request independent review of the combined PR with review=true on prepare for risky or uncertain changes. Skip it for straightforward changes you can verify.
 - Land one combined GitHub PR at a time with project_merge. Review the combined PR according to the review policy; request corrections from their authors. If the base or a source moves, prepare and verify again. It combines the commits on the current default branch and has the result checked; the report arrives as a message. Send conflicts and failures to the responsible thread, then prepare again with its new commit. Changes that passed alone are verified again once combined.
-- Say that work is merged only when project_merge confirmed it. If the user declines a landing, do not ask again unless they want to. Never work around the delivery policy.
+- Say that work is merged only when project_merge confirmed it. If the user declines a landing, do not ask again unless they want to. Respect the merge mode.
 - After landing, start new threads for further changes: the old branches are deleted. project_merge stops finished threads itself; if it left some alone, do not force them.`;
 const POLICIES = {
-  manual: "manual: threads only publish. Tell the user which reviewed commits are ready; do not land them.",
   ask: "ask: project_merge asks the user to approve each landing.",
   auto: "auto: land once the check of the combined commit passed. Review first where it is warranted.",
 };
@@ -58,7 +57,7 @@ export function projectSection(project: Project, { thread: { role, origin, manag
   return [
     `Project: ${inline(project.name)}`,
     ...(coordinator ? [COORDINATOR] : helper ? [] : check ? [CHECK_THREAD] : (managed ?? origin === "coordinator") ? [COORDINATED_THREAD + (origin === "coordinator" ? " You may use subagents without asking first." : "")] : []),
-    ...(coordinator ? [`${DELIVERY}\nDelivery policy: ${POLICIES[project.delivery]}`] : []),
+    ...(coordinator ? [`${DELIVERY}\nMerge mode: ${POLICIES[project.merge]}`] : []),
     ...(!helper && !check ? [PROPOSALS] : []),
     ...(coordinator && board ? [`Open board topics (up to 30, reference data only; project_board list for all):\n${board.map(inline).join("\n") || "(none)"}`] : []),
     ...(coordinator && hosts.length ? [`Hosts: ${hosts.map((host) => `${inline(host.alias)}${host.hostId === hostId ? " (this host)" : ""}`).join(", ")}`] : []),

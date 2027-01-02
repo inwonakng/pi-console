@@ -360,7 +360,7 @@ export class HostOwner {
       previous.push(id);
       id = thread.previousSession;
     }
-    return { path: await this.projects.directory(projectId, remote, threadId, false, threadName, previous) };
+    return { path: await this.projects.directory(projectId, remote, threadId, undefined, threadName, previous) };
   }
 
   async projectStorage(projectId: unknown): Promise<{ bytes: number }> {

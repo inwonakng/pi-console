@@ -240,9 +240,15 @@ export async function listRemoteHeads(root: string, remote: string, pattern: str
   return { heads: new Map(lines.flatMap(([oid, ref]) => ref?.startsWith("refs/heads/") ? [[ref, oid!] as const] : [])), ...(target ? { target } : {}) };
 }
 
-/** A private thread branch deliberately has no upstream. Classify the repository, not the branch. */
+/** Ignore secondary mirrors when the checkout identifies its destination. */
+export function primaryRemote(root: string, remotes: string[]): string | undefined {
+  return upstream(root)?.remote ?? (remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined);
+}
+
 export async function assertLocalIntegration(root: string, signal?: AbortSignal): Promise<void> {
-  for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
+  const remotes = text(root, ["remote"]).split("\n").filter(Boolean);
+  const primary = primaryRemote(root, remotes);
+  for (const remote of primary ? [primary] : remotes) {
     const urls = new Set(["fetch", "push"].flatMap(direction =>
       text(root, ["remote", "get-url", ...(direction === "push" ? ["--push"] : []), "--all", "--", remote]).split("\n")));
     for (const url of urls) {

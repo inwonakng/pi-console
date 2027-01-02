@@ -87,7 +87,7 @@ export class ProjectThreadHost {
     const delivery: Delivery = { id: threadId, threadId, kind: "start", request };
     if (!this.store.accepted(delivery)) {
       if (this.catalog.find(threadId)) throw new CommandError("command_conflict", "This thread ID belongs to an existing thread");
-      await this.projects.requireRepo(request.projectId, request.repo);
+      await this.projects.requireRepo(request.projectId, request.repo, request.check?.ref);
       admission();
       this.store.accept(delivery);
     }
@@ -434,11 +434,11 @@ export class ProjectThreadHost {
     const { threadId } = delivery;
     if (!this.catalog.find(threadId) && delivery.kind === "start") {
       const { projectId, repo, name, check } = delivery.request;
-      const directory = await this.projects.directory(projectId, repo, threadId, !!check, name).catch((error: unknown) => {
+      const directory = await this.projects.directory(projectId, repo, threadId, check?.ref, name).catch((error: unknown) => {
         throw error instanceof CommandError ? new Undeliverable(error.message) : error;
       });
       await this.host.admit(async () => {
-        await this.projects.requireRepo(projectId, repo).catch((error: unknown) => {
+        await this.projects.requireRepo(projectId, repo, check?.ref).catch((error: unknown) => {
           throw error instanceof CommandError ? new Undeliverable(error.message) : error;
         });
         if (!this.canDeliver(delivery)) return;

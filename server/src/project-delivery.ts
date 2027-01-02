@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
 import { cut, DeliveryRepository, type RemoteState, type Source } from "./project-delivery-git.js";
-import type { DeliveryPolicy } from "./project-definition.js";
+import { externalGitHubRepo, type ProjectSettings } from "./project-definition.js";
 import type { HubReport } from "./hub-store.js";
 import type { ProjectThread } from "./project-hub.js";
 import type { ProjectStore } from "./project-store.js";
@@ -35,7 +35,8 @@ type Delivery = {
   repo: string; target: string; base: string; candidate: string;
   /** Holds the candidate on the remote, for the check and for the user to look at. */
   ref: string;
-  policy: DeliveryPolicy; message: string; sources: LandedSource[];
+  external?: true;
+  policy: ProjectSettings["merge"]; message: string; sources: LandedSource[];
   stat: string; diff: string; diffBytes: number;
   verification: { threadId: string; host: string; run: string; review?: true; hostId?: string };
   pr?: { number: number; url: string; mergeCommit?: string };
@@ -84,6 +85,7 @@ export function validateDelivery(row: Record<string, unknown>): void {
   const value: unknown = JSON.parse(String(row.delivery));
   if (!object(value) || value.id !== row.id || value.projectId !== row.project_id || value.state !== row.state || !["open", "landing", "landed"].includes(String(row.state))
     || ![value.repo, value.target, value.ref, value.policy, value.message, value.stat, value.diff].every((item) => typeof item === "string")
+    || value.external !== undefined && (value.external !== true || !externalGitHubRepo(value.repo))
     || ![value.base, value.candidate].every((item) => typeof item === "string" && OID.test(item))
     || !String(value.target).startsWith("refs/heads/") || value.ref !== deliveryRef(String(value.id)) && !isLegacyThreadBranch(value.ref) && !(value.ref === "" && value.state === "landed")
     || value.pr !== undefined && (!object(value.pr) || !Number.isSafeInteger(value.pr.number) || typeof value.pr.url !== "string")
@@ -164,9 +166,9 @@ export class ProjectDelivery {
   private async prepare(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
     const project = await this.projects.requireActive(projectId);
     const { repo: requested, message, topicId } = params;
-    const repo = typeof requested === "string" && project.repos.find(entry => entry.url === requested || entry.name.toLowerCase() === requested.toLowerCase())?.url;
-    if (project.delivery === "manual") return { status: "manual", message: "The project's delivery policy is manual: work is only published. Tell the user which commits are ready to land." };
-    if (!repo) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+    const listed = typeof requested === "string" && project.repos.find(entry => entry.url === requested || entry.name.toLowerCase() === requested.toLowerCase());
+    const repo = listed ? listed.url : externalGitHubRepo(requested) ? requested : undefined;
+    if (!repo) throw new CommandError("resource_unavailable", "Use a project repository or the GitHub URL published by a managed worker");
     if (typeof message !== "string" || !message.trim() || message.includes("\0") || Buffer.byteLength(message) > MESSAGE_BYTES) fail("A commit message of at most 16 KiB describing the combined change is required");
     if (topicId !== undefined && !Number.isSafeInteger(topicId)) fail("Invalid topic");
     const { run, expect } = checkTexts(params);
@@ -175,7 +177,7 @@ export class ProjectDelivery {
     if (open) throw new CommandError("resource_conflict", `Delivery ${open.id} for this repository is still open. Land or cancel it first.`);
     const sources = this.sources(projectId, repo, params.sources);
     const id = randomUUID();
-    const base = { id, projectId, repo, policy: project.delivery, message: message.trim(), sources };
+    const base = { id, projectId, repo, policy: project.merge, ...(!listed && { external: true as const }), message: message.trim(), sources };
     return this.use(repo, signal, async (repository) => {
       const remote = await repository.remote(sources.map(({ ref }) => ref));
       assertSources(remote, sources);
@@ -254,13 +256,12 @@ export class ProjectDelivery {
     if (remote.heads.get(delivery.ref) !== delivery.candidate) throw new Stale("The branch of the combined commit was changed or deleted.");
     assertSources(remote, delivery.sources);
     const project = await this.projects.requireActive(delivery.projectId);
-    if (!project.repos.some(entry => entry.url === delivery.repo)) throw new Stale("The repository is no longer part of this project.");
+    if (!delivery.external && !project.repos.some(entry => entry.url === delivery.repo)) throw new Stale("The repository is no longer part of this project.");
     const threads = this.hub.threads(delivery.projectId);
     if (delivery.sources.some(source => !threads.some(t => t.threadId === source.threadId && t.managed && !t.offline))) {
       throw new Stale("A source thread is no longer managed or online.");
     }
-    if (project.delivery === "manual") throw new Stale("This project only publishes work.");
-    if (project.delivery !== delivery.policy) throw new Stale(`The delivery policy changed from ${delivery.policy} to ${project.delivery}.`);
+    if (project.merge !== delivery.policy) throw new Stale(`The merge mode changed from ${delivery.policy} to ${project.merge}.`);
     if (!delivery.verification.review && (project.review === "required" || coordinatorRequiresReview() || sourceRequiresReview(threads, delivery.sources))) {
       throw new Stale("Independent review is now required, but this delivery did not request one.");
     }

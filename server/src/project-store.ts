@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { nameSlug } from "../../pi/extensions/shared/thread-branch-name.mjs";
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
-import { INSTRUCTIONS_BYTES, mirroredRepos, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
+import { INSTRUCTIONS_BYTES, externalGitHubRepo, mirroredRepos, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import { ProjectRepositories } from "./project-repositories.js";
@@ -203,8 +203,8 @@ export class ProjectStore {
         contents.push({ name, content });
       }
       // A member with an older version refuses unknown settings, so these are left out at their defaults.
-      const { review, delivery, repos, ...shared } = definition;
-      return { projectId: id, contentRevision, content: { definition: { ...shared, repos: mirroredRepos(repos), ...(review === "auto" ? {} : { review }), ...(delivery === "ask" ? {} : { delivery }) }, instructions, memories: contents } };
+      const { review, repos, ...shared } = definition;
+      return { projectId: id, contentRevision, content: { definition: { ...shared, repos: mirroredRepos(repos), ...(review === "auto" ? {} : { review }) }, instructions, memories: contents } };
     });
   }
 
@@ -426,14 +426,15 @@ export class ProjectStore {
     });
   }
 
-  async requireRepo(id: string, remote: string | null): Promise<void> {
+  async requireRepo(id: string, remote: string | null, checkRef?: string): Promise<void> {
     const { repos } = await this.requireActive(id);
+    if (checkRef && /^refs\/heads\/delivery-[0-9a-f]{8}$/.test(checkRef) && externalGitHubRepo(remote)) return;
     if (remote !== null && !repos.some(repo => repo.url === remote)) throw unavailable("The repository is not part of this project");
   }
 
-  async directory(id: string, remote: string | null, task?: string, check = false, name?: string, previous?: string[]): Promise<string> {
-    await this.requireRepo(id, remote);
-    return remote === null ? this.workspace(id, task) : this.repositories.checkout(id, remote, task, check, name, previous);
+  async directory(id: string, remote: string | null, task?: string, checkRef?: string, name?: string, previous?: string[]): Promise<string> {
+    await this.requireRepo(id, remote, checkRef);
+    return remote === null ? this.workspace(id, task) : this.repositories.checkout(id, remote, task, !!checkRef, name, previous);
   }
 
   memoryDirectory(id: string): string { return join(this.root, id, "memory"); }
@@ -479,7 +480,7 @@ export class ProjectStore {
     await this.requireFreeName(name);
     const id = randomUUID();
     const colors = this.summaries().flatMap((project) => "color" in project ? [project.color] : []);
-    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", review: "auto", delivery: "ask", tools: [], repos: [], ...settings });
+    const source = this.encode("", { name, color: leastUsedColor(colors), merge: "ask", review: "auto", tools: [], repos: [], ...settings });
     // Publish a complete directory in one rename.
     const temporary = join(this.root, `.create-${randomUUID()}`);
     try {
@@ -498,7 +499,9 @@ export class ProjectStore {
 
   /** Validate the exact text to be stored before it replaces a readable file. */
   private encode(source: string, changes: Record<string, unknown>): string {
-    const text = updateYaml(source, { ...changes, version: undefined });
+    // Carry the effective permission forward when dropping a legacy delivery setting on a partial save.
+    const prior = source && projectDefinition(parseYaml(source));
+    const text = updateYaml(source, { ...(prior && { merge: prior.merge }), ...changes, version: undefined, delivery: undefined });
     if (Buffer.byteLength(text) > DEFINITION_BYTES) throw new CommandError("resource_limit", `project.yaml would exceed ${DEFINITION_BYTES / 1024} KiB`);
     projectDefinition(parseYaml(text));
     return text;

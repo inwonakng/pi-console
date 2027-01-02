@@ -338,12 +338,10 @@
         <div id="project-fields">
           <input id="project-name" autocomplete="off">
           <div id="project-colors" class="project-colors" role="group" aria-label="Project color"></div>
-          <label for="project-merge">Merge mode for coordinator threads</label>
+          <label for="project-merge">Merge mode for verified PRs and workers</label>
           <select id="project-merge"><option value="ask">Ask</option><option value="auto">Auto</option></select>
           <label for="project-review">Independent review in coordinator threads</label>
           <select id="project-review"><option value="off">Only on request</option><option value="auto">When a change warrants it</option><option value="required">Every change</option></select>
-          <label for="project-delivery">Landing on the default branch</label>
-          <select id="project-delivery"><option value="manual">Publish only</option><option value="ask">Ask with the diff and check results</option><option value="auto">Land when its check passes</option></select>
           <label for="project-tools">Tools</label>
           <input id="project-tools" placeholder="Default tools" spellcheck="false" autocomplete="off" aria-describedby="project-tools-help">
           <p class="muted" id="project-tools-help">List only the tools to use, or adjust defaults with +name and -name.</p>
