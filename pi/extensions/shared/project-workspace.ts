@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { lstatSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { projectRequest } from "./project-request";
 import { projectView, setProjectView, type ProjectRepository } from "./project-memory";
@@ -11,22 +12,44 @@ export function projectHome(cwd: string): boolean {
   return !!storage && dirname(dirname(cwd)) === join(dirname(storage), "project-workspaces");
 }
 
+export function detachedProjectHome(home: string): string {
+  if (!projectHome(home)) return home;
+  if (realpathSync(home) !== home) throw new Error("Redirected project workspace");
+  return mkdtempSync(join(dirname(home), "thread-"));
+}
+
+// Persist only aliases we created. Never treat an arbitrary symlink in a thread
+// directory as ours on restart, even if it happens to point at a worktree.
+function linkInventory(home: string) {
+  const directory = join(process.env.UBIPI_WORKSPACE_ROOT!, "project-links");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = join(directory, createHash("sha256").update(home).digest("hex") + ".json");
+  const entries: Record<string, string> = lstatSync(file, { throwIfNoEntry: false }) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  function save() {
+    const tmp = file + "." + randomUUID();
+    writeFileSync(tmp, JSON.stringify(entries), { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+  }
+  return { entries, save };
+}
+
 function link(home: string, repo: ProjectRepository, task?: WorkspaceRecord): void {
   const path = join(home, repo.name);
   const target = task?.worktreePath ?? repo.checkout;
   if (!target || realpathSync(target) !== target) throw new Error("Missing or redirected workspace");
+  const { entries, save } = linkInventory(home);
   const existing = lstatSync(path, { throwIfNoEntry: false });
   if (existing) {
     if (!existing.isSymbolicLink()) throw new Error(`Path already in use: ${path}`);
     const previous = readlinkSync(path);
-    if (previous !== target) {
-      if (previous !== repo.checkout && previous !== repo.path && dirname(previous) !== join(process.env.UBIPI_WORKSPACE_ROOT!, "trees")) {
-        throw new Error(`Unrecognized link: ${path}`);
-      }
-      unlinkSync(path);
-    }
+    if (!Object.hasOwn(entries, repo.name) || entries[repo.name] !== previous) throw new Error(`Unrecognized link: ${path}`);
+    if (previous !== target) unlinkSync(path);
   }
-  if (!lstatSync(path, { throwIfNoEntry: false })) symlinkSync(target, path);
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
+    Object.defineProperty(entries, repo.name, { value: target, enumerable: true, configurable: true });
+    save();
+    symlinkSync(target, path);
+  }
   if (readlinkSync(path) !== target) throw new Error("Project link changed during preparation");
   repo.path = target;
   repo.id = task?.id;
@@ -60,6 +83,14 @@ export async function prepareProjectView(ctx: ExtensionContext, refresh: boolean
   const { repoNames } = await projectRequest<{ repoNames: Record<string, string> }>(ctx, "thread", {}, undefined, signal);
   const tasks = taskWorkspacesForSession(ctx.sessionManager.getSessionFile());
   const previous = projectView(home);
+  const { entries, save } = linkInventory(home);
+  for (const [name, target] of Object.entries(entries)) {
+    if (!/^[a-z0-9_][a-z0-9._-]{0,127}$/.test(name) || Object.hasOwn(repoNames, name)) continue;
+    const path = join(home, name);
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(path) === target) unlinkSync(path);
+    delete entries[name];
+    save();
+  }
   const view: ProjectRepository[] = [];
   for (const [name, url] of Object.entries(repoNames)) {
     if (!/^[a-z0-9_][a-z0-9._-]{0,127}$/.test(name)) throw new Error("Invalid project repository name");
@@ -79,11 +110,6 @@ export async function prepareProjectView(ctx: ExtensionContext, refresh: boolean
       signal.throwIfAborted();
       repo.warning = error instanceof Error ? error.message : String(error);
     }
-  }
-  for (const old of previous ?? []) {
-    if (!old.path || view.some(item => item.name === old.name)) continue;
-    const path = join(home, old.name);
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(path) === old.path) unlinkSync(path);
   }
   setProjectView(home, view);
 }

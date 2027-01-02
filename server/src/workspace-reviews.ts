@@ -118,7 +118,7 @@ export class WorkspaceReviews {
       || historical && (typeof after !== "string" || !/^[a-f0-9]{40,64}$/.test(after))) deny("Invalid workspace review metadata");
     const active = context.workspaceRoot === root && context.workspaceId === workspaceId
       || context.repositories?.some(item => item.id === workspaceId && item.path === root);
-    if (!historical && (!active || record.managedCleanupPending || !record.retained || record.lifecycle !== "active")) unavailable("Only an active task workspace can be edited");
+    if (!historical && (!active || record.managedCleanupPending || !record.retained || !["active", "conflicted", "retained"].includes(String(record.lifecycle)) || ["none", "applied"].includes(String(record.integration)))) unavailable("Only an active task workspace can be edited");
     if (!historical && root !== join(context.workspacesRoot, "trees", workspaceId)) deny("Review worktree is outside the managed task tree");
     const canonicalRoot = await canonical({ root: historical ? root : context.workspacesRoot, path: root }, context.check);
     const binding: Binding = { workspaceId, recordVersion: hash(JSON.stringify(record)), root: canonicalRoot, repositoryRoot: record.destinationRoot, before, after: after as string | undefined, historical, ...(pin ? { pinned: true as const } : {}) };

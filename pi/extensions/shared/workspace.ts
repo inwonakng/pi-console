@@ -1024,6 +1024,8 @@ async function withRecordLock<T>(id: string, fn: (record: WorkspaceRecord) => Pr
   });
 }
 
+export class CheckoutRefreshUncertain extends Error {}
+
 export function syncWorkspaceDestination(root: string, signal: AbortSignal): Promise<void> {
   return withCheckoutLock(root, signal, () => withBashTransition(async () => {
     if (!isManagedCheckout(root)) return fastForwardUpstream(root, signal);
@@ -1042,7 +1044,8 @@ export function syncWorkspaceDestination(root: string, signal: AbortSignal): Pro
     if (gitText(root, ["status", "--porcelain", "--untracked-files=normal"])) throw new Error("Checkout has local edits. Left unchanged.");
     if (head === tip) return;
     if (!isAncestor(root, head, tip)) throw new Error("Checkout has local commits or diverged. Left unchanged.");
-    fastForward(root, branch, head, tip);
+    try { fastForward(root, branch, head, tip); }
+    catch (cause) { throw new CheckoutRefreshUncertain("Fast-forward interrupted. Inspect the checkout before retrying.", { cause }); }
   }));
 }
 

@@ -42,7 +42,7 @@ import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, 
 import {
   createTaskWorkspace,
   withSandboxIdle,
-  syncWorkspaceDestination,
+  syncWorkspaceDestination, CheckoutRefreshUncertain,
   createRevertWorkspace,
   previewWorkspaceUndo,
   undoWorkspaceIntegration,
@@ -468,7 +468,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    if (projectThread && !subagent && projectHasRepos() && projectHome(executionCwd(ctx)) && ctx.cwd === executionCwd(ctx)) {
+    if (projectThread && !subagent && projectCanPublish() && projectHome(executionCwd(ctx)) && ctx.cwd === executionCwd(ctx)) {
       const first = !projectView(ctx.cwd);
       await prepareProjectView(ctx, first && getAccessMode() !== "readonly" && readExtensionSettings().workspace?.["auto-pull"] !== false, runtimeCancellation.signal);
       publishWorkspaceState(ctx);
@@ -1381,27 +1381,33 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (payload.id && !selected) return;
       if (selected && (selected.kind !== "task" || action !== "revert" && action !== "undo" && !sameSessionFile(selected.sourceSessionFile, sessionFile(ctx)))) return;
       let moved = false;
+      let refusal: string | undefined;
       const result = await executeWorkspace("service", { ...payload, action }, ctx.signal, undefined, ctx, async (transition, id) => {
         if (transition === "enter") await enterWorkspace(id, ctx);
         else await returnWorkspace(id, ctx);
         moved = true;
       }).catch((error: unknown) => {
+        if (action === "refresh" && !(error instanceof CheckoutRefreshUncertain)) {
+          refusal = error instanceof Error ? error.message : String(error);
+          return;
+        }
         if (!(error instanceof WorkspaceReviewRequired)) throw error;
         ctx.ui.notify(error.message, "warning");
       });
-      if (!result) return;
+      if (!result) return refusal ? { refusal } : undefined;
       if (action === "refresh") return { changed: true };
       const record = result.details as WorkspaceRecord;
       const current = record?.id ? loadWorkspace(record.id) : undefined;
       if (action === "undo") return current?.integrationCommit?.status === "undone"
         ? { changed: true, workspaceId: current.id, commit: current.integrationCommit.oid, status: "undone" } : undefined;
       const cleanupIncomplete = current?.lifecycle === "cleanup_failed" && (moved || result.cleanupAttempted === true);
-      const changed = moved || current?.lifecycle === "integrated" || current?.lifecycle === "discarded" || cleanupIncomplete && !current.retained;
+      const linked = !!current && projectView(executionCwd(ctx))?.some(repo => repo.id === current.id);
+      const changed = moved || linked || current?.lifecycle === "integrated" || current?.lifecycle === "discarded" || cleanupIncomplete && !current.retained;
       const commitData = { commit: current?.integrationCommit?.oid, reverts: current?.reverts?.commit, push: current?.integrationCommit?.push };
       if (cleanupIncomplete) {
         return { changed, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "cleanup_incomplete", ...commitData };
       }
-      if (action === "revert" && current && !moved) return { changed: true, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "revert_not_prepared", ...commitData };
+      if (action === "revert" && current && !moved && !linked) return { changed: true, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "revert_not_prepared", ...commitData };
       if (!changed && !(action === "enter" && current?.lifecycle === "active")) {
         if (current?.integrationReview?.applied) throw new Error("Workspace integration may be partially applied; inspect retained review data");
         return;

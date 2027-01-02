@@ -3105,13 +3105,12 @@ function M.pick_workspace()
 			return repo.name .. "  " .. detail .. (repo.warning and "  ! " .. repo.warning or "")
 		end }, function(repo)
 			if not repo then return end
-			local actions = repo.id and { "Review", "Integrate locally", "Discard" } or { "Enter", "Refresh" }
+			local actions = repo.id and { "Review", "Discard" } or { "Enter", "Refresh" }
 			vim.ui.select(actions, { prompt = repo.name }, function(action)
 				if action == "Review" then open_workspace_review(repo.id)
 				elseif action == "Enter" then command("workspace.enter", { repo = repo.name }, nil, captured)
 				elseif action == "Refresh" then command("workspace.refresh", { repo = repo.name }, nil, captured)
-				elseif action == "Discard" then command("workspace.discard", { id = repo.id }, nil, captured)
-				elseif action == "Integrate locally" then command("workspace.integrate", { id = repo.id }, nil, captured) end
+				elseif action == "Discard" then command("workspace.discard", { id = repo.id }, nil, captured) end
 			end)
 		end)
 		return

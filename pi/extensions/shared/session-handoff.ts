@@ -1,3 +1,4 @@
+import { detachedProjectHome } from "./project-workspace";
 import { projectRequest } from "./project-request";
 import { executionCwd } from "./execution-cwd";
 import { closeSync, existsSync, openSync, rmSync, writeFileSync } from "node:fs";
@@ -125,7 +126,9 @@ export async function createSessionHandoff(sendMessage: ExtensionAPI["sendMessag
   }
 
   // Seed a detached session without submitting a prompt or copying source authority.
-  const home = source.getHeader()?.cwd ?? cwd;
+  // Rooted tasks stay with the source, listed in the briefing below. The
+  // successor must not retarget any of the source's live repository links.
+  const home = detachedProjectHome(source.getHeader()?.cwd ?? cwd);
   const detached = SessionManager.inMemory(home, { parentSession: sourceFile });
   const title = source.getSessionName();
   if (title) detached.appendSessionInfo(title);
