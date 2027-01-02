@@ -1,5 +1,5 @@
 vim.api.nvim_create_autocmd("FileType", {
-	group = vim.api.nvim_create_augroup("UbipiMarkdownLinks", { clear = true }),
+	group = vim.api.nvim_create_augroup("UbipiMarkdownMappings", { clear = true }),
 	pattern = "markdown",
 	callback = function(args)
 		vim.keymap.set("n", "<CR>", function()
@@ -8,6 +8,13 @@ vim.api.nvim_create_autocmd("FileType", {
 			end
 		end, { buffer = args.buf, silent = true, desc = "Follow Markdown link" })
 		vim.b[args.buf].undo_ftplugin = (vim.b[args.buf].undo_ftplugin or "") .. "|silent! nunmap <buffer> <CR>"
+		for key, desc in pairs({ ic = "Inside code block", ac = "Around code block" }) do
+			vim.keymap.set({ "o", "x" }, key, function()
+				return require("ubipi.utils.markdown-code-block").select(key == "ic")
+			end, { buffer = args.buf, expr = true, desc = desc })
+			vim.b[args.buf].undo_ftplugin = vim.b[args.buf].undo_ftplugin
+				.. ("|silent! ounmap <buffer> %s|silent! xunmap <buffer> %s"):format(key, key)
+		end
 	end,
 })
 
