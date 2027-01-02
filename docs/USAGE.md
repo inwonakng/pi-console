@@ -420,10 +420,9 @@ repos:
   - ~/projects/docs
 ```
 
-The field under the cursor shows what it is for and what `<leader>ca` does there, beside it or
-above it when there is no room. Completion offers missing fields and
-allowed values, and mistakes are marked before you save. `<leader>ca` acts on the field
-under the cursor:
+A tinted band above the field under the cursor shows what it is for and what `<leader>ca` does
+there. Completion offers missing fields and allowed values, and mistakes are marked before you
+save. `<leader>ca` acts on the field under the cursor:
 
 - `color`: pick a palette color or enter a custom hex color. A swatch beside the value shows the current one.
 - `merge`, `review` or `delivery`: pick a value.
