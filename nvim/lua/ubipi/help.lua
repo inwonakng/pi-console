@@ -108,7 +108,7 @@ function M.toggle(ctx)
 		"- Paged text: n next, p first, r reload. Skill f reads the current skill file.",
 		"- Extension commands run on the thread host through the shared prompt queue. TUI-only built-ins are unavailable through Pi RPC.",
 		"- Excluded resource actions never use a local or raw RPC fallback.",
-		"- Restart the service in Hosts. This does not install updates or restart the frontend. To stop the service, run ubipi server stop [--force].",
+		"- Restart one service in Hosts, or all enabled hosts with `<leader>uR` in the overview. This does not install updates or restart the frontend. To stop the service, run ubipi server stop [--force].",
 	})
 	M.toggle_window(ctx.state, {
 		name = "ubipi://help",
