@@ -15,11 +15,11 @@ subagents:
       provider: exact-provider-id
       model: exact-model-id
     researcher:
-      provider: another-provider-id
-      model: exact-model-id
+      - { provider: another-provider-id, model: first-model-id }
+      - { provider: exact-provider-id, model: fallback-model-id }
 ```
 
-`subagents` accepts only `models`, a mapping from role names to mappings containing exactly `provider` and `model`. All are non-empty strings without whitespace; provider IDs cannot contain `/`. Model IDs can contain `/` and `:`. IDs are case-sensitive and must exist in the running Pi registry. No presets or display-name aliases are provided.
+`subagents` accepts only `models`, a mapping from role names to a model or a non-empty list of models. Each model contains exactly `provider` and `model`. All are non-empty strings without whitespace; provider IDs cannot contain `/`. Model IDs can contain `/` and `:`. IDs are case-sensitive and must exist in the running Pi registry. No presets or display-name aliases are provided.
 
 Selection for a new subagent is:
 
@@ -30,23 +30,32 @@ Selection for a new subagent is:
 
 A profile selected by `agent` takes priority over a different `role` label. Bundled profiles inherit and contain no personal model choices. A YAML role without a profile can be used with `spawn(role=...)`; it does not create a profile or change access defaults. Generic subagents without a role inherit the parent.
 
-Overrides and profile model strings accept exact `provider/model-id` references. A bare ID remains accepted only when exactly one registered model has that ID, regardless of which providers are authenticated. This intentionally replaces the previous fuzzy CLI matching and credential-dependent provider selection. Migrate fuzzy profile/override strings to exact identities. YAML defaults now override profile models; remove the YAML role entry if the profile should own that choice. Unknown or unavailable choices fail visibly; a broken higher-priority choice never falls through to a lower-priority default. The child's actual selection is checked before each assignment is sent.
+Overrides and profile model strings accept exact `provider/model-id` references. A bare ID remains accepted only when exactly one registered model has that ID, regardless of which providers are authenticated. This intentionally replaces the previous fuzzy CLI matching and credential-dependent provider selection. Migrate fuzzy profile/override strings to exact identities. YAML defaults now override profile models; remove the YAML role entry if the profile should own that choice. Unknown or unavailable choices fail visibly; a broken higher-priority choice never falls through to a lower-priority default. Only a YAML list has fallbacks. The child's actual selection is checked before each assignment is sent.
 
 Use configured defaults without asking. Selecting an alternative requires user authorization for the relevant scope; an agent's own assertion or summary is not that authorization. This is model-facing policy, not a new permission-grant mechanism. No personal YAML is edited by the package. Use Pi's `/model` picker to identify exact provider/model IDs and configure authentication through Pi, not by reading credential files. Display names such as Astra or 6.1 Sol do not establish registry identities.
 
-These defaults select spawned subagents only. Select/save the parent thread's model with Pi's existing `/model` interface. A YAML `parent` entry would be an ordinary spawn role, not an automatic switch of the parent model. Editing YAML or changing the parent's model affects new subagents only. An existing subagent keeps its provider/model until the parent thread changes it with `configure`.
+These defaults select spawned subagents only. Select/save the parent thread's model with Pi's existing `/model` interface. A YAML `parent` entry would be an ordinary spawn role, not an automatic switch of the parent model. Editing YAML or changing the parent's model affects new subagents only. An existing subagent keeps its provider/model until the parent thread changes it with `configure` or a [fallback](#fallback-models) replaces it.
+
+### Fallback models
+
+A YAML list is tried in order, and its models can use different providers:
+
+- **When spawning:** models that are not registered or have no configured authentication are skipped. Spawning fails if none is left.
+- **During an assignment:** if a model request still fails after Pi's own retries, or produces no output for 3 minutes, the subagent switches to the next model. It continues the same assignment from its saved history, in the same worktree if any. The assignment deadline does not restart.
+
+Stops, assignment timeouts, `blocked` reports and errors while a subagent is entering its worktree do not switch models. The subagent keeps the fallback for later assignments, and Pi selects a thinking level for it. If every model fails, the assignment is interrupted and the error lists each failure; a manual `retry` then uses the last model. An explicit `spawn.model` has no fallbacks, and `configure` with a model drops the remaining ones. Older ubipi builds reject lists, so update every host that shares the file first.
 
 ## Discover roles and inspect selection
 
 `spawn_control({action: "models"})` returns JSON text with these fields. In Neovim and the browser, open the Models row to see the same text.
 
 - `parentModel`: current `{provider, id}` or null.
-- `roles`: union of configured role names and discovered profiles, with `role`, `profile` (source/path/description/accessMode/model, or null), `configuredModel`, `resolvedModel` (`provider`, `id`, `source`), `available`, and an `error` on failure.
+- `roles`: union of configured role names and discovered profiles, with `role`, `profile` (source/path/description/accessMode/model, or null), `configuredModels` (the ordered list, or null), `resolvedModel` (`provider`, `id`, `source`), `available`, and an `error` on failure. `fallbackModels` and `skippedModels` appear when there are any.
 - `precedence` and `appliesTo` describe the contract.
 
 Profiles resolve bundled -> personal -> trusted project overrides. Discovery uses the supported Pi model registry and configured-auth availability check, never credential contents. Availability means registered with configured authentication, not that a remote request has succeeded. Invalid YAML fails the discovery call; an unavailable role remains visible with its error.
 
-Subagent list/status results, status artifacts, and `ubipi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Subagent list/status results show the confirmed identity. A startup selection mismatch fails before assignment delivery rather than accepting a substitute.
+Subagent list/status results, status artifacts, and `ubipi-spawn-runs` expose `modelSelection` (requested provider/id and source) separately from `selectedModel` (child-confirmed provider/id, initially null). Subagent list/status results show the confirmed identity, remaining fallbacks and earlier model failures. After a switch, `modelSelection` is the fallback. A startup selection mismatch tries the next configured model, or fails before assignment delivery rather than accepting a substitute.
 
 ## Change an existing subagent
 
@@ -68,7 +77,7 @@ Each `spawn` call requires a `slug` for compact subagent labels and a descriptiv
 
 Both lifetimes support team messages and permission requests. Conversational subagents start readonly without isolation or as isolated edit subagents; edit threads accept corrections only before acceptance. Subagents deliver the result with `spawn_report` once per assignment. Only conversational subagents without a worktree can wait for clarification by ending a turn without a report. Other subagents report `blocked` if missing context prevents them from continuing. Restricted profiles retain `team` and `spawn_report`, while nested spawn/control are unavailable.
 
-Use `spawn_control({action: "retry", id, assignmentId, wait: true})` after a provider error or a stop interrupts an assignment. Both bounded and conversational subagents can continue from saved history in the same worktree, if any. Retry requires the original parent runtime and completed cleanup. It starts a fresh child runtime without reusing permission grants. Use `followup` for a new assignment instead.
+Use `spawn_control({action: "retry", id, assignmentId, wait: true})` after a provider error that no [fallback model](#fallback-models) recovered or a stop interrupts an assignment. Both bounded and conversational subagents can continue from saved history in the same worktree, if any. Retry requires the original parent runtime and completed cleanup. It starts a fresh child runtime without reusing permission grants. Use `followup` for a new assignment instead.
 
 Only one unresolved writer is supported. The parent cannot write the repository or run unsandboxed Bash while a child owns a contribution, including during input waits, review, failure, and cleanup. There is no override. Readonly research/review can run in parallel. Inspect with `join`, `status`, `report`, and `diff`; none integrate. Answer subagent questions with `team` messages, permissions through `approve`/`deny` with exact request/runtime identities and the existing approval UI. Request conversational corrections with `followup`, review again, then `accept` explicitly. After acceptance, further writing needs a new subagent/baseline. `stop` retains ownership; `discard` explicitly disposes a quiescent unwanted contribution. Final parent integration keeps the configured integration policy.
 

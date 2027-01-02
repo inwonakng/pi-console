@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { accessGeneration, accessRevision, allowsWorkspaceWrites, effectiveSubagentMode, getAccessMode, onAccessChanged } from "./shared/access-state";
 import { canonicalPath, pathInside, validatePermissionScope, getSavedGrants, hasPermission, requestPermission, validPermissionAttempt, permissionWasAutomatic, permissionWasDenied, type PermissionAuthorization, type PermissionPreview } from "./shared/permissions";
 import { readExtensionSettings, type SubagentModelSetting } from "./shared/read-extension-settings.mjs";
+import { NO_MODEL_OUTPUT_ERROR } from "./shared/first-model-output";
 import { saveSessionSetting } from "./shared/session-settings";
 import { type HandoffContribution, assertRepositoryIdle, hasRunningSubagents, isSubagentWorkspaceRestore, registerSubagentRuntime, retireSubagentRuntime } from "./shared/subagent-state";
 import { spawnRunIds } from "./shared/session-deletion";
@@ -167,6 +168,10 @@ type SpawnRun = {
   childSessionFile?: string;
   modelSelection?: ModelSelection;
   selectedModel?: ModelIdentity;
+  /** Configured models not tried yet, in order. */
+  fallbackModels: ModelIdentity[];
+  /** Why earlier configured models were skipped or replaced. */
+  modelFailures: string[];
   launch?: { model: string; provider: string; timeoutSeconds?: number; thinking?: ThinkingLevel };
   accepting?: boolean;
   timeout?: NodeJS.Timeout;
@@ -440,10 +445,10 @@ function resolveSubagentModel(ctx: ExtensionContext, input: {
   override?: string;
   role?: string;
   profile?: SubagentProfile;
-  defaults: Record<string, SubagentModelSetting>;
-}): ModelSelection {
+  defaults: Record<string, SubagentModelSetting[]>;
+}): { selection: ModelSelection; fallbacks: ModelIdentity[]; failures: string[] } {
   if (ctx.modelRegistry.getError()) throw new Error("Subagent model registry is unavailable; correct provider configuration before spawning.");
-  let identity: ModelIdentity;
+  let candidates: ModelIdentity[];
   let source: ModelSelection["source"];
   const configured = input.role && Object.hasOwn(input.defaults, input.role) ? input.defaults[input.role] : undefined;
   const reference = input.override ?? (configured ? undefined : input.profile?.model);
@@ -457,19 +462,26 @@ function resolveSubagentModel(ctx: ExtensionContext, input: {
     if (matches.length !== 1) throw new Error(matches.length
       ? `Ambiguous subagent model ${reference}; use an exact provider/model-id reference.`
       : `Unknown subagent model ${reference}; use an exact registered provider/model-id reference.`);
-    identity = { provider: matches[0].provider, id: matches[0].id };
+    candidates = [{ provider: matches[0].provider, id: matches[0].id }];
   } else if (configured) {
     source = "settings";
-    identity = { provider: configured.provider, id: configured.model };
+    candidates = configured.map(({ provider, model }) => ({ provider, id: model }));
   } else {
     source = "parent";
     if (!ctx.model) throw new Error("Cannot inherit a subagent model: the parent has no selected model.");
-    identity = { provider: ctx.model.provider, id: ctx.model.id };
+    candidates = [{ provider: ctx.model.provider, id: ctx.model.id }];
   }
-  const model = ctx.modelRegistry.find(identity.provider, identity.id);
-  if (!model || model.api === "unknown") throw new Error(`Unknown subagent model ${identity.provider}/${identity.id} (${source}).`);
-  if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`Unavailable subagent model ${identity.provider}/${identity.id} (${source}); configure its provider before spawning. No alternative was selected.`);
-  return { ...identity, source };
+  const failures: string[] = [];
+  const available = candidates.filter(({ provider, id }) => {
+    const model = ctx.modelRegistry.find(provider, id);
+    if (!model || model.api === "unknown") failures.push(`Unknown subagent model ${provider}/${id} (${source}).`);
+    else if (!ctx.modelRegistry.hasConfiguredAuth(model)) failures.push(`Unavailable subagent model ${provider}/${id} (${source}); configure its provider before spawning.`);
+    else return true;
+    return false;
+  });
+  const [first, ...fallbacks] = available;
+  if (!first) throw new Error(`${failures.join(" ")} No alternative was selected.`);
+  return { selection: { ...first, source }, fallbacks, failures };
 }
 
 function subagentSystemPrompt(profile: SubagentProfile): string {
@@ -697,6 +709,8 @@ function statusJson(run: SpawnRun, durable = false): Record<string, unknown> {
     agentProfilePath: run.profile?.filePath ?? null,
     modelSelection: run.modelSelection ?? null,
     selectedModel: run.selectedModel ?? null,
+    fallbackModels: run.fallbackModels,
+    modelFailures: run.modelFailures,
     startedAt: run.startedAt,
     completedAt: run.completedAt ?? null,
     error: run.error ?? null,
@@ -886,10 +900,15 @@ async function applyWorktreeChanges(run: SpawnRun, signal?: AbortSignal): Promis
   }
 }
 
+function modelFallbackLines(run: SpawnRun, prefix: string): string {
+  return (run.fallbackModels.length ? `\n${prefix}fallback models: ${run.fallbackModels.map(({ provider, id }) => `${provider}/${id}`).join(", ")}` : "")
+    + (run.modelFailures.length ? `\n${prefix}earlier model failures: ${run.modelFailures.join("; ")}` : "");
+}
+
 function formatSpawnStarted(run: SpawnRun): string {
   const worktree = worktreeInfo(run);
   const worktreeLine = worktree?.retained && worktree.path ? `\n- Worktree: ${worktree.path}` : "";
-  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle permission requests before waiting again.`;
+  return `Spawned subagent.\n- id: ${run.id}\n- execution: ${run.execution}\n- lifecycle status: ${run.status}\n- model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : `awaiting confirmation of ${run.modelSelection?.provider}/${run.modelSelection?.id}`}${modelFallbackLines(run, "- ")}\n- agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n- accessMode: ${run.accessMode}\n- isolation: ${run.isolation}\n- brief: ${run.briefPath}\n- result: ${run.resultPath}\n- status file: ${run.statusPath}${worktreeLine}\n\nUse spawn_control join to wait. Handle permission requests before waiting again.`;
 }
 
 function runHasError(run: SpawnRun): boolean {
@@ -906,7 +925,7 @@ function formatRunStatus(run: SpawnRun): string {
   const pending = pendingRequestSummary(run);
   const assignment = run.assignments.at(-1);
   const outcome = assignment?.outcome === "pending" ? "not reported yet" : assignment?.outcome;
-  return `${pending ? `${pending}\n\n` : ""}- id: ${run.id}\n  execution: ${run.execution}\n  model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "not confirmed"}\n  requested model: ${run.modelSelection ? `${run.modelSelection.provider}/${run.modelSelection.id} (${run.modelSelection.source})` : "unknown"}\n  pending permissions: ${run.permissionRequests.filter((request) => request.state === "pending").length}\n  lifetime: ${run.lifetime}\n  assignment: ${assignment?.id}\n  assignment outcome: ${outcome}\n  lifecycle status: ${run.status}${run.status === "running" ? " (not terminated; see execution for whether the subagent is working or waiting)" : ""}\n  agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n  accessMode: ${run.accessMode}\n  isolation: ${run.isolation}\n  startedAt: ${run.startedAt}${run.completedAt ? `\n  completedAt: ${run.completedAt}` : ""}${run.error ? `\n  error: ${run.error}` : ""}${changed}${integration}`;
+  return `${pending ? `${pending}\n\n` : ""}- id: ${run.id}\n  execution: ${run.execution}\n  model: ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "not confirmed"}\n  requested model: ${run.modelSelection ? `${run.modelSelection.provider}/${run.modelSelection.id} (${run.modelSelection.source})` : "unknown"}${modelFallbackLines(run, "  ")}\n  pending permissions: ${run.permissionRequests.filter((request) => request.state === "pending").length}\n  lifetime: ${run.lifetime}\n  assignment: ${assignment?.id}\n  assignment outcome: ${outcome}\n  lifecycle status: ${run.status}${run.status === "running" ? " (not terminated; see execution for whether the subagent is working or waiting)" : ""}\n  agent: ${run.profile?.name ?? run.requestedAgent ?? "generic"}\n  accessMode: ${run.accessMode}\n  isolation: ${run.isolation}\n  startedAt: ${run.startedAt}${run.completedAt ? `\n  completedAt: ${run.completedAt}` : ""}${run.error ? `\n  error: ${run.error}` : ""}${changed}${integration}`;
 }
 
 function restoredRun(statusPath: string, parentSessionFile: string | undefined): SpawnRun | undefined {
@@ -1014,6 +1033,8 @@ function restoredRun(statusPath: string, parentSessionFile: string | undefined):
     status: storedStatus,
     modelSelection,
     selectedModel: storedModel(data.selectedModel),
+    fallbackModels: [], // A restored run cannot continue.
+    modelFailures: Array.isArray(data.modelFailures) ? data.modelFailures.filter((failure): failure is string => typeof failure === "string") : [],
     startedAt: typeof data.startedAt === "string" ? data.startedAt : new Date().toISOString(),
     completedAt: typeof data.completedAt === "string" ? data.completedAt : new Date().toISOString(),
     error: storedStatus === "aborted" && data.status === "running"
@@ -1661,6 +1682,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
     requestedAgent?: string;
     profile?: SubagentProfile;
     modelSelection: ModelSelection;
+    fallbackModels: ModelIdentity[];
+    modelFailures: string[];
     accessMode: AccessMode;
     isolation: IsolationMode;
     mode: SpawnMode;
@@ -1703,6 +1726,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
       requestedAgent: input.requestedAgent,
       profile: input.profile,
       modelSelection: input.modelSelection,
+      fallbackModels: input.fallbackModels,
+      modelFailures: input.modelFailures,
       accessMode: input.accessMode,
       isolation: input.isolation,
       readonlyReviewer: input.profile?.name === "reviewer" && input.accessMode === "readonly" && input.isolation === "none",
@@ -2018,6 +2043,36 @@ export default function spawnExtension(pi: ExtensionAPI) {
       thinking: data?.thinkingLevel, sessionFile: data?.sessionFile };
   };
 
+  /** Selects the next configured model, or throws once every configured model has failed. */
+  const useNextModel = async (run: SpawnRun, child: AssignmentChannel, error: Error): Promise<void> => {
+    if (!run.fallbackModels.length && !run.modelFailures.length) throw error;
+    const failed = run.launch!;
+    run.modelFailures.push(`${failed.provider}/${failed.model}: ${error.message}`);
+    await run.configuring;
+    if (run.launch !== failed) return; // The parent just chose another model.
+    while (!run.closing) {
+      const next = run.fallbackModels[0];
+      if (!next) {
+        const failures = run.modelFailures.join("; ");
+        throw error instanceof SubagentTerminalError ? new SubagentTerminalError(error.status, failures) : new Error(failures);
+      }
+      try {
+        assertSuccess(await child.send({ operation: "model.set", payload: { provider: next.provider, modelId: next.id } }), "set subagent model");
+      } catch (failure) {
+        if (run.closing) return; // Stopped, so a manual retry can still use this model.
+        run.fallbackModels.shift();
+        run.modelFailures.push(`${next.provider}/${next.id}: ${failure instanceof Error ? failure.message : String(failure)}`);
+        continue;
+      }
+      run.fallbackModels.shift();
+      // A later manual retry starts from here, not from the failed model.
+      run.launch = { ...run.launch!, provider: next.provider, model: next.id };
+      run.modelSelection = { ...next, source: "settings" };
+      run.progress = `Switched to ${next.provider}/${next.id}`;
+      return;
+    }
+  };
+
   /** Saved before the reviewer starts, so that merging waits for a pass even if it never does. */
   const requestPrReview = async (run: SpawnRun) => {
     const workspace = run.readonlyReviewer ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
@@ -2137,7 +2192,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
             } while (!run.closing && (run.authorityRevision !== accessRevision() || run.configuring || launch !== run.launch));
             if (run.closing) break;
             if (!run.selectedModel || run.selectedModel.provider !== launch.provider || run.selectedModel.id !== launch.model) {
-              throw new Error(`Subagent model selection mismatch: requested ${launch.provider}/${launch.model}, selected ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "none"}. No assignment was sent.`);
+              await useNextModel(run, child, new Error(`Subagent model selection mismatch: requested ${launch.provider}/${launch.model}, selected ${run.selectedModel ? `${run.selectedModel.provider}/${run.selectedModel.id}` : "none"}. No assignment was sent.`));
+              continue;
             }
             writeStatus(run);
             publishSpawnStatus();
@@ -2172,7 +2228,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
           const terminalEnd = await turnEnd;
           if (run.stopReason) throw new Error(run.stopReason);
           const terminalError = terminalAssistantError(terminalEnd);
-          if (terminalError) throw terminalError;
+          if (terminalError) {
+            // Pi's own retries are over. Other aborts are not model failures.
+            const modelFailed = terminalError.status === "error" || terminalError.message === NO_MODEL_OUTPUT_ERROR;
+            if (!modelFailed || assignment.outcome !== "pending" || run.entering) throw terminalError;
+            await useNextModel(run, child, terminalError);
+            retry = true;
+            continue;
+          }
           if (run.entering && assignment.outcome === "pending") {
             run.entering = false;
             run.observing = child.waitForAgentEnd();
@@ -2449,7 +2512,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const child = run.child;
     if (retired || run.closing || run.accepting || run.stopReason || !run.launch
       || (run.settled ? run.execution !== "idle" || !!run.cleanupError : !child)) throw new Error("configure requires a live subagent or an idle unaccepted writer");
-    const model = params.model === undefined ? undefined : resolveSubagentModel(ctx, { override: params.model, defaults: {} });
+    const model = params.model === undefined ? undefined : resolveSubagentModel(ctx, { override: params.model, defaults: {} }).selection;
     if (accessMode && accessMode !== "readonly") {
       if (run.lifetime === "conversational" && accessMode !== "edit") throw new Error("Conversational subagents support readonly or edit access.");
       assertCanWrite(accessMode, ctx, run);
@@ -2484,6 +2547,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }
     if (model) {
       run.modelSelection = model;
+      run.fallbackModels = []; // The configured order no longer applies.
       if (run.settled) run.selectedModel = undefined;
     }
     return [`Configured ${run.id}${run.settled ? " for its next correction" : ""}.`,
@@ -2569,7 +2633,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       "For 'use subagents' or 'orchestrate', choose a lifetime per assignment. For 'use a team', favor conversational where supported. For 'use one-shot subagents', explicitly use bounded. Honor explicit lifetime instructions.",
       "Delegate approved implementation with sufficient context, settled behavior, explicit file ownership, acceptance criteria, and evidence requirements. Keep user decisions and overall scope in the parent.",
       "Give each subagent a concise slug for compact labels and a descriptive title for detail views.",
-      "Discover profiles and resolved model identities with spawn_control action=models. Use defaults without asking; obtain user authorization before selecting alternatives unless already authorized for this scope. Never inspect credentials or guess provider IDs. Unknown/unavailable selections fail without substitution; edits to configured defaults apply only to new subagents.",
+      "Discover profiles and resolved model identities with spawn_control action=models. Use defaults without asking; obtain user authorization before selecting alternatives unless already authorized for this scope. Never inspect credentials or guess provider IDs. A role's configured models are tried in order, also when one fails during an assignment; other unknown/unavailable selections fail without substitution. Edits to configured defaults apply only to new subagents.",
       "spawn defaults to background. If your response depends on the subagent result, call spawn_control with action=join or join_all before answering.",
       "Prefer researcher for investigation and summarization, reviewer for review, verifier for verification, and worker for self-contained tasks requiring file changes.",
       "Use accessMode=readonly for research, planning, review, and verification. Delegate file changes with accessMode=edit and worktree isolation. One writer owns the slot through input waits, completion and review until acceptance/cleanup or explicit discard resolves it. Parent repository writes and unsandboxed Bash are blocked during ownership; sandboxed read commands remain available. There is no concurrent-writer override.",
@@ -2597,7 +2661,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         Type.Literal("none"),
         Type.Literal("worktree"),
       ], { description: "Isolation mode. Defaults to worktree for writing access and none for readonly." })),
-      model: Type.Optional(Type.String({ description: "User-authorized exact provider/model-id override (or unique exact bare ID). Otherwise: YAML subagents.models role default, profile model, then parent. No fuzzy matching or silent substitution. Change an existing subagent with spawn_control action=configure." })),
+      model: Type.Optional(Type.String({ description: "User-authorized exact provider/model-id override (or unique exact bare ID). Otherwise: YAML subagents.models role default (one model or an ordered fallback list), profile model, then parent. No fuzzy matching or silent substitution. Change an existing subagent with spawn_control action=configure." })),
       timeoutSeconds: Type.Optional(Type.Number({ description: "Assignment timeout in seconds, including permission waits. Defaults to 1800. Conversational review/idle time does not consume the timeout; each follow-up starts a new deadline." })),
     }),
     executionMode: "sequential",
@@ -2636,7 +2700,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       }
       if (accessMode !== "readonly" || isolation === "worktree") assertCanWrite(accessMode, ctx);
 
-      const modelSelection = resolveSubagentModel(ctx, {
+      const { selection: modelSelection, fallbacks, failures } = resolveSubagentModel(ctx, {
         override: params.model, role: subagent?.name ?? params.role?.trim(), profile: subagent,
         defaults: readExtensionSettings().subagents?.models ?? {},
       });
@@ -2649,6 +2713,8 @@ export default function spawnExtension(pi: ExtensionAPI) {
         requestedAgent: params.agent,
         profile: subagent,
         modelSelection,
+        fallbackModels: fallbacks,
+        modelFailures: failures,
         accessMode,
         isolation,
         mode,
@@ -2761,12 +2827,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
         const defaults = readExtensionSettings().subagents?.models ?? {};
         const roles = [...new Set([...profiles.map(profile => profile.name), ...Object.keys(defaults)])].sort().map(role => {
           const profile = profiles.find(profile => profile.name === role);
-          const configuredModel = Object.hasOwn(defaults, role) ? defaults[role] : undefined;
+          const configuredModels = Object.hasOwn(defaults, role) ? defaults[role] : undefined;
           const description = { role, profile: profile ? { source: profile.source, path: profile.filePath,
             description: profile.description, accessMode: profile.accessMode ?? "readonly", model: profile.model ?? "inherit" } : null,
-            configuredModel: configuredModel ?? null };
+            configuredModels: configuredModels ?? null };
           try {
-            return { ...description, resolvedModel: resolveSubagentModel(ctx, { role, profile, defaults }), available: true };
+            const { selection, fallbacks, failures } = resolveSubagentModel(ctx, { role, profile, defaults });
+            return { ...description, resolvedModel: selection, available: true,
+              ...(fallbacks.length && { fallbackModels: fallbacks }), ...(failures.length && { skippedModels: failures }) };
           } catch (error) {
             return { ...description, resolvedModel: null, available: false, error: error instanceof Error ? error.message : String(error) };
           }

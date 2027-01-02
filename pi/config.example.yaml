@@ -58,11 +58,16 @@ thread-picker:
 # Defaults for newly spawned subagents, keyed by profile name (or generic role).
 # IDs must exactly match Pi's registry; use spawn_control action=models to inspect.
 # This does not change the parent thread model. No personal choices are bundled.
+# A list is tried in order, also when a model fails during an assignment.
+# Older builds reject lists here.
 # subagents:
 #   models:
 #     worker:
 #       provider: exact-provider-id
 #       model: exact-model-id
+#     reviewer:
+#       - { provider: exact-provider-id, model: first-model-id }
+#       - { provider: other-provider-id, model: fallback-model-id }
 
 # Title model per provider of the active thread model. A list is tried in
 # order; unavailable or failing models fall through to the next one.

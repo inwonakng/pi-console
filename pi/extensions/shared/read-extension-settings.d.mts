@@ -5,7 +5,7 @@ export interface SubagentModelSetting {
 
 export interface ExtensionSettings {
 	subagents?: {
-		models?: Record<string, SubagentModelSetting>;
+		models?: Record<string, SubagentModelSetting[]>;
 	};
 	server?: {
 		port?: number;
