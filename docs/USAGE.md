@@ -126,6 +126,10 @@ normal mode; `<leader>?` opens context-sensitive help.
 | `<leader>ua` / `<leader>uA` | Set access and merge to auto / ask, with auto review |
 | `<leader>uq` | Review queued prompts |
 
+Inside a fenced code block in any Markdown buffer, `ic` selects its contents and
+`ac` also includes the fences. Use them with any operator or in visual mode: `yic`
+copies the code and `vac` selects the whole block.
+
 ### Prompts and tool output
 
 Ask Pi for a diagram or mockup to see it inline in an assistant response. A closed

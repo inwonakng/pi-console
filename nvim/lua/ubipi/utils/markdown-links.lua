@@ -15,14 +15,8 @@ end
 local function link_destination()
 	local parser = vim.treesitter.get_parser(0, "markdown")
 	local root = parser:parse(true)[1]:root()
-	-- Markdown code fences can themselves contain an injected Markdown parser.
-	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-	local outer = root:named_descendant_for_range(row - 1, col, row - 1, col)
-	while outer do
-		if outer:type() == "fenced_code_block" or outer:type() == "indented_code_block" then
-			return
-		end
-		outer = outer:parent()
+	if require("ubipi.utils.markdown-code-block").at_cursor(root) then
+		return
 	end
 	local node = vim.treesitter.get_node({ ignore_injections = false })
 	while node do
