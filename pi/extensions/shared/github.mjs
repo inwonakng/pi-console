@@ -87,12 +87,12 @@ function checked(repository, pr, { number, head, base, commit }) {
   if (!Number.isSafeInteger(pr?.number) || pr.number < 1 || number !== undefined && pr.number !== number
     || pr.html_url?.toLowerCase() !== url.toLowerCase() || pr.base?.repo?.full_name?.toLowerCase() !== repo
     || pr.head?.repo?.full_name?.toLowerCase() !== repo || pr.head.ref !== head || pr.base.ref !== base
-    || pr.head.sha !== commit || !/^[a-f0-9]{40}$/.test(pr.base.sha)) {
+    || pr.head.sha !== commit) {
     throw new Error("GitHub pull request does not match the expected repository, number, branches and published commit. Check for changes before retrying.");
   }
   const merged = pr.merged === true && pr.state === "closed";
   if (merged && !/^[a-f0-9]{40}$/.test(pr.merge_commit_sha)) throw new Error("GitHub has not reported the merge commit yet. Retry to confirm.");
-  return { number: pr.number, url: pr.html_url, baseCommit: pr.base.sha, draft: pr.draft === true,
+  return { number: pr.number, url: pr.html_url, draft: pr.draft === true,
     state: merged ? "MERGED" : pr.state === "open" ? "OPEN" : "CLOSED", mergeCommit: merged ? pr.merge_commit_sha : undefined };
 }
 

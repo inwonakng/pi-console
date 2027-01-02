@@ -10,7 +10,7 @@ M.specs = {
 	},
 	shared = {
 		{ lhs = "<leader>a", action = "cycle_access_mode", desc = "Cycle access mode" },
-		{ lhs = "<leader>i", action = "cycle_integration_mode", desc = "Cycle integration mode" },
+		{ lhs = "<leader>m", action = "cycle_integration_mode", desc = "Toggle merge mode" },
 		{ lhs = "<leader>v", action = "cycle_review_mode", desc = "Cycle review mode" },
 		{ lhs = "<leader>?", action = "show_help", desc = "Thread help" },
 		{ lhs = "<leader>uh", action = "pick_hosts", desc = "Hosts" },
@@ -45,9 +45,8 @@ M.specs = {
 		{ lhs = "<leader>uq", action = "pick_queue", desc = "View/edit queued messages" },
 		{ lhs = "<leader>up", action = "toggle_pin", desc = "Pin/unpin thread" },
 		{ lhs = "<leader>A", action = "pick_access_mode", desc = "Pick access mode" },
-		{ lhs = "<leader>I", action = "pick_integration_mode", desc = "Pick integration mode" },
 		{ lhs = "<leader>V", action = "pick_review_mode", desc = "Pick review mode" },
-		{ lhs = "<leader>m", action = "pick_model", desc = "Pick model" },
+		{ lhs = "<leader>M", action = "pick_model", desc = "Pick model" },
 		{ lhs = "<leader>t", action = "pick_thinking", desc = "Pick thinking level" },
 		{ lhs = "<leader>s", action = "pick_thread", desc = "Pick thread" },
 		{ lhs = "<leader>h", action = "show_tree", desc = "Thread history tree" },
@@ -68,8 +67,8 @@ M.specs = {
 }
 
 M.mode_presets = {
-	{ lhs = "<leader>ua", action = "set_mode_preset", desc = "Auto access and review + commit and push", access = "auto", integration = "allowed-push", review = "auto" },
-	{ lhs = "<leader>uA", action = "set_mode_preset", desc = "Ask for access and integration, auto review", access = "ask", integration = "ask", review = "auto" },
+	{ lhs = "<leader>ua", action = "set_mode_preset", desc = "Auto access, merge and review", access = "auto", integration = "auto", review = "auto" },
+	{ lhs = "<leader>uA", action = "set_mode_preset", desc = "Ask for access and merge, auto review", access = "ask", integration = "ask", review = "auto" },
 }
 vim.list_extend(M.specs.shared, M.mode_presets)
 

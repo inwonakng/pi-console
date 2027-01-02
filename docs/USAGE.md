@@ -121,7 +121,9 @@ normal mode; `<leader>?` opens context-sensitive help.
 | --- | --- |
 | `<leader>s` | Resume a saved thread |
 | `<leader>h` | Open the thread tree |
-| `<leader>m` / `<leader>t` | Choose the model / thinking level |
+| `<leader>M` / `<leader>t` | Choose the model / thinking level |
+| `<leader>m` | Toggle merge mode between ask and auto |
+| `<leader>ua` / `<leader>uA` | Set access and merge to auto / ask, with auto review |
 | `<leader>uq` | Review queued prompts |
 
 ### Prompts and tool output
@@ -435,8 +437,7 @@ under the cursor:
   type. `:w` replaces a path with the checkout's `origin` URL, read on the machine that runs
   Neovim. Only the URL is saved. Each host clones it with its own Git access, and every
   thread that opens it gets a private checkout of the remote's default branch.
-- `merge` is the integration mode of threads that the coordinator starts: `ask`, `allowed`,
-  or `allowed-push` to also commit and push. It does not affect `delivery`.
+- `merge` sets `ask` or `auto` for coordinator-started threads. The coordinator uses `delivery` for the combined PR.
 - `review` is the review mode of threads that the coordinator starts: `off`, `auto` or `required`.
 - `delivery` says how [published work lands](#land-published-work) on a repository's default
   branch: `manual`, `ask` or `auto`.
@@ -514,7 +515,7 @@ the state in `:UbipiWorkspace` to see the path.
 
 In a thread, `<leader>uN` opens a new one with the same host, project, model and thinking
 level, and outside a project also the same directory. `N` does this for the
-thread selected in the overview or sidebar. Access and integration modes are not copied. A
+thread selected in the overview or sidebar. Access and merge modes are not copied. A
 stopped thread's model is unknown, so its copy starts with the host's default.
 
 `<leader>pa` moves an existing thread to a project or to none. Wait until the thread is
@@ -570,24 +571,21 @@ or instructions require the hub.
 
 ### GitHub pull requests
 
-Ordinary threads use a PR to land changes on a GitHub default branch, even in `allowed-push` mode.
+Ordinary threads deliver GitHub changes through a PR, including private project branches without upstreams.
 Install GitHub CLI (`gh`) and sign in on the thread's host. The repository must allow merge commits.
-Outside a project, the checkout's upstream remote (or `origin`) selects the repository. In projects,
-only a listed repository can be used.
+Among GitHub remotes, ubipi prefers the upstream, then `origin`, then a single unambiguous
+remote. In projects, only a listed repository can be used.
 
 - `workspace action=open_pr` publishes the active task and opens a PR against the remote default branch.
   The commit message supplies its title and body. Repeat after corrections to update the same branch.
-- `workspace action=merge_pr` checks the publication and any required review. Both `ask` and `allowed`
-  show the diff for approval. `allowed-push` can merge without prompting. Readonly access blocks both actions.
+- Review the published PR according to review mode. Once independent review starts, merging needs a pass for the current head and base, even if the reviewer fails or stops.
+- `workspace action=merge_pr` shows the diff for approval in `ask` mode. `auto` merges after verification and required review. Readonly access blocks both actions.
   If the base moves, recheck the changes and use `open_pr` again. Retry `merge_pr` after an interrupted response.
 - A confirmed merge finishes the workspace. A clean checkout on the default branch can fast-forward;
-  other checkouts keep their files and index. Use `integrate` with
-  `localOnly=true` for local work or ignored file edits, even in `allowed-push` mode.
+  other checkouts keep their files and index.
 
-To allow direct pushes instead, set `github-delivery: direct` under `workspace` in the execution
-host's `config.yaml`. This applies to ordinary threads on that host. It does not grant push permission or
-change independent review. Local integration, feature branches and non-GitHub remotes keep their
-usual workflow. ubipi checks the host in the Git remote URL. Use `github.com` rather than an SSH
+Local integration is only available for non-GitHub repositories. Ignored changes cannot be included in a PR.
+ubipi checks the host in the Git remote URL. Use `github.com` rather than an SSH
 alias that hides the host, or the rule can miss the repository. For a custom GitHub Enterprise
 host, set `GH_HOST` or sign in with `gh`.
 
@@ -618,7 +616,7 @@ integrated in your checkout, committed and pushed to that branch's upstream. If 
 checkout. It stays when its work is not merged, was undone or reverted, or when someone else
 changed it. Work that you committed yourself, squashed or rebased is not recognized; delete that branch
 yourself. Archiving or deleting the thread keeps the branch. Discarding a workspace asks
-about it, and keeps it when no question is shown, as in integration mode `allowed`. In a checkout
+about it, and keeps it when no question is shown, as in merge mode `auto`. In a checkout
 that ubipi made, commits that were already published stay on the local branch.
 
 Undo and revert do not bring back a deleted branch. Its last commit stays in your checkout
@@ -671,7 +669,7 @@ same tmux server.
 For independent terminal windows, create a separate tmux session in each and run
 `ubipi` there. `<leader>uN` opens a new thread tab
 in that same tmux session, inheriting the current host, project (or directory), model and
-thinking level, but not the access or integration mode.
+thinking level, but not the access or merge mode.
 Its process starts immediately; closing it before any work is accepted removes the unused thread. `<prefix>G` always
 creates in the central `ubipi` session and opens its popup when invoked
 from another session; `<prefix>g` toggles access to that popup.
@@ -838,16 +836,14 @@ unconfirmed, check the destination before trying again.
 Copy [the example configuration](../pi/config.example.yaml) to
 `${XDG_CONFIG_HOME:-~/.config}/ubipi/config.yaml` and change
 only the settings you need. Pi-owned settings remain in Pi's
-agent directory. Access and integration settings apply on the execution host.
+agent directory. Access and merge settings apply on the execution host.
 The main defaults are:
 
 ```yaml
 notifications:
   default: enabled
-integration-mode:
+merge-mode:
   default: ask
-workspace:
-  github-delivery: pr
 review-mode:
   default: auto
 access-mode:
@@ -861,11 +857,11 @@ access-mode:
   overrides the local service's default for the selected thread. Threads started
   by a project's coordinator are off unless you turn them on with `<leader>n`.
   WebUI device and thread opt-ins are separate.
-- Integration mode `ask` requests confirmation before integrating or discarding
-  workspaces. `allowed` skips that confirmation for local integration and discard.
-  `allowed-push` also preauthorizes PR merges and permitted pushes. Choose with `<leader>I`.
+- Merge mode `ask` requests confirmation before merging a PR, applying non-GitHub changes or discarding a workspace.
+  `auto` preauthorizes these actions. Toggle with `<leader>m`.
+  Existing `allowed` settings become `ask`, and `allowed-push` becomes `auto`.
 - Review mode is `off` for review on request, `auto` when a change warrants it, or
-  `required` to block task workspace integration until a readonly reviewer passes the
+  `required` to block a PR merge or local application until a readonly reviewer passes the
   current changes, including selected ignored-file updates. User confirmation does not
   replace that pass. Choose with `<leader>V` or cycle with `<leader>v`. The agent verifies
   its work in every mode. Edits made outside a task workspace do not pass through this check.

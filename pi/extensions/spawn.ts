@@ -2019,6 +2019,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
       thinking: data?.thinkingLevel, sessionFile: data?.sessionFile };
   };
 
+  /** Saved before the reviewer starts, so that merging waits for a pass even if it never does. */
+  const requestPrReview = async (run: SpawnRun) => {
+    const workspace = run.readonlyReviewer ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
+    if (workspace?.kind !== "task" || !workspace.threadBranch?.pr || !sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) return;
+    const assignmentId = run.assignments.at(-1)!.id;
+    await updateWorkspace(workspace.id, (record) => { record.independentReview = { verdict: "pending", runId: run.id, assignmentId }; });
+  };
+
   const startRun = async (run: SpawnRun, params: NonNullable<SpawnRun["launch"]>, retry = false) => {
     if (retired) throw new Error("Cannot launch subagent from a retired runtime");
     run.launch = params;
@@ -2028,6 +2036,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const tools = run.profile?.tools;
     let child: AssignmentChannel;
     try {
+      if (!retry) await requestPrReview(run);
       if (run.stopReason) throw new Error(`Subagent aborted before launch: ${run.stopReason}.`);
       if (run.worktree) {
         const record = loadWorkspace(run.worktree.workspaceId);
@@ -2136,14 +2145,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
             // A message-started turn may be running; its settlement then
             // also covers this assignment, which joins it between tool calls.
             let task = assignment.prompt;
-            const workspace = !retry && getReviewMode() === "required" && run.readonlyReviewer
+            const workspace = !retry && run.readonlyReviewer
               ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
-            if (workspace?.kind === "task" && sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) {
+            if (workspace?.kind === "task" && (workspace.threadBranch?.pr || getReviewMode() === "required") && sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) {
               const capture = await captureWorkspaceReview(workspace.id, assignment.id, run.abortSignal);
               if (run.closing) break;
               if (run.readonlyReviewer) {
                 reviewCaptures.set(assignment, capture);
-                task += `\n\n## Captured workspace review\nReview the complete change in ${JSON.stringify(capture.root)} between Git commits ${capture.baseline} and ${capture.commit}. Use the pinned commits, not the live worktree.\n`
+                task += `\n\n## Captured ${capture.pr ? `PR review: ${capture.pr}` : "workspace review"}\nReview the complete change in ${JSON.stringify(capture.root)} between Git commits ${capture.baseline} and ${capture.commit}. Use the pinned commits, not the live worktree.\n`
                   + (capture.ignored.length ? `Also review these selected ignored files (new bytes in ${JSON.stringify(capture.ignoredRoot)}): ${JSON.stringify(capture.ignored.map(({ path }) => path))}.\n` : "")
                   + "After reviewing, set spawn_report verdict to pass only if there are no open Critical or Important findings; otherwise use changes_requested. Report blocked if you could not complete the review.";
               }
@@ -2385,11 +2394,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }
     try {
       if (record) await updateWorkspace(record.id, (record) => { record.managedCleanupPending = run.id; });
+      if (action === "followup") await requestPrReview(run);
       writeStatus(run);
       publishSpawnStatus();
 
       if (restart) await startRun(run, run.launch!, action === "retry");
-      else { run.armTimeout?.(); run.resume!(); }
+      else if (!run.closing) { run.armTimeout?.(); run.resume?.(); }
     } catch (error) {
       stopRun(run, "process_failure");
       if (restart && !run.child) {
@@ -2603,7 +2613,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       if (mode === "background") {
         if (backgroundAtCapacity()) {
           return {
-            content: [{ type: "text", text: `Too many background subagents running (${running}). Limit is ${MAX_BACKGROUND_RUNS}. Use spawn_control list/join/stop before spawning more.` }],
+            content: [{ type: "text", text: `The limit of ${MAX_BACKGROUND_RUNS} background subagents has been reached. Use spawn_control list/join/stop before spawning more.` }],
             isError: true,
             details: spawnDisplayDetails("spawn", []),
           };

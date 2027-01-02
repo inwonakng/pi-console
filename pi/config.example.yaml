@@ -18,8 +18,8 @@ notifications:
   # In Neovim, <leader>n overrides the default for one thread.
   default: enabled
 
-integration-mode:
-  # ask | allowed (local) | allowed-push (allow PR merges and permitted pushes)
+merge-mode:
+  # ask | auto (merge the PR after verification and review)
   default: ask
 
 review-mode:
@@ -27,13 +27,11 @@ review-mode:
   default: auto
 
 workspace:
-  # pr | direct. Only direct permits pushing to a GitHub default branch without a PR.
-  github-delivery: pr
   # Fetch and fast-forward before creating a new task workspace.
   auto-pull: true
-  # Create one descriptive commit per top-level integration.
+  # Create one descriptive commit per non-GitHub local integration.
   # Uses your Git identity; Git commit hooks are not run. Verify before integrating.
-  # Off by default. Reverts and allowed-push always commit, even when this is off.
+  # Off by default. Reverts always commit, even when this is off.
   auto-commit: false
 
 access-mode:

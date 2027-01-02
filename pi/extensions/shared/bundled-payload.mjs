@@ -5,11 +5,11 @@ const entry = (v) => typeof v === "string" && /^[\w-]{1,128}$/.test(v);
 export function validPublicBundled(operation, p) {
   switch (operation) {
     case "access.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["readonly", "ask", "edit", "auto", "full"].includes(p.mode);
-    case "integration.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["ask", "allowed", "allowed-push"].includes(p.mode);
+    case "integration.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["ask", "auto"].includes(p.mode);
     case "review.set": return exact(p, ["mode"]) && typeof p.mode === "string" && ["off", "auto", "required"].includes(p.mode);
     case "access.cycle": case "integration.cycle": case "review.cycle": {
       const allowed = operation === "access.cycle" ? ["readonly", "ask", "edit", "auto", "full"]
-        : operation === "review.cycle" ? ["off", "auto", "required"] : ["ask", "allowed", "allowed-push"];
+        : operation === "review.cycle" ? ["off", "auto", "required"] : ["ask", "auto"];
       return exact(p, ["modes"]) && Array.isArray(p.modes) && p.modes.length > 0 && p.modes.length <= allowed.length
         && new Set(p.modes).size === p.modes.length && p.modes.every((mode) => typeof mode === "string" && allowed.includes(mode));
     }

@@ -296,9 +296,7 @@ local function thinking_statusline_highlight(level)
 end
 
 local function integration_statusline_label(mode)
-	if mode == "allowed-push" then
-		return "↑"
-	elseif mode == "allowed" then
+	if mode == "auto" then
 		return "✓"
 	elseif mode == "ask" then
 		return "?"
@@ -309,9 +307,7 @@ end
 local function integration_highlight_group(mode)
 	if mode == "ask" then
 		return "UbipiIntegrationAsk"
-	elseif mode == "allowed" then
-		return "UbipiModeEdit"
-	elseif mode == "allowed-push" then
+	elseif mode == "auto" then
 		return "UbipiIntegrationAllowed"
 	end
 	return "UbipiModeUnknown"

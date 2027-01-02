@@ -30,8 +30,8 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
     name: "project_merge", label: "Merge project work", executionMode: "sequential",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     description: "Land published commits of this project's threads on a repository's default branch, following the project's delivery policy. "
-      + "prepare combines the exact commits with the current default branch in a temporary checkout, returns conflicts without pushing, publishes the combined commit on a delivery-<short-id> branch and starts a thread that checks it; the result arrives as a message, so end your turn. "
-      + "land opens and merges a GitHub PR only after that check passed. If the project, coordinator or any source thread requires review, the service also asks the check thread for independent review of the combined commit. With policy ask, land shows the user the diff and the check results and waits for approval; do not ask separately. It confirms the remote before reporting success, then cleans up; landing a landed delivery again repeats the cleanup. "
+      + "prepare combines the exact commits with the current default branch in a temporary checkout, returns conflicts without pushing, publishes the combined commit on a delivery-<short-id> branch, opens a GitHub PR and starts a thread that checks it; the result arrives as a message, so end your turn. "
+      + "land merges a GitHub PR only after that check passed. If the project, coordinator or any source thread requires review, the service also asks the check thread for independent review of the combined commit. With policy ask, land shows the user the diff and the check results and waits for approval; do not ask separately. It confirms the remote before reporting success, then cleans up; landing a landed delivery again repeats the cleanup. "
       + "If the default branch, a source branch or the policy changes, the delivery closes and must be prepared again. cancel gives up an open delivery. status lists open and recent deliveries.",
     parameters: Type.Object({
       action: Type.Union((["prepare", "land", "cancel", "status"] as const).map((action) => Type.Literal(action))),
@@ -39,9 +39,10 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
       repo: Type.Optional(Type.String({ description: "prepare: name or URL of a project repository" })),
       sources: Type.Optional(Type.Array(Type.Object({
         threadId: Type.String({ description: "The thread that published it" }),
-        commit: Type.String({ description: "Full ID of the reviewed commit, which must still be the tip of the thread's branch" }),
+        commit: Type.String({ description: "Full ID of the published commit, which must still be the tip of the thread's branch" }),
       }), { description: "prepare: what to land, in the order to combine it" })),
       message: Type.Optional(Type.String({ description: "prepare: commit message for the combined change: a subject line, then what changed and why" })),
+      review: Type.Optional(Type.Boolean({ description: "prepare: request independent review of the combined PR in auto mode. Required review cannot be disabled." })),
       run: Type.Optional(Type.String({ description: "prepare: what to run on the combined commit, with everything needed: the check thread sees neither this conversation nor installed dependencies. Cover what the changes could break together." })),
       expect: Type.Optional(Type.String({ description: "prepare: what should happen if the combined change is correct" })),
       host: Type.Optional(Type.String({ description: "prepare: host name or ID for the check. Omit for the hub." })),

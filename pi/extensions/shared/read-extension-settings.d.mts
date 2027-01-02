@@ -15,12 +15,11 @@ export interface ExtensionSettings {
 		default?: "enabled" | "disabled";
 	};
 	workspace?: {
-		"github-delivery"?: "pr" | "direct";
 		"auto-commit"?: boolean;
 		"auto-pull"?: boolean;
 	};
-	"integration-mode"?: {
-		default?: "ask" | "allowed" | "allowed-push";
+	"merge-mode"?: {
+		default?: "ask" | "auto";
 	};
 	"review-mode"?: {
 		default?: "off" | "auto" | "required";

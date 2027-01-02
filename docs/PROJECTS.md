@@ -52,7 +52,7 @@ a name, which breaks nothing.
 ```yaml
 name: app
 color: "#81c8be"
-merge: ask                   # ask | allowed | allowed-push, for coordinator-started threads
+merge: ask                   # ask | auto, for coordinator-started threads
 review: auto                 # off | auto | required, for coordinator-started threads
 delivery: ask                # manual | ask | auto, for landing published work
 tools: []                    # optional tools for threads, see below
@@ -161,7 +161,7 @@ role, parent and check flag. Memory availability does not affect this flag. Publ
 requests still have to pass admission and permission checks.
 
 **Coordinator-started threads** run in edit mode with the project's `merge` and `review`
-settings as their integration and review modes. They may decide on subagents without asking; user-started threads still ask.
+settings as their merge and review modes. They may decide on subagents without asking; user-started threads still ask.
 The opening task is marked as coming from the coordinator, and the auto-mode classifier does
 not count coordinator text as user intent.
 
@@ -368,7 +368,7 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
   For finished work, `commitMessage` must give a descriptive title and a body explaining
   what changed and why, separated by a blank line. `checkpoint=true` selects a WIP snapshot.
   Bash push rules are unchanged.
-- Pushing any other ref follows the integration mode.
+- Ordinary GitHub threads use `open_pr` and `merge_pr`. Workers publish for their coordinator.
 - **Never push a workspace's result commit.** It descends from a snapshot that can include
   the user's uncommitted edits. Publish a clean commit: merge the result onto the real HEAD at
   entry with `git merge-tree`, then commit that tree on the last published commit. Report
@@ -396,8 +396,8 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 
 ## Delivery
 
-Publishing, integrating a workspace and landing on the remote's default branch are three different
-things. `merge` governs integration. `delivery` governs landing, which only the coordinator does,
+Workers publish their branches. The project's `delivery` setting controls how the coordinator merges
+the combined PR
 through `project_merge` on the hub:
 
 1. **Prepare.** Takes exact commits that threads of this project publish now, and one of the project's
@@ -405,15 +405,15 @@ through `project_merge` on the hub:
    branch into one merge commit, the candidate. It has every published commit as a parent, a message from the
    coordinator and the user's Git identity. A conflict, or a commit that changes nothing, is returned and
    nothing is pushed.
-2. **Verify.** The candidate is published on `delivery-<short-id>`, and a check thread
+2. **Verify.** The hub publishes the candidate on `delivery-<short-id>` and opens its GitHub PR. A check thread
    runs what the coordinator asked for at that commit. It passes only if that thread's report completes, its last
    line is exactly `VERDICT: PASS` with the candidate's full ID, it has no other verdict and it was not cut. The coordinator
    cannot message this thread, and if it denies one of its permission prompts, the thread gets a fixed reason.
-   If the project, coordinator or any source thread has review set to `required`, the check thread also
+   If the coordinator requests review or the project, coordinator or any source thread has review set to `required`, the check thread also
    reviews the entire combined diff. Its report must include `REVIEW: PASS` with the candidate's full ID
    immediately before the verification verdict (blank lines between are fine) and no other review result. If review becomes required after preparation and the
    check did not include it, prepare a new delivery.
-3. **Land.** `manual` stops before step 1. Otherwise the hub opens a GitHub PR for the verified candidate.
+3. **Land.** `manual` stops before step 1. Otherwise the hub merges the verified PR.
    Install and authenticate `gh` on the hub. With `ask`, the user approves the PR, diff and verification results.
    With `auto`, the coordinator can merge after verification without another prompt. GitHub protections apply.
    Merge conflicts and failed checks go back to the responsible worker for correction.
@@ -468,7 +468,7 @@ requesting thread as a message. The tool returns at once; the thread does not po
 - **Moved branch:** the check runs at the requested commit even if the thread has published
   again, as long as the branch still contains that commit. If the branch is gone or was
   restarted, nothing runs and the requester is told so.
-- **Check thread:** edit access in its own worktree, integration mode `ask` and the target
+- **Check thread:** edit access in its own worktree, merge mode `ask` and the target
   host's default model. It inherits the project's tool selection with `workspace` and
   `check_on_host` excluded, even if either matches a wildcard. Its edits are never integrated.
 - **Result:** every outcome goes to the requesting thread, including a failed or cancelled

@@ -1,4 +1,4 @@
-import { remoteRepository as repository } from "./github.mjs";
+import { isGitHubRemote, remoteRepository as repository } from "./github.mjs";
 import { hasBranchTrailer, isLegacyThreadBranch, isNamedThreadBranch, isThreadBranchRef, threadBranchName } from "./thread-branch-name.mjs";
 import { backgroundGit, git, listRemoteHeads, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
@@ -37,6 +37,21 @@ export type UnpushedCommit = { oid: string; subject: string };
 /** `refs/heads/<thread-name>-<short-id>`, for a first push. The thread can be renamed afterwards, the ref does not change. */
 export function threadBranchRef({ name, threadId }: Pick<ProjectThread, "name" | "threadId">): string {
   return `refs/heads/${threadBranchName(name, threadId)}`;
+}
+
+/** Select a GitHub destination only for a first PR. Later calls stay pinned to the recorded remote. */
+export async function githubThreadRemote(root: string, repos: ProjectThread["repos"], signal?: AbortSignal) {
+  const candidates: string[] = [];
+  for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
+    const url = remoteUrl(root, remote);
+    if (repos && !repos.some(repo => sameRepository(url, repo))) continue;
+    if (await isGitHubRemote(url, signal)) candidates.push(remote);
+  }
+  const tracking = upstream(root)?.remote;
+  const remote = tracking && candidates.includes(tracking) ? tracking : candidates.includes("origin") ? "origin"
+    : candidates.length === 1 ? candidates[0] : undefined;
+  if (!remote) throw new Error(candidates.length ? "Select a GitHub upstream or origin before opening a PR." : "No eligible GitHub remote. Check the repository URL and gh login.");
+  return threadRemote(root, repos, remote);
 }
 
 /** The Git remote of one of the project's repositories, and that repository as the project lists it. A branch goes nowhere

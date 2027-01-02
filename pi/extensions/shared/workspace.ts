@@ -29,10 +29,10 @@ import { HOOKS_OFF, addWorktree, discardWorktree, gitAsync as runGitAsync, gitDi
 import { assertBashTransitionAllowed, withBashTransition } from "./bash-jobs";
 import { assertRepositoryIdle, historyCleanupWorktrees as historyCleanup } from "./subagent-state";
 import { commitDestination, copyIndex, prepareWorkspaceCommit, publishWorkspaceCommit, previewCommitUndo, prepareCommitUndo,
-  fastForward, fastForwardUpstream, pushIntegration, reclaimIndexLock, validateCommitMessage, type IndexLock, type PushPlan, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
+  fastForward, fastForwardUpstream, assertLocalIntegration, reclaimIndexLock, validateCommitMessage, type IndexLock, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
 import { githubRepository, mergePullRequest, openPullRequest, viewPullRequest } from "./github.mjs";
 import { commitFilter, commitMerged, commitThreadBranch, deleteThreadBranch, fetchBranches, plainMerge, pushThreadBranch,
-  remoteHeads, sameRepository, separateParents, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
+  remoteHeads, githubThreadRemote, sameRepository, separateParents, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
   type BranchDeletion, type ProjectThread, type ThreadBranch, type UnpushedCommit } from "./thread-branch";
 import { isNamedThreadBranch, isThreadBranchRef } from "./thread-branch-name.mjs";
 
@@ -85,7 +85,8 @@ export type WorkspaceRecord = {
   integrationReview?: WorkspaceIntegrationReview;
   integrationCommit?: WorkspaceCommit;
   integrationIgnoredChanges?: { path: string; hash: string }[];
-  independentReview?: { fingerprint: string; verdict: ReviewVerdict; runId: string; assignmentId: string };
+  /** Pending, without a fingerprint, from the request for a PR review. A reviewer that fails or gives no verdict then does not count as a skipped review. */
+  independentReview?: { fingerprint?: string; verdict: ReviewVerdict | "pending"; runId: string; assignmentId: string };
   /** Set once this workspace published its thread's branch. The newest one in a repository is current. */
   threadBranch?: ThreadBranch;
   /** Commits that publishing put on the private checkout's own branch, each with the workspace state it contains. Saved before the
@@ -1272,7 +1273,9 @@ function changedIgnoredFiles(record: WorkspaceRecord, tree = record.resultTree):
 }
 
 function reviewFingerprint(record: WorkspaceRecord, tree: string, ignored: ReturnType<typeof changedIgnoredFiles>): string {
-  return createHash("sha256").update(JSON.stringify([record.baselineCommit, record.baselineTree, tree, ignored])).digest("hex");
+  const branch = record.threadBranch;
+  const revision = branch?.pr ? [branch.pr.url, branch.pr.base, branch.published?.commit] : [];
+  return createHash("sha256").update(JSON.stringify([record.baselineCommit, record.baselineTree, tree, ignored, ...revision])).digest("hex");
 }
 
 /** Pin the contents before the parent dispatches a readonly review assignment. */
@@ -1289,7 +1292,14 @@ export async function captureWorkspaceReview(id: string, assignmentId: string, s
         copyFileSync(join(record.worktreePath, path), copy);
         if (regularFileHash(ignoredRoot, path) !== hash) throw new Error(`Ignored file changed while capturing review: ${path}`);
       }
-      return { id, root: record.worktreePath, baseline: record.baselineCommit, commit, ignoredRoot, ignored, fingerprint: reviewFingerprint(record, tree, ignored) };
+      const { pr, published } = record.threadBranch ?? {};
+      const fingerprint = reviewFingerprint(record, tree, ignored);
+      if (pr && published) {
+        if (tree !== pr.sourceTree || ignored.length) throw new Error("The workspace differs from the PR. Update it with open_pr before review.");
+        const baseline = gitText(record.destinationRoot, ["--no-replace-objects", "merge-base", pr.base, published.commit]);
+        return { id, root: record.worktreePath, baseline, commit: published.commit, pr: pr.url, ignoredRoot, ignored, fingerprint };
+      }
+      return { id, root: record.worktreePath, baseline: record.baselineCommit, commit, ignoredRoot, ignored, fingerprint };
     } catch (error) {
       rmSync(ignoredRoot, { recursive: true, force: true });
       deleteRef(record.worktreePath, ref);
@@ -1299,7 +1309,7 @@ export async function captureWorkspaceReview(id: string, assignmentId: string, s
 }
 
 export class WorkspaceReviewRequired extends Error {
-  constructor() { super("Review mode is required. Spawn a readonly reviewer in this task workspace and obtain a pass for its current contents before trying again."); }
+  constructor() { super("A current review pass is needed. Spawn a readonly reviewer for this revision before trying again."); }
 }
 
 function assertReviewPass(record: WorkspaceRecord, tree: string, ignored: ReturnType<typeof changedIgnoredFiles>): void {
@@ -1424,17 +1434,10 @@ export async function previewWorkspaceIntegration(id: string, signal?: AbortSign
   }, signal);
 }
 
-export async function integrateWorkspace(id: string, signal?: AbortSignal, options: { commitMessage?: string; push?: PushPlan } = {}): Promise<WorkspaceRecord> {
+export async function integrateWorkspace(id: string, signal?: AbortSignal, options: { commitMessage?: string } = {}): Promise<WorkspaceRecord> {
   return withWorkspaceLock(id, async (record) => {
     assertManagedCleanup(record);
-    const finish = async () => {
-      const commit = record.integrationCommit;
-      if (record.kind === "task" && options.push && commit?.status === "published" && !commit.push) {
-        commit.push = await pushIntegration(record.destinationRoot, commit, options.push, signal);
-        saveWorkspace(record);
-      }
-      return record;
-    };
+    if (record.kind === "task" && !record.integrationCommit) await assertLocalIntegration(record.destinationRoot, signal);
     let applicationStarted = false;
     let destinationRef: string | undefined;
     try {
@@ -1453,7 +1456,7 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
       // against files that may already contain it after an interrupted attempt.
       if (record.integrationCommit) {
         await resumeWorkspaceCommit(record, signal);
-        return finish();
+        return record;
       }
       // Each tool result owns one attempt; previous results keep their pinned
       // revisions even when a retry fails before preparing a new comparison.
@@ -1568,7 +1571,7 @@ export async function integrateWorkspace(id: string, signal?: AbortSignal, optio
       record.integrationReason = undefined;
       record.lifecycle = "integration_pending";
       saveWorkspace(record);
-      return finish();
+      return record;
     } catch (error) {
       if (error instanceof WorkspaceReviewRequired || signal?.aborted && !applicationStarted) throw error;
       const record = loadWorkspace(id);
@@ -1730,7 +1733,8 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     // A private checkout keeps its branch when a handoff gives it to another thread.
     const here = ownRef ? listWorkspaces().filter((item) => item.kind === "task" && item.destinationRoot === root && item.threadBranch?.ref === ownRef)
       .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt)) : publishers.filter((item) => item.destinationRoot === root);
-    const accepted = threadRemote(root, thread.repos, here[0]?.threadBranch!.remote);
+    const previous = here[0]?.threadBranch!.remote;
+    const accepted = options.openPr && !previous ? await githubThreadRemote(root, thread.repos, signal) : threadRemote(root, thread.repos, previous);
     // The same Git remote can point to another repository now. Its branch is a different one, also where only the host differs.
     const sameNow = ({ at }: ThreadBranch): boolean => at === accepted.at;
     const own = openBranch(record);
@@ -1771,7 +1775,9 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
       if (github && target) {
         const pr = await openPullRequest(github, { head: ref.slice(11), base: target.slice(11), commit }, description, signal);
         if (pr.state !== "OPEN") throw new Error("GitHub did not return an open pull request.");
-        branch.pr = { number: pr.number, url: pr.url, target, base: pr.baseCommit, sourceTree: snapshot.tree };
+        await fetchBranches(root, remote, [target], signal);
+        // From Git: the base that GitHub reports for a PR can stay behind when the branch moves.
+        branch.pr = { number: pr.number, url: pr.url, target, base: heads.get(target)!, sourceTree: snapshot.tree };
         save();
       }
       return { status, remote, ref, commit };
@@ -1806,6 +1812,7 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     const snapshot = captureWorktreeSnapshot(record, `publish-${randomUUID()}`);
     let tree: string, next: { commit: string; tree: string }, keepSnapshot = false;
     try {
+      if (github && changedIgnoredFiles(record, snapshot.tree).length) throw new Error("Ignored changes cannot be included in a PR. Resolve them before publishing.");
       const { mergedTree, diagnostics } = mergeTree(record, { tree: gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${base}^{tree}`]) }, snapshot.tree, plainMerge(root));
       if (!mergedTree) return { status: "conflict", diagnostics: diagnostics ?? "Git reported a merge conflict.", privateCheckout: !!ownRef };
       tree = mergedTree;
@@ -1889,8 +1896,11 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
       try {
         if (snapshot.tree !== pr.sourceTree) throw new Error("Workspace changed since open_pr. Publish the correction with open_pr first.");
         const ignored = changedIgnoredFiles(record, snapshot.tree);
-        if (ignored.length) throw new Error("GitHub cannot include ignored file edits. Use local integration instead.");
-        if (getReviewMode() === "required") assertReviewPass(record, snapshot.tree, ignored);
+        if (ignored.length) throw new Error("GitHub cannot include ignored file edits. Resolve ignored changes before merging.");
+        const review = record.independentReview;
+        if (getReviewMode() === "required" || (getReviewMode() === "auto" && review)) {
+          assertReviewPass(record, snapshot.tree, ignored);
+        }
       } finally { deleteRef(root, snapshot.ref); }
     };
     const refs = async () => {
@@ -1907,7 +1917,6 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
     const inspect = async () => {
       const result = await viewPullRequest(repo, expected, signal);
       if (result.url !== pr.url || result.state === "CLOSED" || result.draft) throw new Error("The expected PR changed, was closed or is a draft.");
-      if (result.state === "OPEN" && result.baseCommit !== base) throw new Error("The PR base changed. Recheck and use open_pr again.");
       return result;
     };
     let result = await inspect();

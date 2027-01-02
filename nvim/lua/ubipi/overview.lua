@@ -30,7 +30,7 @@ local function column(value, width)
 	return value .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(value)))
 end
 
--- Access, integration and review modes; notifications sit under the bookmark instead.
+-- Access, merge and review modes; notifications sit under the bookmark instead.
 local indicator_widths = { 1, 2, 1 }
 
 local function indicator_columns(entry)
@@ -371,12 +371,9 @@ function M.open(config)
 	map("<leader>A", function()
 		pick_mode(config.access_modes or {}, "ubipi access mode", "set_access_mode")
 	end, "Pick selected thread access mode")
-	map("<leader>i", function()
+	map("<leader>m", function()
 		control_selected("cycle_integration_mode")
-	end, "Cycle selected thread integration mode")
-	map("<leader>I", function()
-		pick_mode(config.integration_modes or {}, "ubipi integration mode", "set_integration_mode")
-	end, "Pick selected thread integration mode")
+	end, "Toggle selected thread merge mode")
 	map("<leader>v", function()
 		control_selected("cycle_review_mode")
 	end, "Cycle selected thread review mode")
