@@ -11,6 +11,15 @@ export function setProjectRunContext(context?: ProjectRunContext): void { global
 export function projectCanPublish(): boolean { return globals[key]?.canPublish === true; }
 export function projectHasRepos(): boolean { return globals[key]?.hasRepos === true; }
 
+export type ProjectRepository = { name: string; url: string; checkout?: string; path?: string; id?: string; warning?: string; pr?: number };
+const viewKey = Symbol.for("ubipi.project-view");
+const views = globalThis as typeof globalThis & { [viewKey]?: { home: string; repos: ProjectRepository[] } };
+export function setProjectView(home: string, repos: ProjectRepository[]): void { views[viewKey] = { home, repos }; }
+export function projectView(cwd: string): ProjectRepository[] | undefined {
+  const view = views[viewKey];
+  return view?.home === cwd ? view.repos : undefined;
+}
+
 /** The session's own project memory, readable in every access mode. Undefined while it cannot be reached. */
 export function projectMemory(): string | undefined {
   const directory = globals[key]?.memory;
@@ -46,16 +55,22 @@ const PROPOSALS = new Map([
 export function projectProtectedPaths(writable: string[]): string[] {
   const root = projectsRoot();
   if (!root) return [];
-  if (writable.some((path) => pathInside(path, root))) return [root];
-  return writable.filter((path) => {
+  const view = views[viewKey];
+  const references = view ? [view.home, join(dirname(root), "repositories")] : [];
+  if (writable.some((path) => pathInside(path, root))) return [root, ...references];
+  return references.concat(writable.filter((path) => {
     if (!pathInside(root, path)) return false;
     const entry = relative(root, path).split(sep)[1]?.toLowerCase();
     return entry === undefined || PROTECTED.includes(entry) || PROPOSALS.has(entry);
-  });
+  }));
 }
 
 /** Block agent writes to project-owned files and directories. Callers check both the supplied and resolved paths. */
 export function projectWriteBlock(target: string): string | undefined {
+  const view = views[viewKey];
+  if (view && (target === view.home || pathInside(join(dirname(dirname(dirname(view.home))), "repositories"), target))) {
+    return "Reference checkouts are read-only. Use workspace enter with the repository name before editing.";
+  }
   const root = [projectPath(), projectsRoot()].find((path) => path && pathInside(path, target));
   const [project, name] = root ? relative(root, target).split(sep) : [];
   // Git runs there with the user's credentials, and settings in a repository can name commands.

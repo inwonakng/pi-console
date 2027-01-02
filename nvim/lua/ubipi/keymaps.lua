@@ -30,6 +30,7 @@ M.specs = {
 		{ lhs = "<leader>uH", action = "handoff", desc = "Continue with fresh context" },
 		{ lhs = "<leader>uD", action = "change_cwd", desc = "Choose directory on current host" },
 		{ lhs = "<leader>ud", action = "show_workspace_diff", desc = "Diff" },
+		{ lhs = "<leader>uw", action = "pick_workspace", desc = "Workspaces" },
 		{ lhs = "<leader>ur", action = "restart_frontend", desc = "Restart frontend" },
 		{ lhs = "<leader>uR", action = "restart", desc = "Restart thread process" },
 		{ lhs = "<leader>ut", action = "show_transcript", desc = "Show ubipi transcript" },

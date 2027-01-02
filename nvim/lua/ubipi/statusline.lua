@@ -173,6 +173,18 @@ end
 
 local function workspace_statusline_label(state, width)
 	local workspace = state.workspace or {}
+	if type(workspace.repositories) == "table" then
+		local names, warning = {}, false
+		for _, repo in ipairs(workspace.repositories) do
+			if repo.id then table.insert(names, repo.name) end
+			if repo.warning then warning = true end
+		end
+		local label = #names > 0 and table.concat(names, ", ") or "project"
+		local suffix = warning and " !" or ""
+		if vim.fn.strdisplaywidth(label .. suffix) > width and #names > 1 then label = #names .. " repos" end
+		if width <= #suffix then return width > 0 and "!" or "" end
+		return shorten(label, width - #suffix) .. suffix
+	end
 	if workspace.localCheckout ~= false then
 		return shorten("local", width)
 	end
@@ -196,6 +208,12 @@ end
 
 local function workspace_statusline_highlight(state)
 	local workspace = state.workspace or {}
+	if type(workspace.repositories) == "table" then
+		for _, repo in ipairs(workspace.repositories) do
+			if repo.warning then return "%#WarningMsg#" end
+		end
+		return "%#UbipiWorkspaceActive#"
+	end
 	if workspace.localCheckout ~= false then
 		return "%#UbipiWorkspaceLocal#"
 	end
@@ -495,19 +513,26 @@ function M.render_secondary(ctx)
 	local gap_width = 3
 	local available = math.max(0, width - build_width - gap_width)
 	local activity_width = vim.fn.strdisplaywidth(left_text)
-	-- Keep the workspace hash visible even when a long activity fills the row.
+	-- Project labels share a bounded slot with activity. Drop the build before diff statistics.
 	local separator = left_text ~= "" and not vim.startswith(left_text, " ·") and " ·" or ""
 	local label_width = available - 1 - vim.fn.strdisplaywidth(separator)
-	local workspace = workspace_statusline_label(state, math.max(math.min(8, label_width), label_width - activity_width))
+	local project = type((state.workspace or {}).repositories) == "table"
+	local budget = project and math.floor(width / 4) or math.max(math.min(8, label_width), label_width - activity_width)
+	local workspace = workspace_statusline_label(state, budget)
 	local prefix = workspace ~= "" and (" " .. workspace .. separator) or ""
 	local prefix_width = vim.fn.strdisplaywidth(prefix)
 	local reserved_left = prefix_width + activity_width + gap_width
+	if vim.fn.strdisplaywidth(stats_text) + 1 + build_width + reserved_left > width then
+		build_label, build_width, available = "", 0, math.max(0, width - gap_width)
+	end
+	if project and state.workspace_diff then reserved_left = prefix_width + math.min(activity_width, 10) + gap_width end
 	while #parts > 0 and vim.fn.strdisplaywidth(stats_text) + 1 + build_width + reserved_left > width do
-		table.remove(parts, 1)
+		table.remove(parts)
+		if #parts == 1 and state.workspace_diff then table.remove(parts) end
 		stats_text, stats_statusline = format_stat_parts(parts)
 	end
 	local right_width = build_width + (stats_text ~= "" and (vim.fn.strdisplaywidth(stats_text) + 1) or 0)
-	local right_label = (stats_text ~= "" and (stats_statusline .. "%#UbipiStatusSeparator#·") or "")
+	local right_label = (stats_text ~= "" and (stats_statusline .. (build_width > 0 and "%#UbipiStatusSeparator#·" or "")) or "")
 		.. statusline_text(build_label, build_info.highlight() .. "Bar")
 
 	local available_left_width = math.max(0, width - right_width - gap_width - prefix_width)

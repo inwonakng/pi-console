@@ -1,3 +1,4 @@
+import { detachedProjectHome } from "./project-workspace";
 import { executionCwd } from "./execution-cwd";
 import { serviceUi } from "./service-ui";
 import { CURRENT_SESSION_VERSION, SessionManager, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -121,6 +122,8 @@ export async function cloneThroughEntry(
     const records = existsSync(createdFile)
       ? readSessionRecords(createdFile)
       : [detached.getHeader()!, ...detached.getEntries()];
+    const home = detachedProjectHome(cwd);
+    if (home !== cwd) Object.assign(records[0]!, { cwd: home });
     sanitizeRecords(records);
     writeJsonlFile(createdFile, records);
     if (!existsSync(createdFile)) throw new Error("The cloned thread was not persisted.");
@@ -133,8 +136,8 @@ export async function cloneThroughEntry(
       createdFile = canonical;
       chmodSync(createdFile, 0o600);
     }
-    if (decision !== undefined) saveThreadTrust(scope.cwd, createdFile, decision);
-    return { sessionFile: createdFile, cwd };
+    if (decision !== undefined && home === cwd) saveThreadTrust(scope.cwd, createdFile, decision);
+    return { sessionFile: createdFile, cwd: home };
   } catch (error) {
     // createBranchedSession can fail during its first write, after allocating the
     // detached manager's filename but before returning it. Never remove a source

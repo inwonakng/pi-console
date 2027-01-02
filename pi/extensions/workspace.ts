@@ -21,7 +21,8 @@ import { assertLocalIntegration } from "./shared/workspace-commits";
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { requestSubagentWorkspace } from "./shared/spawn-protocol";
-import { projectCanPublish, projectHasRepos } from "./shared/project-memory";
+import { prepareProjectView, projectHome, projectTask, restoreProjectView, updateProjectLink } from "./shared/project-workspace";
+import { projectView, setProjectView, projectCanPublish, projectHasRepos } from "./shared/project-memory";
 import { callId, projectRequest } from "./shared/project-request";
 import { PROJECT_PROPOSALS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { threadRemote, type ProjectThread } from "./shared/thread-branch";
@@ -41,7 +42,7 @@ import { activeLocation, moveToLocation, publishWorkspaceState, returnLocation, 
 import {
   createTaskWorkspace,
   withSandboxIdle,
-  syncWorkspaceDestination,
+  syncWorkspaceDestination, CheckoutRefreshUncertain,
   createRevertWorkspace,
   previewWorkspaceUndo,
   undoWorkspaceIntegration,
@@ -75,7 +76,7 @@ import {
   prepareWorkspaceDiscard,
   discardLosesNothing,
   previewWorkspaceIntegration,
-  removeWorkspace,
+  removeWorkspace as removeTaskWorkspace,
   retainedChildWorkspaces,
   sameSessionFile,
   updateWorkspace,
@@ -91,7 +92,7 @@ import {
   type WorkspaceRecord,
 } from "./shared/workspace";
 
-const WORKSPACE_ACTIONS = ["enter", "status", "list", "integrate", "discard", "revert", "undo", "publish", "open_pr", "merge_pr"] as const;
+const WORKSPACE_ACTIONS = ["refresh", "enter", "status", "list", "integrate", "discard", "revert", "undo", "publish", "open_pr", "merge_pr"] as const;
 type WorkspaceAction = (typeof WORKSPACE_ACTIONS)[number];
 /** Publishing switches nothing, but its snapshot also needs commands and subagents to have ended. */
 const TRANSITION_ACTIONS = new Set<WorkspaceAction>(["enter", "integrate", "discard", "revert", "undo", "publish", "open_pr", "merge_pr"]);
@@ -416,6 +417,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       // with agent_start; publishing a clear here would introduce an idle gap.
     }
   });
+  let refreshReferences = true;
+  const unavailableView = (ctx: ExtensionContext, error: unknown) => {
+    const warning = "Cannot prepare project repositories: " + (error instanceof Error ? error.message : String(error));
+    const cached = projectView(ctx.cwd) ?? [];
+    setProjectView(ctx.cwd, cached.length ? cached.map(repo => ({ ...repo, warning })) : [{ name: "project", url: "", warning }]);
+  };
   const restoreWorkspace = (event: { reason: string }, ctx: ExtensionContext) => {
     if (!projectTrustReady() || getWorkspaceTransitionError(sessionFile(ctx))) {
       publishWorkspaceState(ctx);
@@ -432,6 +439,11 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       setExpectedWorkspaceMissing(undefined);
       try {
         const location = activeLocation(ctx);
+        if (projectThread && !subagent && location.cwd === ctx.cwd && projectHome(ctx.cwd)) {
+          try { restoreProjectView(ctx); }
+          catch (error) { unavailableView(ctx, error); }
+          refreshReferences = true;
+        }
         const pendingId = getPendingWorkspaceId();
         if ((event.reason === "startup" || event.reason === "resume")
           && location.workspace && returnPending(location.workspace)
@@ -467,7 +479,16 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     return { cancel: true };
   });
 
-  pi.on("before_agent_start", (event, ctx) => {
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (projectThread && !subagent && projectCanPublish() && projectHome(executionCwd(ctx)) && ctx.cwd === executionCwd(ctx)) {
+      try {
+        await prepareProjectView(ctx, refreshReferences && getAccessMode() !== "readonly" && readExtensionSettings().workspace?.["auto-pull"] !== false, runtimeCancellation.signal);
+        refreshReferences = false;
+      } catch (error) {
+        if (!runtimeCancellation.signal.aborted) unavailableView(ctx, error);
+      }
+      publishWorkspaceState(ctx);
+    }
     refreshWorkspaceTool(ctx);
     // This event holds a prompt snapshot from before tool registration refreshed it.
     const options = event.systemPromptOptions;
@@ -491,6 +512,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     if (!root && !projectThread) return;
     const initial = ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd;
     options.sections.cwd = `Initial directory: ${JSON.stringify(initial)}. The latest working directory notice supersedes it. Resolve relative paths in the current checkout.`;
+    const repos = projectView(executionCwd(ctx));
+    if (repos) options.sections.cwd += "\nProject repositories (use rg --follow for links). Read each repository's AGENTS.md before working there; its instructions apply only within it.\n" +
+      repos.map(r => r.name + ": " + (r.id ?? (r.path ? "reference" : "unavailable")) + (r.warning ? " (refresh needed: " + r.warning + ")" : "")).join("\n");
     for (const file of options.contextFiles) {
       if (root && pathInside(root, file.path)) file.path = relative(ctx.cwd, file.path);
     }
@@ -660,7 +684,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             ? "Report the integration result, then continue any remaining work in the previous location."
             : "Report that the workspace was discarded and continue only if work remains.",
           onArrival: async (nextCtx) => {
-            const cleaned = await removeWorkspace(id, lifecycle);
+            const cleaned = await removeTaskWorkspace(id, lifecycle);
             setPendingWorkspace(undefined);
             publishWorkspaceState(nextCtx);
             if (cleaned.lifecycle === "active") {
@@ -789,6 +813,18 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   type WorkspaceParams = { action: WorkspaceAction; id?: string; repo?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
   type Move = (action: "enter" | "return", id: string) => Promise<void>;
   let executeWorkspace: (callId: string, params: WorkspaceParams, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext, move?: Move) => Promise<{ content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean; cleanupAttempted?: boolean }>;
+  class RepositoryEntryRefused extends Error {}
+  async function finishProjectTask(ctx: ExtensionContext, record: WorkspaceRecord, message: string) {
+    try {
+      updateProjectLink(ctx, record, true);
+      publishWorkspaceState(ctx);
+      const cleaned = await removeTaskWorkspace(record.id, "integrated");
+      if (cleaned.lifecycle === "cleanup_failed") message += " Cleanup pending: " + cleaned.integrationReason;
+      return { content: [{ type: "text" as const, text: message }], details: cleaned, cleanupAttempted: true };
+    } catch (error) {
+      return { content: [{ type: "text" as const, text: message + " Cleanup pending: " + String(error) }], details: record, cleanupAttempted: true };
+    }
+  }
   const registerWorkspaceTool = (available: boolean, guidance: string[], publishes = false, hasRepos = false) => pi.registerTool({
     name: "workspace",
     defaultActive: false,
@@ -809,14 +845,14 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       "If committing could expose sensitive files, secrets, or has another safety concern, use question to ask the user before publishing or committing, even in auto mode. Describe the concern without exposing secret values. If question is unavailable, cancelled, or the user declines, retain the workspace without integrating or committing. Integration permission does not approve a questionable commit.",
       "To remove an accidental local integration commit, use action=undo with its workspace id and a reason. This thread can undo its own integrations from another directory. Undo requires explicit user confirmation even in auto mode; approved=true is only for user-confirmed undo when no interactive UI is available, after disclosing the commit, branch and publication uncertainty. It removes only the recorded branch-tip commit, leaves working files unchanged and preserves unrelated staging. Known-pushed commits are refused; local remote-tracking refs cannot prove a commit was never pushed. Do not run reset/amend or other history rewriting directly.",
       "Use action=revert only when the user explicitly wants a reversal commit retaining the original history. Review and verify the prepared reversal, then follow the workspace delivery policy. Undo and revert do not restore included ignored-file updates; undo does not purge reflogs, saved refs or artifacts. Fix requests normally use a new corrective workspace and commit.",
-      ...(hasRepos ? ["To read or change one of the project's repositories, call workspace action=enter repo=<its URL or name> as the only tool call in that response, unless the thread already works in that repository. ubipi prepares this thread's own checkout; do not clone project repositories yourself. Use the same call to switch between repositories. Undo and revert of an integration into one of them work from any directory, but not while a task in that repository is open."] : []),
+      ...(hasRepos ? ["At a project workspace, read repositories directly by name. Use enter repo=<name> before editing, refresh repo=<name> to fast-forward a clean reference, and select a task by repo or id for delivery. Project links change in place; keep using the same relative paths. Outside a project workspace, enter switches directories. Do not clone project repositories yourself."] : []),
       ...guidance,
       "Call workspace with action=integrate, action=discard, or action=revert as the only tool call in that assistant response when the action changes the active workspace. Wait for the cwd switch before using more tools.",
     ],
     parameters: Type.Object({
-      action: StringEnum(WORKSPACE_ACTIONS.filter((action) => publishes || action !== "publish"), { description: "Workspace lifecycle action." }),
+      action: StringEnum(WORKSPACE_ACTIONS.filter(action => (publishes || action !== "publish") && (hasRepos || action !== "refresh")), { description: "Workspace lifecycle action." }),
       projectDir: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id. Git checkout path (relative to the thread home or absolute). Switch to its retained task workspace or create one at its root." })),
-      ...(hasRepos ? { repo: Type.Optional(Type.String({ minLength: 1, description: "Enter only, instead of id or projectDir. One of the project's repositories, by URL or name." })) } : {}) as { repo: TOptional<TString> },
+      ...(hasRepos ? { repo: Type.Optional(Type.String({ minLength: 1, description: "Select a project repository by name or URL instead of id or projectDir." })) } : {}) as { repo: TOptional<TString> },
       id: Type.Optional(Type.String({ description: "Workspace id for enter, status, integration, or discard; undo and revert require the original integration's workspace id." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List only: zero-based offset (default 0). Use nextOffset from the previous page." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
@@ -834,13 +870,43 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (params.projectDir !== undefined && (action !== "enter" || params.id !== undefined || !params.projectDir.trim() || params.projectDir.includes("\0"))) {
         throw new Error("projectDir requires action=enter, a valid directory, and no id.");
       }
-      if (params.repo !== undefined && (action !== "enter" || params.id !== undefined || params.projectDir !== undefined)) {
-        throw new Error("repo requires action=enter, and neither id nor projectDir.");
+      const view = projectView(executionCwd(ctx));
+      if (params.repo !== undefined && (params.id || params.projectDir || (!view && action !== "enter" && action !== "refresh") || ["undo", "revert", "list"].includes(action))) {
+        throw new Error("Use repo instead of id or projectDir for project workspace actions.");
+      }
+      const removeWorkspace = async (id: string, lifecycle: "discarded") => {
+        const discarded = await removeTaskWorkspace(id, lifecycle);
+        if (discarded.lifecycle !== "active" && view?.some(r => r.id === id) && updateProjectLink(ctx, discarded, true)) publishWorkspaceState(ctx);
+        return discarded;
+      };
+      if (view && params.repo && !view.some(r => r.name === params.repo!.toLowerCase() || r.url === params.repo)) {
+        throw new RepositoryEntryRefused("Unknown project repository: " + params.repo);
+      }
+      const currentTask = () => view ? projectTask(ctx, params.repo, params.id) : taskForCurrentContext(ctx);
+      if (action === "refresh") {
+        if (subagent || !params.repo || getAccessMode() === "readonly") throw new Error("Refresh requires a repository and write access in the parent thread.");
+        assertTransitionAllowed();
+        const operation = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
+        const { path } = await projectRequest<{ path: string }>(ctx, "repository", { repo: params.repo }, undefined, operation);
+        if (!isManagedCheckout(path)) throw new Error("Refresh requires a managed checkout.");
+        const item = view?.find(r => r.checkout === path);
+        try {
+          await syncWorkspaceDestination(path, operation);
+          if (item) delete item.warning;
+          if (view && !item) await prepareProjectView(ctx, false, operation);
+        } catch (error) {
+          if (item && !item.id) item.warning = String(error);
+          throw error;
+        } finally { publishWorkspaceState(ctx); }
+        return { content: [{ type: "text", text: "Refreshed " + params.repo }], details: { path } };
       }
       if (action === "status") {
         const record = params.id ? loadWorkspace(params.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
         if (params.id && !record) throw new Error(`Unknown workspace: ${params.id}`);
-        const text = await statusWithRepositories(ctx, record);
+        const text = view && !params.id ? (await Promise.all(view.filter(r => !params.repo || r.name === params.repo.toLowerCase() || r.url === params.repo).map(async r => {
+          const header = r.name + ": " + (r.warning ?? (r.id ? "editing" : "reference"));
+          return r.id ? header + "\n" + await statusWithRepositories(ctx, projectTask(ctx, r.name)) : header;
+        }))).join("\n\n") : await statusWithRepositories(ctx, record);
         publishWorkspaceState(ctx);
         return { content: [{ type: "text", text }], details: record ?? workspaceDisplayState(executionCwd(ctx), sessionFile(ctx)) };
       }
@@ -870,10 +936,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (action === "enter" || action === "integrate" || action === "discard") assertBashTransitionAllowed();
       else if (TRANSITION_ACTIONS.has(action)) assertTransitionAllowed();
       if (action === "open_pr" || action === "merge_pr") {
-        if (Object.keys(params).some(key => key !== "action" && !(action === "open_pr" && key === "commitMessage"))) {
+        if (Object.keys(params).some(key => key !== "action" && !(view && (key === "repo" || key === "id")) && !(action === "open_pr" && key === "commitMessage"))) {
           throw new Error("open_pr requires only commitMessage. merge_pr takes no additional parameters.");
         }
-        const active = taskForCurrentContext(ctx);
+        const active = currentTask();
         if (!active) throw new Error("Enter the active task workspace first.");
         const operation = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
         const mode = getIntegrationMode();
@@ -888,6 +954,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (action === "open_pr") {
           const result = await publishBranch(active, thread, { commitMessage: params.commitMessage, openPr: true }, ctx, operation);
           const record = loadWorkspace(active.id);
+          if (view && record && updateProjectLink(ctx, record)) publishWorkspaceState(ctx);
           const url = result.published && record?.threadBranch?.pr?.url;
           return { content: [{ type: "text", text: url ? `${result.text}\n- pull request: ${url}` : result.text }], details: record };
         }
@@ -898,16 +965,17 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           await approval.validate();
         }, async () => { await authorize(); });
         void deleteFinishedBranches(record.destinationRoot).catch(() => {});
+        if (view) return finishProjectTask(ctx, record, text);
         publishWorkspaceContinuation(ctx, record.id);
         if (move) await move("return", record.id);
         else queueCommand(pi, `/ubipi-workspace-return ${record.id}`);
         return { content: [{ type: "text", text: `${text} Return queued; wait before using more tools.` }], details: record, terminate: true };
       }
       if (action === "publish") {
-        if (Object.keys(params).some((key) => key !== "action" && key !== "commitMessage" && key !== "checkpoint")) {
+        if (Object.keys(params).some((key) => key !== "action" && !(view && (key === "repo" || key === "id")) && key !== "commitMessage" && key !== "checkpoint")) {
           throw new Error("action=publish takes only commitMessage or checkpoint=true and publishes the active task workspace to the thread's own branch.");
         }
-        const active = taskForCurrentContext(ctx);
+        const active = currentTask();
         if (!active) throw new Error("Enter the task workspace to publish first.");
         const publishing = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
         const { text } = await publishBranch(active, await projectRequest(ctx, "thread", {}, undefined, publishing),
@@ -937,6 +1005,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         assertBashTransitionAllowed();
         const record = await createRevertWorkspace({ workspaceId: params.id, reason: params.reason,
           destinationCwd, externalProject: findGitRoot(destinationCwd) !== findGitRoot(ctx.sessionManager.getHeader()?.cwd ?? ctx.cwd) || undefined, sourceSessionFile: source }, signal);
+        if (view && record.reverts?.prepared && updateProjectLink(ctx, record)) {
+          publishWorkspaceState(ctx);
+          return { content: [{ type: "text", text: formatWorkspaceRecord(record) }], details: record };
+        }
         if (!record.reverts?.prepared) return {
           content: [{ type: "text", text: `Revert was not prepared; the destination was not changed. Inspect or discard the retained workspace.\n${formatWorkspaceRecord(record)}` }],
           details: record,
@@ -957,7 +1029,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const homeRoot = findGitRoot(home);
         let { projectDir } = params;
         if (params.repo !== undefined) {
-          projectDir = (await projectRequest<{ path: string }>(ctx, "repository", { repo: params.repo }, undefined, signal)).path;
+          try {
+            projectDir = (await projectRequest<{ path: string }>(ctx, "repository", { repo: params.repo }, undefined, signal)).path;
+          } catch (error) {
+            throw new RepositoryEntryRefused(error instanceof Error ? error.message : String(error), { cause: error });
+          }
+          if (view && !view.some(r => r.checkout === projectDir && r.path)) throw new RepositoryEntryRefused("Repository link unavailable. Use refresh before entering.");
           if (getAccessMode() === "readonly") {
             return { content: [{ type: "text", text: `This thread is readonly. Its checkout of ${params.repo} is at ${projectDir}; read it there. Changes need a mode that allows editing, then the same call again.` }], details: undefined };
           }
@@ -1029,6 +1106,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           setExpectedWorkspaceMissing(record.id);
           throw new Error(`Retained workspace record points to a missing path: ${record.worktreePath}`);
         }
+        if (view && updateProjectLink(ctx, record)) {
+          publishWorkspaceState(ctx);
+          return { content: [{ type: "text", text: "Ready at " + view.find(r => r.id === record.id)!.name + "/. Cwd unchanged. Read repository instructions before editing.\n" + formatWorkspaceRecord(record) }], details: record };
+        }
         publishWorkspaceContinuation(ctx, record.id);
         if (move) await move("enter", record.id);
         else queueCommand(pi, `/ubipi-workspace-enter ${record.id}`);
@@ -1042,7 +1123,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         };
       }
 
-      let selected = params.id ? loadWorkspace(params.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
+      let selected = params.id ? loadWorkspace(params.id) : view ? currentTask() : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (!selected) {
         throw new Error(`No workspace available for action=${action}.`);
       }
@@ -1053,7 +1134,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         if (selected.kind !== "task") {
           throw new Error("Top-level workspace integration only applies to task workspaces; child workspaces integrate through spawn_control.");
         }
-        const active = taskForCurrentContext(ctx);
+        const active = currentTask();
         if (retainedChildWorkspaces(selected.id).length) {
           throw new Error(`Join or discard child workspaces before integrating ${selected.id}.`);
         }
@@ -1130,6 +1211,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           };
         }
         // Not awaited: the remote may be slow or offline, and a later workspace action tries again.
+        if (view) return finishProjectTask(ctx, integrated, formatIntegrationSummary(integrated));
         void deleteFinishedBranches(integrated.destinationRoot).catch(() => {});
         publishWorkspaceContinuation(ctx, integrated.id);
         if (move) await move("return", integrated.id);
@@ -1222,14 +1304,15 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description: "Have something checked on another host, for example a test that only runs on a Mac. This automatically publishes a checkpoint of the active task workspace to this thread's own branch, and a separate thread on that host runs the check at exactly that commit, in a worktree of its own. It returns at once; the result arrives later as a message, also when the host is offline now or the check cannot run. Do not poll or wait for it. A check must be safe to run again. What it changes is thrown away, so it cannot fix anything.",
     parameters: Type.Object({
+      repo: Type.Optional(Type.String({ description: "Project repository when several tasks are open." })),
       host: Type.String({ description: "Name or ID of the other host." }),
       run: Type.String({ description: "What to run, with everything needed: the check thread does not see this conversation, and its worktree has no ignored files or installed dependencies. At most 16 KiB." }),
       expect: Type.String({ description: "What should happen if the work is correct. At most 16 KiB." }),
     }),
-    async execute(toolCallId, { host, run, expect }, signal, _update, ctx) {
+    async execute(toolCallId, { repo, host, run, expect }, signal, _update, ctx) {
       const operationSignal = signal ? AbortSignal.any([signal, runtimeCancellation.signal]) : runtimeCancellation.signal;
       assertTransitionAllowed();
-      const active = taskForCurrentContext(ctx);
+      const active = projectTask(ctx, repo) ?? taskForCurrentContext(ctx);
       if (!active) throw new Error("Enter the task workspace to check first.");
       const thread = await projectRequest<ProjectThread>(ctx, "thread", {}, undefined, operationSignal);
       const check = { host, repo: threadRemote(active.destinationRoot, thread.repos).repo, run, expect };
@@ -1297,34 +1380,43 @@ export default function workspaceExtension(pi: ExtensionAPI) {
     }
     return { changed: true, workspaceId: record.id, commit };
   });
-  for (const operation of ["workspace.enter", "workspace.integrate", "workspace.discard", "workspace.revert", "workspace.undo"] as const) {
+  for (const operation of ["workspace.refresh", "workspace.enter", "workspace.integrate", "workspace.discard", "workspace.revert", "workspace.undo"] as const) {
     registerServiceOperation(pi, operation, async (payload, ctx) => {
       if (!ctx.isIdle()) return;
-      const action = operation.slice("workspace.".length) as "enter" | "integrate" | "discard" | "revert" | "undo";
+      const action = operation.slice("workspace.".length) as "refresh" | "enter" | "integrate" | "discard" | "revert" | "undo";
       const selected = payload.id ? loadWorkspace(payload.id) : workspaceForContext(executionCwd(ctx), sessionFile(ctx));
       if (payload.id && !selected) return;
       if (selected && (selected.kind !== "task" || action !== "revert" && action !== "undo" && !sameSessionFile(selected.sourceSessionFile, sessionFile(ctx)))) return;
       let moved = false;
+      let refusal: string | undefined;
       const result = await executeWorkspace("service", { ...payload, action }, ctx.signal, undefined, ctx, async (transition, id) => {
         if (transition === "enter") await enterWorkspace(id, ctx);
         else await returnWorkspace(id, ctx);
         moved = true;
       }).catch((error: unknown) => {
+        if (error instanceof RepositoryEntryRefused || action === "refresh" && !(error instanceof CheckoutRefreshUncertain)) {
+          refusal = error instanceof Error ? error.message : String(error);
+          return;
+        }
         if (!(error instanceof WorkspaceReviewRequired)) throw error;
         ctx.ui.notify(error.message, "warning");
       });
-      if (!result) return;
+      if (!result) return refusal ? { refusal } : undefined;
+      if (action === "refresh") return { changed: true };
       const record = result.details as WorkspaceRecord;
       const current = record?.id ? loadWorkspace(record.id) : undefined;
       if (action === "undo") return current?.integrationCommit?.status === "undone"
         ? { changed: true, workspaceId: current.id, commit: current.integrationCommit.oid, status: "undone" } : undefined;
       const cleanupIncomplete = current?.lifecycle === "cleanup_failed" && (moved || result.cleanupAttempted === true);
-      const changed = moved || current?.lifecycle === "discarded" || cleanupIncomplete && !current.retained;
+      const linked = (action === "enter" || action === "revert" && current?.reverts?.prepared === true)
+        && !!current && projectView(executionCwd(ctx))?.some(repo => repo.id === current.id);
+      const changed = moved || linked || result.cleanupAttempted === true && !!current
+        && (current.lifecycle === "integrated" || current.lifecycle === "discarded" || cleanupIncomplete && !current.retained);
       const commitData = { commit: current?.integrationCommit?.oid, reverts: current?.reverts?.commit, push: current?.integrationCommit?.push };
       if (cleanupIncomplete) {
         return { changed, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "cleanup_incomplete", ...commitData };
       }
-      if (action === "revert" && current && !moved) return { changed: true, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "revert_not_prepared", ...commitData };
+      if (action === "revert" && current && !moved && !linked) return { changed: true, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "revert_not_prepared", ...commitData };
       if (!changed && !(action === "enter" && current?.lifecycle === "active")) {
         if (current?.integrationReview?.applied) throw new Error("Workspace integration may be partially applied; inspect retained review data");
         return;

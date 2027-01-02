@@ -98,7 +98,11 @@ function checked(repository, pr, { number, head, base, commit }) {
 
 export async function viewPullRequest(repository, expected, signal) {
   if (!Number.isSafeInteger(expected.number) || expected.number < 1) throw new Error("Invalid pull request number.");
-  return checked(repository, await pulls(repository, `/${expected.number}`, signal), expected);
+  const pr = checked(repository, await pulls(repository, `/${expected.number}`, signal), expected);
+  if (expected.url && (pr.url !== expected.url || pr.state === "CLOSED" || pr.draft)) {
+    throw new Error("The expected PR changed, was closed or is a draft. Check its status before retrying.");
+  }
+  return pr;
 }
 
 export async function openPullRequest(repository, expected, message, signal) {

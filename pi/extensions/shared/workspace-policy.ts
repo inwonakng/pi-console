@@ -3,12 +3,12 @@ import { existsSync } from "node:fs";
 import { getAccessMode } from "./access-state";
 import { resolveToolPath } from "./paths";
 import { canonicalPath } from "./permissions";
-import { projectWriteBlock } from "./project-memory";
+import { projectView, projectWriteBlock } from "./project-memory";
 import { subagentWriteBlock } from "./subagent-state";
 import { displayedGitRoot, getExpectedWorkspaceMissing, getPendingWorkspaceId, isWorkspaceFinalized,
   listWorkspaces, pathInside, sameSessionFile, workspaceForContext, type WorkspaceRecord } from "./workspace";
 
-const TRANSITION_ACTIONS = new Set(["enter", "integrate", "discard", "revert"]);
+const TRANSITION_ACTIONS = new Set(["enter", "integrate", "discard", "revert", "refresh", "merge_pr"]);
 
 function managedRepositoryPath(path: string, records: WorkspaceRecord[]): boolean {
   return records.some((record) =>
@@ -109,6 +109,10 @@ export function workspaceToolBlock(toolName: string, input: Record<string, unkno
     const childBlock = childWorkspaceWriteBlock(ctx);
     const path = typeof input.path === "string" ? resolveToolPath(input.path, ctx.cwd) : ctx.cwd;
     const target = canonicalPath(path);
+    const view = projectView(ctx.cwd);
+    if (view && pathInside(ctx.cwd, path) && !view.some(r => r.id && r.path && pathInside(r.path, target))) {
+      return { block: true, reason: "Enter the project repository before editing it." };
+    }
     const reason = projectWriteBlock(path) ?? projectWriteBlock(target) ?? childBlock ?? subagentWriteBlock(target);
     if (reason) return { block: true, reason };
   }

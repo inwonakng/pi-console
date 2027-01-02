@@ -109,6 +109,7 @@ local function workspace_path(entry)
 end
 
 function M.workspace_label(entry)
+	if entry.editing and #entry.editing > 0 then return table.concat(entry.editing, ", ") end
 	local name = vim.fn.fnamemodify(workspace_path(entry), ":t")
 	local hash = name:match("^task%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
 		or name:match("^child%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")

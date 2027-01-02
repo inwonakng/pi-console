@@ -24,7 +24,8 @@ export type BundledOperation =
   | { operation: "history.delete"; payload: { entryId: string } }
   | { operation: "history.prune"; payload: Record<string, never> }
   | { operation: "workspace.checkout"; payload: BranchCheckout }
-  | { operation: "workspace.enter"; payload: { id?: string; ignoredFiles?: string[] } }
+  | { operation: "workspace.refresh"; payload: { id?: never; repo: string } }
+  | { operation: "workspace.enter"; payload: { id?: string; repo?: string; ignoredFiles?: string[] } }
   | { operation: "workspace.integrate"; payload: { id?: string; commitMessage?: string } }
   | { operation: "workspace.revert"; payload: { id: string; reason: string } }
   | { operation: "workspace.undo"; payload: { id: string; reason: string } }
@@ -46,7 +47,7 @@ export const BUNDLED_SOURCES = {
   "review.set": "review.ts", "review.cycle": "review.ts",
   "thread.handoff": "service.ts",
   "history.navigate": "tree.ts", "history.clone": "tree.ts", "history.fork": "tree.ts", "history.delete": "tree.ts", "history.prune": "tree.ts",
-  "workspace.checkout": "workspace.ts", "workspace.enter": "workspace.ts", "workspace.integrate": "workspace.ts", "workspace.discard": "workspace.ts", "workspace.revert": "workspace.ts", "workspace.undo": "workspace.ts",
+  "workspace.checkout": "workspace.ts", "workspace.refresh": "workspace.ts", "workspace.enter": "workspace.ts", "workspace.integrate": "workspace.ts", "workspace.discard": "workspace.ts", "workspace.revert": "workspace.ts", "workspace.undo": "workspace.ts",
   "side.open": "side.ts", "side.prompt": "side.ts", "side.draft": "side.ts", "side.reset": "side.ts", "side.abort": "side.ts", "side.select": "side.ts", "side.delete": "side.ts",
   "bash.list": "access-mode.ts", "bash.status": "access-mode.ts", "bash.join": "access-mode.ts", "bash.stop": "access-mode.ts", "bash.cancel-wait": "access-mode.ts",
   "spawn.join": "spawn.ts", "spawn.stop": "spawn.ts", "title.generate": "auto-title.ts",

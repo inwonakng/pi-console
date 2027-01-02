@@ -2454,6 +2454,14 @@ function createThreadView(host, row) {
     $("take-control").disabled = busy;
     $("quick-control").hidden = controlled || !available;
     $("quick-control").disabled = busy;
+    const repositories = owner?.workspace?.repositories ?? [];
+    $("workspaces").hidden = !repositories.length;
+    $("repository-list").replaceChildren(...repositories.map(repo => {
+      const line = document.createElement("div");
+      const state = repo.id ? "editing " + repo.id.slice(-8) : "reference";
+      line.textContent = repo.name + ": " + state + (repo.pr ? " · PR #" + repo.pr : "") + (repo.warning ? " · " + repo.warning : "");
+      return line;
+    }));
     $("controller").textContent = !host.connected || navigator.onLine === false ? "Host unavailable" : !row.live ? "Thread stopped"
       : !connected ? "Disconnected" : controlled ? "You control this thread"
       : owner?.controller ? `Viewing only · Controlled by ${owner.controller.label}` : "Viewing only";

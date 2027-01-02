@@ -376,7 +376,7 @@ local action_names = {
 	["followUp.submit"] = "Send follow-up",
 	["side.prompt"] = "Send side message", ["model.set"] = "Change model",
 	["thinking.set"] = "Change thinking level", ["turn.abort"] = "Stop generation",
-	["resource.read"] = "Read resource", ["thread.read"] = "Read thread data",
+	["workspace.refresh"] = "Refresh checkout", ["resource.read"] = "Read resource", ["thread.read"] = "Read thread data",
 	["snapshot"] = "Refresh thread", ["command.status"] = "Check action status", ["heartbeat"] = "Renew control",
 	["thread.restart"] = "Restart thread process", ["thread.kill"] = "Stop thread",
 	["host.create"] = "Create thread", ["host.resume"] = "Resume thread", ["host.recover"] = "Recover thread",
@@ -821,7 +821,12 @@ local function update_status_state()
 	state.review_mode = (statuses["ubipi-review-mode"] or ""):match("^Review: (%w+)$") or defaults.reviewMode
 	state.notification_status = notification_status()
 	state.workspace = owner and owner.workspace or (not thread_id and { localCheckout = true, cwd = selected_cwd } or nil)
-	local stats_key = state.workspace and state.workspace.id and table.concat({ tostring(thread_id), tostring(current_revision()), state.workspace.id }, "/")
+	local ids = {}
+	for _, repo in ipairs(state.workspace and state.workspace.repositories or {}) do
+		if repo.id then table.insert(ids, repo.id) end
+	end
+	local workspace_key = #ids > 0 and table.concat(ids, ":") or state.workspace and state.workspace.id
+	local stats_key = workspace_key and table.concat({ tostring(thread_id), tostring(current_revision()), workspace_key }, "/")
 	if stats_key ~= workspace_stats.key then
 		state.workspace_diff, workspace_stats.key, workspace_stats.due = nil, stats_key, 0
 	end
@@ -1016,7 +1021,7 @@ local function refresh_workspace_stats()
 		local runtime, workspace, trust = snapshot.interactions.runtime, snapshot.workspace, snapshot.trust
 		local pi_state = snapshot.piState
 		return runtime and runtime.active and pi_state and pi_state.sessionId == runtime.sessionId and pi_state.sessionFile == runtime.sessionFile
-			and workspace and workspace.id and workspace.transitionPending == false
+			and workspace and workspace_stats.key and workspace.transitionPending == false
 			and workspace.cwd == runtime.cwd and workspace.sessionFile == runtime.sessionFile
 			and trust and trust.state == "ready" and trust.cwd == runtime.cwd and trust.sessionFile == runtime.sessionFile
 	end
@@ -3091,6 +3096,25 @@ function M.toggle_pin()
 	if not ok then notify(err, vim.log.levels.WARN) end
 end
 function M.pick_workspace()
+	local repos = state.workspace and state.workspace.repositories
+	if repos and #repos > 0 then
+		local captured = stamp()
+		vim.ui.select(repos, { prompt = "Project workspaces", format_item = function(repo)
+			local detail = repo.id and ("editing  " .. repo.id:sub(-8)) or "reference"
+			if repo.pr then detail = detail .. "  PR #" .. repo.pr end
+			return repo.name .. "  " .. detail .. (repo.warning and "  ! " .. repo.warning or "")
+		end }, function(repo)
+			if not repo then return end
+			local actions = repo.id and { "Review", "Discard" } or { "Enter", "Refresh" }
+			vim.ui.select(actions, { prompt = repo.name }, function(action)
+				if action == "Review" then open_workspace_review(repo.id)
+				elseif action == "Enter" then command("workspace.enter", { repo = repo.name }, nil, captured)
+				elseif action == "Refresh" then command("workspace.refresh", { repo = repo.name }, nil, captured)
+				elseif action == "Discard" then command("workspace.discard", { id = repo.id }, nil, captured) end
+			end)
+		end)
+		return
+	end
 	if state.project and state.project.role == "coordinator" then notify("A project's coordinator has no workspace."); return end
 	local captured = stamp()
 	vim.ui.select({ "Inspect state", "Enter", "Apply locally (non-GitHub only)", "Discard" }, { prompt = "Workspace" }, function(action)
@@ -3123,7 +3147,13 @@ open_workspace_review = function(workspace_id, pinned)
 		current = function(s) return job and attachment and same_context(s) end,
 		control_stamp = stamp, command = command, draft = draft_buffer, notify = notify }, workspace_id, pinned)
 end
-function M.show_workspace_diff() open_workspace_review() end
+function M.show_workspace_diff()
+	local active = vim.tbl_filter(function(repo) return repo.id ~= nil end, state.workspace and state.workspace.repositories or {})
+	if #active <= 1 then open_workspace_review(active[1] and active[1].id); return end
+	vim.ui.select(active, { prompt = "Review repository", format_item = function(repo) return repo.name end }, function(repo)
+		if repo then open_workspace_review(repo.id) end
+	end)
+end
 function M.pick_workspace_reviews()
 	local captured = stamp()
 	request("resource.read", { kind = "workspaceReviews", runtimeRevision = captured.revision }, function(ok, result)

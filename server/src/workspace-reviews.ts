@@ -116,7 +116,9 @@ export class WorkspaceReviews {
     if (typeof record.destinationRoot !== "string" || !isAbsolute(record.destinationRoot)
       || typeof root !== "string" || !isAbsolute(root) || typeof before !== "string" || !/^[a-f0-9]{40,64}$/.test(before)
       || historical && (typeof after !== "string" || !/^[a-f0-9]{40,64}$/.test(after))) deny("Invalid workspace review metadata");
-    if (!historical && (context.workspaceRoot !== root || context.workspaceId !== workspaceId || record.managedCleanupPending)) unavailable("Only the current active task workspace can be edited");
+    const active = context.workspaceRoot === root && context.workspaceId === workspaceId
+      || context.repositories?.some(item => item.id === workspaceId && item.path === root);
+    if (!historical && (!active || record.managedCleanupPending || !record.retained || !["active", "conflicted", "retained"].includes(String(record.lifecycle)) || ["none", "applied"].includes(String(record.integration)))) unavailable("Only an active task workspace can be edited");
     if (!historical && root !== join(context.workspacesRoot, "trees", workspaceId)) deny("Review worktree is outside the managed task tree");
     const canonicalRoot = await canonical({ root: historical ? root : context.workspacesRoot, path: root }, context.check);
     const binding: Binding = { workspaceId, recordVersion: hash(JSON.stringify(record)), root: canonicalRoot, repositoryRoot: record.destinationRoot, before, after: after as string | undefined, historical, ...(pin ? { pinned: true as const } : {}) };
@@ -133,11 +135,14 @@ export class WorkspaceReviews {
       && input.path.length > 0 && Buffer.byteLength(input.path) <= 4096 && !/[\x00-\x1f\x7f]/.test(input.path) && !input.path.split(/[\\/]/).includes("..")) {
       // Ordinary file links may edit only the same active task tree as reviews.
       // Local checkouts, historical workspaces and other resource roots stay read-only.
-      if (!context.workspaceId) return { unsupported: "Only files in the current active task workspace support text editing" };
+      const [name, ...rest] = relative(context.cwd, resolve(context.cwd, input.path)).split(sep);
+      const repo = context.repositories?.find(item => item.name === name);
+      const workspaceId = repo?.id ?? context.workspaceId;
+      if (!workspaceId) return { unsupported: "Only files in the current active task workspace support text editing" };
       try {
-        const { binding } = await this.binding(context, context.workspaceId);
+        const { binding } = await this.binding(context, workspaceId);
         if (binding.historical) unavailable("Historical workspace files are read-only");
-        const target = await canonical({ root: binding.root, path: resolve(context.cwd, input.path) }, context.check);
+        const target = await canonical({ root: binding.root, path: repo ? join(binding.root, ...rest) : resolve(context.cwd, input.path) }, context.check);
         const file = relative(binding.root, target).split(sep).join("/");
         if (!path(file) || file.split("/").some((part) => part.toLowerCase() === ".git")) deny("Git metadata cannot be edited");
         const editable = await this.editableFile(context, binding, file);
@@ -151,12 +156,19 @@ export class WorkspaceReviews {
       }
     }
     if (input.kind === "workspaceStats" && exact(input, ["kind"])) {
-      if (!context.workspaceId) return null;
-      const { binding } = await this.binding(context, context.workspaceId);
-      if (binding.historical) return null;
-      const statistics = await this.statistics(context, binding);
-      await this.revalidate(context, binding);
-      return statistics;
+      const ids = context.repositories?.flatMap(item => item.id ? [item.id] : []) ?? (context.workspaceId ? [context.workspaceId] : []);
+      if (!ids.length) return null;
+      const total = { added: 0, removed: 0, files: 0 };
+      for (const id of new Set(ids)) {
+        const { binding } = await this.binding(context, id);
+        if (binding.historical) return null;
+        const statistics = await this.statistics(context, binding);
+        await this.revalidate(context, binding);
+        total.added += statistics.added;
+        total.removed += statistics.removed;
+        total.files += statistics.files;
+      }
+      return total;
     }
     if (input.kind === "workspaceReviews" && exact(input, ["kind"])) {
       const directory = join(context.workspacesRoot, "records");
@@ -238,7 +250,7 @@ export class WorkspaceReviews {
         const lines = after ? content.split("\n") : [];
         diff = `--- /dev/null\n+++ b/${input.path}\n` + (lines.length ? `@@ -0,0 +1,${lines.length} @@\n` + lines.map((line) => "+" + line).join("\n") + "\n" + (after.endsWith("\n") ? "" : "\\ No newline at end of file\n") : "");
       }
-      if (resourceId) await readResource({ ...context, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: input.path, version });
+      if (resourceId) await readResource({ ...context, repositories: undefined, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: input.path, version });
       await this.revalidate(context, currentBinding);
       const actions = !binding.historical && change ? capturedActions : {};
       this.recheckAction(context, currentBinding, actions.actionId, [input.path]);
@@ -250,7 +262,7 @@ export class WorkspaceReviews {
     let offset = 0, version: string | undefined;
     const parts: string[] = [];
     for (;;) {
-      const page = await readResource({ ...context, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: file, offset, ...(version ? { version } : {}) });
+      const page = await readResource({ ...context, repositories: undefined, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: file, offset, ...(version ? { version } : {}) });
       if (page.size > TEXT_BYTES) limit("Editable file text exceeds 1 MiB");
       version = page.version; parts.push(page.text);
       if (page.nextOffset === null) break;
