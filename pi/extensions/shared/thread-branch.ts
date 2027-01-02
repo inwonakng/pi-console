@@ -46,10 +46,13 @@ export async function publicationRemote(root: string, repos: ProjectThread["repo
   const remote = current ?? primaryRemote(root, text(root, ["remote"]).split("\n").filter(Boolean));
   if (!remote) throw new Error("Select an upstream or origin before publishing.");
   const url = remoteUrl(root, remote);
+  const destination = threadRemote(root, undefined, remote);
   const listed = repos?.find(repo => sameRepository(url, repo));
-  if (listed) return threadRemote(root, [listed], remote);
-  const repo = await githubRepository(url, signal);
-  return { ...threadRemote(root, undefined, remote), repo: `https://${repo}` };
+  if (listed) return { ...destination, repo: listed };
+  const canonical = await githubRepository(url, signal);
+  // Keep the transport pinned, but report the same project URL for both GitHub SSH endpoints.
+  const repo = repos?.find(entry => repositoryAt(entry)?.replace(/^ssh\.github\.com\//, "github.com/") === canonical);
+  return { ...destination, repo: repo ?? `https://${canonical}` };
 }
 
 /** The Git remote of one of the project's repositories, and that repository as the project lists it. A branch goes nowhere
