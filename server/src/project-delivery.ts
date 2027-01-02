@@ -202,7 +202,7 @@ export class ProjectDelivery {
         await repository.publish(delivery.ref, delivery.candidate);
         const github = await githubRepository(delivery.repo, signal);
         const pr = await openPullRequest(github, branches(delivery), delivery.message, signal);
-        if (pr.state !== "OPEN" || pr.draft || pr.baseCommit !== delivery.base) throw new Stale("The delivery PR is not open at the expected base.");
+        if (pr.state !== "OPEN" || pr.draft) throw new Stale("The delivery PR is not open.");
         delivery.pr = { number: pr.number, url: pr.url };
         this.store.save(delivery);
         this.hub.verify({ threadId, projectId, repo, name: threadName(`Verify: ${base.message.split("\n", 1)[0]}`), task: verificationTask(delivery, run, expect),
@@ -310,7 +310,6 @@ export class ProjectDelivery {
       const expected = { ...branches(delivery), number: pr.number };
       const before = await viewPullRequest(github, expected, signal);
       if (before.state !== "OPEN" || before.draft || before.url !== pr.url) throw new CommandError("resource_conflict", "The PR changed or is no longer open for merging. Check its status and retry.");
-      if (before.baseCommit !== base) throw new Stale("The PR base moved.");
       // GitHub pins only the head. Check all refs immediately before requesting the merge, then verify the actual parents and tree.
       await this.assertCurrent(delivery, await repository.remote(refs), coordinatorRequiresReview);
       if (this.requireVerified(delivery).reportId !== reportId) throw new Stale("The check's report changed during landing.");

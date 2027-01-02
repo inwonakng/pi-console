@@ -1776,7 +1776,8 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
         const pr = await openPullRequest(github, { head: ref.slice(11), base: target.slice(11), commit }, description, signal);
         if (pr.state !== "OPEN") throw new Error("GitHub did not return an open pull request.");
         await fetchBranches(root, remote, [target], signal);
-        branch.pr = { number: pr.number, url: pr.url, target, base: pr.baseCommit, sourceTree: snapshot.tree };
+        // From Git: the base that GitHub reports for a PR can stay behind when the branch moves.
+        branch.pr = { number: pr.number, url: pr.url, target, base: heads.get(target)!, sourceTree: snapshot.tree };
         save();
       }
       return { status, remote, ref, commit };
@@ -1916,7 +1917,6 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
     const inspect = async () => {
       const result = await viewPullRequest(repo, expected, signal);
       if (result.url !== pr.url || result.state === "CLOSED" || result.draft) throw new Error("The expected PR changed, was closed or is a draft.");
-      if (result.state === "OPEN" && result.baseCommit !== base) throw new Error("The PR base changed. Recheck and use open_pr again.");
       return result;
     };
     let result = await inspect();
