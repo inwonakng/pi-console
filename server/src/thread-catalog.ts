@@ -457,7 +457,7 @@ export class ThreadCatalog {
       const thread = this.get(id);
       if (thread.ownerEpoch !== undefined || thread.archived || thread.deleted) throw new Error("Thread is owned, archived, or deleted");
       thread.lifecycleRevision = (thread.lifecycleRevision ?? 0) + 1;
-      delete thread.stopReason; delete thread.stoppedByCoordinator;
+      delete thread.stopReason; delete thread.stoppedByCoordinator; delete thread.reopenOnStart;
       thread.ownerEpoch = this.epoch;
       this.updateThread(thread);
     });
@@ -479,6 +479,7 @@ export class ThreadCatalog {
       const thread = this.get(id);
       if (thread.ownerEpoch !== this.epoch) throw new Error("Thread ownership changed before recording its exit");
       if (thread.stopReason !== "user") thread.stopReason = reason;
+      if (thread.stopReason === "service_shutdown") thread.reopenOnStart = true;
       if (failure) thread.lastFailure = structuredClone(failure);
       delete thread.ownerEpoch;
       this.updateThread(thread);

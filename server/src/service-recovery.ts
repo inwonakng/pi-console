@@ -131,6 +131,7 @@ export async function reconcileService(options: RecoveryOptions, systemdUnit?: s
           for (const epoch of epochs) for (const row of db.prepare("SELECT id,metadata FROM threads WHERE owner_epoch=?").all(epoch)) {
             const thread = JSON.parse(String(row.metadata)) as CatalogThread;
             thread.stopReason ??= recoverable.has(epoch) ? "service_shutdown" : "error";
+            if (thread.stopReason === "service_shutdown") thread.reopenOnStart = true;
             delete thread.ownerEpoch;
             db.prepare("UPDATE threads SET owner_epoch=NULL,metadata=? WHERE id=?").run(JSON.stringify(thread), row.id);
           }

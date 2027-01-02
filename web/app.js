@@ -821,7 +821,7 @@ async function updateHosts() {
     // Restart the web server last: it carries all the other hosts' connections.
     const targets = peers.filter(peer => !peer.current).sort((a, b) => Number(a.host.key === "local") - Number(b.host.key === "local"));
     if (!targets.length) { status.textContent = "All enabled hosts are up to date."; return; }
-    if (!confirm(`Update and restart ${targets.map(peer => `${peer.host.alias} to ${peer.version}`).join(", ")}?\nIdle threads will be saved and stopped. Active work won't be interrupted.`)) {
+    if (!confirm(`Update and restart ${targets.map(peer => `${peer.host.alias} to ${peer.version}`).join(", ")}?\nIdle threads will be saved and reopened. Active work won't be interrupted.`)) {
       status.textContent = "Update cancelled.";
       return;
     }
@@ -856,7 +856,7 @@ async function updateHosts() {
 async function restartHost(host, force = false, expectedBuild) {
   if (host.restarting || !host.connected) throw new Error("Host unavailable for restart.");
   const connection = host.client, hello = host.hello;
-  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Open chats can reconnect automatically. Installation and frontend restart are separate.`)) return;
+  if (!expectedBuild && !confirm(`${force ? "Force restart" : "Restart"} server on ${host.alias}?\n${force ? "Interrupts owned work." : "Active work refuses."} Threads that were open come back idle. Installation and frontend restart are separate.`)) return;
   if (!host.connected || host.client !== connection || host.hello.serviceEpoch !== hello.serviceEpoch) throw new Error("Host connection changed; select restart again.");
   const query = { id: requestId(), serviceEpoch: hello.serviceEpoch };
   host.restarting = true;
@@ -892,7 +892,7 @@ async function restartHost(host, force = false, expectedBuild) {
         if (expectedBuild && (receipt.result.buildId !== expectedBuild || host.hello.serviceEpoch === hello.serviceEpoch)) {
           throw new Error("Running server does not match the installed build.");
         }
-        host.restartMessage += " Open chats can reconnect automatically.";
+        host.restartMessage += " Threads that were open come back idle.";
         if (expectedBuild) return;
         await connectAll();
         notice(`${host.alias}: ${host.restartMessage}`);
@@ -907,7 +907,7 @@ async function restartHost(host, force = false, expectedBuild) {
   } finally {
     host.restarting = false;
     renderOverview();
-    if (forceOffered && confirm(`${host.alias}: ${host.restartMessage}\nForce restart and interrupt owned work? History/workspaces are kept. Open chats can reconnect automatically.`)) {
+    if (forceOffered && confirm(`${host.alias}: ${host.restartMessage}\nForce restart and interrupt owned work? History/workspaces are kept. Threads that were open come back idle.`)) {
       await restartHost(host, true);
     }
   }

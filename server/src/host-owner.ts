@@ -157,6 +157,9 @@ export type HostOwnerOptions = {
 };
 
 const HOST_OPTIONS_TTL_MS = 60_000;
+// Each thread starts its own Pi process.
+const REOPEN_AT_ONCE = 4;
+const REOPEN_WAIT_MS = 30_000;
 /** Longer than the helper's own limit for its model call. */
 const SUMMARY_MS = 3 * 60 * 1000;
 const MAX_HOST_OPTIONS = 32;
@@ -454,6 +457,43 @@ export class HostOwner {
         }).finally(() => this.waking.delete(id));
       }
     }, 1000);
+  }
+
+  /** Reopen the threads that were live when the last service stopped. They come back idle: nothing is prompted or replayed.
+   * Resolves without waiting for coordinators, which must wait until no other host can be the hub. */
+  async reopenThreads(): Promise<void> {
+    const records = this.catalog.list().filter((record) => this.reopens(record));
+    await this.reopenEach(records.filter(({ role }) => !role));
+    const coordinators = records.filter(({ role }) => role);
+    if (!coordinators.length || !this.projectHub) return;
+    void (async () => {
+      await this.unconfirmed?.done;
+      if (this.projectHub && !this.transferring) await this.reopenEach(coordinators);
+    })();
+  }
+
+  private reopens(record: CatalogThread): boolean {
+    return !!record.reopenOnStart && record.stopReason === "service_shutdown" && !record.archived && !record.deleted
+      && !record.parentThreadId && !record.check && !record.provisional;
+  }
+
+  private async reopenEach(records: CatalogThread[]): Promise<void> {
+    await Promise.all(Array.from({ length: REOPEN_AT_ONCE }, async () => {
+      for (let record; !this.draining && !this.closing && (record = records.shift());) {
+        const { id, projectId } = record;
+        try {
+          const thread = await this.admitThread(async () => {
+            if (projectId && this.projects.hub) await this.projects.requireActive(projectId);
+            // Someone may have opened, stopped or archived it meanwhile.
+            return this.reopens(this.catalog.getMetadata(id)) ? this.resume(id) : undefined;
+          });
+          const deadline = performance.now() + REOPEN_WAIT_MS;
+          while (thread?.summary().phase === "initializing" && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+        } catch (error) {
+          if (!this.closing && !this.draining) console.error("Could not reopen thread", id, error);
+        }
+      }
+    }));
   }
 
   private async wakeThread(id: string): Promise<void> {

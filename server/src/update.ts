@@ -127,7 +127,7 @@ async function update() {
     const localBuilds = targets.filter(host => revisions.get(host)!.replacesLocal);
     const warning = (localBuilds.length
       ? `This will replace the local build on: ${localBuilds.map(host => host.alias).join(", ")}. Source checkouts stay unchanged.\n`
-      : "") + "Idle threads will be saved and stopped. Active work won't be interrupted.";
+      : "") + "Idle threads will be saved and reopened. Active work won't be interrupted.";
     const names = targets.map(host => {
       const { commit, tag } = revisions.get(host)!;
       return `${host.alias} to ${tag || `main (${commit.slice(0, 10)})`}`;

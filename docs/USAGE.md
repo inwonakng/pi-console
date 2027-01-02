@@ -86,7 +86,7 @@ A full client can open a service thread with `ubipi --resume ID`. See
 
 `ubipi update` checks all enabled hosts and skips those it can't reach. Review
 the list before confirming: ubipi installs updates and restarts the services
-on the listed hosts. It saves and stops idle threads without interrupting active work.
+on the listed hosts. It saves and reopens idle threads without interrupting active work.
 
 To update only this machine, rerun the [installer](../README.md#getting-started).
 New frontends use the new build. The service keeps its previous build until you
@@ -104,7 +104,7 @@ ubipi server disable
 
 Stop, restart and disable refuse to interrupt active work, queued prompts or
 pending approvals. Use `--force` only if you want to interrupt that work. The
-service saves and stops idle threads. Disabling startup preserves histories,
+service saves and stops idle threads, and reopens them the next time it starts. Disabling startup preserves histories,
 workspaces and credentials.
 Startup captures PATH and the discovered Pi path, and finds Node through that saved
 PATH without shell initialization.
