@@ -41,13 +41,19 @@ local function duration(job)
 	return seconds >= 60 and ("%dm %ds"):format(math.floor(seconds / 60), seconds % 60) or (seconds .. "s")
 end
 
+-- Unresolved covers both an unconfirmed exit and a final state that was not saved.
+function M.state_label(job)
+	if job.state ~= "unresolved" then return job.state end
+	return job.cleanup == "unresolved" and "may still be running" or "final state not saved"
+end
+
 local function failure(job, is_error)
 	if job.sandboxBlocked == true then return "sandbox blocked" end
-	if job.cleanup == "unresolved" then return "cleanup unresolved" end
+	if job.cleanup == "unresolved" then return "may still be running" end
 	if job.stopReason == "deadline" then return "deadline" end
 	if job.stopReason == "owner_shutdown" then return "owner shutdown" end
 	if type(job.error) == "string" then return "error" end
-	if job.state == "unresolved" then return "unresolved" end
+	if job.state == "unresolved" then return M.state_label(job) end
 	if job.stopReason == "stop" then return nil end
 	if type(job.signal) == "string" then return job.signal end
 	if type(job.exitCode) == "number" and job.exitCode ~= 0 then return "exit " .. job.exitCode end
@@ -79,9 +85,9 @@ function M.summary(output, command_label, line_count)
 		for _, job in ipairs(details.jobs) do
 			if job.state == "running" or job.state == "starting" then running = running + 1 end
 		end
-		return ("Bash jobs · %d (%d running)"):format(#details.jobs, running)
+		return ("Background jobs · %d (%d running)"):format(#details.jobs, running)
 	elseif details.kind == "bash_inspect_cancelled" then
-		return "Bash job: " .. details.jobId .. " · " .. cancelled_status(output)
+		return "Background job: " .. details.jobId .. " · " .. cancelled_status(output)
 	end
 
 	local job = details.job
@@ -95,10 +101,10 @@ function M.summary(output, command_label, line_count)
 		status = "✓ exit 0"
 	else
 		local lines = line_count(details.stdout.text) + line_count(details.stderr.text)
-		status = job.state .. (lines > 0 and (" · " .. lines .. (lines == 1 and " line" or " lines")) or "")
+		status = M.state_label(job) .. (lines > 0 and (" · " .. lines .. (lines == 1 and " line" or " lines")) or "")
 	end
 	local elapsed = duration(job)
-	return "Bash job: " .. command_label(job.command) .. " · " .. status .. (elapsed and (" · " .. elapsed) or "")
+	return "Background job: " .. command_label(job.command) .. " · " .. status .. (elapsed and (" · " .. elapsed) or "")
 end
 
 local function render_stream(name, stream)
@@ -117,12 +123,12 @@ local function render_result(output, details)
 	local job = details.job
 	local args = args_for_control(output)
 	local action = args.action == "stop" and "stop" or (args.wait == true and "inspect (wait)" or "inspect")
-	local header = { action, "job " .. job.jobId, job.state }
+	local header = { action, "job " .. job.jobId, M.state_label(job) }
 	if type(job.exitCode) == "number" then table.insert(header, "exit " .. job.exitCode) end
 	if type(job.signal) == "string" then table.insert(header, job.signal) end
 	local elapsed = duration(job)
 	if elapsed then table.insert(header, elapsed) end
-	table.insert(header, "cleanup " .. job.cleanup)
+	if job.cleanup ~= "unresolved" then table.insert(header, "cleanup " .. job.cleanup) end
 	if type(job.stopReason) == "string" then table.insert(header, "stop reason: " .. job.stopReason) end
 	if job.sandboxBlocked == true then table.insert(header, "sandbox blocked") end
 	if type(job.error) == "string" then table.insert(header, "error: " .. single_line(job.error)) end
@@ -140,7 +146,7 @@ local function render_list(details)
 	for _, job in ipairs(details.jobs) do
 		local exit = type(job.exitCode) == "number" and tostring(job.exitCode)
 			or type(job.signal) == "string" and job.signal or "-"
-		table.insert(rows, { job.state, exit, duration(job) or "-", job.jobId, single_line(job.command) })
+		table.insert(rows, { M.state_label(job), exit, duration(job) or "-", job.jobId, single_line(job.command) })
 	end
 	local widths = { 0, 0, 0, 0 }
 	for _, row in ipairs(rows) do

@@ -73,13 +73,13 @@ type Job = {
 function privateDirectory(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error(`Invalid private Bash job directory: ${path}`);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error(`Invalid private background job directory: ${path}`);
 }
 function ownedFile(path: string, flags: number): number {
   const fd = openSync(path, flags | constants.O_NOFOLLOW, 0o600);
   const stat = fstatSync(fd);
   if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) {
-    closeSync(fd); throw new Error("Invalid owned Bash job file");
+    closeSync(fd); throw new Error("Invalid owned background job file");
   }
   return fd;
 }
@@ -154,7 +154,7 @@ export class BashJobs {
       const fd = ownedFile(join(root, name), constants.O_RDONLY);
       let meta: Metadata;
       try {
-        if (fstatSync(fd).size > 16 * 1024 * 1024) throw new Error("Bash job metadata is too large");
+        if (fstatSync(fd).size > 16 * 1024 * 1024) throw new Error("Background job metadata is too large");
         meta = JSON.parse(readFileSync(fd, "utf8"));
       } finally { closeSync(fd); }
       if (!meta || meta.version !== 1 || meta.sessionId !== sessionId || meta.jobId !== name.slice(0, -5)
@@ -164,7 +164,7 @@ export class BashJobs {
         || (meta.signal !== null && typeof meta.signal !== "string")
         || !["pending", "complete", "unresolved"].includes(meta.cleanup)
         || !["starting", "running", "terminal", "unresolved"].includes(meta.state)
-        || (meta.state === "terminal" && meta.cleanup !== "complete")) throw new Error("Invalid Bash job metadata");
+        || (meta.state === "terminal" && meta.cleanup !== "complete")) throw new Error("Invalid background job metadata");
       // Inspection only: no old PID/handle is adopted, no launch or notification is replayed.
       const recovered = meta.state !== "terminal" && managedCleanupProven(meta.managedId, meta.ownerEpoch);
       if (recovered) {
@@ -183,9 +183,9 @@ export class BashJobs {
 
   private path(jobId: string, suffix: string): string { return join(this.root, `${jobId}.${suffix}`); }
   private get(jobId: string): Job {
-    if (!ID.test(jobId)) throw new Error("Invalid Bash job identity");
+    if (!ID.test(jobId)) throw new Error("Invalid background job identity");
     const job = this.jobs.get(jobId);
-    if (!job) throw new Error("Bash job does not belong to this thread");
+    if (!job) throw new Error("Background job does not belong to this thread");
     return job;
   }
   private persist(job: Job): void {
@@ -208,7 +208,7 @@ export class BashJobs {
     return { ...meta, command: preview(meta.command, 512), cwd: preview(meta.cwd, 512), error: meta.error === undefined ? undefined : preview(meta.error, 512), restored: this.get(jobId).restored };
   }
   list(offset = 0, limit = 20): { kind: "bash_job_list"; jobs: BashJobSummary[]; nextOffset: number | null } {
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid Bash job page");
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid background job page");
     const ids = [...this.jobs.keys()];
     const end = Math.min(ids.length, offset + Math.min(limit, 20));
     return { kind: "bash_job_list", jobs: ids.slice(offset, end).map(id => this.status(id)), nextOffset: end < ids.length ? end : null };
@@ -220,7 +220,9 @@ export class BashJobs {
       unresolved: jobs.filter(job => job.meta.state === "unresolved").length };
   }
   assertTransitionAllowed(): void {
-    if (this.activeOrUnresolved()) throw new BashTransitionBlocked("Active or unresolved Bash jobs block this transition. Wait for completion with inspect or explicitly stop them first.");
+    const { running, unresolved } = this.counts();
+    if (running) throw new BashTransitionBlocked("Background jobs are still running. Wait for them to finish or stop them first.");
+    if (unresolved) throw new BashTransitionBlocked("A background job may still be running. ubipi couldn't confirm that it stopped. Restarting the ubipi service may clear this.");
   }
   /** Synchronous exclusion held across the caller's destructive asynchronous work. */
   beginTransition(): () => void {
@@ -232,7 +234,7 @@ export class BashJobs {
   }
 
   async start(command: string, cwd: string, timeout: number | undefined, signal: AbortSignal | undefined, run: BashJobRunner): Promise<BashJobLaunch> {
-    if (this.closing || this.transition || transitions.reservation) throw new BashTransitionBlocked("Bash job admission is closed during a transition");
+    if (this.closing || this.transition || transitions.reservation) throw new BashTransitionBlocked("Background jobs can't start during a transition");
     if (signal?.aborted) throw new Error("aborted");
     if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0 || timeout * 1000 > 2147483647)) throw new Error("Invalid Bash timeout");
     const jobId = randomBytes(16).toString("base64url");
@@ -522,14 +524,14 @@ export async function withBashTransition<T>(operation: () => Promise<T>): Promis
 
 export function initializeBashJobs(ctx: ExtensionContext): BashJobs {
   if (globals[key]?.manager === ctx.sessionManager && globals[key]?.jobs.sessionId === ctx.sessionManager.getSessionId()) return globals[key]!.jobs;
-  if (globals[key]?.jobs.activeOrUnresolved()) throw new Error("Previous Bash owner still has active or unresolved jobs");
+  if (globals[key]?.jobs.activeOrUnresolved()) throw new Error("The previous thread still has background jobs that are running or may still be running");
   globals[key]?.unsubscribe();
   const file = ctx.sessionManager.getSessionFile();
   const sessionId = ctx.sessionManager.getSessionId();
   let root: string;
   if (process.env.UBIPI_SIDE_AGENT === "1") {
     const parentFile = ctx.sessionManager.getHeader()?.parentSession;
-    if (!parentFile) throw new Error("Side Bash jobs require their owning parent thread record");
+    if (!parentFile) throw new Error("Side background jobs require their owning parent thread record");
     const parent = parentSessionIdentity(parentFile);
     root = sideBashJobDirectory(parent.file, parent.id, sessionId);
   } else {
@@ -540,7 +542,7 @@ export function initializeBashJobs(ctx: ExtensionContext): BashJobs {
   const publish = () => {
     const counts = jobs.counts();
     ctx.ui.setStatus(BASH_JOBS_STATUS, ctx.mode === "tui"
-      ? counts.running || counts.unresolved ? `commands ${counts.running}${counts.unresolved ? ` · unresolved ${counts.unresolved}` : ""}` : undefined
+      ? [counts.running ? `\u{F018D} ${counts.running}` : "", counts.unresolved ? `\u{F02A0} ${counts.unresolved}` : ""].filter(Boolean).join(" · ") || undefined
       : JSON.stringify(counts));
   };
   globals[key] = { manager: ctx.sessionManager, jobs, unsubscribe: jobs.subscribe(publish) };
@@ -549,7 +551,7 @@ export function initializeBashJobs(ctx: ExtensionContext): BashJobs {
 }
 export function bashJobs(ctx: ExtensionContext): BashJobs {
   const owner = globals[key];
-  if (!owner || owner.manager !== ctx.sessionManager || owner.jobs.sessionId !== ctx.sessionManager.getSessionId()) throw new Error("No active Bash job owner for this thread");
+  if (!owner || owner.manager !== ctx.sessionManager || owner.jobs.sessionId !== ctx.sessionManager.getSessionId()) throw new Error("No active background job owner for this thread");
   return owner.jobs;
 }
 export async function shutdownBashJobs(): Promise<void> {

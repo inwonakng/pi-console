@@ -115,6 +115,7 @@ require("catppuccin").setup({
 			UbipiReviewDiffChange = { fg = colors.text, bg = "#1e2d40", bold = false },
 			UbipiReviewDiffText = { fg = colors.text, bg = "#365477", bold = false },
 			UbipiSubagent = { fg = colors.sapphire, bg = M.ui_bg, bold = true },
+			UbipiUnconfirmedJob = { fg = colors.yellow, bold = true },
 			UbipiThinkingQuote = { fg = colors.yellow, bg = "#27231b", bold = false },
 			UbipiActivityQuote = { fg = colors.mauve, bg = "#1a1626", bold = false },
 			UbipiActivityFiles = { fg = colors.peach, bold = false },

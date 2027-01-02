@@ -254,14 +254,14 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   });
   // User viewing/waiting is observational: it does not consume the agent's
   // notification. Explicit stops cancel delivery as well as stopping the job.
-  pi.registerCommand("ubipi-jobs", { description: "Bash jobs: list [offset], status/output/join/stop <jobId>, cancel-wait <waitId>", handler: async (args, ctx) => {
+  pi.registerCommand("ubipi-jobs", { description: "Background jobs: list [offset], status/output/join/stop <jobId>, cancel-wait <waitId>", handler: async (args, ctx) => {
     const [action = "list", jobId, stream = "stdout", offset = "0"] = args.trim().split(/\s+/).filter(Boolean);
     try {
       const jobs = bashJobs(ctx);
       if (action === "cancel-wait") {
         const wait = jobWaits.get(jobId!);
         if (wait?.sessionId === jobs.sessionId) wait.controller.abort();
-        ctx.ui.notify(wait ? "Bash join wait cancelled; command left running." : "No pending Bash wait.", "info");
+        ctx.ui.notify(wait ? "Stopped waiting. The job is still running." : "No pending wait.", "info");
         return;
       }
       let result: BashControlResult;
@@ -400,7 +400,7 @@ export default function accessModeExtension(pi: ExtensionAPI) {
     parameters: Type.Object({
       ...defaultBash.parameters.properties,
       host: Type.Optional(Type.String({ description: "Exact case-sensitive alias of a paired remote host; omit for local Bash. Commands run there without a sandbox, in the service user's home. Needs approval, once or for this thread and host, except in full mode; blocked in readonly mode. Foreground only, eligible service-managed threads only; accepts no sandbox options. Timeout defaults to 60 seconds (0.01–300 seconds); output is capped at 48 KiB and 2000 lines." })),
-      background: Type.Optional(Type.Boolean({ description: "Start an owned background command after approval. Returns a job identity, not an exit code. Use bash_control inspect to read status/output or wait, and stop to terminate it. No stdin or PTY; the job survives turn cancellation and frontend detach until its owner ends." })),
+      background: Type.Optional(Type.Boolean({ description: "Start an owned background job after approval. Returns a job identity, not an exit code. Use bash_control inspect to read status/output or wait, and stop to terminate it. No stdin or PTY; the job survives turn cancellation and frontend detach until its owner ends." })),
       timeout: Type.Optional(Type.Number({
         description: "Harness-enforced execution deadline in seconds, starting after approvals. Set for diagnostic probes expected to finish quickly or when the user requests a deadline; omit otherwise.",
       })),
@@ -498,8 +498,8 @@ export default function accessModeExtension(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "bash_control", label: "Bash jobs", executionMode: "parallel",
-    description: "Control this thread's owned background Bash commands. list shows running and historical jobs. inspect returns status plus bounded stdout/stderr; wait=true waits for completion without stopping the command. Reading a terminal result consumes its pending notification; no separate acknowledgment is needed. Completion otherwise notifies the agent automatically once. Interrupt cancels automatic notifications for existing jobs, not the jobs or their logs; later user input does not re-enable them. New jobs notify normally. completion=suppressed means automatic notification is cancelled, not that the process stopped. Cancelling inspection stops only its wait. stop terminates the job, waits for managed descendant cleanup, and prevents a later completion notification. Supervision is best-effort, not containment of arbitrary escaped descendants. Output uses independent stdoutOffset/stderrOffset byte-offset pages (at most 16 KiB/2000 lines each); full logs remain available. Restored jobs are inspection-only: no PID adoption or restart.",
+    name: "bash_control", label: "Background jobs", executionMode: "parallel",
+    description: "Control this thread's background jobs (Bash started with background=true). list shows running and historical jobs. inspect returns status plus bounded stdout/stderr; wait=true waits for completion without stopping the job. Reading a terminal result consumes its pending notification; no separate acknowledgment is needed. Completion otherwise notifies the agent automatically once. Interrupt cancels automatic notifications for existing jobs, not the jobs or their logs; later user input does not re-enable them. New jobs notify normally. completion=suppressed means automatic notification is cancelled, not that the process stopped. Cancelling inspection stops only its wait. stop terminates the job, waits for managed descendant cleanup, and prevents a later completion notification. Supervision is best-effort, not containment of arbitrary escaped descendants. Output uses independent stdoutOffset/stderrOffset byte-offset pages (at most 16 KiB/2000 lines each); full logs remain available. Restored jobs are inspection-only: no PID adoption or restart.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("list"), Type.Literal("inspect"), Type.Literal("stop")]),
       jobId: Type.Optional(Type.String()),

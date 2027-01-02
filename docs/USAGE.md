@@ -865,7 +865,7 @@ Every Pi process also has a writable scratch directory, exposed to Bash as
 `$TMPDIR` and removed on shutdown. The example config includes an optional
 `temp-dir-prefix` for changing its location.
 
-## Background commands
+## Background jobs
 
 The agent can explicitly launch `bash` with `background: true` and use
 `bash_control` to list, inspect, or stop its jobs. Inspection returns status and
@@ -879,14 +879,16 @@ provided. Permission-mode changes affect subsequent admissions, not running jobs
 In Neovim, use `:UbipiJobs` or `<leader>uj`. Select a job for details:
 
 - `j`: wait for completion; `s`: stop (also works while waiting).
-- `c`: cancel only the join wait, leaving the command running.
+- `c`: cancel only the join wait, leaving the job running.
 - `o` / `e`: stdout / stderr. Output is read remotely in bounded pages:
   `n` next, `p` first, `r` refresh from the beginning, `q` close.
 - `r`: refresh details; `l`: return to the list; `q` / Escape: close.
 
-Job controls require thread control (`:UbipiControl`). Running commands have their
-own count in the statusline and overview/thread list, separate from subagents.
-Unresolved cleanup is shown separately and continues to block destructive actions.
+Job controls require thread control (`:UbipiControl`). The footer and the
+overview/thread list count running jobs as `󰆍 2`, separate from subagents. `󰊠 1`
+counts jobs that may still be running: ubipi couldn't confirm that they stopped, for
+example after a crash. They block destructive actions, and stopping them again has
+no effect. Restarting the ubipi service may clear them.
 Viewing and UI/native waits do not consume an agent notification. Explicit stops
 cancel automatic notification, including when the caller cancels its wait for
 cleanup. The agent's inspection of a finished job consumes its notification.
@@ -894,9 +896,9 @@ cleanup. The agent's inspection of a finished job consumes its notification.
 Native Pi offers `/ubipi-jobs list [offset]`, `status <jobId>`,
 `output <jobId> [stdout|stderr] [byteOffset]`, `join <jobId>`, `stop <jobId>`, and
 `cancel-wait <waitId>` (all prefixed with `/ubipi-jobs`). Join prints its wait ID and
-leaves commands available. These commands use notifications, not transcript entries.
+leaves the thread usable. These commands use notifications, not transcript entries.
 
-Interrupt stops the agent before asking whether to stop its background commands.
+Interrupt stops the agent before asking whether to stop its background jobs.
 No/dismissal leaves jobs running; headless operation does not wait for an answer.
 Interrupt permanently cancels automatic continuations for jobs already started,
 including notifications that are pending or whose jobs finish later. New user
@@ -912,7 +914,7 @@ Rollback checkpoints enroll only explicit `edit`/`write` paths within the task
 workspace, including no-diff edits. Bash-only paths are not enrolled. Checkpoints
 restore whole files: later changes by another actor to an enrolled file may be
 captured and restored too. Existing after-state conflict checks still apply. Active
-or unresolved jobs block rollback and destructive workspace/runtime transitions;
+jobs, and jobs that may still be running, block rollback and destructive workspace/runtime transitions;
 terminal unread results do not.
 
 ## Access modes

@@ -49,7 +49,7 @@ export class ProjectThreadHost {
   private readonly stopping = new Set<string>();
   /** Threads holding a coordinator message whose turn is not reported yet. */
   private readonly awaiting = new Set<string>();
-  /** Threads whose wait for background commands was already reported. */
+  /** Threads whose wait for background jobs was already reported. */
   private readonly interim = new Set<string>();
   private readonly attempts = new Map<string, Attempt>();
   /** Checks to put away once their result is stored, and when to try next. */
@@ -315,7 +315,7 @@ export class ProjectThreadHost {
     if (quietMs < INTERIM_MS || this.interim.has(threadId)) return;
     try {
       // Without message IDs the deliveries stay open for the final report.
-      this.report(threadId, reply.outcome, appendReportText(reply.text, `${runningCommands} background command(s) still running`));
+      this.report(threadId, reply.outcome, appendReportText(reply.text, `${runningCommands} background job(s) still running`));
       this.interim.add(threadId);
     } catch { /* Logged by the store and retried on the next tick. */ }
   }
