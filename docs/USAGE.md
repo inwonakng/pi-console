@@ -559,7 +559,7 @@ remote. In projects, only a listed repository can be used.
 
 - `workspace action=open_pr` publishes the active task and opens a PR against the remote default branch.
   The commit message supplies its title and body. Repeat after corrections to update the same branch.
-- Review the published PR according to review mode. Once independent review starts, changes to the head or base need a fresh pass.
+- Review the published PR according to review mode. Once independent review starts, merging needs a pass for the current head and base, even if the reviewer fails or stops.
 - `workspace action=merge_pr` shows the diff for approval in `ask` mode. `auto` merges after verification and required review. Readonly access blocks both actions.
   If the base moves, recheck the changes and use `open_pr` again. Retry `merge_pr` after an interrupted response.
 - A confirmed merge finishes the workspace. A clean checkout on the default branch can fast-forward;

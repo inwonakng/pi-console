@@ -2139,7 +2139,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             const workspace = !retry && run.readonlyReviewer
               ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
             if (workspace?.kind === "task" && (workspace.threadBranch?.pr || getReviewMode() === "required") && sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) {
-              const capture = await captureWorkspaceReview(workspace.id, assignment.id, run.abortSignal);
+              const capture = await captureWorkspaceReview(workspace.id, run.id, assignment.id, run.abortSignal);
               if (run.closing) break;
               if (run.readonlyReviewer) {
                 reviewCaptures.set(assignment, capture);
