@@ -802,6 +802,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   type WorkspaceParams = { action: WorkspaceAction; id?: string; repo?: string; projectDir?: string; offset?: number; limit?: number; ignoredFiles?: string[]; localOnly?: boolean; approved?: boolean; commitMessage?: string; checkpoint?: boolean; reason?: string };
   type Move = (action: "enter" | "return", id: string) => Promise<void>;
   let executeWorkspace: (callId: string, params: WorkspaceParams, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext, move?: Move) => Promise<{ content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean; cleanupAttempted?: boolean }>;
+  class RepositoryEntryRefused extends Error {}
   async function finishProjectTask(ctx: ExtensionContext, record: WorkspaceRecord, message: string) {
     try {
       updateProjectLink(ctx, record, true);
@@ -869,7 +870,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return discarded;
       };
       if (view && params.repo && !view.some(r => r.name === params.repo!.toLowerCase() || r.url === params.repo)) {
-        throw new Error("Unknown project repository: " + params.repo);
+        throw new RepositoryEntryRefused("Unknown project repository: " + params.repo);
       }
       const currentTask = () => view ? projectTask(ctx, params.repo, params.id) : taskForCurrentContext(ctx);
       if (action === "refresh") {
@@ -1019,8 +1020,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         const homeRoot = findGitRoot(home);
         let { projectDir } = params;
         if (params.repo !== undefined) {
-          projectDir = (await projectRequest<{ path: string }>(ctx, "repository", { repo: params.repo }, undefined, signal)).path;
-          if (view && !view.some(r => r.checkout === projectDir && r.path)) throw new Error("Repository link unavailable. Use refresh before entering.");
+          try {
+            projectDir = (await projectRequest<{ path: string }>(ctx, "repository", { repo: params.repo }, undefined, signal)).path;
+          } catch (error) {
+            throw new RepositoryEntryRefused(error instanceof Error ? error.message : String(error), { cause: error });
+          }
+          if (view && !view.some(r => r.checkout === projectDir && r.path)) throw new RepositoryEntryRefused("Repository link unavailable. Use refresh before entering.");
           if (getAccessMode() === "readonly") {
             return { content: [{ type: "text", text: `This thread is readonly. Its checkout of ${params.repo} is at ${projectDir}; read it there. Changes need a mode that allows editing, then the same call again.` }], details: undefined };
           }
@@ -1402,7 +1407,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         else await returnWorkspace(id, ctx);
         moved = true;
       }).catch((error: unknown) => {
-        if (action === "refresh" && !(error instanceof CheckoutRefreshUncertain)) {
+        if (error instanceof RepositoryEntryRefused || action === "refresh" && !(error instanceof CheckoutRefreshUncertain)) {
           refusal = error instanceof Error ? error.message : String(error);
           return;
         }
@@ -1418,7 +1423,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const cleanupIncomplete = current?.lifecycle === "cleanup_failed" && (moved || result.cleanupAttempted === true);
       const linked = (action === "enter" || action === "revert" && current?.reverts?.prepared === true)
         && !!current && projectView(executionCwd(ctx))?.some(repo => repo.id === current.id);
-      const changed = moved || linked || current?.lifecycle === "integrated" || current?.lifecycle === "discarded" || cleanupIncomplete && !current.retained;
+      const changed = moved || linked || result.cleanupAttempted === true && !!current
+        && (current.lifecycle === "integrated" || current.lifecycle === "discarded" || cleanupIncomplete && !current.retained);
       const commitData = { commit: current?.integrationCommit?.oid, reverts: current?.reverts?.commit, push: current?.integrationCommit?.push };
       if (cleanupIncomplete) {
         return { changed, workspaceId: current.id, lifecycle: current.lifecycle, integration: current.integration, status: "cleanup_incomplete", ...commitData };
