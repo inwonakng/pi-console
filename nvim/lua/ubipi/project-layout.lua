@@ -40,11 +40,17 @@ function M.sections(entries, projects)
 			by_key[entry.id] = entry
 			table.insert(keys, entry.id)
 		end
-		local sorted = {}
+		-- Pinned threads are listed first. `order` ignores pins, so unpinning returns a thread to its place.
+		local order, pinned, unpinned = {}, {}, {}
 		for _, key in ipairs(ordered(state.threads[id], keys)) do
-			if by_key[key] then table.insert(sorted, by_key[key]) end
+			local entry = by_key[key]
+			if entry then
+				table.insert(order, entry)
+				table.insert(entry.pinned and pinned or unpinned, entry)
+			end
 		end
-		table.insert(sections, { id = id, name = project and project.name or "No project", project = project, entries = sorted })
+		table.insert(sections, { id = id, name = project and project.name or "No project", project = project,
+			entries = vim.list_extend(pinned, unpinned), order = order })
 	end
 	for _, id in ipairs(ordered(state.projects, ids)) do
 		if by_id[id] then append(id, by_id[id]) end
@@ -84,14 +90,15 @@ function M.move(node, sections, delta)
 		else
 			for _, section in ipairs(sections) do
 				if section.id == node.section then
-					for _, entry in ipairs(section.entries) do
+					for _, entry in ipairs(section.order) do
 						if entry.thread_id then table.insert(ids, entry.id) end
 					end
 					break
 				end
 			end
+			-- Pinned and unpinned threads are ordered separately.
 			for _, entry in ipairs(node.neighbors) do
-				if entry.thread_id then visible[entry.id] = true end
+				if entry.thread_id and not entry.pinned == not node.entry.pinned then visible[entry.id] = true end
 			end
 			local order = ordered(state.threads[node.section], ids)
 			move(order, visible, node.entry.id, delta)

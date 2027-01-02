@@ -239,8 +239,9 @@ its coordinator. The rows below it show problems, and threads that wait for a ho
 failed to start. In the overview, a thread's second row also shows the branches it published.
 Both lists show the model of running threads and subagents.
 
-The overview and sidebar share a local display order. Pins (``) stay within
-their projects. Press `p` in the list or `<leader>up` in the thread view to pin a
+The overview and sidebar share a local display order. Pinned threads (``) are
+listed first within their project, and `J` / `K` order pinned and unpinned threads
+separately. Press `p` in the list or `<leader>up` in the thread view to pin a
 saved thread and keep it visible after its window closes and across restarts,
 with status `Stopped`. Enter attaches here to an open thread or explicitly
 resumes a stopped pin on its owning host.
