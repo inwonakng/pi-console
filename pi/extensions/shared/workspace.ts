@@ -209,8 +209,8 @@ function hasPublishedFiles(cwd: string): boolean {
   return !!record;
 }
 function gitArgs(cwd: string, args: string[]): string[] {
-  // A diff here is always data for the next step, never what a configured command or format makes of it.
-  const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", ...args.slice(1)] : args;
+  // A diff here is always data for the next step, never what a configured command, format or replacement makes of it.
+  const plain = args[0] === "diff" ? ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", ...args.slice(1)] : args;
   return hasPublishedFiles(cwd) ? [...NO_COMMANDS, ...plain] : plain;
 }
 
@@ -972,6 +972,12 @@ export async function prepareWorkspaceDiscard(id: string): Promise<WorkspaceReco
   }));
 }
 
+/** Links are not followed, unlike with the recursive option of readdirSync. */
+function hasNestedRepository(directory: string, top = true): boolean {
+  return readdirSync(directory, { withFileTypes: true }).some((entry) => entry.name === ".git" ? !top
+    : entry.isDirectory() && hasNestedRepository(join(directory, entry.name), false));
+}
+
 /** Whether a captured discard loses nothing: no published work is unmerged as far as this record knows, and the recovery patch has the
  * final content of every file. Anything that cannot be checked counts as a loss. */
 export function discardLosesNothing(record: WorkspaceRecord): boolean {
@@ -987,12 +993,14 @@ export function discardLosesNothing(record: WorkspaceRecord): boolean {
     // Git does not look for changes in files marked assume-unchanged (lower case) or skip-worktree (S).
     if (splitNul(gitBuffer(root, ["ls-files", "-v", "-z"])).some((entry) => !entry.startsWith("H "))) return false;
     // The history of a nested repository is never in the patch, even where the outer one tracks its files.
-    if (readdirSync(root, { recursive: true, withFileTypes: true }).some((entry) => entry.name === ".git" && entry.parentPath !== root)) return false;
+    if (hasNestedRepository(root)) return false;
     const files = splitNul(gitBuffer(root, ["ls-tree", "-r", "-z", record.resultTree])).map((entry) => /^(\d+) \w+ (\w+)\t([\s\S]+)$/.exec(entry)!);
     // Git does not look for files in the directory of a submodule.
     if (files.some(([, mode]) => mode === "160000")) return false;
     // Filters and line ending conversion can drop content on the way into Git. Compare the files as they are.
     const regular = files.filter(([, mode]) => mode !== "120000");
+    // Without core.symlinks a link is a regular file, which can be converted too.
+    if (files.some(([, mode, , path]) => mode === "120000" && !lstatSync(join(root, path!)).isSymbolicLink())) return false;
     const hashes = gitText(root, ["hash-object", "--no-filters", "--stdin-paths"], { input: Buffer.from(regular.map(([, , , path]) => `${JSON.stringify(path)}\n`).join("")) });
     return hashes === regular.map(([, , hash]) => hash).join("\n"); // gitText trims the end
   } catch { return false; }
