@@ -3,8 +3,6 @@ import { repoName } from "../../pi/extensions/shared/repo-name.mjs";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 
-/** Whether and how the coordinator lands published commits on a remote's default branch. */
-export type DeliveryPolicy = "manual" | "ask" | "auto";
 export type ProjectRepo = { name: string; url: string; description: string };
 export type ProjectSettings = {
   name: string;
@@ -12,7 +10,6 @@ export type ProjectSettings = {
   merge: "ask" | "auto";
   /** Independent review in threads that the coordinator starts. */
   review: "off" | "auto" | "required";
-  delivery: DeliveryPolicy;
   tools: string[];
   repos: ProjectRepo[];
 };
@@ -24,7 +21,7 @@ export type ProjectEdit =
   | { action: "archive"; projectId: string; expectedRevision: string; archived: boolean };
 
 export const INSTRUCTIONS_BYTES = 64 * 1024;
-const settingKeys = ["name", "color", "merge", "review", "delivery", "tools", "repos"];
+const settingKeys = ["name", "color", "merge", "review", "tools", "repos"];
 
 const slug = (value: unknown): value is string => typeof value === "string" && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 /** The service generates UUIDs. Projects made by older versions have a slug that the user chose. */
@@ -51,6 +48,11 @@ export function validRemote(value: unknown): value is string {
   try { url = new URL(value); } catch { return false; }
   return ["ssh:", "https:", "http:", "git:"].includes(url.protocol) && !!url.hostname && url.pathname.length > 1
     && !url.password && (!url.username || url.protocol === "ssh:") && !url.search && !url.hash;
+}
+
+/** Unlisted worker destinations must not supply arbitrary Git URLs to the hub or check hosts. */
+export function externalGitHubRepo(repo: unknown): repo is string {
+  return typeof repo === "string" && /^https:\/\/github\.com\/[\w-]+\/(?!\.+$)[\w.-]+$/.test(repo) && repo.length <= 2048;
 }
 
 function repositories(input: unknown): ProjectRepo[] {
@@ -100,17 +102,17 @@ function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
   const adjustments = (tools as string[] | undefined)?.filter((tool) => /^[+-]/.test(tool)) ?? [];
   if (adjustments.length && adjustments.length !== (tools as string[]).length) fail("tools must be either only plain names, which are then the only tools, or only +name and -name entries, which adjust the defaults");
   if (adjustments.some((tool) => tool.includes("*"))) fail("tools: +name and -name entries take exact tool names, not patterns");
-  return Object.fromEntries(Object.entries({ name, color, merge, review, delivery, tools,
+  return Object.fromEntries(Object.entries({ name, color, merge: delivery === "ask" || delivery === "manual" ? "ask" : merge, review, tools,
     repos: repos === undefined ? undefined : repositories(repos) }).filter(([, item]) => item !== undefined));
 }
 
 export function projectDefinition(value: unknown): ProjectDefinition {
   if (!object(value)) fail("must be a mapping");
-  knownKeys(value, ["version", "archived", ...settingKeys], "settings");
+  knownKeys(value, ["version", "archived", "delivery", ...settingKeys], "settings");
   if (value.version !== undefined && value.version !== 1) fail("unsupported legacy project version");
   if (value.name === undefined || value.color === undefined) fail("name and color are required");
   if (value.archived !== undefined && typeof value.archived !== "boolean") fail("archived must be true or false");
-  return { merge: "ask", review: "auto", delivery: "ask", tools: [], repos: [], ...settings(value) as Pick<ProjectSettings, "name" | "color">,
+  return { merge: "ask", review: "auto", tools: [], repos: [], ...settings(value) as Pick<ProjectSettings, "name" | "color">,
     ...(value.archived ? { archived: true } : {}) };
 }
 

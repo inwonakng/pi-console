@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { getIntegrationMode } from "./integration-state";
 import { requestPermission } from "./permissions";
 import { projectRequest as request } from "./project-request";
 
@@ -29,14 +30,14 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "project_merge", label: "Merge project work", executionMode: "sequential",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-    description: "Land published commits of this project's threads on a repository's default branch, following the project's delivery policy. "
+    description: "Land published commits of this project's threads on a repository's default branch, following the project's merge mode. "
       + "prepare combines the exact commits with the current default branch in a temporary checkout, returns conflicts without pushing, publishes the combined commit on a delivery-<short-id> branch, opens a GitHub PR and starts a thread that checks it; the result arrives as a message, so end your turn. "
       + "land merges a GitHub PR only after that check passed. If the project, coordinator or any source thread requires review, the service also asks the check thread for independent review of the combined commit. With policy ask, land shows the user the diff and the check results and waits for approval; do not ask separately. It confirms the remote before reporting success, then cleans up; landing a landed delivery again repeats the cleanup. "
       + "If the default branch, a source branch or the policy changes, the delivery closes and must be prepared again. cancel gives up an open delivery. status lists open and recent deliveries.",
     parameters: Type.Object({
       action: Type.Union((["prepare", "land", "cancel", "status"] as const).map((action) => Type.Literal(action))),
       deliveryId: Type.Optional(Type.String({ description: "land and cancel: the ID from prepare" })),
-      repo: Type.Optional(Type.String({ description: "prepare: name or URL of a project repository" })),
+      repo: Type.Optional(Type.String({ description: "prepare: project repository name or exact repository URL reported for a published worker branch" })),
       sources: Type.Optional(Type.Array(Type.Object({
         threadId: Type.String({ description: "The thread that published it" }),
         commit: Type.String({ description: "Full ID of the published commit, which must still be the tip of the thread's branch" }),
@@ -57,12 +58,14 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
       if (action === "cancel") return result(await call({ action, deliveryId }));
       const review = await call<Review>({ action: "review", deliveryId });
       if (review.status !== "ready") return result(review);
-      if (review.policy !== "auto") {
+      const mode = getIntegrationMode();
+      if (review.policy !== "auto" || mode !== "auto") {
         const { full, short } = preview(review);
         const approval = await requestPermission({ ...ctx, signal }, { kind: "tool", scope: "project_merge" }, "project_merge", { text: full, filetype: "diff" }, () => {}, false,
           { modelPreview: { text: short, filetype: "text" }, question: `Merge ${review.pr.url} into ${review.target.replace("refs/heads/", "")} of ${review.repo}?` });
         await approval.validate();
       }
+      if (mode !== getIntegrationMode()) throw new Error("Merge mode changed. Check the current permissions and try again.");
       return result(await call({ action: "land", deliveryId, approval: review.approval }));
     },
   });

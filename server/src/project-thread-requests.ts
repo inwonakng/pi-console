@@ -53,7 +53,7 @@ export type CheckRequest = { id: string; projectId: string; threadId: string; ti
 export type MirrorMemory = { name: string; content: string };
 /** Without content it only asks whether the copy is current. */
 export type ProjectMirror = { projectId: string; contentRevision: string;
-  content?: { definition: Omit<ProjectDefinition, "review" | "delivery" | "repos"> & Partial<Pick<ProjectDefinition, "review" | "delivery">> & { repos: ProjectDefinition["repos"] | string[] }; instructions: string; memories: MirrorMemory[] } };
+  content?: { definition: Omit<ProjectDefinition, "review" | "repos"> & Partial<Pick<ProjectDefinition, "review">> & { repos: ProjectDefinition["repos"] | string[] }; instructions: string; memories: MirrorMemory[] } };
 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const text = (value: unknown, limit: number): value is string => typeof value === "string" && !!value.trim()

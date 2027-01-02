@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { changed, fingerprint, type ProjectDatabase } from "./project-database.js";
 import { cut, DeliveryRepository, type RemoteState, type Source } from "./project-delivery-git.js";
-import type { DeliveryPolicy } from "./project-definition.js";
+import { externalGitHubRepo, type ProjectSettings } from "./project-definition.js";
 import type { HubReport } from "./hub-store.js";
 import type { ProjectThread } from "./project-hub.js";
 import type { ProjectStore } from "./project-store.js";
@@ -28,6 +28,8 @@ const MAX_LANDED = 500;
 const REVIEW_RESULT = /(?<![a-z])review(?:[\W_]+fail|[\W_]*:[\W_]*pass)(?:ed)?(?![a-z])/i;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+export type CoordinatorModes = () => { integrationMode?: string; reviewMode?: string; accessMode?: string };
+
 type LandedSource = Source & { deleted?: true };
 /** `open` until it lands or is given up. `landing` is saved before the merge request, and stays while its outcome is unknown. */
 type Delivery = {
@@ -35,7 +37,8 @@ type Delivery = {
   repo: string; target: string; base: string; candidate: string;
   /** Holds the candidate on the remote, for the check and for the user to look at. */
   ref: string;
-  policy: DeliveryPolicy; message: string; sources: LandedSource[];
+  external?: true;
+  policy: ProjectSettings["merge"]; message: string; sources: LandedSource[];
   stat: string; diff: string; diffBytes: number;
   verification: { threadId: string; host: string; run: string; review?: true; hostId?: string };
   pr?: { number: number; url: string; mergeCommit?: string };
@@ -84,6 +87,7 @@ export function validateDelivery(row: Record<string, unknown>): void {
   const value: unknown = JSON.parse(String(row.delivery));
   if (!object(value) || value.id !== row.id || value.projectId !== row.project_id || value.state !== row.state || !["open", "landing", "landed"].includes(String(row.state))
     || ![value.repo, value.target, value.ref, value.policy, value.message, value.stat, value.diff].every((item) => typeof item === "string")
+    || value.external !== undefined && (value.external !== true || !externalGitHubRepo(value.repo))
     || ![value.base, value.candidate].every((item) => typeof item === "string" && OID.test(item))
     || !String(value.target).startsWith("refs/heads/") || value.ref !== deliveryRef(String(value.id)) && !isLegacyThreadBranch(value.ref) && !(value.ref === "" && value.state === "landed")
     || value.pr !== undefined && (!object(value.pr) || !Number.isSafeInteger(value.pr.number) || typeof value.pr.url !== "string")
@@ -133,19 +137,19 @@ export class ProjectDelivery {
     return DeliveryRepository.use(this.directory, repo, signal, run);
   }
 
-  async request(projectId: string, { action, ...params }: Record<string, unknown>, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
+  async request(projectId: string, { action, ...params }: Record<string, unknown>, signal: AbortSignal, coordinator: CoordinatorModes): Promise<unknown> {
     if (action === "status") return this.status(projectId);
     if (this.busy.has(projectId)) throw new CommandError("thread_busy", "Another delivery operation of this project is still running");
     this.hub.assertActive();
     this.busy.add(projectId);
     try {
-      if (action === "prepare") return await this.prepare(projectId, params, signal, coordinatorRequiresReview);
+      if (action === "prepare") return await this.prepare(projectId, params, signal, coordinator);
       const delivery = this.store.list(projectId).find(({ id }) => id === params.deliveryId);
       if (!delivery) throw new CommandError("resource_unavailable", "Unknown delivery; it may have been cancelled or replaced");
       if (action === "cancel") return await this.cancel(delivery, signal);
       if (action !== "review" && action !== "land") fail("Unknown delivery action");
       if (delivery.state === "landed") return { status: "landed", ...summary(delivery), cleanup: await this.cleanUp(delivery) };
-      try { return action === "review" ? await this.review(delivery, signal, coordinatorRequiresReview) : await this.land(delivery, params.approval, signal, coordinatorRequiresReview); }
+      try { return action === "review" ? await this.review(delivery, signal, coordinator) : await this.land(delivery, params.approval, signal, coordinator); }
       catch (error) {
         if (!(error instanceof Stale)) throw error;
         if (await this.undecided(delivery)) throw new CommandError("resource_conflict", `${error.message} The delivery stays open, because ${STILL_ARRIVING}`);
@@ -161,12 +165,12 @@ export class ProjectDelivery {
     landed: deliveries.filter(({ state }) => state === "landed").slice(-5).map(summary) };
   }
 
-  private async prepare(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
+  private async prepare(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinator: CoordinatorModes): Promise<unknown> {
     const project = await this.projects.requireActive(projectId);
     const { repo: requested, message, topicId } = params;
-    const repo = typeof requested === "string" && project.repos.find(entry => entry.url === requested || entry.name.toLowerCase() === requested.toLowerCase())?.url;
-    if (project.delivery === "manual") return { status: "manual", message: "The project's delivery policy is manual: work is only published. Tell the user which commits are ready to land." };
-    if (!repo) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+    const listed = typeof requested === "string" && project.repos.find(entry => entry.url === requested || entry.name.toLowerCase() === requested.toLowerCase());
+    const repo = listed ? listed.url : externalGitHubRepo(requested) ? requested : undefined;
+    if (!repo) throw new CommandError("resource_unavailable", "Use a project repository or the GitHub URL published by a managed worker");
     if (typeof message !== "string" || !message.trim() || message.includes("\0") || Buffer.byteLength(message) > MESSAGE_BYTES) fail("A commit message of at most 16 KiB describing the combined change is required");
     if (topicId !== undefined && !Number.isSafeInteger(topicId)) fail("Invalid topic");
     const { run, expect } = checkTexts(params);
@@ -175,7 +179,7 @@ export class ProjectDelivery {
     if (open) throw new CommandError("resource_conflict", `Delivery ${open.id} for this repository is still open. Land or cancel it first.`);
     const sources = this.sources(projectId, repo, params.sources);
     const id = randomUUID();
-    const base = { id, projectId, repo, policy: project.delivery, message: message.trim(), sources };
+    const base = { id, projectId, repo, policy: project.merge, ...(!listed && { external: true as const }), message: message.trim(), sources };
     return this.use(repo, signal, async (repository) => {
       const remote = await repository.remote(sources.map(({ ref }) => ref));
       assertSources(remote, sources);
@@ -192,7 +196,7 @@ export class ProjectDelivery {
       const result = await repository.combine(remote.base, sources, `${base.message}\n\n${trailers}`);
       if ("files" in result) return { status: "conflict", repo, base: remote.base, conflict: result, message: "Nothing was pushed. Have a thread resolve this on top of the default branch and publish, then prepare again." };
       const threadId = randomUUID();
-      const review = params.review === true || (await this.projects.requireActive(projectId)).review === "required" || coordinatorRequiresReview()
+      const review = params.review === true || (await this.projects.requireActive(projectId)).review === "required" || coordinator().reviewMode === "required"
         || sourceRequiresReview(this.hub.threads(projectId), sources);
       const delivery: Delivery = { ...base, state: "open", target: remote.target, base: remote.base, candidate: result.commit, ref: deliveryRef(id),
         stat: result.stat, diff: result.diff, diffBytes: result.diffBytes, verification: { threadId, host: host.alias, run, ...(review && { review: true, hostId: host.hostId }) } };
@@ -248,20 +252,19 @@ export class ProjectDelivery {
     return { status: passed ? "passed" : "failed", reportId: report.id, text: report.text };
   }
 
-  private async assertCurrent(delivery: Delivery, remote: RemoteState, coordinatorRequiresReview: () => boolean): Promise<void> {
+  private async assertCurrent(delivery: Delivery, remote: RemoteState, coordinator: CoordinatorModes): Promise<void> {
     if (remote.target !== delivery.target) throw new Stale(`The default branch is now ${remote.target}.`);
     if (remote.base !== delivery.base) throw new Stale(`${delivery.target} moved from ${delivery.base} to ${remote.base}.`);
     if (remote.heads.get(delivery.ref) !== delivery.candidate) throw new Stale("The branch of the combined commit was changed or deleted.");
     assertSources(remote, delivery.sources);
     const project = await this.projects.requireActive(delivery.projectId);
-    if (!project.repos.some(entry => entry.url === delivery.repo)) throw new Stale("The repository is no longer part of this project.");
+    if (!delivery.external && !project.repos.some(entry => entry.url === delivery.repo)) throw new Stale("The repository is no longer part of this project.");
     const threads = this.hub.threads(delivery.projectId);
     if (delivery.sources.some(source => !threads.some(t => t.threadId === source.threadId && t.managed && !t.offline))) {
       throw new Stale("A source thread is no longer managed or online.");
     }
-    if (project.delivery === "manual") throw new Stale("This project only publishes work.");
-    if (project.delivery !== delivery.policy) throw new Stale(`The delivery policy changed from ${delivery.policy} to ${project.delivery}.`);
-    if (!delivery.verification.review && (project.review === "required" || coordinatorRequiresReview() || sourceRequiresReview(threads, delivery.sources))) {
+    if (project.merge !== delivery.policy) throw new Stale(`The merge mode changed from ${delivery.policy} to ${project.merge}.`);
+    if (!delivery.verification.review && (project.review === "required" || coordinator().reviewMode === "required" || sourceRequiresReview(threads, delivery.sources))) {
       throw new Stale("Independent review is now required, but this delivery did not request one.");
     }
   }
@@ -279,24 +282,25 @@ export class ProjectDelivery {
   }
 
   /** Checked before the user is asked, so that nobody approves what cannot land. */
-  private async review(delivery: Delivery, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
+  private async review(delivery: Delivery, signal: AbortSignal, coordinator: CoordinatorModes): Promise<unknown> {
     const verified = await this.use(delivery.repo, signal, async (repository) => {
       const remote = await repository.remote([delivery.ref, ...delivery.sources.map(({ ref }) => ref)]);
       if (delivery.pr && await this.confirm(repository, remote, delivery, signal)) return;
       const verified = this.requireVerified(delivery);
-      await this.assertCurrent(delivery, remote, coordinatorRequiresReview);
+      await this.assertCurrent(delivery, remote, coordinator);
       if (!delivery.pr) throw new Stale("This delivery predates PR verification.");
       return verified;
     });
     if (!verified) return this.finish(delivery);
     const { reportId, text } = verified;
-    const { policy, message, stat, diff, diffBytes, verification: { host, run } } = delivery;
+    const { message, stat, diff, diffBytes, verification: { host, run } } = delivery;
+    const policy = coordinator().integrationMode === "auto" ? delivery.policy : "ask";
     return { status: "ready", policy, ...summary(delivery), candidateBranch: delivery.ref, message, stat, diff, diffBytes,
       verification: { host, run: cut(run, RESULT_BYTES), text: cut(text, RESULT_BYTES), trimmed: Buffer.byteLength(text) > RESULT_BYTES || Buffer.byteLength(run) > RESULT_BYTES },
       ...(policy === "auto" ? {} : { approval: this.approval(delivery, reportId) }) };
   }
 
-  private async land(delivery: Delivery, approval: unknown, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
+  private async land(delivery: Delivery, approval: unknown, signal: AbortSignal, coordinator: CoordinatorModes): Promise<unknown> {
     const { repo, base, candidate, sources, pr } = delivery;
     if (!pr) fail("Prepare the delivery PR before landing");
     const refs = [delivery.ref, ...sources.map(({ ref }) => ref)];
@@ -304,8 +308,7 @@ export class ProjectDelivery {
       const first = await repository.remote(refs);
       if (await this.confirm(repository, first, delivery, signal)) return;
       const { reportId } = this.requireVerified(delivery);
-      if (delivery.policy !== "auto" && approval !== this.approval(delivery, reportId)) throw new CommandError("permission_denied", "The user has not approved exactly this change");
-      await this.assertCurrent(delivery, first, coordinatorRequiresReview);
+      await this.assertCurrent(delivery, first, coordinator);
       await repository.fetch(new Map([[delivery.ref, candidate]]));
       if (!await repository.contains(candidate, base)) throw new Stale("The combined commit does not continue the default branch.");
       const github = await githubRepository(repo, signal);
@@ -313,10 +316,15 @@ export class ProjectDelivery {
       const before = await viewPullRequest(github, expected, signal);
       if (before.state !== "OPEN" || before.draft || before.url !== pr.url) throw new CommandError("resource_conflict", "The PR changed or is no longer open for merging. Check its status and retry.");
       // GitHub pins only the head. Check all refs immediately before requesting the merge, then verify the actual parents and tree.
-      await this.assertCurrent(delivery, await repository.remote(refs), coordinatorRequiresReview);
+      await this.assertCurrent(delivery, await repository.remote(refs), coordinator);
       if (this.requireVerified(delivery).reportId !== reportId) throw new Stale("The check's report changed during landing.");
       this.hub.assertActive();
       signal.throwIfAborted();
+      const modes = coordinator();
+      if (modes.accessMode === "readonly") throw new CommandError("permission_denied", "Readonly coordinators cannot merge");
+      if ((delivery.policy !== "auto" || modes.integrationMode !== "auto") && approval !== this.approval(delivery, reportId)) {
+        throw new CommandError("permission_denied", "This merge requires approval. Retry land to review the change.");
+      }
       this.store.save({ ...delivery, state: "landing", pushedAt: new Date().toISOString() });
       const merged = await mergePullRequest(github, expected);
       const confirm = AbortSignal.timeout(CONFIRM_MS);

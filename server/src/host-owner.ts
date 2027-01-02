@@ -360,7 +360,7 @@ export class HostOwner {
       previous.push(id);
       id = thread.previousSession;
     }
-    return { path: await this.projects.directory(projectId, remote, threadId, false, threadName, previous) };
+    return { path: await this.projects.directory(projectId, remote, threadId, undefined, threadName, previous) };
   }
 
   async projectStorage(projectId: unknown): Promise<{ bytes: number }> {
@@ -661,7 +661,7 @@ export class HostOwner {
         if (params.action !== "status" && caller.summary().accessMode === "readonly") {
           throw new CommandError("permission_denied", "Readonly coordinators can only inspect delivery status");
         }
-        return this.requireHub().merge(projectId, params, caller.stopSignal, () => caller.summary().reviewMode === "required");
+        return this.requireHub().merge(projectId, params, caller.stopSignal, () => caller.summary());
       case "project_board": return this.requireHub().boardRequest(projectId, params);
       case "project_memory": return this.projectMemory(projectId, params);
       default: throw new Error("Unknown project request");

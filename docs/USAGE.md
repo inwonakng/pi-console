@@ -574,8 +574,9 @@ or instructions require the hub.
 
 Ordinary threads deliver GitHub changes through a PR, including private project branches without upstreams.
 Install GitHub CLI (`gh`) and sign in on the thread's host. The repository must allow merge commits.
-Among GitHub remotes, ubipi prefers the upstream, then `origin`, then a single unambiguous
-remote. In projects, only a listed repository can be used.
+For an external checkout, ubipi uses the upstream, then `origin`, then a sole remote. Secondary
+mirrors do not determine the workflow. The checkout need not be in the project repository list.
+A thread can undo its own recorded local integration from another directory with confirmation.
 
 - `workspace action=open_pr` publishes the active task and opens a PR against the remote default branch.
   The commit message supplies its title and body. Repeat after corrections to update the same branch.

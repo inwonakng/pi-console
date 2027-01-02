@@ -1,5 +1,7 @@
 import { generateUnifiedPatch, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { setIntegrationMode } from "./shared/integration-state";
+import { loadSessionSetting } from "./shared/session-settings";
 import { getInteractionMode } from "./shared/interaction-mode";
 import { requestPermission } from "./shared/permissions";
 import { setProjectRunContext } from "./shared/project-memory";
@@ -196,7 +198,6 @@ function registerProposalTools(pi: ExtensionAPI): void {
         color: Type.Optional(Type.String({ description: "Lowercase #rrggbb" })),
         merge: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("auto")])),
         review: Type.Optional(Type.Union([Type.Literal("off"), Type.Literal("auto"), Type.Literal("required")], { description: "Independent review of changes in coordinator-started threads" })),
-        delivery: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("ask"), Type.Literal("auto")], { description: "Landing published work on the default branch" })),
         tools: Type.Optional(Type.Array(Type.String())),
         repos: Type.Optional(Type.Array(Type.Object({ name: Type.String(), url: Type.String(),
           description: Type.Optional(Type.String({ description: "Which tasks belong in this repository" })) }, { additionalProperties: false }),
@@ -225,6 +226,10 @@ export default function projectExtension(pi: ExtensionAPI): void {
     delete sections.project;
     const context = await request<ProjectRunContext>(ctx, "context", {}, undefined, ctx.signal);
     setProjectRunContext(context);
+    if (context.coordinatorMerge && loadSessionSetting(ctx, "integration") === undefined) {
+      setIntegrationMode(context.coordinatorMerge);
+      ctx.ui.setStatus("ubipi-merge-mode", `Merge: ${context.coordinatorMerge}`);
+    }
     if (context.section !== undefined) sections.project = context.section;
   });
 }

@@ -1,6 +1,6 @@
-import { isGitHubRemote, remoteRepository as repository } from "./github.mjs";
+import { githubRepository, remoteRepository as repository } from "./github.mjs";
 import { hasBranchTrailer, isLegacyThreadBranch, isNamedThreadBranch, isThreadBranchRef, threadBranchName } from "./thread-branch-name.mjs";
-import { backgroundGit, git, listRemoteHeads, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
+import { backgroundGit, git, listRemoteHeads, primaryRemote, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
 /** Pushes ignore replacement refs, so nothing here may see history through them. */
 const text = (root: string, args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
@@ -13,7 +13,7 @@ type Published = { commit: string; tree: string };
 export type ThreadBranch = {
   /** Name of the Git remote, and the full ref. Both are fixed at the first push. */
   remote: string; ref: string;
-  /** The repository as its project lists it. */
+  /** The listed URL or the credential-free GitHub URL of an external checkout. */
   repo: string;
   /** Host and path that the Git remote pointed to at the last publish, without any user name or password. */
   at: string;
@@ -39,19 +39,20 @@ export function threadBranchRef({ name, threadId }: Pick<ProjectThread, "name" |
   return `refs/heads/${threadBranchName(name, threadId)}`;
 }
 
-/** Select a GitHub destination only for a first PR. Later calls stay pinned to the recorded remote. */
-export async function githubThreadRemote(root: string, repos: ProjectThread["repos"], signal?: AbortSignal) {
-  const candidates: string[] = [];
-  for (const remote of text(root, ["remote"]).split("\n").filter(Boolean)) {
-    const url = remoteUrl(root, remote);
-    if (repos && !repos.some(repo => sameRepository(url, repo))) continue;
-    if (await isGitHubRemote(url, signal)) candidates.push(remote);
-  }
-  const tracking = upstream(root)?.remote;
-  const remote = tracking && candidates.includes(tracking) ? tracking : candidates.includes("origin") ? "origin"
-    : candidates.length === 1 ? candidates[0] : undefined;
-  if (!remote) throw new Error(candidates.length ? "Select a GitHub upstream or origin before opening a PR." : "No eligible GitHub remote. Check the repository URL and gh login.");
-  return threadRemote(root, repos, remote);
+/** Managed checkouts stay bound to their project. An external checkout can publish to its own
+ * GitHub destination. Never infer a destination from a secondary GitHub mirror. */
+export async function publicationRemote(root: string, repos: ProjectThread["repos"], managedCheckout: boolean, current?: string, signal?: AbortSignal) {
+  if (managedCheckout) return threadRemote(root, repos, current);
+  const remote = current ?? primaryRemote(root, text(root, ["remote"]).split("\n").filter(Boolean));
+  if (!remote) throw new Error("Select an upstream or origin before publishing.");
+  const url = remoteUrl(root, remote);
+  const destination = threadRemote(root, undefined, remote);
+  const listed = repos?.find(repo => sameRepository(url, repo));
+  if (listed) return { ...destination, repo: listed };
+  const canonical = await githubRepository(url, signal);
+  // Keep the transport pinned, but report the same project URL for both GitHub SSH endpoints.
+  const repo = repos?.find(entry => repositoryAt(entry)?.replace(/^ssh\.github\.com\//, "github.com/") === canonical);
+  return { ...destination, repo: repo ?? `https://${canonical}` };
 }
 
 /** The Git remote of one of the project's repositories, and that repository as the project lists it. A branch goes nowhere

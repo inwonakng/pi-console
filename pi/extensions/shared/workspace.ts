@@ -32,7 +32,7 @@ import { commitDestination, copyIndex, prepareWorkspaceCommit, publishWorkspaceC
   fastForward, fastForwardUpstream, assertLocalIntegration, reclaimIndexLock, validateCommitMessage, type IndexLock, type WorkspaceCommit, type WorkspaceUndoPreview } from "./workspace-commits";
 import { githubRepository, mergePullRequest, openPullRequest, viewPullRequest } from "./github.mjs";
 import { commitFilter, commitMerged, commitThreadBranch, deleteThreadBranch, fetchBranches, plainMerge, pushThreadBranch,
-  remoteHeads, githubThreadRemote, sameRepository, separateParents, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
+  remoteHeads, publicationRemote, sameRepository, separateParents, threadBranchRef, threadCommitHasMessage, threadRemote, unpushedCommits,
   type BranchDeletion, type ProjectThread, type ThreadBranch, type UnpushedCommit } from "./thread-branch";
 import { isNamedThreadBranch, isThreadBranchRef } from "./thread-branch-name.mjs";
 
@@ -1734,7 +1734,7 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     const here = ownRef ? listWorkspaces().filter((item) => item.kind === "task" && item.destinationRoot === root && item.threadBranch?.ref === ownRef)
       .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt)) : publishers.filter((item) => item.destinationRoot === root);
     const previous = here[0]?.threadBranch!.remote;
-    const accepted = options.openPr && !previous ? await githubThreadRemote(root, thread.repos, signal) : threadRemote(root, thread.repos, previous);
+    const accepted = await publicationRemote(root, thread.repos, isManagedCheckout(root), previous, signal);
     // The same Git remote can point to another repository now. Its branch is a different one, also where only the host differs.
     const sameNow = ({ at }: ThreadBranch): boolean => at === accepted.at;
     const own = openBranch(record);
@@ -1891,20 +1891,20 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
     const { target, base, number } = pr;
     const repo = await githubRepository(`https://${branch.at}`, signal);
     const expected = { number, head: ref.slice(11), base: target.slice(11), commit };
-    const current = () => {
+    const current = (requireReview: boolean) => {
       const snapshot = captureWorktreeSnapshot(record, "pr-current");
       try {
         if (snapshot.tree !== pr.sourceTree) throw new Error("Workspace changed since open_pr. Publish the correction with open_pr first.");
         const ignored = changedIgnoredFiles(record, snapshot.tree);
         if (ignored.length) throw new Error("GitHub cannot include ignored file edits. Resolve ignored changes before merging.");
         const review = record.independentReview;
-        if (getReviewMode() === "required" || (getReviewMode() === "auto" && review)) {
+        if (requireReview && (getReviewMode() === "required" || (getReviewMode() === "auto" && review))) {
           assertReviewPass(record, snapshot.tree, ignored);
         }
       } finally { deleteRef(root, snapshot.ref); }
     };
     const refs = async () => {
-      if (threadRemote(root, thread.repos, remote).at !== branch.at
+      if ((await publicationRemote(root, thread.repos, isManagedCheckout(root), remote, signal)).at !== branch.at
         || await githubRepository(gitText(root, ["remote", "get-url", "--", remote]), signal) !== repo) throw new Error("The published repository changed.");
       const live = await remoteHeads(root, remote, signal);
       if (live.target !== target || target === ref || !live.heads.has(target)) throw new Error("The default branch changed.");
@@ -1922,7 +1922,7 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
     let result = await inspect();
     const git = (...args: string[]) => gitText(root, ["--no-replace-objects", ...args]);
     if (result.state === "OPEN") {
-      current();
+      current(true);
       await checkOpen();
       await fetchBranches(root, remote, [target], signal);
       const diff = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...${commit}`, "--");
@@ -1931,7 +1931,7 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
       if (result.state === "OPEN") {
         await checkOpen();
         await authorize();
-        current();
+        current(true);
         signal.throwIfAborted();
         result = await mergePullRequest(repo, expected);
       }
@@ -1944,7 +1944,8 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
     if (!isAncestor(root, merge, tip) || git("show", "--no-patch", "--no-show-signature", "--format=%P", merge) !== `${base} ${commit}`) {
       throw new Error(`GitHub reports ${pr.url} merged but the default branch or merge parents differ. Reconcile before continuing. Workspace retained.`);
     }
-    current();
+    // GitHub already merged the exact publication. Cleanup must protect local edits, not authorize a second merge.
+    current(false);
     pr.mergeCommit = merge;
     record.integration = "applied";
     record.lifecycle = "integration_pending";
