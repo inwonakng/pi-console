@@ -3,6 +3,23 @@ import { readExtensionSettings } from "./read-extension-settings.mjs";
 
 export type ProviderModel = ReturnType<ExtensionContext["modelRegistry"]["getAvailable"]>[number];
 
+// Ordered candidates plus failures already known for skipped configured models.
+export function titleModels(ctx: ExtensionContext): { models: ProviderModel[]; failures: string[] } {
+	const provider = ctx.model?.provider;
+	if (!provider) throw new Error("No active provider for title generation");
+
+	const configured = configuredModels(ctx, "auto-title", provider);
+	if (configured) return configured;
+
+	const model = cheapestModel(ctx, provider);
+	if (!model) {
+		throw new Error(
+			`No available text model with catalog pricing for ${provider}; configure auto-title.provider-models in your ubipi config file`,
+		);
+	}
+	return { models: [model], failures: [] };
+}
+
 /** Text models with working credentials for the active session model's provider. */
 export function availableTextModels(ctx: ExtensionContext, provider: string): ProviderModel[] {
 	return ctx.modelRegistry.getAvailable()

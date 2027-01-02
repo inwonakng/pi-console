@@ -605,6 +605,9 @@ the `projects` capability. For a new project thread, `project.workspace` `{servi
 host and returns its `path`, which is then the `cwd`. Each call makes another one. It requires the `project.workspace` capability,
 and the project must be active there. `project.checkout` `{serviceEpoch,projectId,repo}` returns a new private checkout
 instead; current clients leave that to the thread, and only older ones use it.
+`host.describeRepo` `{serviceEpoch,path,url}` (local clients only) returns `{description}`, drafted by the title model from committed files of a
+checkout whose origin is `url`. It runs one at a time and saves nothing.
+
 For a checkout path, `host.directories` with `origin: true` also returns the local Git origin
 if it is a supported remote without embedded credentials.
 Their receipt means allocation/scheduling, **not startup readiness or completed agent work**.
@@ -647,9 +650,11 @@ or deleting that memory repairs it.
 The service generates a project's ID, a UUID, when it is created. Older projects have a slug instead: lowercase words
 joined by hyphens, at most 64 characters. IDs never change and are not shown to users, except in paths. A project value is
 `{projectId,name,color,merge,delivery,tools,repos,archived?,instructions,memories,memoryErrors?,revision,contentRevision}`,
-with `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
+with `repos` as `[{name,url,description}]`, `memories` as `[{name,summary}]` and `memoryErrors` as a list of messages. `revision`
 covers `project.yaml` and `INSTRUCTIONS.md`; `contentRevision` also covers memory.
 
+- Input also accepts a URL string as a `repos` entry; its name comes from the URL. Summaries list URLs only. Mirrors send URL
+  strings while every name is the derived one and no description is set, because older hosts refuse the mappings.
 - `project.settings` `{draft}` converts editable fields to `{yaml}` or YAML text to validated
   fields without saving.
 - `project.read` `{projectId}` returns the project value. Set `editor: true` for tool suggestions. With `memory: NAME` it returns
@@ -810,7 +815,7 @@ other report, with `summary: true`, and the coordinator sees it as `Summary of t
 #### Thread instructions
 
 Before every run, the bundled `pi/extensions/project.ts` asks its own service for the thread's project and puts the answer in
-the `project` section of the system prompt: name, instructions, repository remotes, and the first line of
+the `project` section of the system prompt: name, instructions, repository names, remotes and descriptions, and the first line of
 each memory with the directory to read the rest from. It is read from this host's copy each time, so edits and moves to
 another project apply from the next run. A subagent gets the section of its parent thread's project. If the project is missing or
 malformed, or cannot be read within 5 seconds, the section says so and the run continues; Stop also ends that wait. Pi records system prompt sections in the session file like all others;

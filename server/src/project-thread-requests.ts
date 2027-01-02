@@ -53,7 +53,7 @@ export type CheckRequest = { id: string; projectId: string; threadId: string; ti
 export type MirrorMemory = { name: string; content: string };
 /** Without content it only asks whether the copy is current. */
 export type ProjectMirror = { projectId: string; contentRevision: string;
-  content?: { definition: Omit<ProjectDefinition, "review" | "delivery"> & Partial<Pick<ProjectDefinition, "review" | "delivery">>; instructions: string; memories: MirrorMemory[] } };
+  content?: { definition: Omit<ProjectDefinition, "review" | "delivery" | "repos"> & Partial<Pick<ProjectDefinition, "review" | "delivery">> & { repos: ProjectDefinition["repos"] | string[] }; instructions: string; memories: MirrorMemory[] } };
 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const text = (value: unknown, limit: number): value is string => typeof value === "string" && !!value.trim()
@@ -136,7 +136,7 @@ export function checkRequest(value: unknown): CheckRequest["check"] {
 /** Only the hub can resolve an alias to a host ID. */
 export function checkTarget<T extends { hostId?: string; alias: string }>(repos: ProjectDefinition["repos"], { repo, host }: Pick<CheckRequest["check"], "repo" | "host">,
   from: string, find: (host: string) => T): T {
-  if (!repos.includes(repo)) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+  if (!repos.some(entry => entry.url === repo)) throw new CommandError("resource_unavailable", "The repository is not part of this project");
   const target = find(host);
   if (target.hostId === from) throw new CommandError("invalid_command", "The thread already runs on that host, so it can run the check itself");
   return target;

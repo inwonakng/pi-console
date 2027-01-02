@@ -163,9 +163,10 @@ export class ProjectDelivery {
 
   private async prepare(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
     const project = await this.projects.requireActive(projectId);
-    const { repo, message, topicId } = params;
+    const { repo: requested, message, topicId } = params;
+    const repo = typeof requested === "string" && project.repos.find(entry => entry.url === requested || entry.name.toLowerCase() === requested.toLowerCase())?.url;
     if (project.delivery === "manual") return { status: "manual", message: "The project's delivery policy is manual: work is only published. Tell the user which commits are ready to land." };
-    if (typeof repo !== "string" || !project.repos.includes(repo)) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+    if (!repo) throw new CommandError("resource_unavailable", "The repository is not part of this project");
     if (typeof message !== "string" || !message.trim() || message.includes("\0") || Buffer.byteLength(message) > MESSAGE_BYTES) fail("A commit message of at most 16 KiB describing the combined change is required");
     if (topicId !== undefined && !Number.isSafeInteger(topicId)) fail("Invalid topic");
     const { run, expect } = checkTexts(params);
@@ -247,7 +248,7 @@ export class ProjectDelivery {
     if (remote.heads.get(delivery.ref) !== delivery.candidate) throw new Stale("The branch of the combined commit was changed or deleted.");
     assertSources(remote, delivery.sources);
     const project = await this.projects.requireActive(delivery.projectId);
-    if (!project.repos.includes(delivery.repo)) throw new Stale("The repository is no longer part of this project.");
+    if (!project.repos.some(entry => entry.url === delivery.repo)) throw new Stale("The repository is no longer part of this project.");
     const threads = this.hub.threads(delivery.projectId);
     if (delivery.sources.some(source => !threads.some(t => t.threadId === source.threadId && t.managed && !t.offline))) {
       throw new Stale("A source thread is no longer managed or online.");

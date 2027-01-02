@@ -36,7 +36,7 @@ export function registerProjectMerge(pi: ExtensionAPI): void {
     parameters: Type.Object({
       action: Type.Union((["prepare", "land", "cancel", "status"] as const).map((action) => Type.Literal(action))),
       deliveryId: Type.Optional(Type.String({ description: "land and cancel: the ID from prepare" })),
-      repo: Type.Optional(Type.String({ description: "prepare: remote of one of the project's repositories, exactly as listed" })),
+      repo: Type.Optional(Type.String({ description: "prepare: name or URL of a project repository" })),
       sources: Type.Optional(Type.Array(Type.Object({
         threadId: Type.String({ description: "The thread that published it" }),
         commit: Type.String({ description: "Full ID of the reviewed commit, which must still be the tip of the thread's branch" }),

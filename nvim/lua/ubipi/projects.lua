@@ -126,41 +126,82 @@ local function offer_draft(name, host_id, title, open)
 	end)
 end
 
--- Replace local checkouts in `repos` with their origin URL, as this machine's service reads it.
+local function local_host()
+	return vim.iter(hosts.identified()):find(function(host) return not host.remote and host.connected end)
+end
+
+-- Resolve local paths before deriving names. Never persist a machine-local path.
 local function resolve_repos(buf, value, source, done)
-	local paths, urls = {}, {}
-	for index, repo in ipairs(value.repos or {}) do
-		if repo:match("^[~/]") then table.insert(paths, { index = index, path = repo }) end
-	end
-	if #paths == 0 then return done(value) end
-	local host = vim.iter(hosts.identified()):find(function(host) return not host.remote and host.connected end)
-	if not host then return notify("Not saved: this machine's service is not connected, so local checkouts can't be read. Enter remote URLs instead.") end
-	local tick = vim.api.nvim_buf_get_changedtick(buf)
-	local connection, resolving = host.connection, true
-	local function resolve(position)
-		local entry = paths[position]
-		if entry then
-			return connection.request("host.directories", { path = entry.path, origin = true, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
-				if not ok then
-					resolving = false
-					return notify("Not saved: " .. entry.path .. ": " .. page.message:gsub("^resource_%w+:%s*", ""))
-				end
-				if not page.origin then
-					resolving = false
-					return notify("Not saved: " .. entry.path .. " is not the top directory of a Git checkout with a usable origin URL. Enter its remote URL instead.")
-				end
-				value.repos[entry.index] = page.origin
-				table.insert(urls, { index = entry.index - 1, url = page.origin })
-				resolve(position + 1)
-			end)
-		end
-		resolving = false
+	local urls, tick = {}, vim.api.nvim_buf_get_changedtick(buf)
+	local connection, resolving
+	local function resolve(index)
 		if not vim.api.nvim_buf_is_valid(buf) then return end
 		if vim.api.nvim_buf_get_changedtick(buf) ~= tick then return notify("Not saved: the text changed meanwhile. Use :w again.") end
-		done(value, require("ubipi.frontend-store").yaml("repos", vim.json.encode({ text = source, urls = urls })))
+		local repo = (value.repos or {})[index]
+		if not repo then
+			if #urls == 0 then return done(value) end
+			local store = require("ubipi.frontend-store")
+			local ok, result = pcall(store.yaml, "repos", vim.json.encode({ text = source, urls = urls }))
+			if not ok then return notify(result) end
+			return done(vim.json.decode(store.yaml("decode", result)), result)
+		end
+		local url = type(repo) == "string" and repo or repo.url
+		local function resolved(remote)
+			table.insert(urls, { index = index - 1, url = remote })
+			resolve(index + 1)
+		end
+		if not url:match("^[~/]") then return resolved(url) end
+		local host = local_host()
+		if not host then return notify("Not saved: connect this machine's service or enter remote URLs.") end
+		connection, resolving = host.connection, true
+		connection.request("host.directories", { path = url, origin = true, serviceEpoch = host.hello.serviceEpoch }, function(ok, page)
+			resolving = false
+			if not ok then return notify("Not saved: " .. page.message) end
+			if not page.origin then return notify("Not saved: choose a Git checkout with a usable origin URL.") end
+			resolved(page.origin)
+		end)
 	end
 	resolve(1)
 	return function() return resolving and not connection.closed end
+end
+
+local function settings_action(field, apply)
+	local path = field and field.path or {}
+	if path[1] == "color" then
+		return vim.ui.select({ "#ea999c", "#ef9f76", "#e5c890", "#a6d189", "#81c8be", "#85c1dc", "#8caaee", "#ca9ee6", "#f4b8e4" },
+			{ prompt = "Project color" }, function(color) if color then apply({ path = path, value = color }) end end)
+	end
+	local host = local_host()
+	if not host then return notify("Connect this machine's service to select a checkout.") end
+	local add = path[1] ~= "repos" or path[2] == nil
+	local generate = not add and path[3] ~= nil and path[3] ~= "url"
+	vim.ui.input({ prompt = "Local checkout: ", completion = "dir", default = field and field.url and field.url:match("^[~/].*") or "~/" }, function(dir)
+		if not dir or dir == "" then return end
+		local epoch = host.hello.serviceEpoch
+		host.connection.request("host.directories", { path = dir, origin = true, serviceEpoch = epoch }, function(ok, page)
+			if not ok then return notify(page.message) end
+			if not page.origin then return notify("Choose a Git checkout with a usable origin URL.") end
+			if generate and field.url ~= page.origin and field.url ~= dir then return notify("Choose a checkout of this repository.") end
+			local function insert(description)
+				if add then apply({ append = true, value = { url = page.origin, description = description or "" } })
+				elseif generate then apply({ path = { "repos", path[2], "description" }, value = description })
+				else apply({ path = path, value = page.origin }) end
+			end
+			if not add and not generate then return insert() end
+			local draft = add and "Generate description" or "Replace description with draft"
+			local plain = add and "Add without description" or "Cancel"
+			vim.ui.select({ draft, plain }, { ubipi_select_layout = "compact",
+				prompt = "Send committed README.md, AGENTS.md, package.json and top-level names to the title model?" }, function(choice)
+				if choice == plain and add then return insert() end
+				if choice ~= draft then return end
+				host.connection.request("host.describeRepo", { path = page.path, url = page.origin, serviceEpoch = epoch }, function(success, result)
+					if success then return insert(result.description) end
+					notify(result.message)
+					if add then insert() end
+				end)
+			end)
+		end)
+	end)
 end
 
 local function to_lines(text) return vim.split((text:gsub("\n$", "")), "\n", { plain = true }) end
@@ -296,7 +337,7 @@ local function edit_buffer(id, kind, action, filetype, render, parse)
 			name = name, key = key, title = kind:gsub("^%l", string.upper) .. " of " .. M.label(project),
 			filetype = filetype, schema = kind == "settings" and "project" or nil,
 			load = function() return render(project) end, copy = copy, reload = true,
-			save = save,
+			save = save, action = kind == "settings" and settings_action or nil,
 		})
 		if draft then vim.api.nvim_buf_set_lines(buf, 0, -1, false, draft.value.input_lines) end
 		-- Not on VimLeavePre: when the terminal closes, the buffers are already empty there.
@@ -338,8 +379,9 @@ end
 
 function M.edit_settings(id)
 	if not editable(id) then return end
-	local header = "# repos: one Git remote URL or local checkout per line, e.g. - ~/projects/app\n"
-		.. "# :w replaces a local path with its origin URL. Threads use private checkouts of it.\n\n"
+	local header = "# <leader>ca: add a checkout on repos, pick a value on color, merge or review.\n"
+		.. "# On a repo: pick a checkout on url, generate a draft on description.\n"
+		.. "# Or type - ~/projects/app or a remote URL under repos. :w fills in the name.\n\n"
 	edit_buffer(id, "settings", "update", "yaml", function(project) return header .. settings_text(project) end, parse_settings)
 end
 

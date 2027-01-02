@@ -14,7 +14,7 @@ export class HelperUnresolved extends Error {
 
 type HelperRun = {
   /** `pi/scripts/<name>.ts` registers `/ubipi-<name>` and answers once with the status `ubipi-<name>-result`. */
-  name: "host-options" | "thread-report";
+  name: "host-options" | "thread-report" | "repo-description";
   argument: string;
   deadlineMs: number;
   cwd?: string;

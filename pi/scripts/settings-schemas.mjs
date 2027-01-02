@@ -14,6 +14,9 @@ const host = {
   replicate: { type: "boolean", default: true, description: "Keep a local replica of the hub's project data. Defaults to true." },
 };
 const local = { ...mapping({ endpoint, port }, ["endpoint"]), description: "This machine's reachable endpoint." };
+const remote = { type: "string", maxLength: 2048, pattern: "^(?:~?/|(?:ssh|https?|git)://|(?:\\w[\\w.-]*@)?[A-Za-z0-9][\\w.-]*:(?!:|//))",
+  description: "Git remote URL or local checkout. Saving resolves a checkout to its origin.",
+  errorMessage: "Enter a Git remote URL or a local checkout, e.g. ~/projects/app." };
 export const schemas = {
   ubipi: configSchema,
   project: mapping({
@@ -30,12 +33,12 @@ export const schemas = {
     tools: { type: "array", maxItems: 64, description: "Allowed tool names or +name/-name adjustments. An empty list uses the defaults.",
       errorMessage: "Enter a list of tool names, e.g. [read, bash], or adjust the defaults, e.g. [+workspace]. Use [] for the defaults.",
       items: { type: "string", maxLength: 128, pattern: "^[+-]?[\\w*][\\w.*-]*$", errorMessage: "Enter a tool name, optionally prefixed with + or -." } },
-    repos: { type: "array", maxItems: 64, uniqueItems: true,
-      description: "Git remote URLs or local checkouts, e.g. ~/projects/app. Saving replaces a local path with its origin URL.",
-      errorMessage: "Enter a list with one Git remote URL or local checkout per line, e.g. - ~/projects/app. Use [] for none.",
-      // The hub checks the URL itself.
-      items: { type: "string", maxLength: 2048, pattern: "^(?:~?/|(?:ssh|https?|git)://|(?:\\w[\\w.-]*@)?[A-Za-z0-9][\\w.-]*:(?!:|//))",
-        errorMessage: "Enter a Git remote URL or the path of a local checkout, e.g. ~/projects/app." } },
+    repos: { type: "array", maxItems: 64, description: "Repositories for this project. Add a remote URL or a local checkout.",
+      items: { oneOf: [remote, mapping({
+        name: { type: "string", pattern: "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$", description: "Unique name for choosing this repository." },
+        url: remote,
+        description: { type: ["string", "null"], maxLength: 512, pattern: "^[^\\x00-\\x1f\\x7f]*$", description: "Which tasks belong here?" },
+      }, ["name", "url"])] } },
   }, ["name", "color"]),
 
   network: { type: "array", minItems: 1, items: mapping({ ...host,

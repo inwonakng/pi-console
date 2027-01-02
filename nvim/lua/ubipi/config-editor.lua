@@ -2,7 +2,29 @@ local store = require("ubipi.frontend-store")
 local editor_save = require("ubipi.editor-save")
 local M = {}
 
-local function attach(buf, kind)
+local hints = vim.api.nvim_create_namespace("ubipi.settings.hints")
+local function show_hint(buf)
+	vim.api.nvim_buf_clear_namespace(buf, hints, 0, -1)
+	if vim.api.nvim_get_current_buf() ~= buf then return end
+	local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+	local field = (vim.b[buf].ubipi_fields or {})[tostring(row)]
+	if not field then return end
+	local hint = (field.required and "Required. " or "") .. (field.description or "")
+	if field.default ~= nil and not hint:find("Defaults to") then hint = hint .. " Default: " .. vim.inspect(field.default) end
+	vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_text = { { hint:gsub("%s+", " "), "Comment" } } })
+end
+
+local function receive_fields(_, result)
+	local buf = vim.uri_to_bufnr(result.uri)
+	if not vim.api.nvim_buf_is_loaded(buf) or vim.lsp.util.buf_versions[buf] ~= result.version then return end
+	local fields = vim.empty_dict()
+	for _, field in ipairs(result.fields) do fields[tostring(field.line)] = field end
+	vim.b[buf].ubipi_fields = fields
+	vim.b[buf].ubipi_fields_tick = vim.api.nvim_buf_get_changedtick(buf)
+	show_hint(buf)
+end
+
+local function attach(buf, kind, action)
 	vim.b[buf].ubipi_schema = kind
 	-- A colon inserted by completion must not trigger a second reindent.
 	vim.bo[buf].indentkeys = ""
@@ -11,6 +33,7 @@ local function attach(buf, kind)
 	capabilities.textDocument.completion.completionItem.snippetSupport = true
 	vim.lsp.start({
 		name = "ubipi-settings",
+		handlers = { ["ubipi/fields"] = receive_fields },
 		cmd = { "node", vim.fs.joinpath(vim.g.ubipi_root, "pi/scripts/settings-lsp.mjs"), "--stdio" },
 		root_dir = vim.g.ubipi_root,
 		capabilities = capabilities,
@@ -19,6 +42,25 @@ local function attach(buf, kind)
 			vim.diagnostic.config({ virtual_text = true }, vim.lsp.diagnostic.get_namespace(client.id))
 		end,
 	}, { bufnr = buf })
+	vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufEnter" }, { buffer = buf, callback = function() show_hint(buf) end })
+	vim.keymap.set("n", "<leader>ca", function()
+		local tick = vim.api.nvim_buf_get_changedtick(buf)
+		if vim.b[buf].ubipi_fields_tick ~= tick then return vim.notify("Waiting for settings validation") end
+		local field = vim.b[buf].ubipi_fields[tostring(vim.api.nvim_win_get_cursor(0)[1] - 1)]
+		local function apply(change)
+			if not vim.api.nvim_buf_is_valid(buf) then return end
+			if vim.api.nvim_buf_get_changedtick(buf) ~= tick then return vim.notify("Settings changed. Run the action again.") end
+			change.text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
+			local ok, result = pcall(store.yaml, "field", vim.json.encode(change))
+			if ok then M.replace(buf, result) else vim.notify(result, vim.log.levels.WARN) end
+		end
+		if field and field.choices then
+			vim.ui.select(field.choices, { prompt = field.description or "Choose a value", format_item = tostring }, function(choice)
+				if choice ~= nil then apply({ path = field.path, value = choice }) end
+			end)
+		elseif action then action(field, apply)
+		else vim.notify("No action for this field") end
+	end, { buffer = buf, desc = "Settings field action" })
 end
 
 function M.encode(value, kind)
@@ -107,7 +149,7 @@ function M.open(opts)
 	-- The tab inherits the overview's jumplist; <C-o> would show a dead second copy here.
 	vim.wo[0][0].winfixbuf = true
 	if opts.schema then
-		attach(buf, opts.schema)
+		attach(buf, opts.schema, opts.action)
 		vim.keymap.set("n", "<leader>cf", function() format(buf) end, { buffer = buf, desc = "Format" })
 	end
 	vim.api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function(event)

@@ -435,6 +435,13 @@ async function serve(options: HostOwnerOptions & { root: string; port?: number }
             });
             break;
           }
+          case "host.describeRepo": {
+            if (access) throw new CommandError("permission_denied", "Generate descriptions on the local host");
+            exact(p, ["serviceEpoch", "path", "url"]);
+            if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();
+            result = await owner.describeRepo(p.path, p.url);
+            break;
+          }
           case "host.directories": {
             exact(p, ["serviceEpoch", "path", "offset", "origin"]);
             if (p.serviceEpoch !== owner.serviceEpoch) throw serverRestarted();

@@ -408,11 +408,29 @@ review: auto
 delivery: ask
 tools: []
 repos:
-  - git@github.com:me/app.git
+  - name: app
+    url: git@github.com:me/app.git
+    description: Application and service code.
   - ~/projects/docs
 ```
 
-- `repos` takes Git remote URLs and paths of local checkouts. Directories complete as you
+The line under the cursor shows what its field is for. Completion offers missing fields and
+allowed values, and mistakes are marked before you save. `<leader>ca` acts on the field
+under the cursor:
+
+- `color`, `merge`, `review` or `delivery`: pick a value.
+- A repository's `url`: pick a local checkout.
+- A repository's `description`: draft one from a local checkout.
+- Anywhere else, including `repos`: add a repository from a local checkout.
+
+
+- `repos` lists repositories by `name`, `url` and `description`. Agents see all three, choose
+  by description and can open a repository by name. Names must be unique in the project.
+  A bare URL or path is enough: `:w` fills in the name from the URL.
+- Drafting a description asks first, then sends the checkout's committed `README.md`,
+  `AGENTS.md`, `package.json` and top-level file names to the model that titles threads. The
+  draft goes into the buffer for you to edit; nothing is saved until `:w`.
+- `url` takes a Git remote URL or the path of a local checkout. Directories complete as you
   type. `:w` replaces a path with the checkout's `origin` URL, read on the machine that runs
   Neovim. Only the URL is saved. Each host clones it with its own Git access, and every
   thread that opens it gets a private checkout of the remote's default branch.
