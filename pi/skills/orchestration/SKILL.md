@@ -79,7 +79,7 @@ Inspect `status`, `report`, and `diff`. `join` and observation do not integrate 
 
 When independent review is required or warranted, have a readonly reviewer inspect the unaccepted revision. Supply the exact diff or artifact path, intended behavior and known risks. Let the reviewer assess correctness independently. Keep the conversational implementer available for corrections and check the revised contribution against the findings before acceptance.
 
-A provider error interrupts an assignment only after every model configured for the role has failed. Then use `spawn_control` with `action=retry`, `id` and the current `assignmentId` to continue from saved history, even for bounded subagents. Respect intentional stops.
+The runtime tries the other models configured for the role before a provider error interrupts an assignment. If one is still interrupted, use `spawn_control` with `action=retry`, `id` and the current `assignmentId` to continue from saved history, even for bounded subagents. Respect intentional stops.
 
 For an idle unaccepted conversational edit subagent, request corrections using `followup` and its current assignment ID. Corrections stay in that contribution. For a bounded subagent needing corrections, do not start a competing writer: explicitly resolve/discard the existing contribution, preserve needed evidence, and issue a new scoped assignment. Do not accept known-bad changes just to free the writer slot.
 

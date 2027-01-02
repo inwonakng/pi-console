@@ -34,7 +34,7 @@ Overrides and profile model strings accept exact `provider/model-id` references.
 
 Use configured defaults without asking. Selecting an alternative requires user authorization for the relevant scope; an agent's own assertion or summary is not that authorization. This is model-facing policy, not a new permission-grant mechanism. No personal YAML is edited by the package. Use Pi's `/model` picker to identify exact provider/model IDs and configure authentication through Pi, not by reading credential files. Display names such as Astra or 6.1 Sol do not establish registry identities.
 
-These defaults select spawned subagents only. Select/save the parent thread's model with Pi's existing `/model` interface. A YAML `parent` entry would be an ordinary spawn role, not an automatic switch of the parent model. Editing YAML or changing the parent's model affects new subagents only. An existing subagent keeps its provider/model until the parent thread changes it with `configure`.
+These defaults select spawned subagents only. Select/save the parent thread's model with Pi's existing `/model` interface. A YAML `parent` entry would be an ordinary spawn role, not an automatic switch of the parent model. Editing YAML or changing the parent's model affects new subagents only. An existing subagent keeps its provider/model until the parent thread changes it with `configure` or a [fallback](#fallback-models) replaces it.
 
 ### Fallback models
 
@@ -43,7 +43,7 @@ A YAML list is tried in order, and its models can use different providers:
 - **When spawning:** models that are not registered or have no configured authentication are skipped. Spawning fails if none is left.
 - **During an assignment:** if a model request still fails after Pi's own retries, or produces no output for 3 minutes, the subagent switches to the next model. It continues the same assignment from its saved history, in the same worktree if any. The assignment deadline does not restart.
 
-Stops, assignment timeouts and `blocked` reports do not switch models. The subagent keeps the fallback for later assignments, and Pi selects a thinking level for it. If every model fails, the assignment is interrupted and the error lists each failure; a manual `retry` then uses the last model. An explicit `spawn.model` has no fallbacks, and `configure` with a model drops the remaining ones. Older ubipi builds reject lists, so update every host that shares the file first.
+Stops, assignment timeouts, `blocked` reports and errors while a subagent is entering its worktree do not switch models. The subagent keeps the fallback for later assignments, and Pi selects a thinking level for it. If every model fails, the assignment is interrupted and the error lists each failure; a manual `retry` then uses the last model. An explicit `spawn.model` has no fallbacks, and `configure` with a model drops the remaining ones. Older ubipi builds reject lists, so update every host that shares the file first.
 
 ## Discover roles and inspect selection
 

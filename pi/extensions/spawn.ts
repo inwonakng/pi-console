@@ -2052,7 +2052,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     await run.configuring;
     if (run.launch !== failed) return; // The parent just chose another model.
     while (!run.closing) {
-      const next = run.fallbackModels.shift();
+      const next = run.fallbackModels[0];
       if (!next) {
         const failures = run.modelFailures.join("; ");
         throw error instanceof SubagentTerminalError ? new SubagentTerminalError(error.status, failures) : new Error(failures);
@@ -2060,9 +2060,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
       try {
         assertSuccess(await child.send({ operation: "model.set", payload: { provider: next.provider, modelId: next.id } }), "set subagent model");
       } catch (failure) {
+        if (run.closing) return; // Stopped, so a manual retry can still use this model.
+        run.fallbackModels.shift();
         run.modelFailures.push(`${next.provider}/${next.id}: ${failure instanceof Error ? failure.message : String(failure)}`);
         continue;
       }
+      run.fallbackModels.shift();
       // A later manual retry starts from here, not from the failed model.
       run.launch = { ...run.launch!, provider: next.provider, model: next.id };
       run.modelSelection = { ...next, source: "settings" };
