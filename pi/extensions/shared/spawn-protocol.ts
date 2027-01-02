@@ -352,7 +352,7 @@ export function registerSubagentProtocol(pi: ExtensionAPI): void {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     description: "Mark the current assignment done (or blocked) with its result. Call once per assignment, after verification; it ends the turn. Later turns, such as replies to messages, do not need another report.",
     parameters: Type.Object({ outcome: Type.Union([Type.Literal("completed"), Type.Literal("blocked")]),
-      verdict: Type.Optional(Type.Union([Type.Literal("pass"), Type.Literal("changes_requested")], { description: "For a captured workspace review only. Use pass after reviewing the assigned revision with no open Critical or Important findings." })),
+      verdict: Type.Optional(Type.Union([Type.Literal("pass"), Type.Literal("changes_requested")], { description: "For readonly reviewers only. Use pass after reviewing the assigned revision with no open Critical or Important findings." })),
       summary: Type.String({ minLength: 1 }), findings: Type.String(), verification: Type.String(), uncertainty: Type.String() }),
     async execute(_id, report, signal, _update, ctx) {
       const assignmentId = current.id;

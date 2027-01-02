@@ -1995,8 +1995,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       const report = operation.report;
       if (!report || (report.outcome !== "completed" && report.outcome !== "blocked")
         || ![report.summary, report.findings, report.verification, report.uncertainty].every((field) => typeof field === "string") || !report.summary.trim()) return reject();
-      if (report.verdict !== undefined && (!run.readonlyReviewer || !reviewCaptures.has(assignment)
-        || !["pass", "changes_requested"].includes(report.verdict))) return reject();
+      if (report.verdict !== undefined && (!run.readonlyReviewer || !["pass", "changes_requested"].includes(report.verdict))) return reject();
       recordAssignmentPost(run.id, "parent", report.summary);
       assignment.report = report;
       assignment.outcome = report.outcome;
