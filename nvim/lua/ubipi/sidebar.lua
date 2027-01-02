@@ -168,7 +168,7 @@ function M.open(config)
 					thread_list.append_details(lines, entry, details, width, highlight)
 				end
 				for line = row, #lines do table.insert(stripes, { row = line - 1, color = node.color }) end
-				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "UbipiSubagent") end
+				thread_list.highlight_suffix(row + 1, lines[row + 1], suffix, highlight)
 				if reveal and entry.id == reveal.id then focused_row = row end
 			end
 			node.row = row

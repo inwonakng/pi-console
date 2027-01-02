@@ -193,11 +193,8 @@ function M.thread_prefix(node)
 	return pin .. arrow
 end
 
-local function command_suffix(entry)
+local function badge_suffix(entry)
 	local suffix = ""
-	local commands, unresolved = tonumber(entry.running_commands) or 0, tonumber(entry.unresolved_commands) or 0
-	if commands > 0 then suffix = suffix .. " · commands " .. commands end
-	if unresolved > 0 then suffix = suffix .. " · unresolved commands " .. unresolved end
 	if entry.managed and not entry.check then suffix = suffix .. " · managed" end
 	if entry.check then suffix = suffix .. " · check" end
 	if entry.check_waiting then suffix = suffix .. " · check waiting" end
@@ -206,12 +203,24 @@ end
 
 function M.thread_suffix(node, width)
 	local count = node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or ""
-	local badges = command_suffix(node.entry)
-	-- Don't let command/check badges crowd out the title or repository.
+	for _, part in ipairs(icons.job_counts(node.entry.running_commands, node.entry.unresolved_commands)) do
+		count = count .. " · " .. part
+	end
+	local badges = badge_suffix(node.entry)
+	-- Don't let managed/check badges crowd out the title or repository.
 	if badges ~= "" and vim.fn.strdisplaywidth(count .. badges) > width / 2 then
 		return count, badges:sub(#" · " + 1)
 	end
 	return count .. badges
+end
+
+-- `line` ends with a suffix from thread_suffix.
+function M.highlight_suffix(row, line, suffix, highlight)
+	if suffix == "" then return end
+	local start = #line - #suffix
+	highlight(row, start, #line, "UbipiSubagent")
+	local first, last = suffix:find(icons.unconfirmed_job_icon .. " %d+")
+	if first then highlight(row, start + first - 1, start + last, "UbipiUnconfirmedJob") end
 end
 
 -- Assignment and review state, without repeating the thread status.

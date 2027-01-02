@@ -232,7 +232,8 @@ export class ProjectDelivery {
    * replies are appended to a report. One that is nearly full can have been cut, even without a marker, so it never passes. */
   private verification({ projectId, candidate, verification: { threadId, review, hostId } }: Delivery): Verification {
     const report = this.hub.result(projectId, threadId);
-    if (!report || review && report.hostId !== hostId || /\d+ background command\(s\) still running$/.test(report.text)) return { status: "waiting" };
+    // Hosts on an older version report "command(s)".
+    if (!report || review && report.hostId !== hostId || /\d+ background (?:job|command)\(s\) still running$/.test(report.text)) return { status: "waiting" };
     const lines = report.text.trimEnd().split("\n");
     const verdict = lines.pop();
     while (review && lines.at(-1)?.trim() === "") lines.pop();

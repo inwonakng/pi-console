@@ -1,6 +1,15 @@
 -- Shared by the compact overview and multiplexer window titles.
 -- Colors use Catppuccin Frappe with a dedicated new-thread accent.
 local M = { animation_interval_ms = 500, subagent_icon = "󰇥" }
+M.job_icon, M.unconfirmed_job_icon = "\u{F018D}", "\u{F02A0}"
+-- Running background jobs, then jobs that may still be running.
+function M.job_counts(running, unconfirmed)
+	local parts = {}
+	running, unconfirmed = tonumber(running) or 0, tonumber(unconfirmed) or 0
+	if running > 0 then table.insert(parts, M.job_icon .. " " .. running) end
+	if unconfirmed > 0 then table.insert(parts, M.unconfirmed_job_icon .. " " .. unconfirmed) end
+	return parts
+end
 -- Material bookmark pair: same grid, so toggling a pin keeps the column width.
 M.pinned_icon, M.unpinned_icon = "\u{F00C0}", "\u{F00C3}"
 function M.pin(pinned)

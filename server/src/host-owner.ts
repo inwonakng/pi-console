@@ -2801,9 +2801,10 @@ export class OwnedThread {
     try {
       const counts: unknown = JSON.parse(raw);
       if (!object(counts) || !Number.isSafeInteger(counts.running) || !Number.isSafeInteger(counts.unresolved)
-        || Number(counts.running) < 0 || Number(counts.unresolved) < 0) return "Bash ownership status is unavailable";
-      if (Number(counts.running) || Number(counts.unresolved)) return "Active or unresolved Bash jobs block this transition; join or explicitly stop them first";
-    } catch { return "Bash ownership status is unavailable"; }
+        || Number(counts.running) < 0 || Number(counts.unresolved) < 0) return "Background job status is unavailable.";
+      if (Number(counts.running)) return "Background jobs are still running. Wait for them to finish or stop them first.";
+      if (Number(counts.unresolved)) return "A background job may still be running. ubipi couldn't confirm that it stopped. Restarting the ubipi service may clear this.";
+    } catch { return "Background job status is unavailable."; }
   }
   private assertBashIdle(): void {
     const reason = this.bashBlockReason();
@@ -3618,7 +3619,7 @@ export class OwnedThread {
       this.phase === "ready" && !this.conversation.settled ? "an active turn" : undefined,
       this.threadProcess?.interactionCount ? "a pending approval or question" : undefined,
       subagentRuns.some((run) => !run.quiescent || run.writerOwned || run.pendingRequests.length) ? "active subagents or subagent changes that were not accepted" : undefined,
-      runningCommands ? `${runningCommands} running background command(s)` : this.bashBlockReason() ? "unresolved background commands" : undefined,
+      runningCommands ? `${runningCommands} running background job(s)` : this.bashBlockReason() ? "background jobs that may still be running" : undefined,
       this.sideRunning() ? "a running side chat" : undefined,
     ].filter((reason): reason is string => reason !== undefined);
     if (!reasons.length && (this.stopBlockReason() || this.busyForProjectMove || this.scheduledRun || this.interrupts.size)) reasons.push("a start, command or transition in progress");
@@ -3629,7 +3630,7 @@ export class OwnedThread {
     if (this.lifecyclePending) return `Thread ${this.id} has a pending lifecycle outcome; stop refused`;
     if (this.done) return;
     const bashBlocked = this.bashBlockReason();
-    if (bashBlocked) return `Thread ${this.id}: ${bashBlocked}; stop refused`;
+    if (bashBlocked) return `Can't stop thread ${this.id}. ${bashBlocked}`;
     if (this.activity().subagentRuns.some((run) => !run.quiescent || run.writerOwned || run.pendingRequests.length)) {
       return `Thread ${this.id} has active subagents or unresolved contributions; stop refused`;
     }
@@ -4605,10 +4606,11 @@ function contextOperation(operation: string): boolean {
 }
 
 // serviceUi envelopes plain generic confirmation titles. No frontend-specific UI.
+// Threads started by an older version still say "commands".
 function bashInterruptInteraction(title: string): boolean {
   try {
     const value: unknown = JSON.parse(title);
-    return object(value) && value.kind === "ubipi_service_dialog" && value.title === "Stop running background commands too?";
+    return object(value) && value.kind === "ubipi_service_dialog" && (value.title === "Stop running background jobs too?" || value.title === "Stop running background commands too?");
   } catch { return false; }
 }
 

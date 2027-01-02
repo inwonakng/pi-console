@@ -77,7 +77,7 @@ function readInput(value: unknown): ReadInput {
     || ((value.offset as number | undefined) ?? 0) > 0 && value.version === undefined) {
     refuse("resource_payload", "Invalid read payload or missing continuation version");
   }
-  if (value.kind !== "bash-job" && (value.jobId !== undefined || value.stream !== undefined)) refuse("resource_payload", "Job fields require a Bash job resource");
+  if (value.kind !== "bash-job" && (value.jobId !== undefined || value.stream !== undefined)) refuse("resource_payload", "Job fields require a background job resource");
   if (value.kind === "bash-job") {
     if (value.path !== undefined || value.view !== undefined
       || typeof value.jobId !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(value.jobId)
@@ -158,7 +158,7 @@ async function openTarget(target: Target, check: () => void, appendOnly = false)
     if (target.owned && (process.getuid === undefined || stamp.uid !== BigInt(process.getuid()) || stamp.nlink !== 1n)) {
       refuse("resource_denied", "Resource must be single-linked and owned by the service user");
     }
-    if (target.private && (stamp.mode & 0o077n)) refuse("resource_denied", "Bash job files must be private");
+    if (target.private && (stamp.mode & 0o077n)) refuse("resource_denied", "Background job files must be private");
     const opened = { ...target, file, stamp, canonical: path };
     if (appendOnly) await appended(opened, check);
     else await unchanged(opened, check);
@@ -464,7 +464,7 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
   const privateDir = async (path: string) => {
     await canonical({ root: base, path }, check);
     const stamp = await lstat(path);
-    if (!stamp.isDirectory() || stamp.uid !== process.getuid?.() || (stamp.mode & 0o077)) refuse("resource_denied", "Bash job directories must be private and service-owned");
+    if (!stamp.isDirectory() || stamp.uid !== process.getuid?.() || (stamp.mode & 0o077)) refuse("resource_denied", "Background job directories must be private and service-owned");
   };
   const candidates: Target[] = [];
   const candidate = async (root: string, ownerId: string) => {
@@ -476,7 +476,7 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
         if (!(error instanceof CommandError) || error.code !== "resource_conflict") throw error;
         meta = await metadata({ root: base, path, private: true }, check, budget);
       }
-      if (meta.version !== 1 || meta.sessionId !== ownerId || meta.jobId !== jobId) refuse("resource_denied", "Bash job metadata owner mismatch");
+      if (meta.version !== 1 || meta.sessionId !== ownerId || meta.jobId !== jobId) refuse("resource_denied", "Background job metadata owner mismatch");
       candidates.push({ root: base, path: join(root, `${jobId}.${stream}`), owned: true, private: true,
         deferUtf8Tail: meta.state === "starting" || meta.state === "running" });
     } catch (error) {
@@ -503,7 +503,7 @@ async function bashJobTarget(context: ResourceContext, jobId: string, stream: "s
       await candidate(root, manifest.sessionId);
     }
   } catch (error) { if (!missing(error)) throw error; }
-  if (candidates.length !== 1) refuse("resource_denied", candidates.length ? "Ambiguous Bash job identity" : "Bash job does not belong to this thread");
+  if (candidates.length !== 1) refuse("resource_denied", candidates.length ? "Ambiguous background job identity" : "Background job does not belong to this thread");
   return candidates[0];
 }
 

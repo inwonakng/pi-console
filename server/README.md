@@ -765,11 +765,11 @@ type `project_message` with `details: {id,from:"coordinator",text,time}`, or for
 report (see [Hub link](#hub-link)). `project.thread.message` refuses a
 coordinator thread.
 
-A turn that included such a message is reported once it settles, no subagent or background command
+A turn that included such a message is reported once it settles, no subagent or background job
 is still running, and nothing has happened for a second. Replies to notices from subagent assignments
 started or retried during that work follow the main reply in order. A user turn or an unrelated notice
-contributes no text. If only background commands remain after 10 minutes, one interim report gives
-the reply and, space permitting, `N background command(s) still running`; the final report still follows.
+contributes no text. If only background jobs remain after 10 minutes, one interim report gives
+the reply and, space permitting, `N background job(s) still running`; the final report still follows.
 Reports are limited to 32 KiB: follow-ups use only the space left by earlier replies. A thread that stops
 mid-turn, or is deleted before its report, is reported as `aborted`, and a request that can never be
 delivered as `error`. After a restart the host can recover the main reply to its exact unreported
@@ -926,7 +926,7 @@ The path of a check:
    dismissed. If the asking thread is archived or deleted by then, the result is only kept for `thread_read`. The result follows the requester
    after a move, without waiting for the original project's mirror or unarchive.
 
-Every check has one result, with two exceptions. A check with a long background command can send an interim report first, like any
+Every check has one result, with two exceptions. A check with a long background job can send an interim report first, like any
 thread. And after cancelling a start that was sent but not confirmed, which the message says, a real result can still arrive.
 
 The answer starts a turn in the asking thread, which is reported to the coordinator like any turn after a project message, also for a thread

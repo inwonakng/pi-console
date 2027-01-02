@@ -4,7 +4,7 @@ import { BashJobs } from "./bash-jobs";
 import { serviceUi } from "./service-ui";
 
 const COMPLETION = "ubipi-bash-completion";
-export const BASH_INTERRUPT_TITLE = "Stop running background commands too?";
+export const BASH_INTERRUPT_TITLE = "Stop running background jobs too?";
 type StartingMessage = Extract<BeforeAgentStartEvent, { messageType: "custom" }>["message"];
 type Flight = { jobId: string; deliveryId: string; draft: SessionBoundaryDraft; message?: StartingMessage; idleStart?: boolean };
 
@@ -64,7 +64,7 @@ export class BashDelivery {
   private readonly aborted = () => {
     if (this.cancellingStart) return;
     try { this.interrupt(); }
-    catch (error) { this.ctx.ui.notify(`Could not persist background Bash notification cancellation: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+    catch (error) { this.ctx.ui.notify(`Could not persist the cancelled background job notification: ${error instanceof Error ? error.message : String(error)}`, "error"); }
   };
   watchSignal(ctx: ExtensionContext): void {
     if (this.signal === ctx.signal) return;
@@ -110,7 +110,7 @@ export class BashDelivery {
       // continuation. Keep its result available through explicit inspection.
       this.retireFlight(false);
       try { this.jobs.cancelCompletions([flight.jobId]); }
-      catch (error) { this.ctx.ui.notify(`Could not persist background Bash notification cancellation: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+      catch (error) { this.ctx.ui.notify(`Could not persist the cancelled background job notification: ${error instanceof Error ? error.message : String(error)}`, "error"); }
       return;
     }
     this.flight = undefined;
@@ -128,7 +128,7 @@ export class BashDelivery {
     catch (error) {
       // The in-memory acknowledgment remains effective on a storage failure.
       // Do not let an AbortSignal listener throw and prevent owner cleanup.
-      this.ctx.ui.notify(`Background Bash delivery bookkeeping failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      this.ctx.ui.notify(`Could not record the background job notification: ${error instanceof Error ? error.message : String(error)}`, "error");
     }
   }
   private claim(): CustomMessageEntryDraft | undefined {
@@ -138,7 +138,7 @@ export class BashDelivery {
       if (!result) continue;
       const deliveryId = randomUUID();
       const draft: CustomMessageEntryDraft = { type: "custom_message", customType: COMPLETION, display: false,
-        content: `Background Bash command completed. This is an automatic notification, not new user input or approval.\n${JSON.stringify(result)}`,
+        content: `Background job completed. This is an automatic notification, not new user input or approval.\n${JSON.stringify(result)}`,
         details: { jobId: job.jobId, deliveryId } };
       this.flight = { jobId: job.jobId, deliveryId, draft };
       return draft;
@@ -193,7 +193,7 @@ export class BashDelivery {
         try { if (flight) this.jobs.cancelCompletions([flight.jobId]); }
         catch { /* Cancellation remains effective in memory on a storage error. */ }
         this.retireFlight();
-        this.ctx.ui.notify(`Background Bash delivery failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+        this.ctx.ui.notify(`Could not deliver the background job result: ${error instanceof Error ? error.message : String(error)}`, "error");
       }
     }, this.flight ? 20 : 0);
     this.timer.unref();
@@ -211,10 +211,10 @@ export class BashDelivery {
     if (!ids.length || !interactive) return;
     this.question = (async () => {
       const yes = await serviceUi(this.ctx, this.lifetime.signal).confirm(BASH_INTERRUPT_TITLE,
-        `${ids.length} background command${ids.length === 1 ? " is" : "s are"} still running. No or dismissal leaves them running.`, { signal: this.lifetime.signal });
+        `${ids.length} background job${ids.length === 1 ? " is" : "s are"} still running. No or dismissal leaves them running.`, { signal: this.lifetime.signal });
       if (yes && !this.lifetime.signal.aborted) await Promise.all(ids.map(id => this.jobs.stop(id)));
     })().catch(error => {
-      if (!this.lifetime.signal.aborted) this.ctx.ui.notify(`Could not stop background commands: ${error instanceof Error ? error.message : String(error)}`, "error");
+      if (!this.lifetime.signal.aborted) this.ctx.ui.notify(`Could not stop background jobs: ${error instanceof Error ? error.message : String(error)}`, "error");
     }).finally(() => { this.question = undefined; });
   }
   dispose(): void {

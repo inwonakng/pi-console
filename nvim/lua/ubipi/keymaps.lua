@@ -40,7 +40,7 @@ M.specs = {
 		{ lhs = "<leader>uS", action = "pick_spawn", desc = "Subagents" },
 		{ lhs = "<leader>uy", action = "retry_turn", desc = "Retry interrupted turn" },
 		{ lhs = "<leader>uW", action = "manage_schedules", desc = "Scheduled actions" },
-		{ lhs = "<leader>uj", action = "pick_jobs", desc = "Show Bash jobs" },
+		{ lhs = "<leader>uj", action = "pick_jobs", desc = "Background jobs" },
 		{ lhs = "<leader>us", action = "toggle_side", desc = "Open/hide side chat" },
 		{ lhs = "<leader>uq", action = "pick_queue", desc = "View/edit queued messages" },
 		{ lhs = "<leader>up", action = "toggle_pin", desc = "Pin/unpin thread" },

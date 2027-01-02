@@ -1,4 +1,5 @@
 local bash_job_output = require("ubipi.bash-job-output")
+local icons = require("ubipi.status-icons")
 local floats = require("ubipi.floats")
 local json = require("ubipi.utils.json")
 local message_utils = require("ubipi.utils.message")
@@ -780,7 +781,8 @@ local summary_icons = {
 	read = "",
 	edit = "",
 	write = "",
-	bash = "",
+	bash = icons.job_icon,
+	bash_control = icons.job_icon,
 	codemode = "󰅩",
 	web_search = "",
 	web_fetch = "󰖟",

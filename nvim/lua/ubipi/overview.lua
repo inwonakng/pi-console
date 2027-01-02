@@ -226,7 +226,7 @@ function M.open(config)
 				local pin_icon, pin_hl = icons.pin(entry.pinned)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				highlight(row, #prefix, #lines[row] - #suffix, entry.is_new_thread and "UbipiOverviewNewThread" or "UbipiOverviewTitle")
-				if suffix ~= "" then highlight(row, #lines[row] - #suffix, #lines[row], "UbipiSubagent") end
+				thread_list.highlight_suffix(row, lines[row], suffix, highlight)
 				local status = text(entry.status)
 				local indicators, spans = indicator_columns(entry)
 				local lead, bell_hl, bell_bytes = icons.notification_lead(entry)

@@ -230,7 +230,7 @@ host, and pauses its schedules. History, worktrees and branches stay, and the th
 archived. `thread_message` resumes it; its schedules stay paused.
 
 - **Without `force`** it refuses, and says why, while the thread has an active turn, a pending
-  approval, subagents, background commands, unreported work, a pending schedule, an open check on
+  approval, subagents, background jobs, unreported work, a pending schedule, an open check on
   another host or unpublished changes. Changes count
   as published if the files are the same as a commit the thread published. If the worktrees cannot
   be inspected, it also refuses.
@@ -321,7 +321,7 @@ host is offline or its version lacks this, the user answers in the thread.
 ## Reports and memory
 
 - **Coordinator assignment:** reports when its turn settles with no pending work, including
-  subagents and background commands. If only background commands remain after 10 quiet
+  subagents and background jobs. If only background jobs remain after 10 quiet
   minutes, it sends one interim report; the final report still follows.
 - **The user's Stop wins:** a coordinator message still queued at that point is added to the
   history without starting a turn, and reported as `aborted`. A later message starts a turn.

@@ -272,11 +272,10 @@ local function activity_statusline_label(state)
 end
 
 local function spawn_statusline_label(state)
+	local parts = icons.job_counts(state.bash_running_count, state.bash_unresolved_count)
 	local count = tonumber(state.spawn_running_count) or 0
-	if count <= 0 then
-		return ""
-	end
-	return " " .. icons.subagent_icon .. " " .. tostring(count)
+	if count > 0 then table.insert(parts, 1, icons.subagent_icon .. " " .. count) end
+	return #parts > 0 and " " .. table.concat(parts, " · ") or ""
 end
 
 local function thinking_statusline_highlight(level)
@@ -490,9 +489,6 @@ function M.render_secondary(ctx)
 		and ((activity_label ~= "" and " ·" or "") .. " " .. activity_spinner_frame(state) .. " Side: " .. state.side_activity_label)
 		or ""
 	local spawn_label = spawn_statusline_label(state)
-	local commands, unresolved = tonumber(state.bash_running_count) or 0, tonumber(state.bash_unresolved_count) or 0
-	if commands > 0 then spawn_label = spawn_label .. " · commands " .. commands end
-	if unresolved > 0 then spawn_label = spawn_label .. " · unresolved commands " .. unresolved end
 	local left_text = activity_label .. side_label .. spawn_label
 	local width = vim.api.nvim_win_get_width(state.status_win)
 	local build_label = build_info.statusline_label(math.max(0, width - 1)) .. " "
@@ -524,9 +520,11 @@ function M.render_secondary(ctx)
 	local visible_side = visible_activity == activity_label and truncate_plain_to_width(side_label, remaining) or ""
 	local visible_spawn = visible_activity == activity_label and visible_side == side_label
 		and truncate_plain_to_width(spawn_label, math.max(0, remaining - vim.fn.strdisplaywidth(visible_side))) or ""
+	local unconfirmed = visible_spawn:find(icons.unconfirmed_job_icon, 1, true) or #visible_spawn + 1
 	local left_label = workspace_statusline_highlight(state) .. statusline_escape(prefix)
 		.. statusline_text(visible_activity, "UbipiActivity") .. statusline_text(visible_side, "UbipiSideActivity")
-		.. statusline_text(visible_spawn, "UbipiSubagentBar")
+		.. statusline_text(visible_spawn:sub(1, unconfirmed - 1), "UbipiSubagentBar")
+		.. statusline_text(visible_spawn:sub(unconfirmed), "UbipiUnconfirmedJob")
 	return left_label .. "%#UbipiUsageStats#%=" .. right_label .. "%*"
 end
 
