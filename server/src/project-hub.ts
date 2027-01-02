@@ -4,7 +4,7 @@ import type { HostSummaries, OwnedThread } from "./host-owner.js";
 import { HostLinks, type KnownHost, type Peer } from "./host-links.js";
 import { HubStore, type HubRequest, type HubPendingRequest, type HubReport, type WaitingStart } from "./hub-store.js";
 import { validProjectId, type ProjectDefinition } from "./project-definition.js";
-import { ProjectDelivery } from "./project-delivery.js";
+import { ProjectDelivery, type CoordinatorModes } from "./project-delivery.js";
 import { MAX_REQUEST } from "./local-protocol.js";
 import { object } from "./pi-records.js";
 import type { Project, ProjectStore } from "./project-store.js";
@@ -277,8 +277,8 @@ export class ProjectHub {
   }
 
   /** For `project_merge`. Closing the hub waits for it. */
-  merge(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinatorRequiresReview: () => boolean): Promise<unknown> {
-    const work = this.delivery.request(projectId, params, signal, coordinatorRequiresReview);
+  merge(projectId: string, params: Record<string, unknown>, signal: AbortSignal, coordinator: CoordinatorModes): Promise<unknown> {
+    const work = this.delivery.request(projectId, params, signal, coordinator);
     const done = work.then(() => undefined, () => undefined).finally(() => { this.running.delete(done); });
     this.running.add(done);
     return work;

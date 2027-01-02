@@ -727,7 +727,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
   const applyIntegrationMode = async (mode: IntegrationMode, ctx: ExtensionContext) => {
     const changed = mode !== getIntegrationMode();
     setIntegrationMode(mode);
-    if (changed) saveSessionSetting(pi, INTEGRATION_SETTING, mode);
+    if (changed || loadSessionSetting(ctx, INTEGRATION_SETTING) === undefined) saveSessionSetting(pi, INTEGRATION_SETTING, mode);
     publishIntegrationMode(ctx);
     refreshWorkspaceTool(ctx, true);
     return { mode: getIntegrationMode() };

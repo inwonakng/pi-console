@@ -1,5 +1,7 @@
 import { generateUnifiedPatch, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { setIntegrationMode } from "./shared/integration-state";
+import { loadSessionSetting } from "./shared/session-settings";
 import { getInteractionMode } from "./shared/interaction-mode";
 import { requestPermission } from "./shared/permissions";
 import { setProjectRunContext } from "./shared/project-memory";
@@ -224,6 +226,10 @@ export default function projectExtension(pi: ExtensionAPI): void {
     delete sections.project;
     const context = await request<ProjectRunContext>(ctx, "context", {}, undefined, ctx.signal);
     setProjectRunContext(context);
+    if (context.coordinatorMerge && loadSessionSetting(ctx, "integration") === undefined) {
+      setIntegrationMode(context.coordinatorMerge);
+      ctx.ui.setStatus("ubipi-merge-mode", `Merge: ${context.coordinatorMerge}`);
+    }
     if (context.section !== undefined) sections.project = context.section;
   });
 }

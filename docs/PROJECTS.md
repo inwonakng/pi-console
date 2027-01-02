@@ -376,8 +376,8 @@ coordinator to merge or delete entries first. The 1 MiB limit lets a mirror fit 
 - The publish merge ignores merge drivers and rename settings from attributes and Git config,
   because `merge=union` and similar would let the user's uncommitted edits through without a
   conflict. Integration still honours them.
-- Every publish checks that the remote belongs to one of the project's repositories. The agent
-  cannot choose the remote or the ref.
+- Private checkouts publish only to listed repositories. External checkouts can also publish to
+  their GitHub upstream or origin. The agent cannot choose an arbitrary remote or ref.
 - Work counts as **merged** when its integration commit, or without one its published commit, is contained in
   the last fetched state of the remote's default branch and was not undone or reverted. For work integrated in the user's own
   checkout, the upstream of that branch counts too. A thread's branch never counts as the place where work landed.

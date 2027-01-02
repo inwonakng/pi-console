@@ -1,4 +1,4 @@
-import { isGitHubRemote, remoteRepository as repository } from "./github.mjs";
+import { githubRepository, remoteRepository as repository } from "./github.mjs";
 import { hasBranchTrailer, isLegacyThreadBranch, isNamedThreadBranch, isThreadBranchRef, threadBranchName } from "./thread-branch-name.mjs";
 import { backgroundGit, git, listRemoteHeads, primaryRemote, remoteGit, text as gitText, trustedEnvironment, upstream } from "./workspace-commits";
 
@@ -48,8 +48,8 @@ export async function publicationRemote(root: string, repos: ProjectThread["repo
   const url = remoteUrl(root, remote);
   const listed = repos?.find(repo => sameRepository(url, repo));
   if (listed) return threadRemote(root, [listed], remote);
-  if (!await isGitHubRemote(url, signal)) throw new Error("An unlisted checkout needs a GitHub upstream or origin to publish.");
-  return threadRemote(root, undefined, remote);
+  const repo = await githubRepository(url, signal);
+  return { ...threadRemote(root, undefined, remote), repo: `https://${repo}` };
 }
 
 /** The Git remote of one of the project's repositories, and that repository as the project lists it. A branch goes nowhere
