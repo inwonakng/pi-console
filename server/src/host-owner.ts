@@ -7,6 +7,7 @@ import { DESKTOP_NOTIFICATION_STATUS, validDesktopNotification, type DesktopNoti
 import { hostname, tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { WorkspaceReviews, type ReviewMutation } from "./workspace-reviews.js";
+import { repositoryContext } from "./project-repositories.js";
 import { fingerprint, readRecentTeamPosts, readResource, completeFiles, completeDirectory, type ResourceContext } from "./resource-reads.js";
 import { projectEdit, validMemoryName, validProjectId } from "./project-definition.js";
 import { checkHostName, checkRequest, checkTarget, checkTexts, denialReason, projectRequestTarget, type ProjectRequestResponse, type ProjectThreadStop, type ProjectThreadStopResult } from "./project-thread-requests.js";
@@ -180,6 +181,7 @@ export class HostOwner {
   private helperUnresolved?: Error;
   private workspaceCleanup?: Promise<void>;
   private workspaceCleanupRunning = false;
+  private description?: { controller: AbortController; task: Promise<unknown> };
   private readonly peerBashLifetime = new AbortController();
   private readonly peerBashRuns = new Set<ReturnType<typeof executePeerBash>>();
   readonly projectThreads: ProjectThreadHost;
@@ -340,11 +342,12 @@ export class HostOwner {
 
   /** The calling thread's own checkout of a project repository, named by its remote or a unique end of it. */
   private async threadRepository(caller: OwnedThread, name: unknown): Promise<{ path: string }> {
-    const { threadId, projectId, name: threadName, repos } = await this.projectThread(caller);
+    const { threadId, projectId, name: threadName, repos, repoNames } = await this.projectThread(caller);
     if (typeof name !== "string" || !name.trim()) throw new CommandError("invalid_command", "Name one of the project's repositories");
     const plain = (remote: string) => remote.replace(/\/+$/, "").replace(/\.git$/, "").replaceAll(":", "/").toLowerCase();
     const wanted = plain(name.trim());
-    const matches = repos.includes(name) ? [name] : repos.filter((repo) => `/${plain(repo)}`.endsWith(`/${wanted}`));
+    const alias = name.trim().toLowerCase();
+    const matches = repos.includes(name) ? [name] : Object.hasOwn(repoNames, alias) ? [repoNames[alias]] : repos.filter((repo) => `/${plain(repo)}`.endsWith(`/${wanted}`));
     if (matches.length !== 1) {
       throw new CommandError("resource_unavailable", `${matches.length ? "Several repositories match" : "No project repository matches"} ${JSON.stringify(name)}. Use one of: ${repos.join(", ") || "(the project has none)"}`);
     }
@@ -881,6 +884,31 @@ export class HostOwner {
     });
     this.hostAdmission = task.then(() => undefined, () => undefined);
     return task.finally(() => { this.hostAdmitting--; });
+  }
+
+  async describeRepo(path: unknown, url: unknown): Promise<{ description: string }> {
+    this.assertOpen();
+    this.assertAdmission();
+    if (this.description) throw new CommandError("thread_busy", "Already generating a repository description");
+    const controller = new AbortController();
+    const task = this.draftDescription(path, url, controller.signal);
+    this.description = { controller, task };
+    try { return await task; }
+    finally { this.description = undefined; }
+  }
+
+  private async draftDescription(path: unknown, url: unknown, signal: AbortSignal): Promise<{ description: string }> {
+    const check = () => { this.assertOpen(); this.catalog.assertExecutionAllowed(); signal.throwIfAborted(); };
+    const page = await completeDirectory({ path, origin: true }, check);
+    if (!page.origin || page.origin !== url) throw new CommandError("invalid_command", "Choose a checkout with this repository's origin");
+    const context = await repositoryContext(page.path, signal);
+    check();
+    const description = await runHelper(this.resources, this.options.environment, { name: "repo-description", argument: JSON.stringify(context),
+      provider: this.options.provider, model: this.options.model, deadlineMs: 75_000, ignoreProject: true, signal, assertExecutionAllowed: check });
+    if (typeof description !== "string" || !description.trim() || description.length > 512 || /[\p{Cc}\p{Cs}]/u.test(description)) {
+      throw new CommandError("resource_unavailable", "The title model could not draft a description. Enter one manually or try again.");
+    }
+    return { description };
   }
 
   async directories(query: Record<string, unknown>, check: () => void): Promise<unknown> {
@@ -1496,6 +1524,8 @@ export class HostOwner {
       // Drain maintenance before closing its managed transport or catalog authority.
       if (this.workspaceCleanup) await this.workspaceCleanup.catch(() => undefined);
       const helper = this.projectThreads.close();
+      this.description?.controller.abort();
+      const description = this.description?.task.catch(() => {});
       const peerBash = this.closePeerBash();
       // stop() revokes runtime execution before its first await.
       const threads = [...this.threads.values()];
@@ -1512,6 +1542,7 @@ export class HostOwner {
       if (this.helperUnresolved) throw new Error("A background ubipi process may still be running.", { cause: this.helperUnresolved });
       await helper;
       await peerBash;
+      await description;
       this.closeProjects();
       await this.catalog.close();
     } finally { await Promise.all(releases.map(release => release())); }

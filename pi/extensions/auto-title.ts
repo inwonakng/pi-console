@@ -1,7 +1,7 @@
 import { registerServiceOperation } from "./shared/service-operation";
 import { serviceRuntimeId, serviceUi } from "./shared/service-ui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { cheapestModel, configuredModels, type ProviderModel } from "./shared/provider-models";
+import { titleModels, type ProviderModel } from "./shared/provider-models";
 import { cleanTitle, normalizeWhitespace, TITLE_LIMIT, validSlug } from "./shared/labels";
 
 const TITLE_MAX_TOKENS = 800;
@@ -50,23 +50,6 @@ const TITLE_SYSTEM_PROMPT = [
 	"\"look at @config.json\" → Config review",
 	"\"@App.tsx add dark mode toggle\" → Dark mode toggle in App",
 ].join("\n");
-
-// Ordered candidates plus failures already known for skipped configured models.
-function titleModels(ctx: ExtensionContext): { models: ProviderModel[]; failures: string[] } {
-	const provider = ctx.model?.provider;
-	if (!provider) throw new Error("No active provider for title generation");
-
-	const configured = configuredModels(ctx, "auto-title", provider);
-	if (configured) return configured;
-
-	const model = cheapestModel(ctx, provider);
-	if (!model) {
-		throw new Error(
-			`No available text model with catalog pricing for ${provider}; configure auto-title.provider-models in your ubipi config file`,
-		);
-	}
-	return { models: [model], failures: [] };
-}
 
 function isPromptTitleCandidate(text: string) {
 	const trimmed = text.trim();

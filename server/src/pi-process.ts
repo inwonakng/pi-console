@@ -37,7 +37,7 @@ export type PiProcessOptions = {
   /** Fixed, unsaved owner-side workspace cleanup helper; never client-selected. */
   savedThreadHelper?: boolean;
   /** Fixed unsaved helper with normal provider initialization, from pi/scripts. */
-  helper?: "host-options" | "thread-report";
+  helper?: "host-options" | "thread-report" | "repo-description";
   /** Load no project settings from `cwd`, and do not look for a trust decision about it. */
   ignoreProject?: boolean;
   /** Shared owner authority, checked before spawn and every actual pipe write. */
@@ -116,7 +116,7 @@ export class PiProcess {
       if ("file" in options.session) args.push("--session", options.session.file);
       else args.push("--session-id", options.session.id);
     }
-    if (options.helper === "thread-report") args.push("--no-tools", "--no-mcp");
+    if (options.helper === "thread-report" || options.helper === "repo-description") args.push("--no-tools", "--no-mcp");
     if (options.ignoreProject) args.push("--no-approve");
     if (options.provider) args.push("--provider", options.provider);
     if (options.model) args.push("--model", options.model);

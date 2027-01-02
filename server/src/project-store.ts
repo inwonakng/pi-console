@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
 import { nameSlug } from "../../pi/extensions/shared/thread-branch-name.mjs";
 import { replacePrivateFile, syncDirectory } from "./catalog-storage.js";
-import { INSTRUCTIONS_BYTES, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
+import { INSTRUCTIONS_BYTES, mirroredRepos, projectDefinition, validMemoryName, validProjectId, type ProjectDefinition, type ProjectEdit } from "./project-definition.js";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 import { ProjectRepositories } from "./project-repositories.js";
@@ -174,7 +174,7 @@ export class ProjectStore {
     return [...this.cache].sort(([left], [right]) => left < right ? -1 : 1).map(([id, entry]) => {
       if ("error" in entry) return { id, ...(entry.name === undefined ? {} : { name: entry.name }), error: `${entry.error.message.slice(0, 512)} (in projects/${id}/)` };
       const { definition: { name, color, repos, archived }, memoryErrors } = entry.content;
-      return { id, name, color, repos, ...(archived ? { archived } : {}), ...(memoryErrors.length ? { memoryErrors } : {}) };
+      return { id, name, color, repos: repos.map(repo => repo.url), ...(archived ? { archived } : {}), ...(memoryErrors.length ? { memoryErrors } : {}) };
     });
   }
 
@@ -203,8 +203,8 @@ export class ProjectStore {
         contents.push({ name, content });
       }
       // A member with an older version refuses unknown settings, so these are left out at their defaults.
-      const { review, delivery, ...shared } = definition;
-      return { projectId: id, contentRevision, content: { definition: { ...shared, ...(review === "auto" ? {} : { review }), ...(delivery === "ask" ? {} : { delivery }) }, instructions, memories: contents } };
+      const { review, delivery, repos, ...shared } = definition;
+      return { projectId: id, contentRevision, content: { definition: { ...shared, repos: mirroredRepos(repos), ...(review === "auto" ? {} : { review }), ...(delivery === "ask" ? {} : { delivery }) }, instructions, memories: contents } };
     });
   }
 
@@ -428,7 +428,7 @@ export class ProjectStore {
 
   async requireRepo(id: string, remote: string | null): Promise<void> {
     const { repos } = await this.requireActive(id);
-    if (remote !== null && !repos.includes(remote)) throw unavailable("The repository is not part of this project");
+    if (remote !== null && !repos.some(repo => repo.url === remote)) throw unavailable("The repository is not part of this project");
   }
 
   async directory(id: string, remote: string | null, task?: string, check = false, name?: string, previous?: string[]): Promise<string> {

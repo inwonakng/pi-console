@@ -81,13 +81,26 @@ function settingsForm(settings, suggestions, hosts, directories) {
   repos.replaceChildren();
   let listId = 0;
   const resolving = new Set();
-  function addRepo(url, detect = false) {
+  function addRepo(repo, detect = false) {
+    const url = typeof repo === "string" ? repo : repo.url;
+    const alias = element("input", "project-alias"), description = element("input", "project-description");
+    alias.value = repo.name ?? "";
+    alias.maxLength = 128;
+    description.value = repo.description ?? "";
+    description.maxLength = 512;
+    description.placeholder = "Which tasks belong here?";
     const section = element("section", "project-repo"), heading = element("div", "dialog-heading"), title = element("h3");
     title.textContent = "Repository";
     heading.append(title, action("Remove", () => section.remove()));
     const remote = element("input");
     remote.className = "project-remote";
+    function suggestName() {
+      if (!alias.value.trim()) alias.value = remote.value.trim().replace(/\/+$/, "").split(/[/:]/).pop().replace(/\.git$/, "")
+        .replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^[.-]+/, "").slice(0, 128);
+    }
+    remote.onchange = suggestName;
     remote.value = url;
+    suggestName();
     remote.placeholder = "Git remote URL";
     remote.spellcheck = false;
     remote.autocapitalize = "off";
@@ -123,7 +136,7 @@ function settingsForm(settings, suggestions, hosts, directories) {
               const page = await directories(owner.value, { path: value, origin: true });
               if (!current()) return;
               input.value = page.path;
-              if (page.origin) remote.value = page.origin;
+              if (page.origin) { remote.value = page.origin; suggestName(); }
               else status.textContent = "No usable origin found. Choose another directory or add a remote URL.";
               return;
             }
@@ -154,7 +167,7 @@ function settingsForm(settings, suggestions, hosts, directories) {
       row.append(labelled("Read origin on", owner), labelled("Existing checkout directory", input), list, status);
       section.append(row);
     }
-    section.append(labelled("Git remote", remote));
+    section.append(labelled("Git remote", remote), labelled("Repository name", alias), labelled("Description", description));
     repos.append(section);
     return focus;
   }
@@ -165,7 +178,9 @@ function settingsForm(settings, suggestions, hosts, directories) {
     repos: [...repos.children].map(section => {
       const remote = section.querySelector(".project-remote").value.trim();
       if (!remote) throw new Error("Enter a Git remote or choose a checkout with a usable origin.");
-      return remote;
+      const name = section.querySelector(".project-alias").value.trim();
+      if (!name) throw new Error("Enter a repository name.");
+      return { name, url: remote, description: section.querySelector(".project-description").value.trim() };
     }) });
   return { collect, async resolve() { await Promise.all(resolving); return collect(); } };
 }

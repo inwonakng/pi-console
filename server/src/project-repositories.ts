@@ -14,6 +14,24 @@ const unavailable = (message: string) => new CommandError("resource_unavailable"
 const options = { timeout: 120_000, maxBuffer: 1024 * 1024 };
 const network = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "ssh:https:http:git" };
 
+// Read only committed, regular files. No checkout scripts, symlinks or untracked files.
+export async function repositoryContext(root: string, signal: AbortSignal): Promise<string> {
+  const read = async (args: string[]) => {
+    const result = await gitAsync(args, { root }, { maxBuffer: 1024 * 1024, timeout: 5000, signal,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } });
+    if (result.status !== 0) throw unavailable("Cannot read committed repository metadata");
+    return result.stdout.toString("utf8");
+  };
+  const tree = (await read(["ls-tree", "-z", "HEAD"])).split("\0").filter(Boolean);
+  let context = "Top level: " + tree.map(line => line.slice(line.indexOf("\t") + 1)).join(", ").slice(0, 2000);
+  for (const [file, limit] of [["AGENTS.md", 4000], ["package.json", 3000], ["README.md", 14000]] as const) {
+    const entry = tree.find(line => line.endsWith("\t" + file));
+    const hash = entry?.match(/^100(?:644|755) blob ([0-9a-f]+)\t/)?.[1];
+    if (hash) context += "\n" + file + ":\n" + (await read(["cat-file", "blob", hash])).slice(0, limit);
+  }
+  return context;
+}
+
 async function directory(path: string): Promise<boolean> {
   const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;

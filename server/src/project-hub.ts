@@ -214,7 +214,12 @@ export class ProjectHub {
     if (topicId !== undefined) input.push(topicId);
     const request = threadStart({ threadId, projectId, name, repo, task, ...(model === undefined ? {} : { model }), ...(thinking === undefined ? {} : { thinking }) });
     if (!this.store.known(threadId, input)) {
-      await this.projects.requireRepo(projectId, repo);
+      const { repos } = await this.projects.requireActive(projectId);
+      if (repo !== null) {
+        const match = repos.find(entry => entry.url === repo || entry.name.toLowerCase() === repo.toLowerCase());
+        if (!match) throw new CommandError("resource_unavailable", "The repository is not part of this project");
+        request.repo = match.url;
+      }
       if (!this.timer) throw new CommandError("thread_busy", "The hub is paused");
       const target = this.chooseHost(host);
       if (!this.store.known(threadId, input)) {

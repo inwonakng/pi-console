@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { CompletionItemKind, createConnection, TextDocuments, TextDocumentSyncKind } from "vscode-languageserver/node";
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { getLanguageService } from "yaml-language-server";
+import { isMap, isSeq, parseDocument } from "yaml";
 import { schemas } from "./settings-schemas.mjs";
 
 // Only serve bundled schemas. Neither modelines nor $schema can cause a
@@ -35,7 +36,7 @@ connection.onDocumentFormatting(({ textDocument, options }) => yaml.doFormat(doc
 // Subdirectories for a local checkout typed as a list entry, or undefined for other text.
 async function completeDirectory(document, position) {
   const line = document.getText({ start: { line: position.line, character: 0 }, end: position });
-  const [, parent, typed] = /^\s*-\s+["']?(~?\/(?:.*\/)?)([^/]*)$/.exec(line) ?? [];
+  const [, parent, typed] = /^\s*(?:-\s+)?(?:url:\s+)?["']?(~?\/(?:.*\/)?)([^/]*)$/.exec(line) ?? [];
   if (!parent) return;
   const path = parent.startsWith("~") ? join(homedir(), parent.slice(1)) : parent;
   const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
@@ -50,14 +51,56 @@ async function completeDirectory(document, position) {
   }));
   return items.filter(Boolean);
 }
+// Follow the actual YAML path so a repeated key (e.g. name) gets its own schema.
+function fields(document) {
+  const fields = [], diagnostics = [], names = new Set();
+  const project = document.languageId === "project";
+  const root = parseDocument(document.getText());
+  function record(node, path, schema, required) {
+    if (!schema || !node?.range) return;
+    const start = document.positionAt(node.range[0]);
+    const field = { line: start.line, path, required, description: schema.description, default: schema.default, choices: schema.enum };
+    if (project && path[0] === "repos" && typeof path[1] === "number") {
+      const item = root.getIn(path.slice(0, 2), true);
+      const url = isMap(item) ? item.get("url") : item?.value;
+      if (typeof url === "string") field.url = url;
+      if (path[2] === "name" && typeof item?.get?.("name") === "string") {
+        const name = item.get("name").toLowerCase();
+        if (names.has(name)) diagnostics.push({ range: { start, end: document.positionAt(node.range[1]) }, severity: 1, message: "Repository names must be unique." });
+        names.add(name);
+      }
+    }
+    fields.push(field);
+  }
+  function walk(node, schema, path) {
+    if (isSeq(node)) node.items.forEach((item, i) => {
+      const child = schema?.items?.oneOf?.find(option => option.type === (isMap(item) ? "object" : "string")) ?? schema?.items;
+      if (!isMap(item)) record(item, [...path, i], child);
+      walk(item, child, [...path, i]);
+    });
+    if (isMap(node)) for (const { key, value } of node.items) {
+      const name = key?.value;
+      if (typeof name !== "string" || !Object.hasOwn(schema?.properties ?? {}, name)) continue;
+      const child = schema.properties[name];
+      record(key, [...path, name], child, schema.required?.includes(name));
+      walk(value, child, [...path, name]);
+    }
+  }
+  walk(root.contents, schemas[document.languageId], []);
+  return { fields, diagnostics };
+}
+
 connection.onCompletion(async ({ textDocument, position }) => {
   const document = documents.get(textDocument.uri);
   const directories = document.languageId === "project" && await completeDirectory(document, position);
   if (directories) return directories;
   const result = await yaml.doComplete(document, position, false);
+  const properties = schemas[document.languageId];
+  const required = properties?.type === "array" ? properties.items.required : properties?.required;
   // Property snippets have relative indentation. Send literal key edits so
   // snippet expansion and autoindent cannot each add the surrounding indent.
   for (const item of result.items) {
+    if (required?.includes(item.label) || (document.languageId === "project" && item.label === "url")) item.sortText = "0" + item.label;
     const edit = item.textEdit;
     if (!edit || !edit.newText.startsWith(item.label + ":")) continue;
     const indent = " ".repeat(edit.range.start.character);
@@ -72,7 +115,10 @@ connection.onHover(({ textDocument, position }) => yaml.doHover(documents.get(te
 documents.onDidChangeContent(async ({ document }) => {
   const { uri, version } = document;
   const diagnostics = await yaml.doValidation(document, false);
-  if (documents.get(uri)?.version === version) connection.sendDiagnostics({ uri, version, diagnostics });
+  if (documents.get(uri)?.version !== version) return;
+  const info = fields(document);
+  connection.sendNotification("ubipi/fields", { uri, version, fields: info.fields });
+  connection.sendDiagnostics({ uri, version, diagnostics: diagnostics.concat(info.diagnostics) });
 });
 documents.listen(connection);
 connection.listen();

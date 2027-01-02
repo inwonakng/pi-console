@@ -1,9 +1,11 @@
 import { parseYaml, updateYaml } from "../../pi/extensions/shared/project-yaml.mjs";
+import { repoName } from "../../pi/extensions/shared/repo-name.mjs";
 import { object } from "./pi-records.js";
 import { CommandError } from "./thread-commands.js";
 
 /** Whether and how the coordinator lands published commits on a remote's default branch. */
 export type DeliveryPolicy = "manual" | "ask" | "auto";
+export type ProjectRepo = { name: string; url: string; description: string };
 export type ProjectSettings = {
   name: string;
   color: string;
@@ -12,8 +14,7 @@ export type ProjectSettings = {
   review: "off" | "auto" | "required";
   delivery: DeliveryPolicy;
   tools: string[];
-  /** Git remote URLs. */
-  repos: string[];
+  repos: ProjectRepo[];
 };
 export type ProjectDefinition = ProjectSettings & { archived?: true };
 export type ProjectEdit =
@@ -52,6 +53,37 @@ export function validRemote(value: unknown): value is string {
     && !url.password && (!url.username || url.protocol === "ssh:") && !url.search && !url.hash;
 }
 
+function repositories(input: unknown): ProjectRepo[] {
+  if (!Array.isArray(input) || input.length > 64) fail("repos must be a list of at most 64 repositories");
+  const names = new Set<string>(), urls = new Set<string>();
+  return input.map((entry, index) => {
+    const path = `repos[${index}]`;
+    const legacy = typeof entry === "string";
+    if (!legacy && !object(entry)) fail(`${path} must be a repository mapping`);
+    if (!legacy) knownKeys(entry, ["name", "url", "description"], path);
+    const url = legacy ? entry : entry.url;
+    if (!validRemote(url)) fail(`${path}.url must be an SSH, HTTP or git remote URL without credentials`);
+    if (urls.has(url)) fail("repos must not repeat a remote");
+    urls.add(url);
+    const label = legacy ? repoName(url) : entry.name;
+    if (typeof label !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/.test(label)) fail(`${path}.name must be a short repository name`);
+    let name = label;
+    // Older URL lists can contain several repositories with the same basename.
+    if (legacy) for (let i = 2; names.has(name.toLowerCase()); i++) name = repoName(url).slice(0, 124) + "-" + i;
+    if (names.has(name.toLowerCase())) fail(`${path}.name must be unique within this project`);
+    names.add(name.toLowerCase());
+    const description = legacy ? "" : entry.description ?? "";
+    if (typeof description !== "string" || description.length > 512 || /[\p{Cc}\p{Cs}]/u.test(description)) fail(`${path}.description must be one line of at most 512 characters`);
+    return { name, url, description };
+  });
+}
+
+/** Hosts that predate named repositories accept URLs only, so send those while nothing would be lost. */
+export function mirroredRepos(repos: ProjectRepo[]): ProjectRepo[] | string[] {
+  const urls = repos.map(({ url }) => url);
+  return repositories(urls).every(({ name }, index) => name === repos[index]!.name && !repos[index]!.description) ? urls : repos;
+}
+
 function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
   const { name, color, merge, review, delivery, tools, repos } = value;
   if (name !== undefined && !validDisplayName(name)) fail("name must be trimmed text of at most 128 bytes");
@@ -67,11 +99,8 @@ function settings(value: Record<string, unknown>): Partial<ProjectSettings> {
   const adjustments = (tools as string[] | undefined)?.filter((tool) => /^[+-]/.test(tool)) ?? [];
   if (adjustments.length && adjustments.length !== (tools as string[]).length) fail("tools must be either only plain names, which are then the only tools, or only +name and -name entries, which adjust the defaults");
   if (adjustments.some((tool) => tool.includes("*"))) fail("tools: +name and -name entries take exact tool names, not patterns");
-  if (repos !== undefined && (!Array.isArray(repos) || repos.length > 64)) fail("repos must be a list of at most 64 repositories");
-  const invalid = (repos as unknown[] | undefined)?.findIndex((remote) => !validRemote(remote)) ?? -1;
-  if (invalid >= 0) fail(`repos[${invalid}] must be an SSH, HTTP or git remote URL without credentials`);
-  if (repos && new Set(repos as string[]).size !== (repos as string[]).length) fail("repos must not repeat a remote");
-  return Object.fromEntries(Object.entries({ name, color, merge, review, delivery, tools, repos }).filter(([, item]) => item !== undefined));
+  return Object.fromEntries(Object.entries({ name, color, merge, review, delivery, tools,
+    repos: repos === undefined ? undefined : repositories(repos) }).filter(([, item]) => item !== undefined));
 }
 
 export function projectDefinition(value: unknown): ProjectDefinition {

@@ -57,8 +57,12 @@ review: auto                 # off | auto | required, for coordinator-started th
 delivery: ask                # manual | ask | auto, for landing published work
 tools: []                    # optional tools for threads, see below
 repos:
-  - git@github.com:me/app.git
+  - name: app                  # unique in the project; agents can use it instead of the URL
+    url: git@github.com:me/app.git
+    description: Application and service code.   # tells agents which tasks belong here
 ```
+
+A bare URL is still read as a repo named after the URL.
 
 A repo can belong to several projects. An archived project has `archived: true`.
 
