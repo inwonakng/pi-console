@@ -250,7 +250,7 @@ export class WorkspaceReviews {
         const lines = after ? content.split("\n") : [];
         diff = `--- /dev/null\n+++ b/${input.path}\n` + (lines.length ? `@@ -0,0 +1,${lines.length} @@\n` + lines.map((line) => "+" + line).join("\n") + "\n" + (after.endsWith("\n") ? "" : "\\ No newline at end of file\n") : "");
       }
-      if (resourceId) await readResource({ ...context, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: input.path, version });
+      if (resourceId) await readResource({ ...context, repositories: undefined, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: input.path, version });
       await this.revalidate(context, currentBinding);
       const actions = !binding.historical && change ? capturedActions : {};
       this.recheckAction(context, currentBinding, actions.actionId, [input.path]);
@@ -262,7 +262,7 @@ export class WorkspaceReviews {
     let offset = 0, version: string | undefined;
     const parts: string[] = [];
     for (;;) {
-      const page = await readResource({ ...context, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: file, offset, ...(version ? { version } : {}) });
+      const page = await readResource({ ...context, repositories: undefined, workspaceRoot: binding.root, cwd: binding.root }, { kind: "file", path: file, offset, ...(version ? { version } : {}) });
       if (page.size > TEXT_BYTES) limit("Editable file text exceeds 1 MiB");
       version = page.version; parts.push(page.text);
       if (page.nextOffset === null) break;

@@ -21,8 +21,8 @@ import { directGitHubDelivery, directPushBlock, previewDirectPush, previewPush, 
 import { withBashIdle } from "./shared/bash-sandbox";
 import { canonicalPath, pathInside, requestPermission } from "./shared/permissions";
 import { requestSubagentWorkspace } from "./shared/spawn-protocol";
-import { prepareProjectView, projectHome, projectTask, updateProjectLink } from "./shared/project-workspace";
-import { projectView, projectCanPublish, projectHasRepos } from "./shared/project-memory";
+import { prepareProjectView, projectHome, projectTask, restoreProjectView, updateProjectLink } from "./shared/project-workspace";
+import { projectView, setProjectView, projectCanPublish, projectHasRepos } from "./shared/project-memory";
 import { callId, projectRequest } from "./shared/project-request";
 import { PROJECT_PROPOSALS, PROJECT_ROLE } from "./shared/project-tools.mjs";
 import { threadRemote, type ProjectThread } from "./shared/thread-branch";
@@ -416,6 +416,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       // with agent_start; publishing a clear here would introduce an idle gap.
     }
   });
+  let refreshReferences = true;
+  const unavailableView = (ctx: ExtensionContext, error: unknown) => {
+    const warning = "Cannot prepare project repositories: " + (error instanceof Error ? error.message : String(error));
+    const cached = projectView(ctx.cwd) ?? [];
+    setProjectView(ctx.cwd, cached.length ? cached.map(repo => ({ ...repo, warning })) : [{ name: "project", url: "", warning }]);
+  };
   const restoreWorkspace = (event: { reason: string }, ctx: ExtensionContext) => {
     if (!projectTrustReady() || getWorkspaceTransitionError(sessionFile(ctx))) {
       publishWorkspaceState(ctx);
@@ -432,6 +438,11 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       setExpectedWorkspaceMissing(undefined);
       try {
         const location = activeLocation(ctx);
+        if (projectThread && !subagent && location.cwd === ctx.cwd && projectHome(ctx.cwd)) {
+          try { restoreProjectView(ctx); }
+          catch (error) { unavailableView(ctx, error); }
+          refreshReferences = true;
+        }
         const pendingId = getPendingWorkspaceId();
         if ((event.reason === "startup" || event.reason === "resume")
           && location.workspace && returnPending(location.workspace)
@@ -469,8 +480,12 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (projectThread && !subagent && projectCanPublish() && projectHome(executionCwd(ctx)) && ctx.cwd === executionCwd(ctx)) {
-      const first = !projectView(ctx.cwd);
-      await prepareProjectView(ctx, first && getAccessMode() !== "readonly" && readExtensionSettings().workspace?.["auto-pull"] !== false, runtimeCancellation.signal);
+      try {
+        await prepareProjectView(ctx, refreshReferences && getAccessMode() !== "readonly" && readExtensionSettings().workspace?.["auto-pull"] !== false, runtimeCancellation.signal);
+        refreshReferences = false;
+      } catch (error) {
+        if (!runtimeCancellation.signal.aborted) unavailableView(ctx, error);
+      }
       publishWorkspaceState(ctx);
     }
     refreshWorkspaceTool(ctx);
@@ -1401,7 +1416,8 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       if (action === "undo") return current?.integrationCommit?.status === "undone"
         ? { changed: true, workspaceId: current.id, commit: current.integrationCommit.oid, status: "undone" } : undefined;
       const cleanupIncomplete = current?.lifecycle === "cleanup_failed" && (moved || result.cleanupAttempted === true);
-      const linked = !!current && projectView(executionCwd(ctx))?.some(repo => repo.id === current.id);
+      const linked = (action === "enter" || action === "revert" && current?.reverts?.prepared === true)
+        && !!current && projectView(executionCwd(ctx))?.some(repo => repo.id === current.id);
       const changed = moved || linked || current?.lifecycle === "integrated" || current?.lifecycle === "discarded" || cleanupIncomplete && !current.retained;
       const commitData = { commit: current?.integrationCommit?.oid, reverts: current?.reverts?.commit, push: current?.integrationCommit?.push };
       if (cleanupIncomplete) {

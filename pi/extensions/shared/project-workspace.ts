@@ -77,6 +77,25 @@ export function projectTask(ctx: ExtensionContext, repo?: string, id?: string): 
   return record;
 }
 
+/** Startup cannot make interactive RPC requests. Restore only verified links
+ * and session-owned worktrees until project configuration is available. */
+export function restoreProjectView(ctx: ExtensionContext): void {
+  const home = ctx.cwd;
+  if (!projectHome(home) || realpathSync(home) !== home) return;
+  const tasks = taskWorkspacesForSession(ctx.sessionManager.getSessionFile());
+  const view: ProjectRepository[] = [];
+  for (const [name, path] of Object.entries(linkInventory(home).entries)) {
+    if (!/^[a-z0-9_][a-z0-9._-]{0,127}$/.test(name)) continue;
+    const alias = join(home, name);
+    if (!lstatSync(alias, { throwIfNoEntry: false })?.isSymbolicLink() || readlinkSync(alias) !== path || !lstatSync(path, { throwIfNoEntry: false }) || realpathSync(path) !== path) continue;
+    const task = tasks.find(item => item.worktreePath === path && !isWorkspaceFinalized(item));
+    const checkout = task?.destinationRoot ?? path;
+    if (!isManagedCheckout(checkout)) continue;
+    view.push({ name, url: "", path, checkout, id: task?.id, pr: task?.threadBranch?.pr?.number });
+  }
+  setProjectView(home, view);
+}
+
 export async function prepareProjectView(ctx: ExtensionContext, refresh: boolean, signal: AbortSignal): Promise<void> {
   const home = ctx.cwd;
   if (!projectHome(home) || realpathSync(home) !== home) return;
