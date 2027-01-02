@@ -167,10 +167,6 @@ end
 
 local function settings_action(field, apply)
 	local path = field and field.path or {}
-	if path[1] == "color" then
-		return vim.ui.select({ "#ea999c", "#ef9f76", "#e5c890", "#a6d189", "#81c8be", "#85c1dc", "#8caaee", "#ca9ee6", "#f4b8e4" },
-			{ prompt = "Project color" }, function(color) if color then apply({ path = path, value = color }) end end)
-	end
 	local host = local_host()
 	if not host then return notify("Connect this machine's service to select a checkout.") end
 	local add = path[1] ~= "repos" or path[2] == nil
