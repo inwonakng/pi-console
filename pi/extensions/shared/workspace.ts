@@ -101,6 +101,8 @@ export type WorkspaceRecord = {
   /** Ignored package stores symlinked to the origin; never snapshotted or integrated. */
   sharedPaths?: string[];
   unpreservedFiles?: string[];
+  /** The queued discard was not confirmed, so it must still lose nothing when the worktree is removed. */
+  discardUnconfirmed?: boolean;
   resultPatchPath: string;
   applicationPatchPath: string;
   conflictPath: string;
@@ -206,8 +208,8 @@ function hasPublishedFiles(cwd: string): boolean {
   return !!record;
 }
 function gitArgs(cwd: string, args: string[]): string[] {
-  // A diff here is always data for the next step, never what a configured command makes of it.
-  const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
+  // A diff here is always data for the next step, never what a configured command or format makes of it.
+  const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", ...args.slice(1)] : args;
   return hasPublishedFiles(cwd) ? [...NO_COMMANDS, ...plain] : plain;
 }
 
@@ -969,16 +971,23 @@ export async function prepareWorkspaceDiscard(id: string): Promise<WorkspaceReco
   }));
 }
 
-/** Whether the recovery patch of a prepared discard holds everything that removing the worktree would lose. */
-export function recoveryPatchIsComplete(record: WorkspaceRecord): boolean {
+/** Whether a prepared discard loses nothing: no published work is unmerged as far as this record knows, and the recovery patch has the
+ * final content of every file. Anything that cannot be checked counts as a loss. */
+export function discardLosesNothing(record: WorkspaceRecord): boolean {
   // A finalized worktree is not captured again, so its patch can be older than its files.
   if (isWorkspaceFinalized(record) || !record.resultTree || record.unpreservedFiles?.length) return false;
+  // A branch that someone else deleted or changed is closed, merged or not.
+  if (record.threadBranch?.closed && !publishedWorkMerged(record)) return false;
+  const root = record.worktreePath;
   try {
-    if (record.includedIgnoredFiles?.some((file) => optionalFileHash(record.worktreePath, file.path) !== file.originalHash)) return false;
-  } catch { return false; } // No longer a regular file.
-  // The patch names only the commit of a nested repository, not its contents.
-  return !splitNul(gitBuffer(record.worktreePath, ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", record.baselineTree, record.resultTree]))
-    .some((entry) => /^:\d{6} 160000 /.test(entry));
+    return (record.includedIgnoredFiles ?? []).every((file) => optionalFileHash(root, file.path) === file.originalHash)
+      // Left out of the snapshot as links to the origin. Something else can be in their place by now.
+      && (record.sharedPaths ?? []).every((path) => lstatSync(join(root, path)).isSymbolicLink())
+      // Git does not look for changes in files marked assume-unchanged (lower case) or skip-worktree (S).
+      && splitNul(gitBuffer(root, ["ls-files", "-v", "-z"])).every((entry) => entry.startsWith("H "))
+      // The patch names only the commit of a submodule or nested repository, not its files.
+      && !splitNul(gitBuffer(root, ["ls-tree", "-r", "-z", record.resultTree])).some((entry) => entry.startsWith("160000 "));
+  } catch { return false; }
 }
 
 /** Update live metadata from the record reloaded under the mutation lock. */

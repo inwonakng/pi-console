@@ -73,7 +73,7 @@ import {
   listWorkspaces,
   loadWorkspace,
   prepareWorkspaceDiscard,
-  recoveryPatchIsComplete,
+  discardLosesNothing,
   previewWorkspaceIntegration,
   removeWorkspace,
   retainedChildWorkspaces,
@@ -219,7 +219,7 @@ const MODE_NOTICE = "ubipi-workspace-integration-mode";
 
 function integrationNotice() {
   const content = {
-    ask: "Merge mode: ask. Open a PR for GitHub work. Merges and local non-GitHub integration require confirmation. So does a discard, unless the workspace is this thread's own, its published work is merged and the recovery patch holds all its changes.",
+    ask: "Merge mode: ask. Open a PR for GitHub work. Merges and local non-GitHub integration require confirmation. So does your discard, unless the workspace is this thread's own, has no unmerged published work and its recovery patch holds all its changes.",
     auto: "Merge mode: auto. Open a PR for GitHub work. Merge after checks and any required review pass. Non-GitHub integration and discard are pre-authorized.",
   }[getIntegrationMode()];
   return { customType: MODE_NOTICE, content, display: false };
@@ -645,6 +645,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         }
         await ctx.waitForIdle();
         const lifecycle = record.lifecycle === "discard_pending" ? "discarded" : "integrated";
+        // The files can have changed since, above all when a restart came in between.
+        if (lifecycle === "discarded" && record.discardUnconfirmed && !discardLosesNothing(await prepareWorkspaceDiscard(id))) {
+          throw new Error(`${record.worktreePath} now has work that its recovery patch does not hold. Move it elsewhere.`);
+        }
         const target = returnLocation(ctx, id);
         const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), {
           workspaceId: target.workspace?.id,
@@ -1150,7 +1154,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const unmerged = branch && !branch.merged ? branch : undefined;
       const localNote = unmerged && privateBranch(prepared.destinationRoot)
         ? `\n\nIts commits also stay on the local branch in ${prepared.destinationRoot}, so a later publish includes them again.` : "";
-      let confirmed: boolean, deleteBranch = false;
+      let confirmed: boolean, unconfirmed = false, deleteBranch = false;
       if (unmerged && getIntegrationMode() === "ask" && getInteractionMode(ctx) === "interactive") {
         const others = unmerged.records.length - 1;
         const decision = await serviceUi(ctx).select(JSON.stringify({ kind: "ubipi_compact_select", notify: false, resumable: true,
@@ -1160,9 +1164,9 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         deleteBranch = decision === DISCARD_DELETE_ACTION;
         confirmed = deleteBranch || decision === DISCARD_KEEP_ACTION;
       } else if (!move && !unmerged && prepared.kind === "task" && sameSessionFile(prepared.sourceSessionFile, sessionFile(ctx))
-        && recoveryPatchIsComplete(prepared)) {
+        && getIntegrationMode() === "ask" && discardLosesNothing(prepared)) {
         // The agent's own workspace, with nothing to lose. A discard that the user starts still asks.
-        confirmed = true;
+        confirmed = unconfirmed = true;
       } else confirmed = await confirmDestructive(ctx, "Discard workspace?", `${question}\n\n${contents}`, params.approved);
       if (!confirmed) {
         return { content: [{ type: "text", text: "Workspace discard was not approved." }], details: prepared };
@@ -1176,6 +1180,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           await updateWorkspace(prepared.id, (current) => {
             assertBashTransitionAllowed();
             current.lifecycle = "discard_pending";
+            current.discardUnconfirmed = unconfirmed || undefined;
           });
           publishWorkspaceContinuation(ctx, prepared.id);
         });

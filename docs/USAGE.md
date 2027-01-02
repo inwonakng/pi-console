@@ -860,8 +860,9 @@ access-mode:
 - Merge mode `ask` requests confirmation before merging a PR, applying non-GitHub changes or discarding a workspace.
   `auto` preauthorizes these actions. Toggle with `<leader>m`.
   In `ask`, an agent can still discard its own thread's workspace without confirmation when the
-  recovery patch holds all its changes and its published work is merged. The result names the patch.
-  Ignored files created or changed in the workspace and nested repositories are not in the patch, so they still ask.
+  recovery patch holds the final content of all changed files and no published work is unmerged. The
+  result names the patch. It still asks when the workspace has new or changed ignored files,
+  submodules or nested repositories. Your own discards always ask in this mode.
   Existing `allowed` settings become `ask`, and `allowed-push` becomes `auto`.
 - Review mode is `off` for review on request, `auto` when a change warrants it, or
   `required` to block a PR merge or local application until a readonly reviewer passes the
