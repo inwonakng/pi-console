@@ -104,13 +104,96 @@ function M.branch_labels(entry)
 	return labels
 end
 
+local function workspace_path(entry)
+	return M.text(entry.workspace_cwd) ~= "" and M.text(entry.workspace_cwd) or M.text(entry.cwd)
+end
+
+function M.workspace_label(entry)
+	local name = vim.fn.fnamemodify(workspace_path(entry), ":t")
+	local hash = name:match("^task%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
+		or name:match("^child%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
+	return hash or entry.place and "" or "local"
+end
+
+local function controller_label(entry)
+	if entry.connected == false then return "-" end
+	local label = type(entry.controller) == "table" and M.text(entry.controller.label) or ""
+	if label == "neovim@" .. vim.fn.hostname() then return "neovim@localhost" end
+	return label ~= "" and label or "-"
+end
+
+function M.truncate(value, width)
+	value = M.text(value)
+	if vim.fn.strdisplaywidth(value) <= width then return value end
+	if width <= 0 then return "" end
+	local low, high = 0, vim.fn.strchars(value)
+	while low < high do
+		local mid = math.ceil((low + high) / 2)
+		if vim.fn.strdisplaywidth(vim.fn.strcharpart(value, 0, mid)) < width then low = mid else high = mid - 1 end
+	end
+	return vim.fn.strcharpart(value, 0, low) .. "…"
+end
+
+-- Keep the workspace suffix intact before fitting optional fields. Fields that
+-- don't fit in the summary are available under the same toggle as subagents.
+function M.metadata(entry, width, compact)
+	local directory = M.text(hosts.directory_name(entry))
+	if compact and entry.place and entry.place.repo then
+		directory = hosts.repository_name(hosts.project(entry.project_id), entry.place.repo)
+	end
+	local workspace = M.workspace_label(entry)
+	local suffix = workspace ~= "" and "@" .. workspace or ""
+	local short = M.truncate(directory, width - vim.fn.strdisplaywidth(suffix))
+	local summary = short .. suffix
+	local details = {}
+	local function detail(key, value)
+		if value ~= "" then table.insert(details, key .. ": " .. value) end
+	end
+	local function fit(key, value)
+		if not value or value == "" then return end
+		local next_text = summary .. " · " .. value
+		if vim.fn.strdisplaywidth(next_text) <= width then summary = next_text else detail(key, value) end
+	end
+	if short ~= directory then detail("directory", directory) end
+	local host = M.text(entry.location) ~= "" and M.text(entry.location) or M.text(entry.host_name)
+	if entry.connected == false then host = host .. " (unreachable)" end
+	fit("host", host)
+	fit("model", M.model_name(entry.model))
+	return summary, #short + (workspace ~= "" and 1 or 0), workspace, details
+end
+
+-- Append display lines to the parent, never separate navigation targets.
+function M.append_details(lines, entry, details, width, highlight)
+	for _, label in ipairs(M.branch_labels(entry)) do table.insert(details, "branch: " .. label) end
+	table.insert(details, "controller: " .. controller_label(entry))
+	if M.text(entry.activity) ~= "" then table.insert(details, "activity: " .. M.text(entry.activity)) end
+	local guide = "    │ "
+	local available = math.max(2, width - vim.fn.strdisplaywidth(guide))
+	local function append(line)
+		table.insert(lines, guide .. line)
+		highlight(#lines, 0, #guide, "UbipiTeamGuide")
+		highlight(#lines, #guide, #lines[#lines], "UbipiOverviewMetadata")
+	end
+	for _, value in ipairs(details) do
+		local line = ""
+		for _, char in ipairs(vim.fn.split(value, "\\zs")) do
+			if vim.fn.strdisplaywidth(line .. char) > available then
+				append(line)
+				line = ""
+			end
+			line = line .. char
+		end
+		append(line)
+	end
+end
+
 function M.thread_prefix(node)
 	local pin = icons.pin(node.entry.pinned) .. " "
-	local arrow = node.running > 0 and (node.expanded and "▾ " or "▸ ") or "  "
+	local arrow = node.expanded and "▾ " or "▸ "
 	return pin .. arrow
 end
 
-function M.command_suffix(entry)
+local function command_suffix(entry)
 	local suffix = ""
 	local commands, unresolved = tonumber(entry.running_commands) or 0, tonumber(entry.unresolved_commands) or 0
 	if commands > 0 then suffix = suffix .. " · commands " .. commands end
@@ -121,9 +204,14 @@ function M.command_suffix(entry)
 	return suffix
 end
 
-function M.thread_suffix(node)
-	local suffix = node.running > 0 and not node.expanded and (" · " .. icons.subagent_icon .. " " .. node.running) or ""
-	return suffix .. M.command_suffix(node.entry)
+function M.thread_suffix(node, width)
+	local count = node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or ""
+	local badges = command_suffix(node.entry)
+	-- Don't let command/check badges crowd out the title or repository.
+	if badges ~= "" and vim.fn.strdisplaywidth(count .. badges) > width / 2 then
+		return count, badges:sub(#" · " + 1)
+	end
+	return count .. badges
 end
 
 -- Assignment and review state, without repeating the thread status.
@@ -238,7 +326,7 @@ function M.new()
 							kind = "thread", key = entry.id, entry = entry,
 							section = section.id, color = color, neighbors = entries_shown,
 							running = #running,
-							expanded = #running > 0 and expanded[entry.id] == true,
+							expanded = expanded[entry.id] == true,
 						}
 						table.insert(nodes, row)
 						if row.expanded then
@@ -264,7 +352,7 @@ function M.new()
 			if node.kind == "project" then
 				if M.empty(node) then return end
 				collapsed[node.id] = not node.collapsed
-			elseif node.kind == "thread" and node.running > 0 then
+			elseif node.kind == "thread" then
 				expanded[node.key] = not node.expanded
 			end
 			refresh()
@@ -292,7 +380,7 @@ function M.new()
 		map("<Up>", function() navigation.move(-vim.v.count1) end, "Previous project or thread")
 		map("<C-n>", function() navigation.move(vim.v.count1) end, "Next project or thread")
 		map("<C-p>", function() navigation.move(-vim.v.count1) end, "Previous project or thread")
-		map("<Tab>", toggle, "Expand/collapse project or subagents")
+		map("<Tab>", toggle, "Expand/collapse project or thread details and subagents")
 		map("b", function()
 			local node = selected()
 			if node and node.entry then require("ubipi.team").from_list(node.entry, node.run) end

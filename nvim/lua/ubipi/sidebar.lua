@@ -10,20 +10,7 @@ local project_colors = require("ubipi.project-colors")
 local thread_navigation = require("ubipi.thread-navigation")
 local M = {}
 
-local function text(value)
-	return type(value) == "string" and value:gsub("[%c]", " ") or ""
-end
-
-local function truncate(value, width)
-	value = text(value)
-	if vim.fn.strdisplaywidth(value) <= width then
-		return value
-	end
-	while vim.fn.strdisplaywidth(value) > math.max(0, width - 1) do
-		value = vim.fn.strcharpart(value, 0, vim.fn.strchars(value) - 1)
-	end
-	return width > 0 and (value .. "…") or ""
-end
+local truncate = thread_list.truncate
 
 function M.render_statusline()
 	local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
@@ -72,7 +59,7 @@ function M.open(config)
 		local row = vim.api.nvim_win_get_cursor(win)[1]
 		local node = rows[row]
 		if not node or node.kind ~= "thread" and node.kind ~= "subagent" then return end
-		for line = row, row + 1 do
+		for line = node.row, node.row + 1 do
 			vim.api.nvim_buf_set_extmark(buf, selection_ns, line - 1, 0, {
 				end_row = line, end_col = 0, hl_group = "CursorLine", hl_eol = true, priority = 200,
 			})
@@ -169,24 +156,27 @@ function M.open(config)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				highlight(row, 1 + #thread_list.thread_prefix(node), #prefix - 1, icons.highlight(entry.status))
 				table.insert(lines, prefix .. truncate(entry.title, width - vim.fn.strdisplaywidth(prefix)))
-				local detail = (entry.host_id and text(entry.host_name) .. " · " or "") .. text(hosts.directory_name(entry))
-				local model = thread_list.model_name(entry.model)
-				if model then detail = detail .. " · " .. model end
-				if text(entry.activity) ~= "" then detail = detail .. " · " .. text(entry.activity) end
-				local suffix = thread_list.thread_suffix(node)
-				-- Reserve space for the running count even when activity is long.
 				local lead, bell_hl, bell_bytes = icons.notification_lead(entry)
-				table.insert(lines, lead .. truncate(detail, width - 5 - vim.fn.strdisplaywidth(suffix)) .. suffix)
+				local suffix, badges = thread_list.thread_suffix(node, width - vim.fn.strdisplaywidth(lead))
+				local available = width - vim.fn.strdisplaywidth(lead .. suffix)
+				local summary, _, _, details = thread_list.metadata(entry, available, true)
+				table.insert(lines, lead .. truncate(summary, available) .. suffix)
 				highlight(row + 1, #lead, #lines[row + 1] - #suffix, "Comment")
 				if bell_hl then highlight(row + 1, 1, 1 + bell_bytes, bell_hl) end
-				table.insert(stripes, { row = row - 1, color = node.color })
-				table.insert(stripes, { row = row, color = node.color })
+				if node.expanded then
+					if badges then table.insert(details, badges) end
+					thread_list.append_details(lines, entry, details, width, highlight)
+				end
+				for line = row, #lines do table.insert(stripes, { row = line - 1, color = node.color }) end
 				if suffix ~= "" then highlight(row + 1, #lines[row + 1] - #suffix, #lines[row + 1], "UbipiSubagent") end
 				if reveal and entry.id == reveal.id then focused_row = row end
 			end
+			node.row = row
 			for line = row, #lines do rows[line] = node end
 			table.insert(starts, row)
-			if thread_list.same(previous, node) then cursor = row end
+			if thread_list.same(previous, node) then
+				cursor = node.expanded and math.min(#lines, row + view.lnum - previous.row) or row
+			end
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then table.insert(lines, " No open or pinned threads.") end
@@ -220,7 +210,7 @@ function M.open(config)
 		vim.api.nvim_win_call(win, function()
 			vim.fn.winrestview(view)
 		end)
-		navigation.set_rows(starts)
+		navigation.set_rows(starts, rows)
 		highlight_selection()
 		updating = false
 	end
