@@ -987,6 +987,9 @@ export function discardLosesNothing(record: WorkspaceRecord): boolean {
   if (record.threadBranch && !publishedWorkMerged(record)) return false;
   const root = record.worktreePath;
   try {
+    // A patch on top of uncommitted edits in the checkout needs them, and nothing else keeps those.
+    if (record.changedFiles.length && !record.startedFrom
+      && gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${record.baselineCommit}^^{tree}`]) !== record.baselineTree) return false;
     if (record.includedIgnoredFiles?.some((file) => optionalFileHash(root, file.path) !== file.originalHash)) return false;
     // Left out of the snapshot as links to the origin. Something else can be in their place by now.
     if (record.sharedPaths?.some((path) => readlinkSync(join(root, path)) !== join(record.destinationRoot, path))) return false;
