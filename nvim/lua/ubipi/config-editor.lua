@@ -44,27 +44,32 @@ local hints = vim.api.nvim_create_namespace("ubipi.settings.hints")
 local errors = vim.api.nvim_create_namespace("ubipi.settings.errors")
 local error_highlights = { "DiagnosticVirtualTextError", "DiagnosticVirtualTextWarn", "DiagnosticVirtualTextInfo", "DiagnosticVirtualTextHint" }
 
--- Columns left after the text and any swatch or label behind it.
-local function free_columns(buf, row, line, width)
-	local free = width - vim.fn.strdisplaywidth(line) - 1
-	for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { details = true, type = "virt_text" })) do
-		if mark[4].virt_text_pos == "eol" then
-			for _, chunk in ipairs(mark[4].virt_text) do free = free - vim.fn.strdisplaywidth(chunk[1]) end
-			free = free - 1
-		end
+-- The hint as a tinted band, with the action key in bold. Neovim cuts the padding at the window edge,
+-- so the band stays full when the sign column comes or goes.
+local function hint_lines(hint, width, indent, key)
+	local lines = wrap(hint, width, indent, "UbipiSettingsHint")
+	for _, line in ipairs(lines) do
+		table.insert(line, { (" "):rep(vim.o.columns), "UbipiSettingsHint" })
 	end
-	return free
+	if key then
+		local first = lines[1]
+		local rest = first[1][1]:sub(#indent + #key + 1)
+		first[1] = { indent, "UbipiSettingsHint" }
+		table.insert(first, 2, { key, "UbipiSettingsHintKey" })
+		table.insert(first, 3, { rest, "UbipiSettingsHint" })
+	end
+	return lines
 end
 
 -- Errors are shown at the end of their line. On the current line they go above the field in full,
--- as does a hint that does not fit beside it.
+-- followed by its hint.
 local function show_hints(buf)
 	vim.api.nvim_buf_clear_namespace(buf, hints, 0, -1)
 	local win = vim.api.nvim_get_current_win()
 	local row = vim.api.nvim_win_get_buf(win) == buf and vim.api.nvim_win_get_cursor(win)[1] - 1
-	local line, above, width, indent = "", {}, 0, ""
+	local above, width, indent = {}, 0, ""
 	if row then
-		line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+		local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
 		width, indent = vim.api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff, line:match("^ *")
 	end
 	for _, item in ipairs(vim.b[buf].ubipi_errors or {}) do
@@ -78,11 +83,10 @@ local function show_hints(buf)
 		local hint = (field.required and "Required. " or "") .. (field.description or "")
 		if field.default ~= nil and not hint:find("Defaults to") then hint = hint .. " Default: " .. vim.inspect(field.default) end
 		local label = field_action(field, actions[buf])
-		if label then hint = "<leader>ca " .. label .. (hint ~= "" and " · " .. hint or "") end
+		local key = label and "<leader>ca"
+		if label then hint = key .. " " .. label .. (hint ~= "" and " · " .. hint or "") end
 		hint = vim.trim((hint:gsub("%s+", " ")))
-		if vim.fn.strdisplaywidth(hint) <= free_columns(buf, row, line, width) then
-			vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_text = { { hint, "Comment" } } })
-		else vim.list_extend(above, wrap(hint, width, indent, "Comment")) end
+		vim.list_extend(above, hint_lines(hint, width, indent, key))
 	end
 	if #above == 0 then return end
 	vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_lines = above, virt_lines_above = true })
@@ -118,7 +122,7 @@ local function show_swatches(buf, fields)
 	vim.api.nvim_buf_clear_namespace(buf, swatches, 0, -1)
 	for _, field in ipairs(fields) do
 		if project_colors.valid(field.color) then
-			-- The low priority keeps it before the hint and diagnostics.
+			-- The low priority keeps it before diagnostics.
 			vim.api.nvim_buf_set_extmark(buf, swatches, field.line, 0, { priority = 1,
 				virt_text = { { "██", project_colors.highlight(field.color) } } })
 		end

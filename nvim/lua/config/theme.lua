@@ -96,6 +96,8 @@ require("catppuccin").setup({
 			UbipiQuoteName = { bold = true },
 			UbipiToolQuote = { fg = colors.text, bg = "#232429", bold = false },
 			UbipiToolWebQuote = { fg = colors.blue, bg = "#1b1f28", bold = false },
+			UbipiSettingsHint = { fg = colors.lavender, bg = "#201b2d" },
+			UbipiSettingsHintKey = { fg = colors.lavender, bg = "#201b2d", bold = true },
 			UbipiPermissionQuote = { fg = colors.lavender, bg = "#201b2d", bold = false },
 			UbipiTodoQuote = { fg = colors.rosewater, bg = "#292524", bold = false },
 			UbipiToolBashQuote = { fg = colors.green, bg = "#1e241a", bold = false },
