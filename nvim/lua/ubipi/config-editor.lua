@@ -3,18 +3,115 @@ local editor_save = require("ubipi.editor-save")
 local project_colors = require("ubipi.project-colors")
 local M = {}
 
-local hints = vim.api.nvim_create_namespace("ubipi.settings.hints")
-local function show_hint(buf)
-	vim.api.nvim_buf_clear_namespace(buf, hints, 0, -1)
-	if vim.api.nvim_get_current_buf() ~= buf then return end
-	local row = vim.api.nvim_win_get_cursor(0)[1] - 1
-	local field = (vim.b[buf].ubipi_fields or {})[tostring(row)]
+local actions = {} -- by buffer
+
+-- What <leader>ca does on a field, or nil. Returns a label and run(apply).
+local function field_action(field, action)
 	if not field then return end
-	local hint = (field.required and "Required. " or "") .. (field.description or "")
-	if field.default ~= nil and not hint:find("Defaults to") then hint = hint .. " Default: " .. vim.inspect(field.default) end
-	if field.color then hint = "<leader>ca: pick a color. " .. hint end
-	vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_text = { { hint:gsub("%s+", " "), "Comment" } } })
+	if field.choices then
+		return "pick a value", function(apply)
+			vim.ui.select(field.choices, { prompt = field.description or "Choose a value", format_item = tostring }, function(choice)
+				if choice ~= nil then apply({ path = field.path, value = choice }) end
+			end)
+		end
+	elseif field.color then
+		return "pick a color", function(apply)
+			project_colors.pick(field.color, function(color) apply({ path = field.path, value = color }) end)
+		end
+	elseif action then return action(field) end
 end
+
+-- Virtual lines do not wrap by themselves.
+local function wrap(text, width, indent, highlight)
+	width = math.max(20, width - #indent)
+	local lines, line = {}, ""
+	local function push() table.insert(lines, { { indent .. line, highlight } }) end
+	for word in text:gmatch("%S+") do
+		if line ~= "" and vim.fn.strdisplaywidth(line .. " " .. word) > width then push(); line = "" end
+		line = line == "" and word or line .. " " .. word
+		while vim.fn.strdisplaywidth(line) > width do
+			local rest, count = line, vim.fn.strchars(line)
+			repeat count = count - 1; line = vim.fn.strcharpart(rest, 0, count) until vim.fn.strdisplaywidth(line) <= width
+			push()
+			line = vim.fn.strcharpart(rest, count)
+		end
+	end
+	if line ~= "" then push() end
+	return lines
+end
+
+local hints = vim.api.nvim_create_namespace("ubipi.settings.hints")
+local errors = vim.api.nvim_create_namespace("ubipi.settings.errors")
+local error_highlights = { "DiagnosticVirtualTextError", "DiagnosticVirtualTextWarn", "DiagnosticVirtualTextInfo", "DiagnosticVirtualTextHint" }
+
+-- Columns left after the text and any swatch or label behind it.
+local function free_columns(buf, row, line, width)
+	local free = width - vim.fn.strdisplaywidth(line) - 1
+	for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { details = true, type = "virt_text" })) do
+		if mark[4].virt_text_pos == "eol" then
+			for _, chunk in ipairs(mark[4].virt_text) do free = free - vim.fn.strdisplaywidth(chunk[1]) end
+			free = free - 1
+		end
+	end
+	return free
+end
+
+-- Errors are shown at the end of their line. On the current line they go above the field in full,
+-- as does a hint that does not fit beside it.
+local function show_hints(buf)
+	vim.api.nvim_buf_clear_namespace(buf, hints, 0, -1)
+	local win = vim.api.nvim_get_current_win()
+	local row = vim.api.nvim_win_get_buf(win) == buf and vim.api.nvim_win_get_cursor(win)[1] - 1
+	local line, above, width, indent = "", {}, 0, ""
+	if row then
+		line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+		width, indent = vim.api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff, line:match("^ *")
+	end
+	for _, item in ipairs(vim.b[buf].ubipi_errors or {}) do
+		local at = vim.api.nvim_buf_get_extmark_by_id(buf, errors, item.mark, {})[1]
+		if at and at == row then vim.list_extend(above, wrap(item.message, width, indent, item.highlight))
+		elseif at then vim.api.nvim_buf_set_extmark(buf, hints, at, 0, { virt_text = { { "■ " .. item.message, item.highlight } } }) end
+	end
+	if not row then return end
+	local field = (vim.b[buf].ubipi_fields or {})[tostring(row)]
+	if field then
+		local hint = (field.required and "Required. " or "") .. (field.description or "")
+		if field.default ~= nil and not hint:find("Defaults to") then hint = hint .. " Default: " .. vim.inspect(field.default) end
+		local label = field_action(field, actions[buf])
+		if label then hint = "<leader>ca " .. label .. (hint ~= "" and " · " .. hint or "") end
+		hint = vim.trim((hint:gsub("%s+", " ")))
+		if vim.fn.strdisplaywidth(hint) <= free_columns(buf, row, line, width) then
+			vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_text = { { hint, "Comment" } } })
+		else vim.list_extend(above, wrap(hint, width, indent, "Comment")) end
+	end
+	if #above == 0 then return end
+	vim.api.nvim_buf_set_extmark(buf, hints, row, 0, { virt_lines = above, virt_lines_above = true })
+	-- Neovim does not scroll for virtual lines, neither above the first visible line nor when they push the field out.
+	local view, height = vim.fn.winsaveview(), vim.fn.getwininfo(win)[1].height
+	local top = view.topline
+	while top <= row and vim.api.nvim_win_text_height(win, { start_row = top - 1, end_row = row }).all > height do top = top + 1 end
+	if top == row + 1 then vim.fn.winrestview({ topline = top, topfill = #above })
+	elseif top ~= view.topline then vim.fn.winrestview({ topline = top, topfill = 0 }) end
+end
+
+-- A diagnostic handler, so that Neovim holds back changes while inserting. The marks follow edits.
+vim.diagnostic.handlers["ubipi/settings"] = {
+	show = function(_, buf, diagnostics)
+		vim.api.nvim_buf_clear_namespace(buf, errors, 0, -1)
+		local last = vim.api.nvim_buf_line_count(buf) - 1
+		vim.b[buf].ubipi_errors = vim.tbl_map(function(diagnostic)
+			return { message = diagnostic.message:gsub("%s+", " "), highlight = error_highlights[diagnostic.severity],
+				mark = vim.api.nvim_buf_set_extmark(buf, errors, math.min(diagnostic.lnum, last), 0, {}) }
+		end, diagnostics)
+		show_hints(buf)
+	end,
+	hide = function(_, buf)
+		if not vim.api.nvim_buf_is_loaded(buf) then return end
+		vim.api.nvim_buf_clear_namespace(buf, errors, 0, -1)
+		vim.b[buf].ubipi_errors = {}
+		show_hints(buf)
+	end,
+}
 
 local swatches = vim.api.nvim_create_namespace("ubipi.settings.swatches")
 local function show_swatches(buf, fields)
@@ -32,11 +129,12 @@ local function receive_fields(_, result)
 	local buf = vim.uri_to_bufnr(result.uri)
 	if not vim.api.nvim_buf_is_loaded(buf) or vim.lsp.util.buf_versions[buf] ~= result.version then return end
 	local fields = vim.empty_dict()
-	for _, field in ipairs(result.fields) do fields[tostring(field.line)] = field end
+	-- In tools: [read, bash] the key comes first, then its items.
+	for _, field in ipairs(result.fields) do fields[tostring(field.line)] = fields[tostring(field.line)] or field end
 	vim.b[buf].ubipi_fields = fields
 	vim.b[buf].ubipi_fields_tick = vim.api.nvim_buf_get_changedtick(buf)
 	show_swatches(buf, result.fields)
-	show_hint(buf)
+	show_hints(buf)
 end
 
 local function attach(buf, kind, action)
@@ -54,10 +152,12 @@ local function attach(buf, kind, action)
 		capabilities = capabilities,
 		get_language_id = function(id) return vim.b[id].ubipi_schema end,
 		on_attach = function(client)
-			vim.diagnostic.config({ virtual_text = true }, vim.lsp.diagnostic.get_namespace(client.id))
+			vim.diagnostic.config({ virtual_text = false, ["ubipi/settings"] = true }, vim.lsp.diagnostic.get_namespace(client.id))
 		end,
 	}, { bufnr = buf })
-	vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufEnter" }, { buffer = buf, callback = function() show_hint(buf) end })
+	actions[buf] = action
+	vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, callback = function() actions[buf] = nil end })
+	vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufEnter", "WinResized" }, { buffer = buf, callback = function() show_hints(buf) end })
 	vim.keymap.set("n", "<leader>ca", function()
 		local tick = vim.api.nvim_buf_get_changedtick(buf)
 		if vim.b[buf].ubipi_fields_tick ~= tick then return vim.notify("Waiting for settings validation") end
@@ -69,14 +169,8 @@ local function attach(buf, kind, action)
 			local ok, result = pcall(store.yaml, "field", vim.json.encode(change))
 			if ok then M.replace(buf, result) else vim.notify(result, vim.log.levels.WARN) end
 		end
-		if field and field.choices then
-			vim.ui.select(field.choices, { prompt = field.description or "Choose a value", format_item = tostring }, function(choice)
-				if choice ~= nil then apply({ path = field.path, value = choice }) end
-			end)
-		elseif field and field.color then
-			project_colors.pick(field.color, function(color) apply({ path = field.path, value = color }) end)
-		elseif action then action(field, apply)
-		else vim.notify("No action for this field") end
+		local _, run = field_action(field, action)
+		if run then run(apply) else vim.notify("No action for this field") end
 	end, { buffer = buf, desc = "Settings field action" })
 end
 
@@ -166,7 +260,8 @@ function M.open(opts)
 	show(text)
 	vim.bo[buf].undolevels = undolevels
 	vim.bo[buf].filetype = opts.filetype or "yaml"
-	vim.wo.winbar = " " .. opts.title:gsub("%%", "%%%%") .. "  " .. (opts.hint or ":w save") .. "  :q close"
+	vim.wo.winbar = " " .. opts.title:gsub("%%", "%%%%") .. "  " .. (opts.hint or ":w save")
+		.. (opts.schema and "  <leader>cf format" or "") .. "  :q close"
 	-- The tab inherits the overview's jumplist; <C-o> would show a dead second copy here.
 	vim.wo[0][0].winfixbuf = true
 	if opts.schema then
