@@ -61,8 +61,6 @@ repos:
     description: Application and service code.   # tells agents which tasks belong here
 ```
 
-A bare URL is still read as a repo named after the URL.
-
 A repo can belong to several projects. An archived project has `archived: true`.
 
 `tools` has one of two forms. A plain list selects tools by name or `*` pattern, with MCP off
