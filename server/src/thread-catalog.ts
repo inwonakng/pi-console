@@ -763,6 +763,12 @@ export class ThreadCatalog {
       const threads = this.db.prepare("SELECT DISTINCT thread_id FROM queue").all();
       for (const row of threads) {
         const items = this.queue(String(row.thread_id));
+        // Merge modes used to be ask, allowed and allowed-push. One old value would fail validation and keep the service from starting.
+        for (const { startup } of items) {
+          const merge = startup?.["integration.set"] as { mode: string } | undefined;
+          if (merge?.mode === "allowed") merge.mode = "ask";
+          if (merge?.mode === "allowed-push") merge.mode = "auto";
+        }
         for (const item of items) if (item.status !== "failed") {
           item.status = "failed";
           item.revision++;

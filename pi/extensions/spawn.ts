@@ -2019,6 +2019,14 @@ export default function spawnExtension(pi: ExtensionAPI) {
       thinking: data?.thinkingLevel, sessionFile: data?.sessionFile };
   };
 
+  /** Saved before the reviewer starts, so that merging waits for a pass even if it never does. */
+  const requestPrReview = async (run: SpawnRun) => {
+    const workspace = run.readonlyReviewer ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
+    if (workspace?.kind !== "task" || !workspace.threadBranch?.pr || !sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) return;
+    const assignmentId = run.assignments.at(-1)!.id;
+    await updateWorkspace(workspace.id, (record) => { record.independentReview = { verdict: "pending", runId: run.id, assignmentId }; });
+  };
+
   const startRun = async (run: SpawnRun, params: NonNullable<SpawnRun["launch"]>, retry = false) => {
     if (retired) throw new Error("Cannot launch subagent from a retired runtime");
     run.launch = params;
@@ -2028,6 +2036,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const tools = run.profile?.tools;
     let child: AssignmentChannel;
     try {
+      if (!retry) await requestPrReview(run);
       if (run.stopReason) throw new Error(`Subagent aborted before launch: ${run.stopReason}.`);
       if (run.worktree) {
         const record = loadWorkspace(run.worktree.workspaceId);
@@ -2139,7 +2148,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
             const workspace = !retry && run.readonlyReviewer
               ? workspaceForContext(run.childCwd, run.parentSessionFile) : undefined;
             if (workspace?.kind === "task" && (workspace.threadBranch?.pr || getReviewMode() === "required") && sameSessionFile(workspace.sourceSessionFile, run.parentSessionFile)) {
-              const capture = await captureWorkspaceReview(workspace.id, run.id, assignment.id, run.abortSignal);
+              const capture = await captureWorkspaceReview(workspace.id, assignment.id, run.abortSignal);
               if (run.closing) break;
               if (run.readonlyReviewer) {
                 reviewCaptures.set(assignment, capture);
@@ -2385,11 +2394,12 @@ export default function spawnExtension(pi: ExtensionAPI) {
     }
     try {
       if (record) await updateWorkspace(record.id, (record) => { record.managedCleanupPending = run.id; });
+      if (action === "followup") await requestPrReview(run);
       writeStatus(run);
       publishSpawnStatus();
 
       if (restart) await startRun(run, run.launch!, action === "retry");
-      else { run.armTimeout?.(); run.resume!(); }
+      else if (!run.closing) { run.armTimeout?.(); run.resume?.(); }
     } catch (error) {
       stopRun(run, "process_failure");
       if (restart && !run.child) {

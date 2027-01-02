@@ -85,8 +85,8 @@ export type WorkspaceRecord = {
   integrationReview?: WorkspaceIntegrationReview;
   integrationCommit?: WorkspaceCommit;
   integrationIgnoredChanges?: { path: string; hash: string }[];
-  /** Pending from the start of a PR review, so a reviewer that fails or gives no verdict does not count as a skipped review. */
-  independentReview?: { fingerprint: string; verdict: ReviewVerdict | "pending"; runId: string; assignmentId: string };
+  /** Pending, without a fingerprint, from the request for a PR review. A reviewer that fails or gives no verdict then does not count as a skipped review. */
+  independentReview?: { fingerprint?: string; verdict: ReviewVerdict | "pending"; runId: string; assignmentId: string };
   /** Set once this workspace published its thread's branch. The newest one in a repository is current. */
   threadBranch?: ThreadBranch;
   /** Commits that publishing put on the private checkout's own branch, each with the workspace state it contains. Saved before the
@@ -1279,7 +1279,7 @@ function reviewFingerprint(record: WorkspaceRecord, tree: string, ignored: Retur
 }
 
 /** Pin the contents before the parent dispatches a readonly review assignment. */
-export async function captureWorkspaceReview(id: string, runId: string, assignmentId: string, signal?: AbortSignal) {
+export async function captureWorkspaceReview(id: string, assignmentId: string, signal?: AbortSignal) {
   return withWorkspaceLock(id, async (record) => {
     assertWorkspaceAvailable(record);
     const { commit, tree, ref } = captureWorktreeSnapshot(record, `review-${assignmentId}`);
@@ -1297,8 +1297,6 @@ export async function captureWorkspaceReview(id: string, runId: string, assignme
       if (pr && published) {
         if (tree !== pr.sourceTree || ignored.length) throw new Error("The workspace differs from the PR. Update it with open_pr before review.");
         const baseline = gitText(record.destinationRoot, ["--no-replace-objects", "merge-base", pr.base, published.commit]);
-        record.independentReview = { fingerprint, verdict: "pending", runId, assignmentId };
-        saveWorkspace(record);
         return { id, root: record.worktreePath, baseline, commit: published.commit, pr: pr.url, ignoredRoot, ignored, fingerprint };
       }
       return { id, root: record.worktreePath, baseline: record.baselineCommit, commit, ignoredRoot, ignored, fingerprint };
