@@ -121,6 +121,7 @@ export class RemoteListener {
         ["/vendor/marked.js", "vendor/marked.js", "text/javascript; charset=utf-8"],
         ["/style.css", "style.css", "text/css; charset=utf-8"],
         ["/logo.svg", "logo.svg", "image/svg+xml"],
+        ["/icon.png", "icon.png", "image/png"],
         ["/apple-touch-icon.png", "apple-touch-icon.png", "image/png"],
       ]) {
         let body = readFileSync(join(web.root, file));

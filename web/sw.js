@@ -7,7 +7,7 @@ self.addEventListener("push", event => {
   try { data = event.data?.json(); } catch { /* Always display a visible notification. */ }
   event.waitUntil(self.registration.showNotification(typeof data?.title === "string" ? data.title : "ubipi", {
     body: typeof data?.body === "string" ? data.body : "A thread needs your attention.",
-    icon: "/apple-touch-icon.png",
+    icon: "/icon.png",
     ...(typeof data?.tag === "string" && { tag: data.tag }),
     data: { path: threadPath(data?.path) },
   }));

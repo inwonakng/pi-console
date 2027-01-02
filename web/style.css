@@ -132,7 +132,7 @@ html:not([data-browser-locked]) #browser-pairing { display: none !important; }
 #overview > * { flex-shrink: 0; }
 .overview-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 24px 8px; }
 .overview-heading h1 { display: flex; align-items: center; }
-.overview-heading .brand { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; border-radius: 6px; letter-spacing: inherit; white-space: nowrap; }
+.overview-heading .brand { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; border-radius: 6px; letter-spacing: inherit; white-space: nowrap; }
 .brand img { flex-shrink: 0; }
 .actions { display: flex; gap: 8px; }
 .overview-heading .actions { align-items: center; gap: 4px; }
