@@ -16,8 +16,9 @@ export function validPublicBundled(operation, p) {
     case "thread.handoff": return exact(p, ["instructions"]) && typeof p.instructions === "string" && Buffer.byteLength(p.instructions) <= 65536;
     case "history.navigate": return exact(p, ["entryId", "summarize"]) && entry(p.entryId) && typeof p.summarize === "boolean";
     case "history.clone": case "history.fork": case "history.delete": return exact(p, ["entryId"]) && entry(p.entryId);
+    case "workspace.refresh": return exact(p, ["repo"]) && entry(p.repo);
     case "workspace.enter": case "workspace.integrate": case "workspace.discard":
-      return Object.keys(p).every((key) => key === "id" || operation === "workspace.enter" && key === "ignoredFiles" || operation === "workspace.integrate" && key === "commitMessage")
+      return Object.keys(p).every((key) => key === "id" || operation === "workspace.enter" && (key === "ignoredFiles" || key === "repo" && entry(p.repo) && !p.id) || operation === "workspace.integrate" && key === "commitMessage")
         && (p.commitMessage === undefined || typeof p.commitMessage === "string" && !!p.commitMessage.trim() && !p.commitMessage.includes("\0") && Buffer.byteLength(p.commitMessage) <= 16384)
         && (p.id === undefined || entry(p.id))
         && (p.ignoredFiles === undefined || Array.isArray(p.ignoredFiles) && p.ignoredFiles.length <= 128 && p.ignoredFiles.every((v) => typeof v === "string" && v.length <= 4096));

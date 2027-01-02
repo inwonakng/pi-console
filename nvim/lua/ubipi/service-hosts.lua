@@ -630,7 +630,7 @@ local function list_entries(attachments)
 					project_id = row.projectId, managed = row.managed, check = row.check, branches = row.branches, pinned = row.pinned, live = row.live ~= nil, created_at = row.createdAt,
 					title = thread_title(row), cwd = row.cwd, place = row.place,
 					location = host.alias, controller = live.controller, activity = live.busyLabel,
-					workspace_cwd = row.live and row.live.cwd or row.cwd, last_focused_at = focused,
+					workspace_cwd = row.live and row.live.cwd or row.cwd, editing = row.live and row.live.editing, last_focused_at = focused,
 					subagent_runs = members,
 					running_commands = tonumber(live.runningCommands) or 0, unresolved_commands = tonumber(live.unresolvedCommands) or 0,
 					access_mode = live.accessMode, integration_mode = live.integrationMode, review_mode = live.reviewMode,

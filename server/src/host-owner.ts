@@ -114,7 +114,7 @@ export type OwnedThreadSummary = Pick<OwnedThreadState, "phase" | "runtimeRevisi
   sequence: number;
   piState?: Pick<RpcSessionState, "isStreaming" | "isCompacting" | "pendingMessageCount">;
   pendingInteractions: number;
-  accessMode?: string; integrationMode?: string; reviewMode?: string; cwd: string; project?: string;
+  accessMode?: string; integrationMode?: string; reviewMode?: string; cwd: string; project?: string; editing?: string[];
   model?: { provider: string; id: string }; thinkingLevel?: string;
 };
 export type HostSummaries = {
@@ -2059,6 +2059,8 @@ export class OwnedThread {
       integrationMode: this.conversation.status("ubipi-integration-mode")?.match(/^Integration: ([\w-]+)$/)?.[1],
       reviewMode: this.conversation.status("ubipi-review-mode")?.match(/^Review: (\w+)$/)?.[1],
       cwd: this.workspace?.cwd ?? this.record.cwd,
+      editing: Array.isArray(this.workspace?.repositories) ? this.workspace.repositories.flatMap(r =>
+        object(r) && typeof r.id === "string" && typeof r.name === "string" ? [r.name] : []) : undefined,
       project: typeof this.workspace?.project === "string" ? this.workspace.project : undefined,
       ...(model ? { model: { provider: model.provider, id: model.id }, thinkingLevel: state?.thinkingLevel } : {}),
       ...(state ? { piState: { isStreaming: state.isStreaming, isCompacting: state.isCompacting, pendingMessageCount: state.pendingMessageCount } } : {}) };
@@ -3037,6 +3039,9 @@ export class OwnedThread {
     return { sessionFile: this.catalog.sessionFile(this.id), sessionId: this.record.piSessionId, cwd: runtime.cwd,
       workspaceRoot: typeof this.workspace?.path === "string" ? this.workspace.path : runtime.cwd,
       workspaceId: typeof this.workspace?.id === "string" ? this.workspace.id : undefined,
+      repositories: Array.isArray(this.workspace?.repositories) ? this.workspace.repositories.flatMap(item =>
+        object(item) && typeof item.name === "string" && /^[a-z0-9_][a-z0-9._-]{0,127}$/.test(item.name) && typeof item.path === "string" && isAbsolute(item.path)
+          ? [{ name: item.name, path: item.path, id: typeof item.id === "string" ? item.id : undefined }] : []) : undefined,
       workspacesRoot: join(this.catalog.root, "workspaces"), tempRoot: this.options.environment?.TMPDIR ?? tmpdir(),
       skillPaths: [], liveOutputPaths: this.conversation.outputPaths(), check };
   }
@@ -4588,7 +4593,7 @@ function modeOperation(operation: string): boolean {
 const BUSY_LABELS: Partial<Record<string, string>> = {
   "history.navigate": "switching branch", "history.delete": "deleting branch", "history.prune": "pruning history",
   "history.clone": "cloning history", "history.fork": "forking history", "thread.handoff": "writing handoff",
-  "workspace.enter": "entering workspace", "workspace.integrate": "integrating workspace", "workspace.revert": "reverting workspace",
+  "workspace.refresh": "refreshing checkout", "workspace.enter": "entering workspace", "workspace.integrate": "integrating workspace", "workspace.revert": "reverting workspace",
   "workspace.undo": "undoing integration", "workspace.discard": "discarding workspace",
 };
 

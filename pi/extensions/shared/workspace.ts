@@ -1025,7 +1025,25 @@ async function withRecordLock<T>(id: string, fn: (record: WorkspaceRecord) => Pr
 }
 
 export function syncWorkspaceDestination(root: string, signal: AbortSignal): Promise<void> {
-  return withCheckoutLock(root, signal, () => withBashTransition(() => fastForwardUpstream(root, signal)));
+  return withCheckoutLock(root, signal, () => withBashTransition(async () => {
+    if (!isManagedCheckout(root)) return fastForwardUpstream(root, signal);
+    if (listWorkspaces().some(item => item.destinationRoot === root && item.retained && !isWorkspaceFinalized(item))) {
+      throw new Error("Finish the open task before refreshing its reference checkout.");
+    }
+    const branch = privateBranch(root);
+    if (!branch) throw new Error("The checkout is not on its managed branch.");
+    const { head } = commitDestination(root);
+    const { heads, target } = await remoteHeads(root, "origin", signal);
+    const tip = target && heads.get(target);
+    if (!target || !tip || target === branch) throw new Error("Cannot verify the remote default branch.");
+    if (head !== tip) await fetchBranches(root, "origin", [target], signal);
+    signal.throwIfAborted();
+    rejectUnsupportedRepositoryState(root);
+    if (gitText(root, ["status", "--porcelain", "--untracked-files=normal"])) throw new Error("Checkout has local edits. Left unchanged.");
+    if (head === tip) return;
+    if (!isAncestor(root, head, tip)) throw new Error("Checkout has local commits or diverged. Left unchanged.");
+    fastForward(root, branch, head, tip);
+  }));
 }
 
 function withCheckoutLock<T>(root: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
@@ -1712,9 +1730,7 @@ function finishPublications(current: WorkspaceRecord, ref: string): void {
   }
 }
 
-/** Push the workspace's current state to its thread's branch. In a private project checkout, that commit is first put on the
- * checkout's own branch. Any other checkout, its index and its branches stay as they are. The result commit is never pushed: it
- * descends from a snapshot of the user's uncommitted edits. */
+/** Publish the task on a separate branch. Never push a snapshot of the user's uncommitted edits. */
 export async function publishWorkspaceBranch(id: string, thread: ProjectThread, options: PublishOptions, approved: ReadonlySet<string>, signal?: AbortSignal): Promise<PublishOutcome> {
   if (options.openPr && (thread.managed || options.checkpoint)) throw new Error("Only ordinary threads can open PRs for finished work.");
   const description = publishCommitMessage(thread, options);
@@ -1723,10 +1739,14 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     assertWorkspaceAvailable(record);
     if (record.kind !== "task" || isWorkspaceFinalized(record) || record.integrationCommit) throw new Error(`Workspace ${id} already has an integration; finish that instead of publishing.`);
     const root = record.destinationRoot;
-    const publishers = listWorkspaces().filter((item) => item.kind === "task" && item.threadBranch && sameSessionFile(item.sourceSessionFile, record.sourceSessionFile))
+    // New publications live beside the reference checkout. Resume old private-branch
+    // publications in place, including any interrupted move of the checkout.
+    const checkoutRef = namedBranch(root);
+    const taskScoped = !record.threadBranch || record.threadBranch.ref !== checkoutRef;
+    const publishers = (taskScoped ? [record] : listWorkspaces()).filter(item => item.kind === "task" && item.threadBranch && sameSessionFile(item.sourceSessionFile, record.sourceSessionFile))
       .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt));
-    const ownRef = namedBranch(root);
-    if (ownRef && privateBranch(root) !== ownRef) throw new Error(`The private checkout ${root} is not on its own branch. Return to it with \`git switch ${basename(root)}\` there, then publish again. Nothing was pushed.`);
+    const ownRef = taskScoped ? undefined : checkoutRef;
+    if (checkoutRef && privateBranch(root) !== checkoutRef) throw new Error(`The private checkout ${root} is not on its own branch. Return to it with \`git switch ${basename(root)}\` there, then publish again. Nothing was pushed.`);
     // A private checkout keeps its branch when a handoff gives it to another thread.
     const here = ownRef ? listWorkspaces().filter((item) => item.kind === "task" && item.destinationRoot === root && item.threadBranch?.ref === ownRef)
       .sort((left, right) => right.threadBranch!.updatedAt.localeCompare(left.threadBranch!.updatedAt)) : publishers.filter((item) => item.destinationRoot === root);
@@ -1743,7 +1763,7 @@ export async function publishWorkspaceBranch(id: string, thread: ProjectThread, 
     const recorded = last ?? publishers.find(({ threadBranch }) => sameNow(threadBranch!))?.threadBranch ?? here[0]?.threadBranch;
     if (ownRef && recorded && recorded.ref !== ownRef) throw new Error(`This thread already publishes ${recorded.ref} from another checkout of this repository. Continue there. Nothing was pushed.`);
     // Only the position on the remote carries over. What became of the work is each workspace's own.
-    const branch: ThreadBranch = { ...accepted, ref: recorded?.ref ?? ownRef ?? threadBranchRef(thread), updatedAt: last?.updatedAt ?? "",
+    const branch: ThreadBranch = { ...accepted, ref: recorded?.ref ?? ownRef ?? threadBranchRef({ name: thread.name, threadId: randomUUID() }), updatedAt: last?.updatedAt ?? "",
       ...(last?.published ? { published: last.published } : {}), ...(last?.attempts ? { attempts: last.attempts } : {}) };
     const { remote, ref } = branch;
     const save = () => {
@@ -1905,7 +1925,7 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
       if (live.get(ref) !== commit || live.get(target) !== base) throw new Error("The PR head or base changed. Recheck the changes and use open_pr again.");
     };
     const inspect = async () => {
-      const result = await viewPullRequest(repo, expected, signal);
+      const result = await viewPullRequest(repo, { ...expected, url: pr.url }, signal);
       if (result.url !== pr.url || result.state === "CLOSED" || result.draft) throw new Error("The expected PR changed, was closed or is a draft.");
       if (result.state === "OPEN" && result.baseCommit !== base) throw new Error("The PR base changed. Recheck and use open_pr again.");
       return result;
@@ -1943,8 +1963,8 @@ export async function mergeWorkspacePr(id: string, thread: ProjectThread, signal
     let local = "Local checkout left unchanged.";
     try {
       const destination = commitDestination(root);
-      if (destination.branch === target && isAncestor(root, destination.head, merge) && !git("status", "--porcelain", "--untracked-files=normal")) {
-        fastForward(root, target, destination.head, merge);
+      if ((destination.branch === target || destination.branch === privateBranch(root)) && isAncestor(root, destination.head, merge) && !git("status", "--porcelain", "--untracked-files=normal")) {
+        fastForward(root, destination.branch, destination.head, merge);
         local = "Local checkout fast-forwarded.";
       }
     } catch { local = "Could not fast-forward. Check local Git status."; }

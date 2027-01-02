@@ -11,7 +11,7 @@ import { readExtensionSettings } from "./read-extension-settings.mjs";
 import { getInteractionMode } from "./interaction-mode";
 import { notifyToolApproval } from "./notifications";
 import { reviewPermission } from "./auto-permission";
-import { projectMemory } from "./project-memory";
+import { projectMemory, projectView } from "./project-memory";
 import { COORDINATOR_DENIAL } from "./team.mjs";
 
 export type Permission = {
@@ -225,7 +225,7 @@ export function baselinePaths(cwd: string): { read: string[]; write: string[] } 
   const system = process.platform === "darwin"
     ? ["/bin", "/dev", "/etc", "/Library", "/private/etc", "/private/var/db/timezone", "/sbin", "/System", "/usr"]
     : ["/bin", "/dev", "/etc", "/lib", "/lib64", "/nix/store", "/proc", "/sbin", "/usr"];
-  const read = [cwd, ...system, "/opt", "/usr/lib/node_modules", "/usr/local/lib/node_modules",
+  const read = [cwd, ...projectView(cwd)?.flatMap(item => item.path ? [item.path] : []) ?? [], ...system, "/opt", "/usr/lib/node_modules", "/usr/local/lib/node_modules",
     join(agentDir, "AGENTS.md"), join(agentDir, "agents"), join(agentDir, "prompts"), join(agentDir, "skills"),
     ...(accessSettings?.["read-paths"] ?? ["/"]).map((path) => resolveToolPath(path, cwd))];
   const write = writeBaseline(cwd, accessSettings);
@@ -250,7 +250,7 @@ function writeBaseline(cwd: string, accessSettings: ReturnType<typeof readExtens
   return [
     ...(scratch ? [scratch] : []),
     ...(getAccessMode() === "readonly" ? [] : configured.map((path) => resolveToolPath(path, cwd))),
-    ...(getAccessMode() === "edit" || getAccessMode() === "auto" ? [cwd] : []),
+    ...(getAccessMode() === "edit" || getAccessMode() === "auto" ? projectView(cwd)?.flatMap(item => item.id && item.path ? [item.path] : []) ?? [cwd] : []),
   ];
 }
 

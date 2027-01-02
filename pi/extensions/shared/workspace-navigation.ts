@@ -81,9 +81,12 @@ export function activeLocation(ctx: ExtensionContext): Location {
   return locationForEntry(ctx, ctx.sessionManager.getLeafId());
 }
 
+import { projectView } from "./project-memory";
+
 export function publishWorkspaceState(ctx: ExtensionContext): void {
   const state = {
     ...workspaceDisplayState(executionCwd(ctx), ctx.sessionManager.getSessionFile()),
+    repositories: projectView(executionCwd(ctx))?.map(({ name, id, path, pr, warning }) => ({ name, id, path, pr, warning })),
     transitionPending: getPendingWorkspaceId() !== undefined,
     transitionError: getWorkspaceTransitionError(ctx.sessionManager.getSessionFile()),
   };

@@ -1,3 +1,4 @@
+import { projectTask } from "./shared/project-workspace";
 import { executionCwd } from "./shared/execution-cwd";
 import { getReviewMode } from "./shared/review-state";
 import { exposeToBash } from "./shared/bash-exposure";
@@ -2404,7 +2405,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
   }
 
   /** Writing needs parent authority, the single writer slot, and a parent task workspace. */
-  const assertCanWrite = (accessMode: AccessMode, ctx: ExtensionContext, self?: SpawnRun) => {
+  const assertCanWrite = (accessMode: AccessMode, ctx: ExtensionContext, self?: SpawnRun, root?: string) => {
     if (accessMode === "full" && getAccessMode() !== "full") {
       throw new Error("full-mode subagents require parent access mode full. Run /ubipi-mode full before delegating unrestricted work.");
     }
@@ -2414,7 +2415,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
     const writer = [...runs.values()].find(run => run !== self && ownsWriter(run));
     if (writer) throw new Error(`Writer ${writer.id} owns an unresolved contribution. Accept or explicitly discard it before starting another writer. Concurrent writers are unavailable.`);
     if (self && ownsWriter(self)) return;
-    const cwd = self?.childCwd ?? executionCwd(ctx);
+    const cwd = self?.childCwd ?? root ?? executionCwd(ctx);
     if (!findGitRoot(cwd)) {
       throw new Error("Writing subagents require a Git repository. Use read-only subagents; the parent applies edits directly.");
     }
@@ -2568,6 +2569,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
       "Writing subagents require an active, non-finalized Git task workspace. They use isolated child worktrees; inspect with spawn_control join/report/diff and explicitly accept to integrate. Outside Git, use read-only subagents and apply edits directly in the parent.",
     ],
     parameters: Type.Object({
+      repo: Type.Optional(Type.String({ description: "An open project repository for writing or reviewing a specific task." })),
       prompt: Type.String({ description: "The complete bounded prompt/task for the subagent." }),
       slug: Type.String({ description: "Compact subagent label: 1–4 lowercase words of letters or numbers joined by single hyphens, e.g. backend-review." }),
       title: Type.String({ description: `Descriptive single-line subagent title for detail views, up to ${TITLE_LIMIT} characters.` }),
@@ -2625,7 +2627,9 @@ export default function spawnExtension(pi: ExtensionAPI) {
       if (accessMode !== "readonly" && isolation !== "worktree") {
         throw new Error("Writing subagents must use worktree isolation");
       }
-      if (accessMode !== "readonly" || isolation === "worktree") assertCanWrite(accessMode, ctx);
+      const task = params.repo || accessMode !== "readonly" || isolation === "worktree" || subagent?.name === "reviewer" ? projectTask(ctx, params.repo) : undefined;
+      if (params.repo && !task) throw new Error("Enter the repository before spawning from it.");
+      if (accessMode !== "readonly" || isolation === "worktree") assertCanWrite(accessMode, ctx, undefined, task?.worktreePath);
 
       const modelSelection = resolveSubagentModel(ctx, {
         override: params.model, role: subagent?.name ?? params.role?.trim(), profile: subagent,
@@ -2644,7 +2648,7 @@ export default function spawnExtension(pi: ExtensionAPI) {
         isolation,
         mode,
         lifetime,
-        cwd: executionCwd(ctx),
+        cwd: task?.worktreePath ?? executionCwd(ctx),
         parentSessionFile: ctx.sessionManager.getSessionFile(),
         signal,
       });

@@ -21,7 +21,8 @@ export type BundledOperation =
   | { operation: "history.delete"; payload: { entryId: string } }
   | { operation: "history.prune"; payload: Record<string, never> }
   | { operation: "workspace.checkout"; payload: BranchCheckout }
-  | { operation: "workspace.enter"; payload: { id?: string; ignoredFiles?: string[] } }
+  | { operation: "workspace.refresh"; payload: { id?: never; repo: string } }
+  | { operation: "workspace.enter"; payload: { id?: string; repo?: string; ignoredFiles?: string[] } }
   | { operation: "workspace.integrate"; payload: { id?: string; commitMessage?: string } }
   | { operation: "workspace.revert"; payload: { id: string; reason: string } }
   | { operation: "workspace.undo"; payload: { id: string; reason: string } }

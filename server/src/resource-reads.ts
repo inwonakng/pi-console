@@ -19,6 +19,7 @@ export type ResourceContext = {
   cwd: string;
   workspaceRoot: string;
   workspaceId?: string;
+  repositories?: { name: string; path: string; id?: string }[];
   workspacesRoot: string;
   tempRoot: string;
   skillPaths: readonly string[];
@@ -539,9 +540,14 @@ export async function readResource(context: ResourceContext, input: unknown): Pr
         if (request.path !== undefined && request.path !== context.sessionFile) refuse("resource_denied", "History path must be the managed session file");
         target = { root: dirname(context.sessionFile), path: context.sessionFile, owned: true };
         break;
-      case "file":
-        target = { root: context.workspaceRoot, path: resolve(context.cwd, request.path!), followSymlinks: true };
+      case "file": {
+        const path = resolve(context.cwd, request.path!);
+        const [name, ...rest] = relative(context.cwd, path).split(sep);
+        const repo = context.repositories?.find(r => r.name === name);
+        target = repo ? { root: repo.path, path: join(repo.path, ...rest), followSymlinks: true }
+          : { root: context.workspaceRoot, path, followSymlinks: true };
         break;
+      }
       case "skill":
         if (!context.skillPaths.includes(request.path!)) refuse("resource_denied", "Skill is not in the discovered skill allowlist");
         target = { root: dirname(request.path!), path: request.path! };

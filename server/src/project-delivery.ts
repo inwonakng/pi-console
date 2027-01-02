@@ -310,8 +310,12 @@ export class ProjectDelivery {
       await repository.fetch(new Map([[delivery.ref, candidate]]));
       if (!await repository.contains(candidate, base)) throw new Stale("The combined commit does not continue the default branch.");
       const github = await githubRepository(repo, signal);
-      const expected = { ...branches(delivery), number: pr.number };
+      const expected = { ...branches(delivery), number: pr.number, url: pr.url };
       const before = await viewPullRequest(github, expected, signal);
+      if (before.state === "MERGED") {
+        await this.confirm(repository, await repository.remote(refs), delivery, signal, before);
+        return;
+      }
       if (before.state !== "OPEN" || before.draft || before.url !== pr.url) throw new CommandError("resource_conflict", "The PR changed or is no longer open for merging. Check its status and retry.");
       if (before.baseCommit !== base) throw new Stale("The PR base moved.");
       // GitHub pins only the head. Check all refs immediately before requesting the merge, then verify the actual parents and tree.
@@ -330,7 +334,7 @@ export class ProjectDelivery {
   /** Recovery uses the same evidence as a live merge, even if the delivery branch was automatically deleted. */
   private async confirm(repository: DeliveryRepository, remote: RemoteState, delivery: Delivery, signal: AbortSignal, result?: PullRequest): Promise<boolean> {
     const pr = delivery.pr!;
-    const actual = result ?? await viewPullRequest(await githubRepository(delivery.repo, signal), { ...branches(delivery), number: pr.number }, signal);
+    const actual = result ?? await viewPullRequest(await githubRepository(delivery.repo, signal), { ...branches(delivery), number: pr.number, url: pr.url }, signal);
     if (actual.url !== pr.url) throw new CommandError("resource_conflict", "The recorded PR URL does not match GitHub.");
     if (actual.state !== "MERGED") {
       if (actual.state === "CLOSED" || actual.draft) throw new CommandError("resource_conflict", "The delivery PR is closed or a draft. Check it before retrying.");
