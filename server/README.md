@@ -891,6 +891,8 @@ eligibility check again. The extension enforces publish permissions and pushes f
   still on the remote, until the remote points back or the branch is removed.
 - **Discard:** the confirmation offers to delete a branch whose work is not merged. That sets `abandoned` on every workspace that published
   to it, so a failed deletion is also tried again. Pre-authorized and unattended discards keep the branch.
+  In merge mode `ask`, the agent's discard of its own task skips the confirmation when no published work is unmerged and
+  `recoveryPatchIsComplete` holds. `workspace.discard` from a frontend always asks in that mode.
 - **Starting from a branch:** `createBranchWorkspace` creates a task workspace at exactly the tip of a
   thread branch, for a remote that the project lists and an expected commit. It fetches only that ref and does not
   change the user's checkout, index, branches or `FETCH_HEAD`. Ignored files, such as a local `AGENTS.md`, are not carried over. The record has

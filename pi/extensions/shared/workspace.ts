@@ -969,6 +969,18 @@ export async function prepareWorkspaceDiscard(id: string): Promise<WorkspaceReco
   }));
 }
 
+/** Whether the recovery patch of a prepared discard holds everything that removing the worktree would lose. */
+export function recoveryPatchIsComplete(record: WorkspaceRecord): boolean {
+  // A finalized worktree is not captured again, so its patch can be older than its files.
+  if (isWorkspaceFinalized(record) || !record.resultTree || record.unpreservedFiles?.length) return false;
+  try {
+    if (record.includedIgnoredFiles?.some((file) => optionalFileHash(record.worktreePath, file.path) !== file.originalHash)) return false;
+  } catch { return false; } // No longer a regular file.
+  // The patch names only the commit of a nested repository, not its contents.
+  return !splitNul(gitBuffer(record.worktreePath, ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", record.baselineTree, record.resultTree]))
+    .some((entry) => /^:\d{6} 160000 /.test(entry));
+}
+
 /** Update live metadata from the record reloaded under the mutation lock. */
 export async function updateWorkspace(id: string, update: (record: WorkspaceRecord) => void): Promise<WorkspaceRecord> {
   return withRecordLock(id, async (record) => {
