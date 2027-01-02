@@ -165,13 +165,11 @@ local function resolve_repos(buf, value, source, done)
 	return function() return resolving and not connection.closed end
 end
 
-local function settings_action(field, apply)
-	local path = field and field.path or {}
+local function use_checkout(field, add, generate, apply)
+	local path = field.path
 	local host = local_host()
 	if not host then return notify("Connect this machine's service to select a checkout.") end
-	local add = path[1] ~= "repos" or path[2] == nil
-	local generate = not add and path[3] ~= nil and path[3] ~= "url"
-	vim.ui.input({ prompt = "Local checkout: ", completion = "dir", default = field and field.url and field.url:match("^[~/].*") or "~/" }, function(dir)
+	vim.ui.input({ prompt = "Local checkout: ", completion = "dir", default = field.url and field.url:match("^[~/].*") or "~/" }, function(dir)
 		if not dir or dir == "" then return end
 		local epoch = host.hello.serviceEpoch
 		host.connection.request("host.directories", { path = dir, origin = true, serviceEpoch = epoch }, function(ok, page)
@@ -198,6 +196,15 @@ local function settings_action(field, apply)
 			end)
 		end)
 	end)
+end
+
+-- What <leader>ca does on a project field: a label and run(apply), or nil.
+local function settings_action(field)
+	local path = field.path
+	if path[1] ~= "repos" or path[3] == "name" then return end
+	local add, generate = path[2] == nil, path[3] == "description"
+	return add and "add a checkout" or generate and "generate a draft" or "pick a checkout",
+		function(apply) use_checkout(field, add, generate, apply) end
 end
 
 local function to_lines(text) return vim.split((text:gsub("\n$", "")), "\n", { plain = true }) end
@@ -374,9 +381,7 @@ end
 
 function M.edit_settings(id)
 	if not editable(id) then return end
-	local header = "# <leader>ca: add a checkout on repos, pick a value on color, merge or review.\n"
-		.. "# On a repo: pick a checkout on url, generate a draft on description.\n"
-		.. "# Or type - ~/projects/app or a remote URL under repos. :w fills in the name.\n\n"
+	local header = "# Under repos you can also type - ~/projects/app or a remote URL. :w fills in the name.\n\n"
 	edit_buffer(id, "settings", "update", "yaml", function(project) return header .. settings_text(project) end, parse_settings)
 end
 

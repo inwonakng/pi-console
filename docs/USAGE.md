@@ -420,7 +420,8 @@ repos:
   - ~/projects/docs
 ```
 
-The line under the cursor shows what its field is for. Completion offers missing fields and
+The field under the cursor shows what it is for and what `<leader>ca` does there, beside it or
+above it when there is no room. Completion offers missing fields and
 allowed values, and mistakes are marked before you save. `<leader>ca` acts on the field
 under the cursor:
 
@@ -428,7 +429,7 @@ under the cursor:
 - `merge`, `review` or `delivery`: pick a value.
 - A repository's `url`: pick a local checkout.
 - A repository's `description`: draft one from a local checkout.
-- Anywhere else, including `repos`: add a repository from a local checkout.
+- `repos`: add a repository from a local checkout.
 
 
 - `repos` lists repositories by `name`, `url` and `description`. Agents see all three, choose
