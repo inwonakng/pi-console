@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   lstatSync,
+  readlinkSync,
   linkSync,
   openSync,
   readFileSync,
@@ -101,6 +102,8 @@ export type WorkspaceRecord = {
   /** Ignored package stores symlinked to the origin; never snapshotted or integrated. */
   sharedPaths?: string[];
   unpreservedFiles?: string[];
+  /** The discard was not confirmed, so it must still lose nothing when the worktree is removed. */
+  discardUnconfirmed?: boolean;
   resultPatchPath: string;
   applicationPatchPath: string;
   conflictPath: string;
@@ -206,8 +209,8 @@ function hasPublishedFiles(cwd: string): boolean {
   return !!record;
 }
 function gitArgs(cwd: string, args: string[]): string[] {
-  // A diff here is always data for the next step, never what a configured command makes of it.
-  const plain = args[0] === "diff" ? ["diff", "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
+  // A diff here is always data for the next step, never what a configured command, format or replacement makes of it.
+  const plain = args[0] === "diff" ? ["--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", ...args.slice(1)] : args;
   return hasPublishedFiles(cwd) ? [...NO_COMMANDS, ...plain] : plain;
 }
 
@@ -934,7 +937,7 @@ function snapshotWorkspaceResult(record: WorkspaceRecord): WorkspaceRecord {
   record.resultCommit = result.commit;
   record.resultTree = result.tree;
   record.resultRef = result.ref;
-  const patch = gitBuffer(record.worktreePath, ["diff", "--binary", "--full-index", record.baselineTree, result.tree]);
+  const patch = gitBuffer(record.worktreePath, ["diff", "--binary", "--full-index", "--unified=3", record.baselineTree, result.tree]);
   writeFileSync(record.resultPatchPath, patch);
   record.changedFiles = splitNul(gitBuffer(record.worktreePath, ["diff", "--no-renames", "--name-only", "-z", record.baselineTree, result.tree]));
   const carried = new Set([...(record.includedIgnoredFiles ?? []).map((file) => file.path), ...(record.sharedPaths ?? [])]);
@@ -967,6 +970,43 @@ export async function prepareWorkspaceDiscard(id: string): Promise<WorkspaceReco
     assertWorkspaceAvailable(record);
     return snapshotWorkspaceResult(record);
   }));
+}
+
+/** Links are not followed, unlike with the recursive option of readdirSync. */
+function hasNestedRepository(directory: string, top = true): boolean {
+  return readdirSync(directory, { withFileTypes: true }).some((entry) => entry.name === ".git" ? !top
+    : entry.isDirectory() && hasNestedRepository(join(directory, entry.name), false));
+}
+
+/** Whether a captured discard loses nothing: no published work is unmerged as far as this record knows, and the recovery patch has the
+ * final content of every file. Anything that cannot be checked counts as a loss. */
+export function discardLosesNothing(record: WorkspaceRecord): boolean {
+  // A finalized worktree is not captured again, so its patch can be older than its files.
+  if (isWorkspaceFinalized(record) || !record.resultTree || record.unpreservedFiles?.length) return false;
+  // Also a closed branch: someone else deleted or changed it, merged or not.
+  if (record.threadBranch && !publishedWorkMerged(record)) return false;
+  const root = record.worktreePath;
+  try {
+    // A patch on top of uncommitted edits in the checkout needs them, and nothing else keeps those.
+    if (record.changedFiles.length && !record.startedFrom
+      && gitText(root, ["--no-replace-objects", "rev-parse", "--verify", `${record.baselineCommit}^^{tree}`]) !== record.baselineTree) return false;
+    if (record.includedIgnoredFiles?.some((file) => optionalFileHash(root, file.path) !== file.originalHash)) return false;
+    // Left out of the snapshot as links to the origin. Something else can be in their place by now.
+    if (record.sharedPaths?.some((path) => readlinkSync(join(root, path)) !== join(record.destinationRoot, path))) return false;
+    // Git does not look for changes in files marked assume-unchanged (lower case) or skip-worktree (S).
+    if (splitNul(gitBuffer(root, ["ls-files", "-v", "-z"])).some((entry) => !entry.startsWith("H "))) return false;
+    // The history of a nested repository is never in the patch, even where the outer one tracks its files.
+    if (hasNestedRepository(root)) return false;
+    const files = splitNul(gitBuffer(root, ["ls-tree", "-r", "-z", record.resultTree])).map((entry) => /^(\d+) \w+ (\w+)\t([\s\S]+)$/.exec(entry)!);
+    // Git does not look for files in the directory of a submodule.
+    if (files.some(([, mode]) => mode === "160000")) return false;
+    // Filters and line ending conversion can drop content on the way into Git. Compare the files as they are.
+    const regular = files.filter(([, mode]) => mode !== "120000");
+    // Without core.symlinks a link is a regular file, which can be converted too.
+    if (files.some(([, mode, , path]) => mode === "120000" && !lstatSync(join(root, path!)).isSymbolicLink())) return false;
+    const hashes = gitText(root, ["hash-object", "--no-filters", "--stdin-paths"], { input: Buffer.from(regular.map(([, , , path]) => `${JSON.stringify(path)}\n`).join("")) });
+    return hashes === regular.map(([, , hash]) => hash).join("\n"); // gitText trims the end
+  } catch { return false; }
 }
 
 /** Update live metadata from the record reloaded under the mutation lock. */
@@ -2251,6 +2291,17 @@ export async function removeWorkspace(id: string, finalLifecycle: "integrated" |
     if (lifecycle === "integrated" && !isWorkspaceFinalized(record)) {
       throw new Error(`Workspace ${id} has not been integrated.`);
     }
+    if (lifecycle === "discarded" && !sessionDeletion && record.retained && record.discardUnconfirmed) {
+      // The files can have changed since the first check, above all when a restart came in between.
+      let safe = false;
+      try { safe = discardLosesNothing(snapshotWorkspaceResult(record)); } catch { /* Keep what cannot be captured. */ }
+      if (!safe) {
+        record.lifecycle = "active";
+        delete record.discardUnconfirmed;
+        saveWorkspace(record);
+        return record;
+      }
+    }
     return removeWorkspaceLocked(record, lifecycle);
   }, undefined, true);
 }
@@ -2283,7 +2334,7 @@ export async function cleanupDeletedHistoryWorktrees(records: WorkspaceRecord[],
             } finally { deleteRef(record.worktreePath, check.ref); }
           } else {
             const result = await captureDiscardSnapshot(record, "result");
-            const patch = await gitAsync(record.worktreePath, ["diff", "--binary", "--full-index", record.baselineTree, result.tree]);
+            const patch = await gitAsync(record.worktreePath, ["diff", "--binary", "--full-index", "--unified=3", record.baselineTree, result.tree]);
             const changedFiles = await gitAsync(record.worktreePath, ["diff", "--no-renames", "--name-only", "-z", record.baselineTree, result.tree]);
             await writeFile(record.resultPatchPath, patch);
             record.changedFiles = splitNul(changedFiles);

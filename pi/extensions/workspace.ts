@@ -73,6 +73,7 @@ import {
   listWorkspaces,
   loadWorkspace,
   prepareWorkspaceDiscard,
+  discardLosesNothing,
   previewWorkspaceIntegration,
   removeWorkspace,
   retainedChildWorkspaces,
@@ -218,7 +219,7 @@ const MODE_NOTICE = "ubipi-workspace-integration-mode";
 
 function integrationNotice() {
   const content = {
-    ask: "Merge mode: ask. Open a PR for GitHub work. Merges, local non-GitHub integration and discard require confirmation.",
+    ask: "Merge mode: ask. Open a PR for GitHub work. Merges and local non-GitHub integration require confirmation. So does your discard, unless the workspace is this thread's own, has no unmerged published work and its recovery patch holds all its changes.",
     auto: "Merge mode: auto. Open a PR for GitHub work. Merge after checks and any required review pass. Non-GitHub integration and discard are pre-authorized.",
   }[getIntegrationMode()];
   return { customType: MODE_NOTICE, content, display: false };
@@ -259,6 +260,8 @@ function taskForCurrentContext(ctx: ExtensionContext): WorkspaceRecord | undefin
   const active = workspaceForContext(executionCwd(ctx), sessionFile(ctx));
   return active?.kind === "task" && sameSessionFile(active.sourceSessionFile, sessionFile(ctx)) ? active : undefined;
 }
+
+const keptNote = (record: WorkspaceRecord) => `Kept ${record.label}: since the first check it has new work that is not in its recovery patch or not merged. Discard ${record.id} again to ask the user.`;
 
 function returnPending(record: WorkspaceRecord | undefined): boolean {
   return record?.kind === "task"
@@ -648,7 +651,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         await ctx.waitForIdle();
         const lifecycle = record.lifecycle === "discard_pending" ? "discarded" : "integrated";
         const target = returnLocation(ctx, id);
-        const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), {
+        const options: NonNullable<Parameters<typeof moveToLocation>[3]> = {
           workspaceId: target.workspace?.id,
           workspaceLabel: target.workspace?.label,
           markLocation: true,
@@ -660,12 +663,19 @@ export default function workspaceExtension(pi: ExtensionAPI) {
             const cleaned = await removeWorkspace(id, lifecycle);
             setPendingWorkspace(undefined);
             publishWorkspaceState(nextCtx);
+            if (cleaned.lifecycle === "active") {
+              // Read after this returns.
+              options.continueWith = keptNote(cleaned);
+              nextCtx.ui.notify(keptNote(cleaned), "warning");
+              return;
+            }
             nextCtx.ui.notify(cleaned.lifecycle === "cleanup_failed"
               ? `Returned to the previous location, but cleanup failed: ${cleaned.integrationReason ?? cleaned.worktreePath}`
               : `${lifecycle === "integrated" ? "Integrated" : "Discarded"} ${record.label} and returned to the previous location.`,
               cleaned.lifecycle === "cleanup_failed" ? "warning" : "info");
           },
-        });
+        };
+        const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), options);
         if (!moved) throw new Error("Return to the previous location was cancelled; the workspace was retained.");
         return moved;
       } catch (error) {
@@ -811,7 +821,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List only: zero-based offset (default 0). Use nextOffset from the previous page." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "List only: number of entries per page (default 20, maximum 50)." })),
       ignoredFiles: Type.Optional(Type.Array(Type.String(), { description: "Paths relative to the original cwd. Enter: copy existing ignored files or reserve absent paths. Integrate: select newly created ignored files absent from the origin. Selected files are copied separately, never committed." })),
-      approved: Type.Optional(Type.Boolean({ description: "User approval when no interactive UI is available: required for undo in every mode, and for integration/discard in ask mode. Does not bypass interactive confirmation." })),
+      approved: Type.Optional(Type.Boolean({ description: "User approval when no interactive UI is available: required for undo in every mode, and in ask mode for integration and for a discard that needs confirmation. Does not bypass interactive confirmation." })),
       commitMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, description: publishes
         ? "For open_pr or finished publish: a descriptive title, blank line, and body explaining what changed and why. For integrate: required when automatic commits are enabled; reverts get a default message."
         : "For open_pr: title, blank line and body. Integration commit message: describe the changes and why. Required when automatic commits are enabled; reverts get a default message." })),
@@ -1152,7 +1162,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
       const unmerged = branch && !branch.merged ? branch : undefined;
       const localNote = unmerged && privateBranch(prepared.destinationRoot)
         ? `\n\nIts commits also stay on the local branch in ${prepared.destinationRoot}, so a later publish includes them again.` : "";
-      let confirmed: boolean, deleteBranch = false;
+      let confirmed: boolean, unconfirmed = false, deleteBranch = false;
       if (unmerged && getIntegrationMode() === "ask" && getInteractionMode(ctx) === "interactive") {
         const others = unmerged.records.length - 1;
         const decision = await serviceUi(ctx).select(JSON.stringify({ kind: "ubipi_compact_select", notify: false, resumable: true,
@@ -1161,6 +1171,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         [DISCARD_KEEP_ACTION, DISCARD_DELETE_ACTION, RETURN_ACTION], { signal: ctx.signal });
         deleteBranch = decision === DISCARD_DELETE_ACTION;
         confirmed = deleteBranch || decision === DISCARD_KEEP_ACTION;
+      } else if (!move && !unmerged && prepared.kind === "task" && sameSessionFile(prepared.sourceSessionFile, sessionFile(ctx))
+        && getIntegrationMode() === "ask" && discardLosesNothing(prepared)) {
+        // The agent's own workspace, with nothing to lose. A discard that the user starts still asks.
+        confirmed = unconfirmed = true;
       } else confirmed = await confirmDestructive(ctx, "Discard workspace?", `${question}\n\n${contents}`, params.approved);
       if (!confirmed) {
         return { content: [{ type: "text", text: "Workspace discard was not approved." }], details: prepared };
@@ -1174,6 +1188,7 @@ export default function workspaceExtension(pi: ExtensionAPI) {
           await updateWorkspace(prepared.id, (current) => {
             assertBashTransitionAllowed();
             current.lifecycle = "discard_pending";
+            current.discardUnconfirmed = unconfirmed || undefined;
           });
           publishWorkspaceContinuation(ctx, prepared.id);
         });
@@ -1182,13 +1197,15 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         return {
           content: [{
             type: "text",
-            text: `Discard approved. The return cwd switch is queued; wait before using more tools.${branchNote}`,
+            text: `Discarding ${prepared.label}. Recovery patch: ${prepared.resultPatchPath}. The return cwd switch is queued; wait before using more tools.${branchNote}`,
           }],
           details: prepared,
           terminate: true,
         };
       }
+      if (unconfirmed || prepared.discardUnconfirmed) await updateWorkspace(prepared.id, (current) => { current.discardUnconfirmed = unconfirmed || undefined; });
       const discarded = await removeWorkspace(prepared.id, "discarded");
+      if (discarded.lifecycle === "active") return { content: [{ type: "text", text: keptNote(discarded) }], details: discarded };
       return {
         content: [{ type: "text", text: discarded.lifecycle === "cleanup_failed"
           ? `Discard cleanup incomplete (${discarded.retained ? "worktree retained" : "worktree removed"}): ${discarded.integrationReason ?? discarded.worktreePath}. Recovery patch: ${discarded.resultPatchPath}${branchNote}`
