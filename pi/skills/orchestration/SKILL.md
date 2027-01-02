@@ -37,7 +37,7 @@ Let implementers investigate their own assignments. Delegate research separately
 
 ### Select a subagent
 
-Call `spawn_control` with `action=models` to discover bundled, personal, and trusted project roles, configured defaults, resolved provider/model identities, and availability errors. Use configured defaults without asking. An alternative model requires user authorization for that scope unless already granted. Do not infer provider IDs from model display names or inspect credentials. If a default is unknown/unavailable, stop and report it; do not substitute another model. Edits to configured defaults affect new subagents only. To change an existing subagent, use `configure`.
+Call `spawn_control` with `action=models` to discover bundled, personal, and trusted project roles, configured defaults, resolved provider/model identities, and availability errors. Use configured defaults without asking. An alternative model requires user authorization for that scope unless already granted. Do not infer provider IDs from model display names or inspect credentials. A role can list several models; the runtime tries them in order, also when one fails during an assignment. If none is available, stop and report it; do not substitute another model. Edits to configured defaults affect new subagents only. To change an existing subagent, use `configure`.
 
 Prefer `researcher` for investigation, `reviewer` for independent review, `verifier` for checking claims, and `worker` for approved implementation. Profiles supply defaults, not implementation approval. Use readonly access for investigation/review. Use edit access and worktree isolation for changes, with parent edit/full authority. Ask and full writing subagents also require worktree isolation; full requires parent full authority. Do not broaden access to avoid a denial. Readonly subagents can still need permission for network or other operations; readonly cannot acquire repository writes.
 
@@ -79,7 +79,7 @@ Inspect `status`, `report`, and `diff`. `join` and observation do not integrate 
 
 When independent review is required or warranted, have a readonly reviewer inspect the unaccepted revision. Supply the exact diff or artifact path, intended behavior and known risks. Let the reviewer assess correctness independently. Keep the conversational implementer available for corrections and check the revised contribution against the findings before acceptance.
 
-For a provider error that interrupts an assignment, use `spawn_control` with `action=retry`, `id` and the current `assignmentId` to continue from saved history, even for bounded subagents. Respect intentional stops.
+A provider error interrupts an assignment only after every model configured for the role has failed. Then use `spawn_control` with `action=retry`, `id` and the current `assignmentId` to continue from saved history, even for bounded subagents. Respect intentional stops.
 
 For an idle unaccepted conversational edit subagent, request corrections using `followup` and its current assignment ID. Corrections stay in that contribution. For a bounded subagent needing corrections, do not start a competing writer: explicitly resolve/discard the existing contribution, preserve needed evidence, and issue a new scoped assignment. Do not accept known-bad changes just to free the writer slot.
 

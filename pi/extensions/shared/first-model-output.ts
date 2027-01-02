@@ -1,6 +1,7 @@
 import type { ExtensionAPI, MessageStartEvent } from "@earendil-works/pi-coding-agent";
 
 const FIRST_OUTPUT_TIMEOUT_MS = 180_000;
+export const NO_MODEL_OUTPUT_ERROR = "The model produced no output for 3 minutes. Try again.";
 
 export function registerFirstModelOutputTimeout(pi: ExtensionAPI): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,7 +42,7 @@ export function registerFirstModelOutputTimeout(pi: ExtensionAPI): void {
     reset();
     // Preserve Pi's cancellation semantics while reporting why the turn stopped.
     if (expired && message.stopReason === "aborted") {
-      return { message: { ...message, errorMessage: "The model produced no output for 3 minutes. Try again." } };
+      return { message: { ...message, errorMessage: NO_MODEL_OUTPUT_ERROR } };
     }
   });
   pi.on("agent_end", reset);

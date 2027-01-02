@@ -12,6 +12,14 @@ const providerModels = description => section(description, {
 	},
 });
 
+const subagentModel = {
+	...section("Use exact registry IDs.", {
+		provider: { type: "string", pattern: "^[^/\\s\\x00]+$", description: "Provider ID without slashes." },
+		model: { type: "string", pattern: "^[^\\s\\x00]+$", description: "Model ID for this provider." },
+	}),
+	required: ["provider", "model"],
+};
+
 export const configSchema = section("Local ubipi settings", {
 	server: section("Local service. Restart the service after changes.", {
 		port: { type: "integer", minimum: 1, maximum: 65535, default: 8443, description: "Shared HTTPS/WSS port for paired hosts and the web frontend." },
@@ -42,13 +50,12 @@ export const configSchema = section("Local ubipi settings", {
 	}),
 	subagents: section("Defaults for newly spawned subagents", {
 		models: {
-			type: "object", description: "Model selection by profile name or role.", propertyNames: { pattern: "^\\S+$" },
+			type: "object", description: "A model or an ordered list of fallback models by profile name or role.", propertyNames: { pattern: "^\\S+$" },
+			// Unlike anyOf, this reports the error for the form in use.
 			additionalProperties: {
-				...section("Use exact registry IDs.", {
-					provider: { type: "string", pattern: "^[^/\\s\\x00]+$", description: "Provider ID without slashes." },
-					model: { type: "string", pattern: "^[^\\s\\x00]+$", description: "Model ID for this provider." },
-				}),
-				required: ["provider", "model"],
+				if: { type: "array" },
+				then: { type: "array", minItems: 1, items: subagentModel },
+				else: subagentModel,
 			},
 		},
 	}),

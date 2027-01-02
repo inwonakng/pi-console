@@ -37,6 +37,8 @@ export function parseExtensionSettings(source) {
 			models[provider] = (Array.isArray(value) ? value : [value]).map(model => model.trim());
 		}
 	}
+	const roles = settings.subagents?.models ?? {};
+	for (const [role, value] of Object.entries(roles)) roles[role] = [value].flat();
 	return settings;
 }
 
