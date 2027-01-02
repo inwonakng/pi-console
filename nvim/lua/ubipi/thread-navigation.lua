@@ -2,7 +2,7 @@ local M = {}
 
 -- Both lists navigate selectable project/thread rows; details are display-only.
 function M.new(win)
-	local starts = {}
+	local starts, items = {}, {}
 	local last_row = vim.api.nvim_win_get_cursor(win)[1]
 	local navigation = {}
 
@@ -16,6 +16,8 @@ function M.new(win)
 
 	function navigation.snap()
 		local row = vim.api.nvim_win_get_cursor(win)[1]
+		-- Scrolling through a tall detail block keeps the parent selected.
+		if items[row] and items[row].expanded then return select_row(row) end
 		local target = starts[1]
 		for _, start in ipairs(starts) do
 			if start == row then
@@ -33,9 +35,10 @@ function M.new(win)
 		select_row(target or row)
 	end
 
-	function navigation.set_rows(rows)
-		starts = rows
+	function navigation.set_rows(headings, rows)
+		starts, items = headings, rows
 		local row = vim.api.nvim_win_get_cursor(win)[1]
+		if items[row] and items[row].expanded then return select_row(row) end
 		local nearest = starts[1]
 		for _, start in ipairs(starts) do
 			if math.abs(start - row) < math.abs(nearest - row) then

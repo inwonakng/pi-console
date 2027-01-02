@@ -30,17 +30,6 @@ local function column(value, width)
 	return value .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(value)))
 end
 
-local function workspace_path(entry)
-	return text(entry.workspace_cwd) ~= "" and text(entry.workspace_cwd) or text(entry.cwd)
-end
-
-local function workspace_label(entry)
-	local name = vim.fn.fnamemodify(workspace_path(entry), ":t")
-	local hash = name:match("^task%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
-		or name:match("^child%-%d%d%d%d%-.*%-(%x%x%x%x%x%x%x%x)$")
-	return hash or entry.place and "" or "local"
-end
-
 -- Access, integration and review modes; notifications sit under the bookmark instead.
 local indicator_widths = { 1, 2, 2 }
 
@@ -73,33 +62,6 @@ end
 
 local function access_indicator(mode)
 	return statusline.status_indicators({ access_mode = mode })[1]
-end
-
-local function controller_label(entry)
-	if entry.connected == false then return "-" end
-	local label = type(entry.controller) == "table" and text(entry.controller.label) or ""
-	if label == "neovim@" .. vim.fn.hostname() then return "neovim@localhost" end
-	return label ~= "" and label or "-"
-end
-
-local function metadata(entry)
-	local host = text(entry.location) ~= "" and text(entry.location) or text(entry.host_name)
-	return {
-		status = text(entry.status),
-		directory = text(hosts.directory_name(entry)),
-		workspace = workspace_label(entry),
-		host = host .. (entry.connected == false and " (unreachable)" or ""),
-		controller = controller_label(entry),
-		model = thread_list.model_name(entry.model),
-		branches = entry.branches and #entry.branches > 0 and "branch: " .. table.concat(thread_list.branch_labels(entry), ", ") or nil,
-	}
-end
-
-local function metadata_line(values)
-	local parts = { values.status, values.directory .. (values.workspace ~= "" and "@" .. values.workspace or "") }
-	if values.model then table.insert(parts, values.model) end
-	vim.list_extend(parts, { "host: " .. values.host, "controller: " .. values.controller, values.branches })
-	return table.concat(parts, " · ")
 end
 
 local function set_lines(buf, lines)
@@ -174,7 +136,7 @@ function M.open(config)
 		local row = vim.api.nvim_win_get_cursor(list_win)[1]
 		local node = rows[row]
 		if not node or node.kind ~= "thread" and node.kind ~= "subagent" then return end
-		if rows[row - 1] == node then row = row - 1 end
+		row = node.row
 		for line = row, row + 1 do
 			vim.api.nvim_buf_set_extmark(list_buf, selection_ns, line - 1, 0, {
 				end_row = line, end_col = 0, hl_group = "CursorLine", hl_eol = true, priority = 200,
@@ -224,6 +186,7 @@ function M.open(config)
 			table.insert(highlights, { row = row - 1, first = first, last = last, group = group })
 		end
 		highlight(1, 0, #lines[1], "Title")
+		local width = vim.api.nvim_win_get_width(list_win) - 2
 		local cursor, nearest_row, focused_row
 		local previous_empty = false
 		for _, node in ipairs(nodes) do
@@ -244,7 +207,7 @@ function M.open(config)
 			elseif node.kind == "subagent" then
 				local subagent_rows = thread_list.subagent_rows(node, { access = access_indicator, details = {
 					function(run)
-						local workspace = workspace_label({ cwd = run.cwd, place = node.entry.place })
+						local workspace = thread_list.workspace_label({ cwd = run.cwd, place = node.entry.place })
 						return text(hosts.directory_name(node.entry)) .. (workspace ~= "" and "@" .. workspace or "")
 					end,
 					function(run) return thread_list.model_name(run.selectedModel) end,
@@ -253,42 +216,49 @@ function M.open(config)
 					table.insert(lines, subagent_row[1])
 					for _, span in ipairs(subagent_row[2]) do highlight(row + offset - 1, span[1], span[2], span[3]) end
 					table.insert(stripes, { row = row + offset - 2, color = node.color })
-					rows[row + offset - 1] = node
 				end
 			else
 				local entry = node.entry
 				local prefix = " " .. thread_list.thread_prefix(node)
-				local suffix = (node.running > 0 and (" · " .. icons.subagent_icon .. " " .. node.running) or "") .. thread_list.command_suffix(entry)
-				table.insert(lines, prefix .. text(entry.title) .. suffix)
+				local suffix, badges = thread_list.thread_suffix(node, width - vim.fn.strdisplaywidth(prefix))
+				local title = thread_list.truncate(entry.title, width - vim.fn.strdisplaywidth(prefix .. suffix))
+				table.insert(lines, prefix .. title .. suffix)
 				local pin_icon, pin_hl = icons.pin(entry.pinned)
 				highlight(row, 1, 1 + #pin_icon, pin_hl)
 				highlight(row, #prefix, #lines[row] - #suffix, entry.is_new_thread and "UbipiOverviewNewThread" or "UbipiOverviewTitle")
 				if suffix ~= "" then highlight(row, #lines[row] - #suffix, #lines[row], "UbipiSubagent") end
-				local values = metadata(entry)
+				local status = text(entry.status)
 				local indicators, spans = indicator_columns(entry)
 				local lead, bell_hl, bell_bytes = icons.notification_lead(entry)
 				local metadata_prefix = lead .. indicators .. "  "
-				local metadata_text = metadata_prefix .. metadata_line(values)
+				local start = metadata_prefix .. status .. " · "
+				local summary, offset, workspace, details = thread_list.metadata(entry, width - vim.fn.strdisplaywidth(start))
+				local metadata_text = start .. summary
 				table.insert(lines, metadata_text)
-				table.insert(stripes, { row = row - 1, color = node.color })
-				table.insert(stripes, { row = row, color = node.color })
-				highlight(row + 1, #metadata_prefix, #metadata_prefix + #values.status, icons.highlight(entry.status))
-				local workspace_start = #metadata_prefix + #values.status + #" · " + #values.directory + (values.workspace ~= "" and #"@" or 0)
-				local workspace_end = workspace_start + #values.workspace
-				highlight(row + 1, #metadata_prefix + #values.status, workspace_start, "UbipiOverviewMetadata")
-				highlight(row + 1, workspace_start, workspace_end, values.workspace == "local" and "UbipiWorkspaceLocal" or "UbipiWorkspaceActive")
+				highlight(row + 1, #metadata_prefix, #metadata_prefix + #status, icons.highlight(entry.status))
+				local workspace_start = #start + offset
+				local workspace_end = workspace_start + #workspace
+				highlight(row + 1, #metadata_prefix + #status, workspace_start, "UbipiOverviewMetadata")
+				highlight(row + 1, workspace_start, workspace_end, workspace == "local" and "UbipiWorkspaceLocal" or "UbipiWorkspaceActive")
 				highlight(row + 1, workspace_end, #metadata_text, "UbipiOverviewMetadata")
 				for _, span in ipairs(spans) do
 					highlight(row + 1, #lead + span.start_col, #lead + span.end_col, span.highlight)
 				end
 				if bell_hl then highlight(row + 1, 1, 1 + bell_bytes, bell_hl) end
-				rows[row + 1] = node
+				if node.expanded then
+					if badges then table.insert(details, badges) end
+					thread_list.append_details(lines, entry, details, width, highlight)
+				end
+				for line = row, #lines do table.insert(stripes, { row = line - 1, color = node.color }) end
 				if focus_target and entry.id == focus_target.id then focused_row = row end
 			end
-			rows[row] = node
+			node.row = row
+			for line = row, #lines do rows[line] = node end
 			table.insert(starts, row)
 			if not nearest_row or math.abs(row - view.lnum) < math.abs(nearest_row - view.lnum) then nearest_row = row end
-			if thread_list.same(previous, node) then cursor = row end
+			if thread_list.same(previous, node) then
+				cursor = node.expanded and math.min(#lines, row + view.lnum - previous.row) or row
+			end
 		end
 		cursor = focused_row or cursor
 		if #starts == 0 then
@@ -311,7 +281,7 @@ function M.open(config)
 		end
 		view.lnum, view.col = cursor, 0
 		vim.api.nvim_win_call(list_win, function() vim.fn.winrestview(view) end)
-		navigation.set_rows(starts)
+		navigation.set_rows(starts, rows)
 		highlight_selection()
 		updating = false
 	end
@@ -460,10 +430,6 @@ function M.open(config)
 		buffer = list_buf,
 		callback = function()
 			if not updating then
-				local row = vim.api.nvim_win_get_cursor(list_win)[1]
-				if rows[row] and rows[row] == rows[row - 1] then
-					vim.api.nvim_win_set_cursor(list_win, { row - 1, 0 })
-				end
 				navigation.snap()
 				highlight_selection()
 			end
