@@ -160,7 +160,11 @@ function M.open(opts)
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 		vim.bo[buf].modified = false
 	end
+	-- Loading is not an edit, so undo must not empty the buffer.
+	local undolevels = vim.bo[buf].undolevels
+	vim.bo[buf].undolevels = -1
 	show(text)
+	vim.bo[buf].undolevels = undolevels
 	vim.bo[buf].filetype = opts.filetype or "yaml"
 	vim.wo.winbar = " " .. opts.title:gsub("%%", "%%%%") .. "  " .. (opts.hint or ":w save") .. "  :q close"
 	-- The tab inherits the overview's jumplist; <C-o> would show a dead second copy here.
