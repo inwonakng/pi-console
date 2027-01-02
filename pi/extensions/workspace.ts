@@ -646,8 +646,17 @@ export default function workspaceExtension(pi: ExtensionAPI) {
         await ctx.waitForIdle();
         const lifecycle = record.lifecycle === "discard_pending" ? "discarded" : "integrated";
         // The files can have changed since, above all when a restart came in between.
-        if (lifecycle === "discarded" && record.discardUnconfirmed && !discardLosesNothing(await prepareWorkspaceDiscard(id))) {
-          throw new Error(`${record.worktreePath} now has work that its recovery patch does not hold. Move it elsewhere.`);
+        if (lifecycle === "discarded" && record.discardUnconfirmed && !await prepareWorkspaceDiscard(id).then(discardLosesNothing, () => false)) {
+          // Stay here with a usable thread. A transition error would come back on every restart.
+          await updateWorkspace(id, (current) => {
+            current.lifecycle = "active";
+            delete current.discardUnconfirmed;
+          });
+          setPendingWorkspace(undefined);
+          if (continuation) clearWorkspaceContinuation(continuation);
+          publishWorkspaceState(ctx);
+          ctx.ui.notify(`Kept ${record.label}: it now has work that its recovery patch does not hold. Discard it again to be asked.`, "warning");
+          return;
         }
         const target = returnLocation(ctx, id);
         const moved = await moveToLocation(ctx, target.cwd, ctx.sessionManager.getLeafId(), {

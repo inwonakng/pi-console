@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   lstatSync,
+  readlinkSync,
   linkSync,
   openSync,
   readFileSync,
@@ -982,7 +983,7 @@ export function discardLosesNothing(record: WorkspaceRecord): boolean {
   try {
     return (record.includedIgnoredFiles ?? []).every((file) => optionalFileHash(root, file.path) === file.originalHash)
       // Left out of the snapshot as links to the origin. Something else can be in their place by now.
-      && (record.sharedPaths ?? []).every((path) => lstatSync(join(root, path)).isSymbolicLink())
+      && (record.sharedPaths ?? []).every((path) => readlinkSync(join(root, path)) === join(record.destinationRoot, path))
       // Git does not look for changes in files marked assume-unchanged (lower case) or skip-worktree (S).
       && splitNul(gitBuffer(root, ["ls-files", "-v", "-z"])).every((entry) => entry.startsWith("H "))
       // The patch names only the commit of a submodule or nested repository, not its files.
