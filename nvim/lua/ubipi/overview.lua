@@ -355,6 +355,7 @@ function M.open(config)
 	map("r", function() refresh(true) end, "Refresh overview")
 	map("<leader>ur", function() require("ubipi").restart_frontend() end, "Restart frontend")
 	map("<leader>uu", "<cmd>UbipiUpdate<cr>", "Update ubipi on enabled hosts")
+	map("<leader>uR", function() hosts.restart_all() end, "Restart servers on enabled hosts")
 	vim.api.nvim_buf_create_user_command(list_buf, "UbipiConfig", function()
 		require("ubipi.config-editor").open({ title = "ubipi settings", schema = "ubipi",
 			path = require("ubipi.frontend-store").path("config", "config") })

@@ -161,7 +161,8 @@ knows that no other host took over. After an unclean stop, this needs proof that
 processes ended; a forced reconcile leaves the affected threads stopped.
 
 Neovim Hosts (`<leader>uh`) and the web Hosts panel offer a confirmed Restart
-server action for local or connected hosts. `service.restart` accepts only the
+server action for local or connected hosts. `<leader>uR` in the Neovim overview restarts
+all enabled, connected hosts after one confirmation, without force. `service.restart` accepts only the
 current host ID/epoch, a request ID, explicit confirmation and a force boolean.
 A coordinator uses the same guarded management path as the CLI, selects
 the target installation's current build and records its outcome in private

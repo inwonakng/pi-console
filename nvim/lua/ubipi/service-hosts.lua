@@ -106,7 +106,9 @@ local function detach_frontend(host, reason)
 	local frontend = package.loaded["ubipi.service-frontend"]
 	if frontend and frontend.host_disabled then frontend.host_disabled(host.host_id, M.target(host), reason) end
 end
-local update_job, update_buf, update_win
+local update_job, update_buf, update_win, check_version
+-- "update", or "restart" to only restart the servers.
+local update_action = "update"
 local update_ns = vim.api.nvim_create_namespace("UbipiUpdate")
 local function update_visible() return update_win and vim.api.nvim_win_is_valid(update_win) end
 local function show_update()
@@ -117,7 +119,7 @@ local function show_update()
 		relative = "editor", width = width, height = height,
 		row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
 		col = math.max(0, math.floor((vim.o.columns - width) / 2) - 1),
-		style = "minimal", border = "rounded", title = " ubipi update ", footer = " q hide ",
+		style = "minimal", border = "rounded", title = " ubipi " .. update_action .. " ", footer = " q hide ",
 		zindex = 45, -- Keep the confirmation picker above this window.
 	})
 	vim.wo[update_win].wrap, vim.wo[update_win].linebreak = true, true
@@ -138,7 +140,7 @@ local function reset_update()
 	vim.bo[update_buf].modifiable = false
 end
 local function update_line(text, level)
-	require("ubipi.logs").add(level, "Update: " .. text)
+	require("ubipi.logs").add(level, (update_action == "restart" and "Restart: " or "Update: ") .. text)
 	local lines = vim.split(text, "\n", { plain = true })
 	local first = vim.api.nvim_buf_line_count(update_buf)
 	if first == 1 and vim.api.nvim_buf_get_lines(update_buf, 0, 1, false)[1] == "" then first = 0 end
@@ -164,8 +166,9 @@ local function relaunch_updated(commit)
 	if not frontend_installed(commit) then return "Hosts updated. Install the matching frontend locally before relaunching." end
 	require("ubipi.service-frontend").restart_frontend()
 end
-function M.update_all()
+local function run_update(action)
 	if update_job then show_update(); return end
+	update_action = action
 	local job, commit, last, last_level
 	reset_update()
 	show_update()
@@ -183,14 +186,16 @@ function M.update_all()
 				answered = true
 				vim.fn.chansend(job, confirmed and "yes\n" or "no\n")
 			end
-			ui.confirm(event.prompt .. "\n" .. event.warning, "Update and restart",
+			ui.confirm(event.prompt .. "\n" .. event.warning, action == "restart" and "Restart servers" or "Update and restart",
 				function() answer(true) end, nil, function() answer(false) end)
 		elseif event.type == "updated" then commit = event.commit end
 	end, function(err)
 		report(err, vim.log.levels.ERROR)
 		vim.fn.jobstop(job)
 	end)
-	job = vim.fn.jobstart({ "node", vim.fs.joinpath(vim.g.ubipi_root, "server/dist/update.js"), "--frontend" }, {
+	local cmd = { "node", vim.fs.joinpath(vim.g.ubipi_root, "server/dist/update.js"), "--frontend" }
+	if action == "restart" then table.insert(cmd, "--restart") end
+	job = vim.fn.jobstart(cmd, {
 		on_stdout = function(_, chunks) consume(chunks) end,
 		stderr_buffered = true,
 		on_stderr = function(_, lines)
@@ -200,7 +205,7 @@ function M.update_all()
 		on_exit = vim.schedule_wrap(function(_, code)
 			update_job = nil
 			if code ~= 0 then
-				if last_level ~= vim.log.levels.ERROR then report("Update failed.", vim.log.levels.ERROR) end
+				if last_level ~= vim.log.levels.ERROR then report(action == "restart" and "Restart failed." or "Update failed.", vim.log.levels.ERROR) end
 			elseif commit then
 				local message = relaunch_updated(commit)
 				if not message then return end
@@ -208,17 +213,26 @@ function M.update_all()
 			end
 			-- Hiding the window must not hide the outcome.
 			if last and not update_visible() then require("ubipi.logs").display(last, last_level) end
+			if action == "restart" then
+				for _, host in pairs(hosts) do
+					if host.connected then check_version(host) end
+				end
+			end
 		end),
 	})
 	if job <= 0 then report("Could not start the updater.", vim.log.levels.ERROR); return end
 	update_job = job
 end
+function M.update_all() run_update("update") end
+function M.restart_all() run_update("restart") end
 
 local function close_warning(host)
 	if host.warning_buf then require("ubipi.pending-picker").close_fzf(host.warning_buf) end
 	host.warning_buf = nil
 end
-local function check_version(host)
+check_version = function(host)
+	-- Relaunching now would end the restart job; it checks versions when it exits.
+	if update_job and update_action == "restart" then return end
 	local hello = host.hello
 	local commit = hello.buildCommit
 	local frontend = require("ubipi.build-info").snapshot().commit

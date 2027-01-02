@@ -218,6 +218,9 @@ the newly installed build. Unsaved regular files and workspace file edits ask
 before being discarded; other unsent drafts stay available in `:UbipiDrafts`.
 
 To explicitly restart the selected Pi session, use `<leader>uR` or `:UbipiRestartThread`.
+To restart the servers on all enabled hosts without updating, use `<leader>uR` in the
+overview. It skips hosts it can't reach and asks once. Hosts with active work report an error
+and keep running. Each server starts the build installed on its host.
 To change the running service release, use `ubipi server restart`; active
 work refuses unless interruption is explicitly authorized. Check frontend identity
 with `:UbipiVersion`, and service builds with `ubipi server status`.
